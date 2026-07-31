@@ -16,7 +16,7 @@
 - 状态：成功
 - 开始时间：2026-08-01T05:58:00+08:00
 - 完成时间：2026-08-01T06:12:36+08:00
-- Git 实现提交哈希：`PENDING_STAGE_1_IMPLEMENTATION_COMMIT`
+- Git 实现提交哈希：`52a2d4e8c4219c82c3fe1f7faa75b0e9469099fd`
 - 验证摘要：阶段 1 指定的 Go 格式化、测试、vet 与前端 lint、Vitest 均通过；`make check` 通过；隔离临时目录中的 `serve + curl` 返回 `{"status":"ok"}`，SIGTERM 后日志确认优雅关闭且无进程或运行文件残留；未发现 SQLite 文件。前端验证运行于 Node.js 22.22.3，并出现目标 Node 24 engine 警告。
 - 关键决策：配置按默认值、环境变量、CLI Flag 顺序覆盖并聚合字段级校验；仅接受 JSON 日志格式；HTTP 访问日志只记录 path，不记录 query、Header 或 Body；Request ID 使用可注入 Generator，生产实现为并发安全 ULID；临时 `readyz` 仅反映阶段 1 进程生命周期状态。
 - 偏差：执行环境 Node.js 为 22.22.3，低于目标 Node.js 24 LTS；未在 Node 24 上验证。隔离验收使用 `127.0.0.1:18080` 避免占用默认端口，数据目录位于 `/tmp/opencode` 并已清理。
