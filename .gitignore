@@ -1,0 +1,29 @@
+# Build output and runtime data
+/data/
+/dist/
+/web/dist/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Dependencies, caches, and test artifacts
+/web/node_modules/
+/node_modules/
+coverage/
+*.lcov
+test-results/
+playwright-report/
+
+# SQLite runtime files
+*.db
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+
+# Local editor and downloaded metadata
+.DS_Store
+.idea/
+*:Zone.Identifier
