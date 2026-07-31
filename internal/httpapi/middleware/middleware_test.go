@@ -1,0 +1,63 @@
+package middleware
+
+import (
+	"bytes"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/yourname/notifyrelay/internal/ids"
+)
+
+func TestRecoverer(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	handler := Recoverer(logger)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("test panic")
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+}
+
+func TestRequestIDPassthroughAndGeneration(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	handler := RequestID(ids.Fixed("generated-id"), logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, RequestIDFromContext(r.Context()))
+	}))
+
+	t.Run("passthrough", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.Header.Set(RequestIDHeader, "upstream-id")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Header().Get(RequestIDHeader) != "upstream-id" || recorder.Body.String() != "upstream-id" {
+			t.Fatalf("request ID was not passed through: header=%q body=%q", recorder.Header().Get(RequestIDHeader), recorder.Body.String())
+		}
+	})
+
+	t.Run("generated", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+		if recorder.Header().Get(RequestIDHeader) != "generated-id" || recorder.Body.String() != "generated-id" {
+			t.Fatalf("request ID was not generated: header=%q body=%q", recorder.Header().Get(RequestIDHeader), recorder.Body.String())
+		}
+	})
+}
+
+func TestBodyLimit(t *testing.T) {
+	handler := BodyLimit(4)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		}
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/", bytes.NewBufferString("12345")))
+	if recorder.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusRequestEntityTooLarge)
+	}
+}

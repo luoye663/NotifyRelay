@@ -1,6 +1,6 @@
 # NotifyRelay
 
-NotifyRelay is currently at stage 0: repository and toolchain setup. No Go service or CLI is implemented yet.
+NotifyRelay currently provides the stage 1 Go service skeleton, configuration, lifecycle, and health endpoints. Persistence and delivery features are not implemented yet.
 
 ## Toolchain
 
@@ -13,6 +13,15 @@ Versions are declared in `.tool-versions`, `.nvmrc`, `go.mod`, and `web/package.
 The Go module currently uses the placeholder `github.com/yourname/notifyrelay`. Replace it in `go.mod` and future Go import paths when the actual repository location is known.
 
 ## Available Commands
+
+```bash
+go run ./cmd/notifyd serve --data-dir ./data
+go run ./cmd/notifyd version
+```
+
+The service exposes `/healthz` and a temporary stage 1 `/readyz`. The `doctor`, `migrate`, and `backup` command shapes exist but intentionally report `not implemented in current phase` until their scheduled stages.
+
+Configuration uses `APP_BIND`, `APP_DATA_DIR`, `APP_LOG_LEVEL`, `APP_LOG_FORMAT`, `APP_PUBLIC_BASE_URL`, `APP_MASTER_KEY`, `APP_SETUP_TOKEN`, `APP_TRUSTED_PROXIES`, and `APP_TIMEZONE`, or matching `serve` flags. Flags take precedence over environment variables.
 
 ```bash
 make bootstrap     # check tools and install locked frontend dependencies
