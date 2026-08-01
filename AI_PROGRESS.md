@@ -251,3 +251,15 @@
 - 验证摘要：阶段五条、`go test -race ./internal/providers/smtp ./internal/queue`、`go test -race ./...`、`make check`、`make build`、`git diff --check` 和 0001/0002 零差异均退出 0；仓库无 DB/key/WAL/SHM 或阶段运行进程。Node.js 22.22.3 仍只有目标 Node 24 engine 警告。
 - 边界：仅修改 SMTP Provider 和本地测试，未进入阶段 10，未实现 Digest/管理端/SSE/Security Headers，未修改迁移。
 - 修复提交哈希：`0e8bd34f45199240d29746fc4d35f63051201a81`
+
+## 阶段 10：摘要桶和消息防洪
+
+- 状态：成功
+- 完成时间：2026-08-01T19:43:37+08:00
+- Git 实现提交哈希：`8b221eb5e4899105c5f3b0d875082218d21ae1e8`
+- 完成项：Ingest 事务内安全创建/合并 open bucket，精确实现 `count_only` 与 `drop_oldest_sample`、全量 `message_digest_targets`、数学 floor 和受控/Unicode 安全 Aggregation Key；默认 10000 个开放桶在创建事务内强制。新增 Digest Store/Flusher 的 250ms/50 桶 Claim、随机 token、租约恢复、事务外双层模板与 Provider Render、token 条件完成、system Message/Delivery、错误/重试/人工关闭/审计。新增管理 API/OpenAPI、列表/详情/过滤/操作 UI和 Dashboard 压缩比，并为 `notifyload` 增加权威 `--route-key`。
+- 关键决策：SQLite 写串行使 Ingest/Claim/人工关闭按事务顺序原子决胜；只允许向 open 桶写，晚到冻结窗口返回 `409 DIGEST_WINDOW_CLOSED` 并原子回滚。阈值只阻止新 bucket，已有 open bucket 可继续合并。完成事务必须先验证 lease token，stale 完成为零 Message/Delivery。默认 Digest 明确 Window/Total/Samples/Omitted，再将摘要作为 `system:digest` TemplateMessage 经当前目标模板和当前 Channel Provider Render，Delivery 保存当前配置/模板版本、优先级、attempt override 和 payload hash。内置摘要升级到 v2，仅替换较低版本内置同 ID，不影响用户克隆。
+- 测试与精确证据：1500 并发单桶为 `1500/100/1400`，links 1500；覆盖两个 key、窗口正负边界、Unicode、两种 overflow、幂等、max-open race/原子回滚、晚到、Claim 50、stale complete、恢复、render error/retry、manual close、Fake Queue success和重复 flush。最终全新 desktop/mobile live E2E `5 passed`，DB 为 2 个 flushed 桶、2 个 system Message/Delivery 且均 succeeded、4 条摘要审计。权威 300/s 10s 为 `accepted=3000 verified=3000 errors=0 verify_errors=0 rate=299.6/s`；`digest-test` 三个固定窗口合计 `total=3000 stored=300 dropped=2700 outputs=3 succeeded=3`，无 open/processing/error。
+- 验证摘要：阶段五条、定向及全量 race、`make check`、`make build`、默认/最终 live Playwright、API 类型一致性、diff 与迁移零差异均退出 0。首轮 live 暴露状态仅颜色不可读，第二轮暴露旧成功总数断言未区分新增 system Delivery，分别修复后第三个全新库通过；前端首轮 lint 的浏览器全局规则和负载前缺少 `--route-key` 也均修正并完整重跑。日志无 ERROR/lock/BUSY/panic，Key `0600`，无 WAL/SHM/进程/临时数据残留。
+- 偏差与边界：Node.js 22.22.3 低于目标 Node 24，pnpm engine 警告如实保留；未在 Node 24 验证。未修改 0001/0002，未实现阶段 11 完整管理端或 SSE、阶段 12 retention/backup/metrics 全集、阶段 13安全头，也未创建阶段 11 Agent。
+- 阶段 11 最小交接：直接复用 Digest API/UI 并纳入完整导航和统一 API Client；补全其他管理页面、Cursor、FTS、Delivery Timeline、Dead 批量与 SSE 即可。不要重写 Flusher/Store、放宽 frozen bucket 晚到写入、改变 token 条件完成或新增摘要迁移。

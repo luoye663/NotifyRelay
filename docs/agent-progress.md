@@ -258,3 +258,17 @@
 - 命令与结果：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/providers/smtp ./internal/queue`、`go test -race ./...`、`make check`、`make build`、diff/迁移/运行文件检查均退出 0。Node 22.22.3 保留目标 Node 24 engine 警告。
 - 边界：只修改 `internal/providers/smtp/smtp.go` 和 `smtp_test.go`；未修改 0001/0002，未实现阶段 10 Digest 或其他后续功能，无临时数据库、密钥或进程残留。
 - 修复提交哈希：`0e8bd34f45199240d29746fc4d35f63051201a81`
+
+## 阶段 10：摘要桶和消息防洪
+
+- 状态：成功
+- 完成时间：2026-08-01T19:43:37+08:00
+- 完成项：并发安全 Digest Bucket 写入、`count_only`/`drop_oldest_sample` 稳定样本序列和精确计数；数学 floor 固定窗口及受控 Aggregation Key；事务内默认 10000 个开放桶保护；晚到 processing/flushed/error 桶稳定拒绝；250ms Flusher、最多 50 个随机租约、启动/周期恢复；事务外默认摘要、当前目标模板和 Provider Render；token 条件原子生成 `system:digest` Message 与 pending/system Delivery；错误状态/重试/人工关闭/审计；摘要列表、过滤、详情、Dashboard 压缩比 API/OpenAPI/UI；`notifyload --route-key` 权威负载入口；应用 Flusher/Queue/Ingest 生命周期。
+- 核心语义：SQLite 单写连接下 Ingest 只合并 `open` 桶，Claim 与写入以事务顺序确定胜者；已冻结窗口返回公共 `409 DIGEST_WINDOW_CLOSED` 并回滚原子请求。人工关闭只在写事务把桶设为 due，后续由同一 Flusher 领取。`max_open_digest_buckets` 只在创建新桶的同一写事务计数，已有 open 桶仍可合并；达到阈值返回 `503 INGEST_PROTECTED` 与 `Retry-After: 1`。完成事务先校验 processing+lease token，再插入输出，stale token 为零输出。摘要先用 `builtin.digest.summary` 生成明确 Window/Total/Samples/Omitted，再经当前目标模板和目标 Provider 形成最终快照；内置摘要模板升为 v2，仅升级更低版本的内置同 ID，不覆盖用户克隆。
+- 测试结果：1500 个并发独立提交形成一个桶，`total=1500 stored=100 dropped=1400 links=1500 samples=100`；两种 overflow、两个 key、Unicode 256 rune、负毫秒窗口边界、幂等不增计数、max-open 原子批回滚/竞态、晚到零消息、Claim 50 独立 token、stale complete、租约恢复、render error/retry、manual close、审计均通过。真实 Flusher 生成单一 system Delivery，Queue/Fake 最终 succeeded，重复 flush 不重复输出。
+- 负载与浏览器：全新隔离 desktop/mobile live E2E 最终 `5 passed`，两端均真实创建 Fake 摘要配置、提交、UI 人工关闭、观察 flushed/详情输出并确认 system Delivery succeeded；DB 精确 `buckets=2 flushed=2 raw=2 system_messages=2 system_deliveries=2 system_succeeded=2 links=2 samples=2 digest_audits=4`。权威 `./dist/notifyload --url http://127.0.0.1:18093 --rate 300 --duration 10s --route-key digest-test` 为 `accepted=3000 verified=3000 errors=0 verify_errors=0 rate=299.6/s`；最终 `digest-test` 为 3 个固定窗口、`total=3000 stored=300 dropped=2700 outputs=3 succeeded=3`，open/processing/error 均 0。
+- 失败与修复：首轮 live 因列表仅用颜色点、不显示 `flushed` 文本而失败，增加可读状态；第二轮摘要链路已通过，但旧投递断言仍固定总成功数 2，新增 system Delivery 后实际为 3，断言收窄到 `kind=test` 后第三个全新库完整通过。前端首轮 lint 因浏览器全局未使用 `globalThis` 失败，修正后重跑通过。权威负载前发现 `notifyload` 缺 `--route-key`，补齐并让自举创建自定义摘要规则、启用 Fake Channel后原样验收。
+- 命令与退出码：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、定向 race、`go test -race ./...`、`make check`、`make build`、默认 Playwright、最终 live Playwright、`git diff --check`、0001/0002 零差异均为 0。两次预期 live 修复前命令为 1；一次前端 lint 修复前为 1。Node.js 22.22.3 持续产生目标 Node 24 engine 警告，未视为 Node 24 验证。
+- 清理与边界：live/load 日志无 ERROR、SQLite lock/BUSY/panic，Master Key `0600`，优雅停止后无 WAL/SHM、notifyd/Vite 或临时 DB/Key；未修改 0001/0002，未实现阶段 11 完整管理端/SSE、阶段 12 运维全集或阶段 13安全头，未创建阶段 11 Agent。
+- 阶段 11 最小交接：摘要管理 API/UI 已具备列表、状态过滤、详情、人工关闭/错误重试和压缩比，可纳入完整管理导航与统一 API Client；阶段 11 只需按既有 Delivery/Route/Token 模式补全其他页面、Cursor/FTS/Timeline/Dead 批量/SSE，不应重写 Digest Store/Flusher、改变晚到与租约语义或新增迁移。
+- 实现提交哈希：`8b221eb5e4899105c5f3b0d875082218d21ae1e8`
