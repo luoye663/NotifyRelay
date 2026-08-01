@@ -13,6 +13,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/providers/feishu"
 	"github.com/yourname/notifyrelay/internal/providers/genericwebhook"
 	"github.com/yourname/notifyrelay/internal/providers/outbound"
+	"github.com/yourname/notifyrelay/internal/providers/smtp"
 	"github.com/yourname/notifyrelay/internal/providers/telegram"
 	"github.com/yourname/notifyrelay/internal/providers/wecom"
 )
@@ -76,7 +77,7 @@ func NewRegistry() (*providers.Registry, error) { return NewRegistryWithOptions(
 func NewRegistryWithOptions(options RegistryOptions) (*providers.Registry, error) {
 	registry := providers.NewRegistry()
 	items := []providers.Provider{
-		telegram.New(telegramDefinition(), telegram.Options{}), definitionProvider{smtpDefinition()},
+		telegram.New(telegramDefinition(), telegram.Options{}), smtp.New(smtpDefinition(), smtp.Options{}),
 		dingtalk.New(dingtalkDefinition(), dingtalk.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
 		feishu.New(feishuDefinition(), feishu.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
 		wecom.New(wecomDefinition(), wecom.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
@@ -160,18 +161,32 @@ func telegramDefinition() providers.ProviderDefinition {
 
 func smtpDefinition() providers.ProviderDefinition {
 	host := field("host", "SMTP Host", "text", true, false)
+	hostMax := 253
+	host.Validation.MaxLength = &hostMax
 	port := field("port", "端口", "number", true, false)
 	port.Default = 587
 	min, max := float64(1), float64(65535)
 	port.Validation.Min, port.Validation.Max = &min, &max
 	password := field("password", "密码", "secret", false, true)
 	to := field("to", "收件人", "email_list", true, false)
-	one := 1
+	one, recipientsMax := 1, 100
 	to.Validation.ItemsMin = &one
+	to.Validation.ItemsMax = &recipientsMax
+	security := selectField("security", "连接安全", true, "starttls", option("TLS", "tls"), option("STARTTLS", "starttls"), option("明文", "plain"))
+	security.Help = "明文模式不加密邮件内容，且禁止发送登录凭证。"
+	fromName := field("from_name", "发件人名称", "text", false, false)
+	fromNameMax := 256
+	fromName.Validation.MaxLength = &fromNameMax
+	cc := field("cc", "抄送", "email_list", false, false)
+	bcc := field("bcc", "密送", "email_list", false, false)
+	cc.Validation.ItemsMax, bcc.Validation.ItemsMax = &recipientsMax, &recipientsMax
+	subjectPrefix := field("subject_prefix", "主题前缀", "text", false, false)
+	subjectPrefixMax := 128
+	subjectPrefix.Validation.MaxLength = &subjectPrefixMax
 	return definition("smtp", "SMTP 邮件", "通过 SMTP 服务器投递邮件", providers.Capabilities{SupportsTitle: true, SupportsHTML: true}, limits(5, 5, 2), 30000, []string{"text", "html"},
-		providers.FormSection{Key: "connection", Title: "服务器", Fields: []providers.FormField{host, port, selectField("security", "连接安全", true, "starttls", option("TLS", "tls"), option("STARTTLS", "starttls"), option("明文", "plain")), field("username", "用户名", "text", false, false), password}},
-		providers.FormSection{Key: "addresses", Title: "邮件地址", Fields: []providers.FormField{field("from_address", "发件地址", "email", true, false), field("from_name", "发件人名称", "text", false, false), to, field("cc", "抄送", "email_list", false, false), field("bcc", "密送", "email_list", false, false), field("reply_to", "回复地址", "email", false, false)}},
-		providers.FormSection{Key: "message", Title: "消息", Fields: []providers.FormField{field("subject_prefix", "主题前缀", "text", false, false), switchField("send_html", "发送 HTML", true)}},
+		providers.FormSection{Key: "connection", Title: "服务器", Fields: []providers.FormField{host, port, security, field("username", "用户名", "text", false, false), password}},
+		providers.FormSection{Key: "addresses", Title: "邮件地址", Fields: []providers.FormField{field("from_address", "发件地址", "email", true, false), fromName, to, cc, bcc, field("reply_to", "回复地址", "email", false, false)}},
+		providers.FormSection{Key: "message", Title: "消息", Fields: []providers.FormField{subjectPrefix, switchField("send_html", "发送 HTML", true)}},
 	)
 }
 
