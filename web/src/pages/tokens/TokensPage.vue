@@ -122,7 +122,7 @@ onMounted(() => run(load));
         <p class="eyebrow">ACCESS CONTROL</p>
         <h1>API Token</h1>
       </div>
-      <button class="secondary" @click="$emit('close')">返回</button>
+      <button class="secondary" @click="$router.push('/')">返回</button>
     </header>
     <p v-if="error" class="form-error">{{ error }}</p>
     <div class="token-layout">

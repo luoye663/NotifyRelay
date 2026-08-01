@@ -72,7 +72,7 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
         <p class="eyebrow">DIGEST BUCKETS</p>
         <h1>摘要桶</h1>
       </div>
-      <button class="secondary" @click="$emit('close')">返回控制台</button>
+      <button class="secondary" @click="$router.push('/')">返回控制台</button>
     </header>
     <label class="template-filter"
       >状态

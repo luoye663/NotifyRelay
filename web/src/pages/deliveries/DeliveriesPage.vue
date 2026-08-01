@@ -1,19 +1,46 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { deliveryAPI, type Delivery } from "../../deliveries/api";
+import { useEventInvalidation } from "../../api/events";
+import { formatDate } from "../../utils/date";
 
 defineEmits<{ close: [] }>();
-const mode = ref<"all" | "dead">("all");
+const props = withDefaults(defineProps<{ initialMode?: "all" | "dead" }>(), {
+  initialMode: "all",
+});
+const route = useRoute(),
+  router = useRouter();
+const mode = ref<"all" | "dead">(props.initialMode);
 const items = ref<Delivery[]>([]);
 const selected = ref<Delivery | null>(null);
 const checked = ref<string[]>([]);
 const busy = ref(false);
 const error = ref("");
-let timer = 0;
+const nextCursor = ref("");
+const previous = ref<string[]>([]);
+const filters = ref({
+  status: String(route.query.status ?? ""),
+  channel: String(route.query.channel ?? ""),
+  provider: String(route.query.provider ?? ""),
+  cursor: String(route.query.cursor ?? ""),
+});
+const errorGroups = computed(() =>
+  Object.entries(
+    items.value.reduce<Record<string, number>>((all, item) => {
+      const key = item.last_error_code || "UNKNOWN";
+      all[key] = (all[key] ?? 0) + 1;
+      return all;
+    }, {}),
+  ),
+);
+let fallbackTimer = 0;
 
 async function load() {
   try {
-    items.value = (await deliveryAPI.list(mode.value === "dead")).items;
+    const page = await deliveryAPI.list(mode.value === "dead", filters.value);
+    items.value = page.items;
+    nextCursor.value = page.next_cursor ?? "";
     if (selected.value)
       selected.value = await deliveryAPI.get(selected.value.id);
   } catch (reason) {
@@ -21,15 +48,42 @@ async function load() {
   }
 }
 async function switchMode(value: "all" | "dead") {
-  mode.value = value;
-  selected.value = null;
-  checked.value = [];
+  await router.push(value === "dead" ? "/dead-letters" : "/deliveries");
+}
+async function apply(reset = true) {
+  if (reset) {
+    filters.value.cursor = "";
+    previous.value = [];
+  }
+  await router.replace({
+    query: Object.fromEntries(
+      Object.entries(filters.value).filter(([, value]) => value),
+    ),
+  });
   await load();
+}
+async function nextPage() {
+  previous.value.push(filters.value.cursor);
+  filters.value.cursor = nextCursor.value;
+  await apply(false);
+}
+async function previousPage() {
+  filters.value.cursor = previous.value.pop() ?? "";
+  await apply(false);
 }
 async function inspect(item: Delivery) {
   selected.value = await deliveryAPI.get(item.id);
 }
 async function act(item: Delivery, action: "retry-now" | "replay" | "cancel") {
+  if (
+    (action === "cancel" || action === "replay") &&
+    !globalThis.confirm(
+      action === "cancel"
+        ? "确认取消此投递？处理中任务的旧 Worker 结果将被忽略。"
+        : "确认创建一个新的重放投递？",
+    )
+  )
+    return;
   busy.value = true;
   error.value = "";
   try {
@@ -44,6 +98,12 @@ async function act(item: Delivery, action: "retry-now" | "replay" | "cancel") {
 }
 async function batch(action: "replay" | "cancel") {
   if (!checked.value.length) return;
+  if (
+    !globalThis.confirm(
+      `确认${action === "replay" ? "重放" : "取消"}所选 ${checked.value.length} 条死信？`,
+    )
+  )
+    return;
   busy.value = true;
   try {
     await deliveryAPI.batch(checked.value, action);
@@ -62,9 +122,26 @@ function toggle(id: string, value: boolean) {
 }
 onMounted(async () => {
   await load();
-  timer = globalThis.setInterval(load, 2000);
+  fallbackTimer = globalThis.setInterval(load, 2000);
 });
-onBeforeUnmount(() => globalThis.clearInterval(timer));
+onBeforeUnmount(() => globalThis.clearInterval(fallbackTimer));
+useEventInvalidation(load);
+watch(
+  () => route.fullPath,
+  async () => {
+    mode.value = route.path === "/dead-letters" ? "dead" : props.initialMode;
+    selected.value = null;
+    checked.value = [];
+    filters.value = {
+      status: String(route.query.status ?? ""),
+      channel: String(route.query.channel ?? ""),
+      provider: String(route.query.provider ?? ""),
+      cursor: String(route.query.cursor ?? ""),
+    };
+    previous.value = [];
+    await load();
+  },
+);
 </script>
 
 <template>
@@ -87,16 +164,54 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
         >
           死信
         </button>
-        <button class="secondary" @click="$emit('close')">返回</button>
+        <button class="secondary" @click="$router.push('/')">返回</button>
       </div>
     </header>
+    <form class="filter-bar" @submit.prevent="apply()">
+      <select v-model="filters.status">
+        <option value="">全部状态</option>
+        <option
+          v-for="value in [
+            'pending',
+            'processing',
+            'retry',
+            'succeeded',
+            'dead',
+            'cancelled',
+            'skipped',
+          ]"
+          :key="value"
+        >
+          {{ value }}
+        </option></select
+      ><input v-model="filters.channel" placeholder="Channel ID" /><input
+        v-model="filters.provider"
+        placeholder="Provider"
+      /><button class="primary">筛选</button>
+    </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+    <div v-if="mode === 'dead' && errorGroups.length" class="error-summary">
+      <span v-for="[code, count] in errorGroups" :key="code"
+        ><strong>{{ count }}</strong> {{ code }}</span
+      >
+    </div>
     <div v-if="mode === 'dead' && checked.length" class="heading-actions">
       <button class="secondary" :disabled="busy" @click="batch('replay')">
         重放所选
       </button>
       <button class="danger-command" :disabled="busy" @click="batch('cancel')">
         取消所选
+      </button>
+    </div>
+    <div class="pagination">
+      <button
+        class="secondary"
+        :disabled="!previous.length"
+        @click="previousPage"
+      >
+        上一页</button
+      ><button class="secondary" :disabled="!nextCursor" @click="nextPage">
+        下一页
       </button>
     </div>
     <div class="channel-list">
@@ -173,7 +288,7 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
                 >Attempt {{ attempt.attempt_no }} ·
                 {{ attempt.outcome }}</strong
               ><small
-                >{{ new Date(attempt.started_at).toLocaleString() }} ·
+                >{{ formatDate(attempt.started_at) }} ·
                 {{ attempt.duration_ms ?? 0 }}ms</small
               >
             </div>

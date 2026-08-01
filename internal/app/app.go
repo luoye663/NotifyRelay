@@ -14,9 +14,11 @@ import (
 	"github.com/yourname/notifyrelay/internal/channels"
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/digest"
+	"github.com/yourname/notifyrelay/internal/events"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/ingest"
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
 	"github.com/yourname/notifyrelay/internal/queue"
@@ -48,6 +50,14 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
 	queueStore := storage.QueueStore{DB: db}
 	queueManager := queue.NewManager(queueStore, providerRegistry, secretManager, timeSource, generator, logger, nil)
+	eventBus := events.NewBus()
+	queueManager.SetOnCompleted(func(item queue.Completion) {
+		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
+		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: item.FinishedAt})
+		if item.Kind == "test" {
+			eventBus.Publish(events.Event{Type: "channel.test.updated", At: item.FinishedAt, Data: map[string]any{"channel_id": item.ChannelID, "delivery_id": item.DeliveryID}})
+		}
+	})
 	queueService := queue.NewService(queueStore, timeSource, generator)
 	application.queue = queueManager
 	templateEngine := templates.NewEngine(templateLocation)
@@ -59,6 +69,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestStore := storage.DigestStore{DB: db}
 	application.digest = digest.NewFlusher(digestStore, templateEngine, providerRegistry, timeSource, generator, logger)
 	digestService := digest.NewService(digestStore, timeSource)
+	managementService := management.New(storage.ManagementStore{DB: db, Secrets: secretManager, Defaults: management.Settings{RetentionDays: 30, BacklogWarningThreshold: 10000, Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets}})
 	routeStore := storage.RouteStore{DB: db}
 	routeRegistry := routing.NewRegistry(routeStore)
 	if err := routeRegistry.Reload(context.Background()); err != nil {
@@ -71,7 +82,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	templateService.SetOnChange(routeRegistry.Reload)
 	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService}),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

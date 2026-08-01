@@ -3,23 +3,43 @@ package admin
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/queue"
 )
 
 func (h *Handler) listDeliveries(w http.ResponseWriter, r *http.Request)  { h.deliveryList(w, r, false) }
 func (h *Handler) listDeadLetters(w http.ResponseWriter, r *http.Request) { h.deliveryList(w, r, true) }
 func (h *Handler) deliveryList(w http.ResponseWriter, r *http.Request, dead bool) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := h.queue.List(r.Context(), dead, limit)
+	limit, err := queryLimit(r)
+	if err != nil {
+		deliveryError(w, r, queue.ErrInvalid)
+		return
+	}
+	cursor, err := management.DecodeCursor(r.URL.Query().Get("cursor"))
+	if err != nil {
+		deliveryError(w, r, queue.ErrInvalid)
+		return
+	}
+	from, err := queryInt64(r, "from_ms")
+	if err != nil {
+		deliveryError(w, r, queue.ErrInvalid)
+		return
+	}
+	to, err := queryInt64(r, "to_ms")
+	if err != nil {
+		deliveryError(w, r, queue.ErrInvalid)
+		return
+	}
+	q := r.URL.Query()
+	items, err := h.queue.List(r.Context(), queue.ListOptions{Dead: dead, Cursor: cursor, Limit: limit, Status: q.Get("status"), Channel: q.Get("channel"), Provider: q.Get("provider"), FromMS: from, ToMS: to})
 	if err != nil {
 		internalError(w, r)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, map[string]any{"items": items})
+	response.JSON(w, r, http.StatusOK, items)
 }
 func (h *Handler) getDelivery(w http.ResponseWriter, r *http.Request) {
 	item, err := h.queue.Get(r.Context(), chi.URLParam(r, "id"))

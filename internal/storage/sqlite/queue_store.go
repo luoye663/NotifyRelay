@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/queue"
 )
 
@@ -179,25 +181,49 @@ func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int
 	return count, err
 }
 
-func (s QueueStore) List(ctx context.Context, dead bool, limit int) ([]queue.Delivery, error) {
-	where := ""
-	if dead {
-		where = "WHERE d.status='dead'"
+func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.Page, error) {
+	where, args := []string{"1=1"}, []any{}
+	if options.Dead {
+		where = append(where, "d.status='dead'")
 	}
-	rows, err := s.DB.Read.QueryContext(ctx, deliverySelect+` `+where+` ORDER BY d.updated_at_ms DESC,d.id DESC LIMIT ?`, limit)
+	for _, filter := range []struct{ column, value string }{{"d.status", options.Status}, {"d.channel_id", options.Channel}, {"d.provider_type_snapshot", options.Provider}} {
+		if filter.value != "" {
+			where, args = append(where, filter.column+"=?"), append(args, filter.value)
+		}
+	}
+	if options.FromMS > 0 {
+		where, args = append(where, "d.updated_at_ms>=?"), append(args, options.FromMS)
+	}
+	if options.ToMS > 0 {
+		where, args = append(where, "d.updated_at_ms<=?"), append(args, options.ToMS)
+	}
+	if options.Cursor != nil {
+		where, args = append(where, "(d.updated_at_ms<? OR (d.updated_at_ms=? AND d.id<?))"), append(args, options.Cursor.TimeMS, options.Cursor.TimeMS, options.Cursor.ID)
+	}
+	args = append(args, options.Limit+1)
+	rows, err := s.DB.Read.QueryContext(ctx, deliverySelect+` WHERE `+strings.Join(where, " AND ")+` ORDER BY d.updated_at_ms DESC,d.id DESC LIMIT ?`, args...)
 	if err != nil {
-		return nil, err
+		return queue.Page{}, err
 	}
 	defer rows.Close()
 	items := []queue.Delivery{}
 	for rows.Next() {
 		item, err := scanDelivery(rows)
 		if err != nil {
-			return nil, err
+			return queue.Page{}, err
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return queue.Page{}, err
+	}
+	page := queue.Page{Items: items}
+	if len(items) > options.Limit {
+		last := items[options.Limit-1]
+		page.Items = items[:options.Limit]
+		page.NextCursor = management.EncodeCursor(management.Cursor{TimeMS: last.UpdatedAt.UnixMilli(), ID: last.ID})
+	}
+	return page, nil
 }
 
 func (s QueueStore) Get(ctx context.Context, id string) (queue.Delivery, error) {

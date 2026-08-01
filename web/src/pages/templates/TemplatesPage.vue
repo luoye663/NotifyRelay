@@ -11,9 +11,21 @@ import {
   type TemplateDraft,
 } from "../../templates/api";
 
-const emit = defineEmits<{ close: [] }>();
 const items = ref<MessageTemplate[]>([]);
-const filter = ref("");
+const filter = ref(
+  new globalThis.URLSearchParams(globalThis.location.search).get("provider") ??
+    "",
+);
+watch(filter, (value) => {
+  const query = new globalThis.URLSearchParams(globalThis.location.search);
+  if (value) query.set("provider", value);
+  else query.delete("provider");
+  globalThis.history.replaceState(
+    null,
+    "",
+    `${globalThis.location.pathname}${query.size ? `?${query}` : ""}`,
+  );
+});
 const mode = ref<"list" | "edit">("list");
 const editing = ref<MessageTemplate | null>(null);
 const busy = ref(false);
@@ -169,7 +181,7 @@ async function runPreview() {
         <button v-if="mode === 'edit'" class="secondary" @click="mode = 'list'">
           返回列表
         </button>
-        <button v-else class="secondary" @click="emit('close')">
+        <button v-else class="secondary" @click="$router.push('/')">
           返回控制台
         </button>
         <button v-if="mode === 'list'" class="primary" @click="edit()">

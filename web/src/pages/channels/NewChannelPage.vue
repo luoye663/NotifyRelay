@@ -11,7 +11,6 @@ import {
 import { listProviderTypes } from "../../providers/api";
 import type { ProviderDefinition } from "../../providers/types";
 
-const emit = defineEmits<{ close: [] }>();
 const providers = ref<ProviderDefinition[]>([]);
 const channels = ref<Channel[]>([]);
 const selectedType = ref("");
@@ -143,7 +142,7 @@ async function run(
         <button v-if="mode === 'form'" class="secondary" @click="mode = 'list'">
           返回列表
         </button>
-        <button v-else class="secondary" @click="emit('close')">
+        <button v-else class="secondary" @click="$router.push('/')">
           返回控制台
         </button>
         <button v-if="mode === 'list'" class="primary" @click="create">

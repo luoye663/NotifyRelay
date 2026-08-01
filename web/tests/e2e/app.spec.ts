@@ -23,6 +23,13 @@ test("completes setup and reaches the authenticated console", async ({
   };
   await page.route("**/api/admin/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/events")) {
+      await route.fulfill({
+        contentType: "text/event-stream",
+        body: ": heartbeat\n\n",
+      });
+      return;
+    }
     if (path.endsWith("/setup/status")) {
       await route.fulfill({
         json: {
@@ -140,6 +147,37 @@ test("completes setup and reaches the authenticated console", async ({
       });
       return;
     }
+    if (path.endsWith("/dashboard/digests")) {
+      await route.fulfill({
+        json: {
+          data: {
+            raw_item_count: 0,
+            output_deliveries: 0,
+            compression_ratio: 0,
+          },
+          request_id: "e2e-digests",
+        },
+      });
+      return;
+    }
+    if (path.endsWith("/dashboard")) {
+      await route.fulfill({
+        json: {
+          data: {
+            ingest: { "1h": 0, "24h": 0 },
+            deliveries: {},
+            pending: 0,
+            channels: [],
+            database_bytes: 0,
+            wal_bytes: 0,
+            disk_free_bytes: 0,
+            warnings: [],
+          },
+          request_id: "e2e-dashboard",
+        },
+      });
+      return;
+    }
     await route.fulfill({
       status: 201,
       json: {
@@ -156,15 +194,17 @@ test("completes setup and reaches the authenticated console", async ({
   await page.locator('input[name="password"]').fill("correct horse battery");
   await page.getByLabel("确认密码").fill("correct horse battery");
   await page.getByRole("button", { name: "创建管理员" }).click();
-  await expect(page.getByRole("heading", { name: "系统已就绪" })).toBeVisible();
-  await page.getByRole("button", { name: "管理通道" }).click();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  const menu = page.getByRole("button", { name: "打开导航" });
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole("link", { name: "Channels" }).click();
   await page.getByRole("button", { name: "新建通道" }).click();
   await page.getByLabel("通道名称").fill("fake channel");
   await page.getByLabel("Provider").selectOption("fake");
   await page.getByRole("button", { name: "保存通道" }).click();
   await expect(page.locator(".channel-row")).toContainText("fake channel");
-  await page.getByRole("button", { name: "返回控制台" }).click();
-  await page.getByRole("button", { name: "管理模板" }).click();
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole("link", { name: "Templates" }).click();
   await page
     .locator(".template-row")
     .getByRole("button", { name: "克隆" })

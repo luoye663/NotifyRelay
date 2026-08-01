@@ -1,22 +1,49 @@
 import { expect, test } from "@playwright/test";
 
+async function navigate(page: import("@playwright/test").Page, name: string) {
+  const menu = page.getByRole("button", { name: "打开导航" });
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole("link", { name, exact: true }).click();
+}
+
+async function expectMainControlsFit(page: import("@playwright/test").Page) {
+  const violations = await page.locator("main").evaluate((main) =>
+    [...main.querySelectorAll<HTMLElement>("button,input,select,textarea,a")]
+      .filter((item) => {
+        const rect = item.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      })
+      .filter((item) => {
+        const rect = item.getBoundingClientRect();
+        return (
+          rect.left < -1 ||
+          rect.right > innerWidth + 1 ||
+          item.scrollWidth > item.clientWidth + 2
+        );
+      })
+      .map((item) => item.outerHTML.slice(0, 120)),
+  );
+  expect(violations).toEqual([]);
+}
+
 test("live service login, session recovery, token and logout", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   test.skip(!process.env.NOTIFYRELAY_LIVE_E2E, "requires an isolated Go API");
 
   await page.goto("/");
   await page.getByLabel("用户名").fill("live-admin");
   await page.locator('input[name="password"]').fill("live password 12345");
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "系统已就绪" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expectMainControlsFit(page);
   const providerTypesResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === "/api/admin/v1/provider-types" &&
       response.request().method() === "GET",
   );
-  await page.getByRole("button", { name: "管理通道" }).click();
+  await navigate(page, "Channels");
   const providerTypes = await providerTypesResponse;
   expect(providerTypes.status()).toBe(200);
   const providerTypesBody = await providerTypes.json();
@@ -46,8 +73,7 @@ test("live service login, session recovery, token and logout", async ({
   await expect(
     page.getByText("测试任务已进入队列", { exact: false }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "返回控制台" }).click();
-  await page.getByRole("button", { name: "投递任务" }).click();
+  await navigate(page, "Deliveries");
   await expect(
     page
       .locator(".channel-row")
@@ -55,8 +81,7 @@ test("live service login, session recovery, token and logout", async ({
       .filter({ hasText: "fake · test" })
       .filter({ hasText: "succeeded" }),
   ).toBeVisible({ timeout: 5_000 });
-  await page.getByRole("button", { name: "返回" }).click();
-  await page.getByRole("button", { name: "管理通道" }).click();
+  await navigate(page, "Channels");
   const digestChannel = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` });
@@ -130,7 +155,7 @@ test("live service login, session recovery, token and logout", async ({
         Authorization: `Bearer ${token.body.data.token}`,
       },
       body: JSON.stringify({
-        title: "Live digest event",
+        title: `Live digest ${project}`,
         content: "CPU threshold exceeded",
         route_key: `digest-${project}`,
         level: "critical",
@@ -155,8 +180,7 @@ test("live service login, session recovery, token and logout", async ({
       submitStatus: 202,
     }),
   );
-  await page.getByRole("button", { name: "返回控制台" }).click();
-  await page.getByRole("button", { name: "摘要桶" }).click();
+  await navigate(page, "Digests");
   const digestRow = page
     .locator(".digest-row")
     .filter({ hasText: `live-${testInfo.project.name}` });
@@ -187,8 +211,69 @@ test("live service login, session recovery, token and logout", async ({
   await expect(digestRow).toContainText("flushed", { timeout: 5_000 });
   await digestRow.getByRole("button", { name: "详情" }).click();
   await expect(page.getByText("输出投递：", { exact: false })).toBeVisible();
-  await page.getByRole("button", { name: "返回控制台" }).click();
-  await page.getByRole("button", { name: "投递任务" }).click();
+  const cursorAccepted = await page.evaluate(
+    async ({ project, token }) => {
+      const statuses = await Promise.all(
+        Array.from({ length: 51 }, (_, index) =>
+          fetch("/api/v1/messages", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              title: `Cursor ${project} ${index}`,
+              content: "cursor pagination fixture",
+              route_key: `cursor-${project}`,
+            }),
+          }).then((response) => response.status),
+        ),
+      );
+      return statuses.every((status) => status === 202);
+    },
+    { project: testInfo.project.name, token: digestSetup.token },
+  );
+  expect(cursorAccepted).toBe(true);
+  await navigate(page, "Messages");
+  await page
+    .getByLabel("全文搜索")
+    .fill(`Live digest ${testInfo.project.name}`);
+  await page.getByRole("button", { name: "筛选" }).click();
+  const messageRow = page
+    .locator(".data-row.selectable")
+    .filter({ hasText: `Live digest ${testInfo.project.name}` });
+  await expect(messageRow).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel("全文搜索")).toHaveValue(
+    `Live digest ${testInfo.project.name}`,
+  );
+  await expect(messageRow).toBeVisible();
+  await messageRow.click();
+  await expect(page.locator(".detail-panel")).toContainText(
+    "CPU threshold exceeded",
+  );
+  await page.getByLabel("全文搜索").fill("");
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect(page.getByRole("button", { name: "下一页" })).toBeEnabled();
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect
+    .poll(() => new URL(page.url()).searchParams.has("cursor"))
+    .toBe(true);
+  await expect(page.getByRole("button", { name: "上一页" })).toBeEnabled();
+  await page.getByRole("button", { name: "上一页" }).click();
+  await navigate(page, "Settings");
+  await page.getByLabel("默认时区").fill("Invalid/Zone");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(page.getByRole("alert")).toContainText("参数不合法");
+  await page.getByLabel("默认时区").fill("Asia/Shanghai");
+  await page.getByRole("button", { name: "保存设置" }).click();
+  await expect(page.getByText("设置已持久化", { exact: false })).toBeVisible();
+  await navigate(page, "Audit");
+  await expect(
+    page.locator(".audit-row").filter({ hasText: "settings.update" }).first(),
+  ).toBeVisible();
+  await expectMainControlsFit(page);
+  await navigate(page, "Deliveries");
   await expect(
     page
       .locator(".channel-row")
@@ -196,8 +281,7 @@ test("live service login, session recovery, token and logout", async ({
       .filter({ hasText: "system" })
       .filter({ hasText: "succeeded" }),
   ).toBeVisible({ timeout: 5_000 });
-  await page.getByRole("button", { name: "返回" }).click();
-  await page.getByRole("button", { name: "管理通道" }).click();
+  await navigate(page, "Channels");
   await page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` })
@@ -214,8 +298,7 @@ test("live service login, session recovery, token and logout", async ({
     .selectOption("server_error");
   await page.getByRole("button", { name: "保存通道" }).click();
   await retryChannel.getByRole("button", { name: "测试" }).click();
-  await page.getByRole("button", { name: "返回控制台" }).click();
-  await page.getByRole("button", { name: "投递任务" }).click();
+  await navigate(page, "Deliveries");
   const retryDelivery = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` })
@@ -229,8 +312,7 @@ test("live service login, session recovery, token and logout", async ({
   await expect(deadDelivery).toBeVisible({ timeout: 12_000 });
   await deadDelivery.getByRole("button", { name: "详情" }).click();
   await expect(page.getByText("Attempt 3 · permanent_failure")).toBeVisible();
-  await page.getByRole("button", { name: "返回" }).click();
-  await page.getByRole("button", { name: "管理通道" }).click();
+  await navigate(page, "Channels");
   const repairChannel = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` });
@@ -241,15 +323,15 @@ test("live service login, session recovery, token and logout", async ({
     .locator("select")
     .selectOption("success");
   await page.getByRole("button", { name: "保存通道" }).click();
-  await page.getByRole("button", { name: "返回控制台" }).click();
-  await page.getByRole("button", { name: "投递任务" }).click();
+  await navigate(page, "Deliveries");
   await page.getByRole("button", { name: "死信" }).click();
-  await page
+  const replayDead = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` })
-    .filter({ hasText: "dead" })
-    .getByRole("button", { name: "重放" })
-    .click();
+    .filter({ hasText: "dead" });
+  await replayDead.getByRole("checkbox").check();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "重放所选" }).click();
   await page.getByRole("button", { name: "全部" }).click();
   await expect(
     page
@@ -258,8 +340,7 @@ test("live service login, session recovery, token and logout", async ({
       .filter({ hasText: "fake · test" })
       .filter({ hasText: "succeeded" }),
   ).toHaveCount(2, { timeout: 5_000 });
-  await page.getByRole("button", { name: "返回" }).click();
-  await page.getByRole("button", { name: "管理通道" }).click();
+  await navigate(page, "Channels");
   const editedAfterDelivery = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` });
@@ -270,8 +351,7 @@ test("live service login, session recovery, token and logout", async ({
   page.once("dialog", (dialog) => dialog.accept());
   await editedAfterDelivery.getByRole("button", { name: "归档" }).click();
   await expect(editedAfterDelivery).toContainText("已归档");
-  await page.getByRole("button", { name: "返回控制台" }).click();
-  await page.getByRole("button", { name: "管理模板" }).click();
+  await navigate(page, "Templates");
   const generic = page
     .locator(".template-row")
     .filter({
@@ -302,8 +382,48 @@ test("live service login, session recovery, token and logout", async ({
       .locator(".template-row")
       .filter({ hasText: `generic-${testInfo.project.name}` }),
   ).toContainText("v2");
+  if (testInfo.project.name === "desktop-chromium") {
+    await navigate(page, "Routes");
+    await page.getByRole("button", { name: "新建" }).click();
+    await page.locator(".route-editor textarea").fill(
+      JSON.stringify({
+        name: `ui-route-${testInfo.project.name}`,
+        priority: 900,
+        enabled: true,
+        stop_on_match: false,
+        match: { all: [], any: [], none: [] },
+        targets: [],
+      }),
+    );
+    const createRouteResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/admin/v1/routes" &&
+        response.request().method() === "POST",
+    );
+    await page
+      .locator(".route-editor")
+      .getByRole("button", { name: "保存" })
+      .click();
+    const createdRouteResponse = await createRouteResponse;
+    expect(createdRouteResponse.status()).toBe(201);
+    expect((await createdRouteResponse.json()).data.name).toBe(
+      `ui-route-${testInfo.project.name}`,
+    );
+    await expect(page.locator(".route-editor")).toBeHidden();
+    await navigate(page, "Tokens");
+    await page.getByLabel("名称").fill(`ui-token-${testInfo.project.name}`);
+    await page.getByRole("button", { name: "创建", exact: true }).click();
+    const tokenDialog = page.getByRole("dialog", {
+      name: "一次性 API Token",
+    });
+    await expect(tokenDialog).toBeVisible();
+    await tokenDialog.getByRole("button", { name: "关闭" }).click();
+    await expect(tokenDialog).toBeHidden();
+    expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({});
+    await navigate(page, "Templates");
+  }
   await page.reload();
-  await expect(page.getByRole("heading", { name: "系统已就绪" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "消息模板" })).toBeVisible();
   const tokenResult = await page.evaluate(async (tokenName) => {
     const csrf = document.cookie
       .split("; ")
@@ -339,6 +459,6 @@ test("live service login, session recovery, token and logout", async ({
   await page.getByLabel("用户名").fill("live-admin");
   await page.locator('input[name="password"]').fill("live password 12345");
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "系统已就绪" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "消息模板" })).toBeVisible();
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({});
 });

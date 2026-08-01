@@ -23,35 +23,8 @@ export interface Channel {
   archived_at: string | null;
 }
 
-interface Envelope<T> {
-  data: T;
-  request_id: string;
-  error?: { message?: string; details?: Record<string, string> };
-}
-
-function csrfFromCookie() {
-  const prefix = "notifyrelay_csrf=";
-  const item = document.cookie
-    .split("; ")
-    .find((value) => value.startsWith(prefix));
-  return item ? decodeURIComponent(item.slice(prefix.length)) : "";
-}
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/admin/v1/channels${path}`, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.method && init.method !== "GET"
-        ? { "X-CSRF-Token": csrfFromCookie() }
-        : {}),
-      ...init?.headers,
-    },
-  });
-  const body = (await response.json()) as Envelope<T>;
-  if (!response.ok) throw new Error(body.error?.message ?? "通道请求失败");
-  return body.data;
+  return apiRequest<T>(`/channels${path}`, init);
 }
 
 export function listChannels() {
@@ -78,3 +51,4 @@ export function channelAction(
     body: "{}",
   });
 }
+import { apiRequest } from "../api/client";

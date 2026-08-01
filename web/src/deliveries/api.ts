@@ -32,36 +32,15 @@ export interface Delivery {
   attempts?: Attempt[];
 }
 
-interface Envelope<T> {
-  data: T;
-  error?: { message?: string };
-}
-
-function csrfFromCookie() {
-  const item = document.cookie
-    .split("; ")
-    .find((value) => value.startsWith("notifyrelay_csrf="));
-  return item ? decodeURIComponent(item.slice("notifyrelay_csrf=".length)) : "";
-}
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/admin/v1${path}`, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.method ? { "X-CSRF-Token": csrfFromCookie() } : {}),
-      ...init?.headers,
-    },
-  });
-  const body = (await response.json()) as Envelope<T>;
-  if (!response.ok) throw new Error(body.error?.message ?? "投递请求失败");
-  return body.data;
+  return apiRequest<T>(path, init);
 }
 
 export const deliveryAPI = {
-  list: (dead = false) =>
-    request<{ items: Delivery[] }>(dead ? "/dead-letters" : "/deliveries"),
+  list: (dead = false, filters: Record<string, string> = {}) =>
+    request<{ items: Delivery[]; next_cursor?: string }>(
+      `${dead ? "/dead-letters" : "/deliveries"}${toQuery(filters)}`,
+    ),
   get: (id: string) => request<Delivery>(`/deliveries/${id}`),
   action: (id: string, action: "retry-now" | "replay" | "cancel") =>
     request<Record<string, unknown>>(`/deliveries/${id}/${action}`, {
@@ -74,3 +53,4 @@ export const deliveryAPI = {
       body: JSON.stringify({ ids }),
     }),
 };
+import { apiRequest, toQuery } from "../api/client";

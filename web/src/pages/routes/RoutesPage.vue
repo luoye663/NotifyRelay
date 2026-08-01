@@ -45,10 +45,13 @@ function edit(item?: Route) {
 async function save() {
   await run(async () => {
     const value = JSON.parse(source.value) as Route;
-    if (value.id) await routeAPI.update(auth.csrfToken, value.id, value);
-    else await routeAPI.create(auth.csrfToken, value);
+    const saved = value.id
+      ? await routeAPI.update(auth.csrfToken, value.id, value)
+      : await routeAPI.create(auth.csrfToken, value);
     selected.value = null;
     await load();
+    if (!items.value.some((item) => item.id === saved.id))
+      items.value.push(saved);
   });
 }
 async function remove(item: Route) {
@@ -92,7 +95,7 @@ onMounted(() => run(load));
       </div>
       <div class="heading-actions">
         <button class="primary" @click="edit()">新建</button
-        ><button class="secondary" @click="$emit('close')">返回</button>
+        ><button class="secondary" @click="$router.push('/')">返回</button>
       </div>
     </header>
     <p v-if="error" class="form-error">{{ error }}</p>

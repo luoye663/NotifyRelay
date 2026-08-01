@@ -1,0 +1,381 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+
+	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/secrets"
+)
+
+type ManagementStore struct {
+	DB       *Database
+	Defaults management.Settings
+	Secrets  *secrets.Manager
+}
+
+func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptions) (management.Page[management.Message], error) {
+	query := `SELECT m.id,m.request_id,m.source,m.route_key,m.title,m.content,m.content_format,m.level,m.url,m.status,m.tags_json,m.metadata_json,m.matched_rules_json,m.scheduled_at_ms,m.expires_at_ms,m.created_at_ms,m.updated_at_ms FROM messages m`
+	where, args := []string{"1=1"}, []any{}
+	if opts.Query != "" {
+		match, err := safeFTS(opts.Query)
+		if err != nil {
+			return management.Page[management.Message]{}, err
+		}
+		query += ` JOIN messages_fts f ON f.rowid=m.rowid`
+		where, args = append(where, `f.messages_fts MATCH ?`), append(args, match)
+	}
+	addTextFilter := func(column, value string) {
+		if value != "" {
+			where, args = append(where, column+`=?`), append(args, value)
+		}
+	}
+	addTextFilter("m.status", opts.Status)
+	addTextFilter("m.level", opts.Level)
+	addTextFilter("m.source", opts.Source)
+	addTextFilter("m.route_key", opts.RouteKey)
+	if opts.FromMS > 0 {
+		where, args = append(where, `m.created_at_ms>=?`), append(args, opts.FromMS)
+	}
+	if opts.ToMS > 0 {
+		where, args = append(where, `m.created_at_ms<=?`), append(args, opts.ToMS)
+	}
+	if opts.Cursor != nil {
+		where, args = append(where, `(m.created_at_ms<? OR (m.created_at_ms=? AND m.id<?))`), append(args, opts.Cursor.TimeMS, opts.Cursor.TimeMS, opts.Cursor.ID)
+	}
+	args = append(args, opts.Limit+1)
+	rows, err := s.DB.Read.QueryContext(ctx, query+` WHERE `+strings.Join(where, ` AND `)+` ORDER BY m.created_at_ms DESC,m.id DESC LIMIT ?`, args...)
+	if err != nil {
+		return management.Page[management.Message]{}, err
+	}
+	defer rows.Close()
+	items := []management.Message{}
+	for rows.Next() {
+		item, err := scanMessage(rows)
+		if err != nil {
+			return management.Page[management.Message]{}, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return management.Page[management.Message]{}, err
+	}
+	page := management.Page[management.Message]{Items: items}
+	if len(items) > opts.Limit {
+		last := items[opts.Limit-1]
+		page.Items = items[:opts.Limit]
+		page.NextCursor = management.EncodeCursor(management.Cursor{TimeMS: last.CreatedAt.UnixMilli(), ID: last.ID})
+	}
+	return page, nil
+}
+
+func safeFTS(value string) (string, error) {
+	words := strings.FieldsFunc(value, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	if len(words) == 0 || len(words) > 12 {
+		return "", management.ErrInvalid
+	}
+	parts := make([]string, len(words))
+	for i, word := range words {
+		parts[i] = `"` + word + `"`
+	}
+	return strings.Join(parts, " AND "), nil
+}
+
+func scanMessage(row scanner) (management.Message, error) {
+	var item management.Message
+	var tags, metadata, rules string
+	var scheduled, created, updated int64
+	var expires sql.NullInt64
+	err := row.Scan(&item.ID, &item.RequestID, &item.Source, &item.RouteKey, &item.Title, &item.Content, &item.ContentFormat, &item.Level, &item.URL, &item.Status, &tags, &metadata, &rules, &scheduled, &expires, &created, &updated)
+	if err != nil {
+		return item, err
+	}
+	_ = json.Unmarshal([]byte(tags), &item.Tags)
+	_ = json.Unmarshal([]byte(metadata), &item.Metadata)
+	_ = json.Unmarshal([]byte(rules), &item.MatchedRules)
+	item.ScheduledAt, item.CreatedAt, item.UpdatedAt = managementTime(scheduled), managementTime(created), managementTime(updated)
+	if expires.Valid {
+		item.ExpiresAt = managementTime(expires.Int64)
+	}
+	return item, nil
+}
+
+func managementTime(ms int64) *time.Time { value := time.UnixMilli(ms).UTC(); return &value }
+
+func (s ManagementStore) Message(ctx context.Context, id string) (management.Message, error) {
+	item, err := scanMessage(s.DB.Read.QueryRowContext(ctx, `SELECT id,request_id,source,route_key,title,content,content_format,level,url,status,tags_json,metadata_json,matched_rules_json,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms FROM messages WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, management.ErrNotFound
+	}
+	if err != nil {
+		return item, err
+	}
+	deliveries, err := queryMaps(ctx, s.DB.Read, `SELECT id,channel_id,channel_name_snapshot AS channel_name,provider_type_snapshot AS provider_type,status,attempt_count,max_attempts,created_at_ms,updated_at_ms FROM deliveries WHERE message_id=? ORDER BY created_at_ms,id`, id)
+	if err != nil {
+		return item, err
+	}
+	targets, err := queryMaps(ctx, s.DB.Read, `SELECT dt.route_target_id,dt.bucket_id,b.status,b.aggregation_key,b.item_count,b.stored_count,b.dropped_count,b.window_start_ms,b.window_end_ms FROM message_digest_targets dt JOIN digest_buckets b ON b.id=dt.bucket_id WHERE dt.message_id=? ORDER BY dt.created_at_ms,dt.route_target_id`, id)
+	item.Deliveries, item.DigestTargets = deliveries, targets
+	return item, err
+}
+
+func queryMaps(ctx context.Context, db *sql.DB, query string, args ...any) ([]map[string]any, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	columns, _ := rows.Columns()
+	result := []map[string]any{}
+	for rows.Next() {
+		values := make([]any, len(columns))
+		refs := make([]any, len(columns))
+		for i := range values {
+			refs[i] = &values[i]
+		}
+		if err := rows.Scan(refs...); err != nil {
+			return nil, err
+		}
+		item := map[string]any{}
+		for i, column := range columns {
+			if bytes, ok := values[i].([]byte); ok {
+				item[column] = string(bytes)
+			} else {
+				item[column] = values[i]
+			}
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func (s ManagementStore) CancelMessage(ctx context.Context, id string, actor management.Actor, now time.Time) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		var status string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM messages WHERE id=?`, id).Scan(&status); errors.Is(err, sql.ErrNoRows) {
+			return management.ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if status == "aggregated" || status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
+			return management.ErrConflict
+		}
+		var blocked int
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deliveries WHERE message_id=? AND status IN ('processing','succeeded','dead')) OR EXISTS(SELECT 1 FROM message_digest_targets WHERE message_id=?)`, id, id).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked != 0 {
+			return management.ErrConflict
+		}
+		ms := now.UnixMilli()
+		if _, err := tx.ExecContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code='MESSAGE_CANCELLED',last_error_message='message cancelled by administrator',updated_at_ms=? WHERE message_id=? AND status IN ('pending','retry')`, ms, ms, id); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE messages SET status='cancelled',updated_at_ms=? WHERE id=? AND status IN ('accepted','routed','no_route')`, ms, id)
+		if err != nil {
+			return err
+		}
+		changed, _ := result.RowsAffected()
+		if changed == 0 {
+			return management.ErrConflict
+		}
+		summary := `{"previous_status":` + fmt.Sprintf("%q", status) + `}`
+		_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'message.cancel','message',?,?,?,?,?)`, actor.ID, id, actor.RequestID, actor.IPAddress, summary, ms)
+		return err
+	})
+}
+
+func (s ManagementStore) AuditLogs(ctx context.Context, opts management.ListOptions) (management.Page[management.AuditLog], error) {
+	where, args := []string{"1=1"}, []any{}
+	for _, filter := range []struct{ column, value string }{{"actor_type", opts.Actor}, {"action", opts.Action}, {"resource_type", opts.Resource}} {
+		if filter.value != "" {
+			where, args = append(where, filter.column+`=?`), append(args, filter.value)
+		}
+	}
+	if opts.FromMS > 0 {
+		where, args = append(where, `created_at_ms>=?`), append(args, opts.FromMS)
+	}
+	if opts.ToMS > 0 {
+		where, args = append(where, `created_at_ms<=?`), append(args, opts.ToMS)
+	}
+	if opts.Cursor != nil {
+		where, args = append(where, `(created_at_ms<? OR (created_at_ms=? AND id<?))`), append(args, opts.Cursor.TimeMS, opts.Cursor.TimeMS, opts.Cursor.ID)
+	}
+	args = append(args, opts.Limit+1)
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT id,actor_type,coalesce(actor_id,''),action,resource_type,coalesce(resource_id,''),coalesce(request_id,''),coalesce(ip_address,''),summary_json,created_at_ms FROM audit_logs WHERE `+strings.Join(where, ` AND `)+` ORDER BY created_at_ms DESC,id DESC LIMIT ?`, args...)
+	if err != nil {
+		return management.Page[management.AuditLog]{}, err
+	}
+	defer rows.Close()
+	items := []management.AuditLog{}
+	for rows.Next() {
+		var item management.AuditLog
+		var summary string
+		var created int64
+		if err := rows.Scan(&item.ID, &item.ActorType, &item.ActorID, &item.Action, &item.ResourceType, &item.ResourceID, &item.RequestID, &item.IPAddress, &summary, &created); err != nil {
+			return management.Page[management.AuditLog]{}, err
+		}
+		_ = json.Unmarshal([]byte(summary), &item.Summary)
+		item.CreatedAt = time.UnixMilli(created).UTC()
+		items = append(items, item)
+	}
+	page := management.Page[management.AuditLog]{Items: items}
+	if len(items) > opts.Limit {
+		last := items[opts.Limit-1]
+		page.Items = items[:opts.Limit]
+		page.NextCursor = management.EncodeCursor(management.Cursor{TimeMS: last.CreatedAt.UnixMilli(), ID: last.ID})
+	}
+	return page, rows.Err()
+}
+
+func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (management.Dashboard, error) {
+	result := management.Dashboard{Ingest: map[string]int64{}, Deliveries: map[string]int64{}}
+	var ingest1H, ingest24H int64
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT coalesce(sum(created_at_ms>=?),0),count(*) FROM messages WHERE created_at_ms>=?`, now.Add(-time.Hour).UnixMilli(), now.Add(-24*time.Hour).UnixMilli()).Scan(&ingest1H, &ingest24H); err != nil {
+		return result, err
+	}
+	result.Ingest["1h"], result.Ingest["24h"] = ingest1H, ingest24H
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT status,count(*) FROM deliveries GROUP BY status`)
+	if err != nil {
+		return result, err
+	}
+	for rows.Next() {
+		var status string
+		var count int64
+		if err := rows.Scan(&status, &count); err != nil {
+			rows.Close()
+			return result, err
+		}
+		result.Deliveries[status] = count
+	}
+	rows.Close()
+	var oldest sql.NullInt64
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT count(*),min(created_at_ms) FROM deliveries WHERE status IN ('pending','retry','processing')`).Scan(&result.Pending, &oldest); err != nil {
+		return result, err
+	}
+	if oldest.Valid {
+		result.OldestPendingAt = managementTime(oldest.Int64)
+	}
+	result.Channels, err = queryMaps(ctx, s.DB.Read, `SELECT id,name,provider_type,enabled,health_status,consecutive_failures,blocked_until_ms,last_error_code FROM channels WHERE archived_at_ms IS NULL ORDER BY name,id`)
+	if err != nil {
+		return result, err
+	}
+	result.Warnings, err = queryMaps(ctx, s.DB.Read, `SELECT id,action,resource_type,resource_id,summary_json,created_at_ms FROM audit_logs WHERE actor_type='system' OR action LIKE '%error%' OR action LIKE '%failed%' ORDER BY created_at_ms DESC LIMIT 10`)
+	if err != nil {
+		return result, err
+	}
+	if info, statErr := os.Stat(s.DB.Path); statErr == nil {
+		result.DatabaseBytes = info.Size()
+	}
+	if info, statErr := os.Stat(s.DB.Path + "-wal"); statErr == nil {
+		result.WALBytes = info.Size()
+	}
+	var stat syscall.Statfs_t
+	if statErr := syscall.Statfs(s.DB.Path, &stat); statErr == nil {
+		result.DiskFreeBytes = stat.Bavail * uint64(stat.Bsize)
+	}
+	return result, nil
+}
+
+func (s ManagementStore) defaultSettings() management.Settings {
+	result := s.Defaults
+	if result.RetentionDays == 0 {
+		result.RetentionDays = 30
+	}
+	if result.BacklogWarningThreshold == 0 {
+		result.BacklogWarningThreshold = 10000
+	}
+	if result.Timezone == "" {
+		result.Timezone = "UTC"
+	}
+	result.Effective = []string{}
+	result.RestartRequired = []string{"retention_days", "backlog_warning_threshold", "timezone", "allow_private_webhook_targets", "outbound_proxy_url"}
+	return result
+}
+
+type settingsRecord struct {
+	management.Settings
+	ProxyCipherVersion int    `json:"proxy_cipher_version,omitempty"`
+	ProxyNonce         string `json:"proxy_nonce,omitempty"`
+	ProxyCiphertext    string `json:"proxy_ciphertext,omitempty"`
+}
+
+var settingsProxyAAD = []byte("notifyrelay:settings:outbound_proxy")
+
+func (s ManagementStore) settingsRecord(ctx context.Context) (settingsRecord, error) {
+	record := settingsRecord{Settings: s.defaultSettings()}
+	var raw string
+	err := s.DB.Read.QueryRowContext(ctx, `SELECT value_json FROM app_settings WHERE key='system'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return record, nil
+	}
+	if err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return record, err
+	}
+	return record, nil
+}
+
+func (s ManagementStore) Settings(ctx context.Context) (management.Settings, error) {
+	record, err := s.settingsRecord(ctx)
+	if err != nil {
+		return management.Settings{}, err
+	}
+	result := record.Settings
+	result.OutboundProxyConfigured = record.ProxyCiphertext != ""
+	result.OutboundProxyURL = ""
+	result.ClearOutboundProxy = false
+	result.Effective = []string{}
+	result.RestartRequired = s.defaultSettings().RestartRequired
+	return result, nil
+}
+func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Settings, actor management.Actor, now time.Time) (management.Settings, error) {
+	record, err := s.settingsRecord(ctx)
+	if err != nil {
+		return value, err
+	}
+	if value.ClearOutboundProxy {
+		record.ProxyCipherVersion, record.ProxyNonce, record.ProxyCiphertext = 0, "", ""
+	} else if value.OutboundProxyURL != "" {
+		if s.Secrets == nil {
+			return value, errors.New("settings secret manager unavailable")
+		}
+		encrypted, err := s.Secrets.Encrypt(map[string]string{"url": value.OutboundProxyURL}, settingsProxyAAD)
+		if err != nil {
+			return value, err
+		}
+		record.ProxyCipherVersion = encrypted.Version
+		record.ProxyNonce = base64.RawStdEncoding.EncodeToString(encrypted.Nonce)
+		record.ProxyCiphertext = base64.RawStdEncoding.EncodeToString(encrypted.Ciphertext)
+	}
+	value.OutboundProxyConfigured = record.ProxyCiphertext != ""
+	value.OutboundProxyURL = ""
+	value.ClearOutboundProxy = false
+	value.Effective = []string{}
+	value.RestartRequired = s.defaultSettings().RestartRequired
+	record.Settings = value
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return value, err
+	}
+	err = WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms`, string(raw), now.UnixMilli()); err != nil {
+			return err
+		}
+		summary := `{"changed":["retention_days","backlog_warning_threshold","timezone","allow_private_webhook_targets","outbound_proxy_configured"]}`
+		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'settings.update','settings','system',?,?,?,?)`, actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
+		return err
+	})
+	return value, err
+}

@@ -35,34 +35,8 @@ export interface PreviewResult {
   warning?: string;
 }
 
-interface Envelope<T> {
-  data: T;
-  error?: { message?: string };
-}
-
-function csrfFromCookie() {
-  const prefix = "notifyrelay_csrf=";
-  const item = document.cookie
-    .split("; ")
-    .find((value) => value.startsWith(prefix));
-  return item ? decodeURIComponent(item.slice(prefix.length)) : "";
-}
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/admin/v1/templates${path}`, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.method && init.method !== "GET"
-        ? { "X-CSRF-Token": csrfFromCookie() }
-        : {}),
-      ...init?.headers,
-    },
-  });
-  const body = (await response.json()) as Envelope<T>;
-  if (!response.ok) throw new Error(body.error?.message ?? "模板请求失败");
-  return body.data;
+  return apiRequest<T>(`/templates${path}`, init);
 }
 
 export function listTemplates() {
@@ -96,3 +70,4 @@ export function previewTemplate(
     body: JSON.stringify({ provider_type: providerType, draft, message }),
   });
 }
+import { apiRequest } from "../api/client";

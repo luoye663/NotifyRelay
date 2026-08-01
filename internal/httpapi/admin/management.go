@@ -1,0 +1,201 @@
+package admin
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/management"
+)
+
+func queryInt64(r *http.Request, key string) (int64, error) {
+	value := r.URL.Query().Get(key)
+	if value == "" {
+		return 0, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || parsed < 0 {
+		return 0, management.ErrInvalid
+	}
+	return parsed, nil
+}
+
+func queryLimit(r *http.Request) (int, error) {
+	value := r.URL.Query().Get("limit")
+	if value == "" {
+		return 50, nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, management.ErrInvalid
+	}
+	return parsed, nil
+}
+
+func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
+	limit, err := queryLimit(r)
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	from, err := queryInt64(r, "from_ms")
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	to, err := queryInt64(r, "to_ms")
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	q := r.URL.Query()
+	page, err := h.management.Messages(r.Context(), q.Get("cursor"), limit, management.ListOptions{Query: q.Get("q"), Status: q.Get("status"), Level: q.Get("level"), Source: q.Get("source"), RouteKey: q.Get("route_key"), FromMS: from, ToMS: to})
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, page)
+}
+func (h *Handler) getMessage(w http.ResponseWriter, r *http.Request) {
+	item, err := h.management.Message(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+func (h *Handler) cancelMessage(w http.ResponseWriter, r *http.Request) {
+	session := currentSession(r)
+	client := h.client(r)
+	err := h.management.CancelMessage(r.Context(), chi.URLParam(r, "id"), management.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress})
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"cancelled": true})
+}
+func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
+	item, err := h.management.Dashboard(r.Context())
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+func (h *Handler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
+	limit, err := queryLimit(r)
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	from, err := queryInt64(r, "from_ms")
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	to, err := queryInt64(r, "to_ms")
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	q := r.URL.Query()
+	page, err := h.management.AuditLogs(r.Context(), q.Get("cursor"), limit, management.ListOptions{Actor: q.Get("actor"), Action: q.Get("action"), Resource: q.Get("resource"), FromMS: from, ToMS: to})
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, page)
+}
+func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
+	item, err := h.management.Settings(r.Context())
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
+	var item management.Settings
+	if !decode(w, r, &item) {
+		return
+	}
+	session := currentSession(r)
+	client := h.client(r)
+	updated, err := h.management.UpdateSettings(r.Context(), item, management.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress})
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, updated)
+}
+
+func managementError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, management.ErrInvalid):
+		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "查询或设置参数不合法")
+	case errors.Is(err, management.ErrNotFound):
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "资源不存在")
+	case errors.Is(err, management.ErrConflict):
+		apiError(w, r, http.StatusConflict, "STATE_CONFLICT", "当前状态不允许此操作")
+	default:
+		internalError(w, r)
+	}
+}
+
+func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		apiError(w, r, http.StatusInternalServerError, "STREAM_UNAVAILABLE", "事件流不可用")
+		return
+	}
+	session := currentSession(r)
+	h.sseMu.Lock()
+	if h.sseBySession[session.ID] >= 3 {
+		h.sseMu.Unlock()
+		apiError(w, r, http.StatusTooManyRequests, "SSE_LIMIT", "当前会话事件连接数已达上限")
+		return
+	}
+	h.sseBySession[session.ID]++
+	h.sseMu.Unlock()
+	defer func() {
+		h.sseMu.Lock()
+		h.sseBySession[session.ID]--
+		if h.sseBySession[session.ID] == 0 {
+			delete(h.sseBySession, session.ID)
+		}
+		h.sseMu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+	stream, unsubscribe := h.events.Subscribe()
+	defer unsubscribe()
+	heartbeat := time.NewTicker(h.sseHeartbeat)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
+		case event, open := <-stream:
+			if !open {
+				return
+			}
+			payload, _ := json.Marshal(event)
+			eventType := strings.ReplaceAll(event.Type, "\n", "")
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventType, payload)
+			flusher.Flush()
+		}
+	}
+}

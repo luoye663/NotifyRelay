@@ -1,4 +1,4 @@
-import { APIError } from "../stores/auth";
+import { apiRequest } from "../api/client";
 
 export interface APIToken {
   id: string;
@@ -30,25 +30,8 @@ export interface TokenInput {
 }
 
 async function call<T>(path: string, csrf: string, init?: RequestInit) {
-  const response = await fetch(`/api/admin/v1${path}`, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.method ? { "X-CSRF-Token": csrf } : {}),
-    },
-  });
-  const body = (await response.json()) as {
-    data?: T;
-    error?: { message?: string };
-    request_id?: string;
-  };
-  if (!response.ok)
-    throw new APIError(
-      body.error?.message ?? "请求失败",
-      body.request_id ?? "",
-    );
-  return body.data as T;
+  void csrf;
+  return apiRequest<T>(path, init);
 }
 
 export const tokenAPI = {

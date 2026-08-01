@@ -8,6 +8,6 @@ test("initializes the live service once", async ({ page }) => {
   await page.locator('input[name="password"]').fill("live password 12345");
   await page.getByLabel("确认密码").fill("live password 12345");
   await page.getByRole("button", { name: "创建管理员" }).click();
-  await expect(page.getByRole("heading", { name: "系统已就绪" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({});
 });

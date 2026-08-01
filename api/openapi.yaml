@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.10.0
+  version: 0.11.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -226,6 +226,14 @@ paths:
   /api/admin/v1/deliveries:
     get:
       operationId: listDeliveries
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: channel, in: query, schema: { type: string } }
+        - { name: provider, in: query, schema: { type: string } }
+        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/deliveries/{id}:
@@ -259,6 +267,13 @@ paths:
   /api/admin/v1/dead-letters:
     get:
       operationId: listDeadLetters
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { name: channel, in: query, schema: { type: string } }
+        - { name: provider, in: query, schema: { type: string } }
+        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/dead-letters/replay-batch:
@@ -409,6 +424,80 @@ paths:
       parameters: [{ $ref: "#/components/parameters/CSRF" }]
       responses:
         "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/dashboard:
+    get:
+      operationId: getDashboard
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/messages:
+    get:
+      operationId: listMessages
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: level, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+        - { name: route_key, in: query, schema: { type: string } }
+        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/messages/{id}:
+    get:
+      operationId: getMessage
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/messages/{id}/cancel:
+    post:
+      operationId: cancelMessage
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/audit-logs:
+    get:
+      operationId: listAuditLogs
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: action, in: query, schema: { type: string } }
+        - { name: resource, in: query, schema: { type: string } }
+        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/settings:
+    get:
+      operationId: getSettings
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    put:
+      operationId: updateSettings
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SystemSettings" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/events:
+    get:
+      operationId: streamAdminEvents
+      responses:
+        "200":
+          description: Best-effort invalidation stream with 20 second heartbeats
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "429": { $ref: "#/components/responses/Error" }
   /api/v1/messages:
     post:
       operationId: ingestMessage
@@ -440,6 +529,14 @@ components:
       type: http
       scheme: bearer
   parameters:
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
     ID:
       name: id
       in: path
@@ -568,6 +665,20 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/MessageInput" }
   schemas:
+    SystemSettings:
+      type: object
+      additionalProperties: false
+      required: [retention_days, backlog_warning_threshold, timezone, allow_private_webhook_targets]
+      properties:
+        retention_days: { type: integer, minimum: 1, maximum: 3650 }
+        backlog_warning_threshold: { type: integer, minimum: 100, maximum: 10000000 }
+        timezone: { type: string, maxLength: 128 }
+        allow_private_webhook_targets: { type: boolean }
+        outbound_proxy_url: { type: string, maxLength: 2048 }
+        outbound_proxy_configured: { type: boolean }
+        clear_outbound_proxy: { type: boolean }
+        effective: { type: array, items: { type: string } }
+        restart_required: { type: array, items: { type: string } }
     MessageInput:
       type: object
       required: [content]

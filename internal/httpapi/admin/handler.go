@@ -11,14 +11,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/channels"
 	"github.com/yourname/notifyrelay/internal/digest"
+	"github.com/yourname/notifyrelay/internal/events"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/queue"
 	"github.com/yourname/notifyrelay/internal/routing"
@@ -31,28 +34,37 @@ type Config struct {
 	TrustedProxies []*net.IPNet
 }
 type Handler struct {
-	auth      *auth.Service
-	channels  *channels.Service
-	providers *providers.Registry
-	templates *templates.Service
-	routes    *routing.Service
-	queue     *queue.Service
-	digests   *digest.Service
-	config    Config
+	auth         *auth.Service
+	channels     *channels.Service
+	providers    *providers.Registry
+	templates    *templates.Service
+	routes       *routing.Service
+	queue        *queue.Service
+	digests      *digest.Service
+	management   *management.Service
+	events       *events.Bus
+	sseMu        sync.Mutex
+	sseBySession map[string]int
+	sseHeartbeat time.Duration
+	config       Config
 }
 type Dependencies struct {
-	Routes  *routing.Service
-	Queue   *queue.Service
-	Digests *digest.Service
+	Routes     *routing.Service
+	Queue      *queue.Service
+	Digests    *digest.Service
+	Management *management.Service
+	Events     *events.Bus
 }
 type sessionKey struct{}
 
 func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) *Handler {
-	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config}
+	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config, sseBySession: map[string]int{}, sseHeartbeat: 20 * time.Second}
 	if len(dependencies) > 0 {
 		handler.routes = dependencies[0].Routes
 		handler.queue = dependencies[0].Queue
 		handler.digests = dependencies[0].Digests
+		handler.management = dependencies[0].Management
+		handler.events = dependencies[0].Events
 	}
 	return handler
 }
@@ -93,6 +105,16 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/digest-buckets/{id}", h.getDigestBucket)
 			r.Get("/dashboard/digests", h.digestDashboard)
 		}
+		if h.management != nil {
+			r.Get("/dashboard", h.dashboard)
+			r.Get("/messages", h.listMessages)
+			r.Get("/messages/{id}", h.getMessage)
+			r.Get("/audit-logs", h.listAuditLogs)
+			r.Get("/settings", h.getSettings)
+		}
+		if h.events != nil {
+			r.Get("/events", h.streamEvents)
+		}
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
@@ -131,6 +153,10 @@ func (h *Handler) Routes() http.Handler {
 			if h.digests != nil {
 				r.Post("/digest-buckets/{id}/close", h.closeDigestBucket)
 				r.Post("/digest-buckets/{id}/retry", h.retryDigestBucket)
+			}
+			if h.management != nil {
+				r.Post("/messages/{id}/cancel", h.cancelMessage)
+				r.Put("/settings", h.updateSettings)
 			}
 		})
 		r.Get("/api-tokens", h.listTokens)

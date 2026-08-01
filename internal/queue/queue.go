@@ -16,6 +16,7 @@ import (
 
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/secrets"
 )
@@ -45,14 +46,14 @@ type ClaimedDelivery struct {
 }
 
 type Completion struct {
-	DeliveryID, ChannelID, LeaseToken, Outcome, ErrorCode, ErrorMessage string
-	ProviderMessageID, ResponseExcerpt                                  string
-	HTTPStatus                                                          int
-	Retryable                                                           bool
-	RetryAfter, AvailableAt, FinishedAt, BlockedUntil                   time.Time
-	HealthStatus                                                        string
-	ConsecutiveFailures                                                 int
-	PersistHealth                                                       bool
+	DeliveryID, ChannelID, Kind, LeaseToken, Outcome, ErrorCode, ErrorMessage string
+	ProviderMessageID, ResponseExcerpt                                        string
+	HTTPStatus                                                                int
+	Retryable                                                                 bool
+	RetryAfter, AvailableAt, FinishedAt, BlockedUntil                         time.Time
+	HealthStatus                                                              string
+	ConsecutiveFailures                                                       int
+	PersistHealth                                                             bool
 }
 
 type Attempt struct {
@@ -98,12 +99,25 @@ type Delivery struct {
 
 type Actor struct{ ID, RequestID, IPAddress string }
 
+type ListOptions struct {
+	Dead                      bool
+	Cursor                    *management.Cursor
+	Limit                     int
+	Status, Channel, Provider string
+	FromMS, ToMS              int64
+}
+
+type Page struct {
+	Items      []Delivery `json:"items"`
+	NextCursor string     `json:"next_cursor,omitempty"`
+}
+
 type Store interface {
 	ListChannels(context.Context) ([]Channel, error)
 	ClaimDue(context.Context, string, string, int, time.Time, time.Time) ([]ClaimedDelivery, error)
 	Complete(context.Context, Completion) (bool, error)
 	RecoverExpired(context.Context, time.Time, int, func(int) time.Duration) (int, error)
-	List(context.Context, bool, int) ([]Delivery, error)
+	List(context.Context, ListOptions) (Page, error)
 	Get(context.Context, string) (Delivery, error)
 	Cancel(context.Context, string, Actor, time.Time) error
 	RetryNow(context.Context, string, Actor, time.Time) error
@@ -114,23 +128,24 @@ type Store interface {
 type Jitter func(time.Duration) time.Duration
 
 type Manager struct {
-	store      Store
-	providers  *providers.Registry
-	secrets    *secrets.Manager
-	clock      clock.Clock
-	ids        ids.Generator
-	logger     *slog.Logger
-	jitter     Jitter
-	owner      string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	workCtx    context.Context
-	workCancel context.CancelFunc
-	mu         sync.Mutex
-	runtimes   map[string]*runtime
-	schedulers sync.WaitGroup
-	workers    sync.WaitGroup
-	running    atomic.Bool
+	store       Store
+	providers   *providers.Registry
+	secrets     *secrets.Manager
+	clock       clock.Clock
+	ids         ids.Generator
+	logger      *slog.Logger
+	jitter      Jitter
+	owner       string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	workCtx     context.Context
+	workCancel  context.CancelFunc
+	mu          sync.Mutex
+	runtimes    map[string]*runtime
+	schedulers  sync.WaitGroup
+	workers     sync.WaitGroup
+	running     atomic.Bool
+	onCompleted func(Completion)
 }
 
 type runtime struct {
@@ -159,6 +174,8 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	}
 	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, owner: owner, runtimes: map[string]*runtime{}}
 }
+
+func (m *Manager) SetOnCompleted(callback func(Completion)) { m.onCompleted = callback }
 
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
@@ -314,7 +331,7 @@ func (r *runtime) work(item ClaimedDelivery) {
 	r.completionMu.Lock()
 	defer r.completionMu.Unlock()
 	now := r.manager.clock.Now()
-	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: result.Retryable}
+	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: result.Retryable}
 	r.mu.Lock()
 	candidate := runtimeHealth{failures: r.failures, retryableFailures: r.retryableFailures, circuitLevel: r.circuitLevel, lastSuccessPersist: r.lastSuccessPersist}
 	r.mu.Unlock()
@@ -386,6 +403,9 @@ func (r *runtime) work(item ClaimedDelivery) {
 	r.mu.Lock()
 	r.failures, r.retryableFailures, r.circuitLevel, r.lastSuccessPersist = candidate.failures, candidate.retryableFailures, candidate.circuitLevel, candidate.lastSuccessPersist
 	r.mu.Unlock()
+	if r.manager.onCompleted != nil {
+		r.manager.onCompleted(completion)
+	}
 }
 
 func nextCircuitBlock(level int) (time.Duration, int) {
@@ -488,11 +508,14 @@ type Service struct {
 func NewService(store Store, timeSource clock.Clock, generator ids.Generator) *Service {
 	return &Service{store: store, clock: timeSource, ids: generator}
 }
-func (s *Service) List(ctx context.Context, dead bool, limit int) ([]Delivery, error) {
-	if limit < 1 || limit > 200 {
-		limit = 100
+func (s *Service) List(ctx context.Context, options ListOptions) (Page, error) {
+	if options.Limit == 0 {
+		options.Limit = 50
 	}
-	return s.store.List(ctx, dead, limit)
+	if options.Limit < 1 || options.Limit > 200 {
+		return Page{}, ErrInvalid
+	}
+	return s.store.List(ctx, options)
 }
 func (s *Service) Get(ctx context.Context, id string) (Delivery, error) { return s.store.Get(ctx, id) }
 func (s *Service) Cancel(ctx context.Context, id string, actor Actor) error {

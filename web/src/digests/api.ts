@@ -33,35 +33,8 @@ export interface DigestDashboard {
   compression_ratio: number;
 }
 
-interface Envelope<T> {
-  data: T;
-  request_id?: string;
-  error?: { message?: string };
-}
-
-function csrfFromCookie() {
-  const item = document.cookie
-    .split("; ")
-    .find((value) => value.startsWith("notifyrelay_csrf="));
-  return item ? decodeURIComponent(item.slice("notifyrelay_csrf=".length)) : "";
-}
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/admin/v1${path}`, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.method ? { "X-CSRF-Token": csrfFromCookie() } : {}),
-      ...init?.headers,
-    },
-  });
-  const body = (await response.json()) as Envelope<T>;
-  if (!response.ok) {
-    const suffix = body.request_id ? ` (${body.request_id})` : "";
-    throw new Error(`${body.error?.message ?? "摘要请求失败"}${suffix}`);
-  }
-  return body.data;
+  return apiRequest<T>(path, init);
 }
 
 export const digestAPI = {
@@ -77,3 +50,4 @@ export const digestAPI = {
     }),
   dashboard: () => request<DigestDashboard>("/dashboard/digests"),
 };
+import { apiRequest } from "../api/client";

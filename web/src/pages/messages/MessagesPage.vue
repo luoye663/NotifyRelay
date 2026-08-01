@@ -1,0 +1,212 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { managementAPI, type MessageItem } from "../../api/management";
+import { useEventInvalidation } from "../../api/events";
+import { formatDate } from "../../utils/date";
+const route = useRoute(),
+  router = useRouter();
+const items = ref<MessageItem[]>([]),
+  selected = ref<MessageItem>(),
+  loading = ref(true),
+  error = ref(""),
+  next = ref(""),
+  previous = ref<string[]>([]);
+const filters = ref({
+  q: String(route.query.q ?? ""),
+  status: String(route.query.status ?? ""),
+  level: String(route.query.level ?? ""),
+  source: String(route.query.source ?? ""),
+  route_key: String(route.query.route_key ?? ""),
+  cursor: String(route.query.cursor ?? ""),
+});
+async function load() {
+  loading.value = true;
+  try {
+    const page = await managementAPI.messages(filters.value);
+    items.value = page.items;
+    next.value = page.next_cursor ?? "";
+    error.value = "";
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "无法加载消息";
+  } finally {
+    loading.value = false;
+  }
+}
+async function apply(reset = true) {
+  if (reset) {
+    filters.value.cursor = "";
+    previous.value = [];
+  }
+  await router.replace({
+    query: Object.fromEntries(
+      Object.entries(filters.value).filter(([, v]) => v),
+    ),
+  });
+  await load();
+}
+async function nextPage() {
+  previous.value.push(filters.value.cursor);
+  filters.value.cursor = next.value;
+  await apply(false);
+}
+async function prevPage() {
+  filters.value.cursor = previous.value.pop() ?? "";
+  await apply(false);
+}
+async function inspect(item: MessageItem) {
+  selected.value = await managementAPI.message(item.id);
+}
+async function cancel() {
+  if (
+    !selected.value ||
+    !globalThis.confirm("确认取消此消息及尚未处理的投递？已发送内容不会撤回。")
+  )
+    return;
+  try {
+    await managementAPI.cancelMessage(selected.value.id);
+    selected.value = undefined;
+    await load();
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "取消失败";
+  }
+}
+onMounted(load);
+useEventInvalidation(load);
+</script>
+<template>
+  <section class="page-workspace">
+    <header class="page-heading">
+      <div>
+        <p class="eyebrow">MESSAGE HISTORY</p>
+        <h1>Messages</h1>
+      </div>
+    </header>
+    <form class="filter-bar" @submit.prevent="apply()">
+      <input
+        v-model="filters.q"
+        maxlength="200"
+        placeholder="搜索标题、正文或来源"
+        aria-label="全文搜索"
+      /><select v-model="filters.status" aria-label="状态">
+        <option value="">全部状态</option>
+        <option
+          v-for="s in [
+            'accepted',
+            'routed',
+            'aggregated',
+            'no_route',
+            'completed',
+            'partial',
+            'failed',
+            'cancelled',
+          ]"
+          :key="s"
+        >
+          {{ s }}
+        </option></select
+      ><select v-model="filters.level" aria-label="级别">
+        <option value="">全部级别</option>
+        <option
+          v-for="s in [
+            'debug',
+            'info',
+            'success',
+            'warning',
+            'error',
+            'critical',
+          ]"
+          :key="s"
+        >
+          {{ s }}
+        </option></select
+      ><input
+        v-model="filters.source"
+        placeholder="来源"
+        aria-label="来源"
+      /><input
+        v-model="filters.route_key"
+        placeholder="Route Key"
+        aria-label="Route Key"
+      /><button class="primary">筛选</button>
+    </form>
+    <p v-if="error" class="form-error">{{ error }}</p>
+    <div class="data-list" :aria-busy="loading">
+      <p v-if="!loading && !items.length" class="empty-list">没有匹配消息</p>
+      <button
+        v-for="item in items"
+        :key="item.id"
+        class="data-row selectable"
+        @click="inspect(item)"
+      >
+        <span class="status-badge">{{ item.level }}</span
+        ><strong>{{ item.title || "(无标题)" }}</strong
+        ><span>{{ item.source || "-" }}</span
+        ><span>{{ item.status }}</span
+        ><time>{{ formatDate(item.created_at) }}</time
+        ><code>{{ item.id }}</code>
+      </button>
+    </div>
+    <div class="pagination">
+      <button class="secondary" :disabled="!previous.length" @click="prevPage">
+        上一页</button
+      ><button class="secondary" :disabled="!next" @click="nextPage">
+        下一页
+      </button>
+    </div>
+    <div v-if="selected" class="detail-panel">
+      <header>
+        <div>
+          <h2>{{ selected.title || "(无标题)" }}</h2>
+          <code>{{ selected.id }}</code>
+        </div>
+        <button class="secondary" @click="selected = undefined">关闭</button>
+      </header>
+      <p class="message-content">{{ selected.content }}</p>
+      <dl class="detail-grid">
+        <div>
+          <dt>状态</dt>
+          <dd>{{ selected.status }}</dd>
+        </div>
+        <div>
+          <dt>来源</dt>
+          <dd>{{ selected.source || "-" }}</dd>
+        </div>
+        <div>
+          <dt>Route Key</dt>
+          <dd>{{ selected.route_key || "-" }}</dd>
+        </div>
+        <div>
+          <dt>Request ID</dt>
+          <dd>
+            <code>{{ selected.request_id }}</code>
+          </dd>
+        </div>
+      </dl>
+      <h3>关联投递</h3>
+      <div class="data-list">
+        <div
+          v-for="delivery in selected.deliveries"
+          :key="String(delivery.id)"
+          class="data-row"
+        >
+          <code>{{ delivery.id }}</code
+          ><span>{{ delivery.channel_name }}</span
+          ><span>{{ delivery.status }}</span>
+        </div>
+        <p v-if="!selected.deliveries?.length" class="empty-list">无直接投递</p>
+      </div>
+      <h3>摘要目标</h3>
+      <pre class="json-view">{{
+        JSON.stringify(selected.digest_targets ?? [], null, 2)
+      }}</pre>
+      <button
+        v-if="['accepted', 'routed', 'no_route'].includes(selected.status)"
+        class="danger-command"
+        @click="cancel"
+      >
+        取消消息
+      </button>
+    </div>
+  </section>
+</template>
