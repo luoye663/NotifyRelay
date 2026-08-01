@@ -240,3 +240,14 @@
 - 权威与偏差：权威实际 SMTP 位于 6.3，6.7 为 Generic Webhook且无 6.8 标题；同时复核 RFC 3207/7817、5321、5322、2046。未采用 9F 推荐的 go-mail/Mailpit，按阶段提示允许路径使用标准库 `net/textproto` 封装和本地真实协议 fixture，以获得 LOGIN、逐阶段状态码和 Context 控制；仅新增轻量 `golang.org/x/net/html` 生成 HTML 的文本替代。首次 live 清理扫描调用环境不存在的 `rg`，否定条件后目录已删除，该次扫描作废；随后全新目录完整重跑 `5 passed` 并用可用二进制扫描取得上述有效证据。Node.js 22.22.3 仍低于目标 Node 24，pnpm 只有既有 engine 警告。
 - 阶段边界：未修改 `0001_initial.sql`、`0002_message_digest_targets.sql`，未实现 Digest、完整管理端、SSE 或 Security Headers，未创建下一阶段 Agent。
 - 阶段 10 最小交接：阶段 10 可复用现有 Template/Render 快照与 Queue Delivery 契约生成摘要 Delivery；SMTP 摘要必须仍在入队时生成固定 MIME 语义 payload，Worker 只读取当前连接配置发送。不要在 Digest Flusher 中重模板渲染、生成新 Message-ID/Date，或改动本阶段 SMTP TLS/认证/错误分类。
+
+### 阶段 9C 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T19:09:17+08:00
+- 主验收问题：AUTH 的所有 SMTP 回复在 `protocolFailure` 后被无条件覆盖为永久 `AUTH_FAILED`，使 454/421 等临时失败错误 dead；Render 只限制模板原始 Body，未限制 CRLF 标准化、非 HTML 模板 `html.EscapeString` 及 text+HTML 最终 JSON snapshot 的膨胀，超限数据可到 Send 才变成 `PAYLOAD_INVALID`。
+- 修复内容：新增统一 `authFailure`，Context cancel/timeout 优先，AUTH 4xx 返回稳定 `AUTH_TEMPORARY` 且 retry，5xx 返回 `AUTH_FAILED` 且 permanent，非状态 I/O 保留 `SMTP_AUTH_IO_ERROR` retry；PLAIN 和 LOGIN 三个 challenge 均走同一分类且不保存服务器响应文本。Render 在生成最终 text/HTML 后分别执行 1 MiB 字节检查，再对最终持久化 JSON snapshot 执行 1 MiB 检查，均在入队前返回明确 `PAYLOAD_TOO_LARGE`；Send 的 part 与 snapshot 防御校验保留。
+- 测试与验证：本地 TLS/STARTTLS SMTP fixture 对 PLAIN initial、LOGIN initial/username/password 各自覆盖 454 retry 和 535 permanent，并故意在响应回显 Base64 credential，SendResult 无 username/password/编码值；独立断言 cancel/deadline 优先。大量 `&` 的 HTML 转义膨胀、换行 CRLF 膨胀、HTML+text 合并 snapshot 超限均在 Render 拒绝，构造超限 Send payload 不建立连接。原 Message-ID/Date 重试固定、Bcc 无 Header、STARTTLS 缺广告不降级及 Queue success/retry/dead 测试继续通过。
+- 验证摘要：阶段五条、`go test -race ./internal/providers/smtp ./internal/queue`、`go test -race ./...`、`make check`、`make build`、`git diff --check` 和 0001/0002 零差异均退出 0；仓库无 DB/key/WAL/SHM 或阶段运行进程。Node.js 22.22.3 仍只有目标 Node 24 engine 警告。
+- 边界：仅修改 SMTP Provider 和本地测试，未进入阶段 10，未实现 Digest/管理端/SSE/Security Headers，未修改迁移。
+- 修复提交哈希：`0e8bd34f45199240d29746fc4d35f63051201a81`

@@ -247,3 +247,14 @@
 - 偏差与环境：权威文档 SMTP 是 6.3，6.7 为 Generic Webhook且无 6.8。未使用推荐 go-mail/Mailpit，按阶段允许的标准库路径封装 `net/textproto` 并使用更可控的本地真实 SMTP fixture。首次 live 后扫描误用不存在的 `rg`，因 shell 否定条件继续执行清理，故该次扫描证据作废；第二次全新 live 完整重跑并使用可用 `grep -a` 完成有效扫描。Node.js 22.22.3 低于目标 Node 24，pnpm 保留 engine 警告。
 - 阶段边界与阶段 10 交接：未实现 Digest、完整版管理/SSE/Security Headers，未改迁移，未创建下一阶段 Agent。阶段 10 生成 SMTP 摘要 Delivery 时必须沿用入队 Render 快照，使 Message-ID/Date/boundary 在重试中固定；Digest Flusher 不得重渲染或绕过现有 Queue/Provider 单次 Send 契约。
 - 实现提交哈希：`a12831b4f9204cf9ac6d3f6cf3234b8689eae249`
+
+### 阶段 9C 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T19:09:17+08:00
+- 验收失败：SMTP AUTH 经过通用协议分类后仍无条件改为 `AUTH_FAILED/retryable=false`，丢失 4xx 临时语义；SMTP Render 仅检查原始模板 Body，HTML 转义或 CRLF 标准化后的最终 MIME part 可超过 1 MiB，且最终 text+HTML JSON snapshot 也没有 Provider 内限制。
+- 修复内容：AUTH 分类改为 Context 优先、4xx=`AUTH_TEMPORARY`/retry、5xx=`AUTH_FAILED`/permanent、I/O=`SMTP_AUTH_IO_ERROR`/retry，PLAIN 与 LOGIN 每个 challenge 共享该路径，错误不携带服务器文本。Render 对最终 text、HTML 各自和最终 JSON snapshot 分层执行 1 MiB 检查，明确返回 `PAYLOAD_TOO_LARGE`；Send 保留同等防御检查且超限时不连接服务器。
+- 本地测试：STARTTLS fixture 覆盖 PLAIN initial、LOGIN initial/username/password 的 454 和 535，响应故意回显 challenge credential 仍无 SendResult 泄露；cancel/deadline 保持最高优先级。以大量 `&`/换行/普通 HTML 文本分别证明 escaped HTML、CRLF text、组合 snapshot 在 Render 阶段拒绝。既有 Message-ID/Date 固定重试、Bcc envelope/MIME、STARTTLS 强制升级、TLS 验证、MIME 反解析及 Queue 单次 success/retry/dead 全部回归通过。
+- 命令与结果：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/providers/smtp ./internal/queue`、`go test -race ./...`、`make check`、`make build`、diff/迁移/运行文件检查均退出 0。Node 22.22.3 保留目标 Node 24 engine 警告。
+- 边界：只修改 `internal/providers/smtp/smtp.go` 和 `smtp_test.go`；未修改 0001/0002，未实现阶段 10 Digest 或其他后续功能，无临时数据库、密钥或进程残留。
+- 修复提交哈希：`0e8bd34f45199240d29746fc4d35f63051201a81`
