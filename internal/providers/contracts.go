@@ -106,7 +106,10 @@ type VisibilityRule struct {
 }
 
 // Render contracts are intentionally transport-neutral. Template compilation is stage 6.
-type RenderInput struct{ Message any }
+type RenderInput struct {
+	Message any
+	Config  map[string]any
+}
 type CompiledTemplate struct{ Value any }
 type TemplateOutput struct {
 	Format  string            `json:"format"`

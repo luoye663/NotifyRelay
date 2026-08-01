@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/providers/fake"
+	"github.com/yourname/notifyrelay/internal/providers/genericwebhook"
+	"github.com/yourname/notifyrelay/internal/providers/telegram"
 )
 
 var errSendUnavailable = errors.New("provider network sending is not implemented until stage 9")
@@ -55,24 +56,8 @@ func (p definitionProvider) MigrateConfig(_ context.Context, fromVersion int, pu
 	}
 	return publicJSON, fromVersion, nil
 }
-func (p definitionProvider) Render(_ context.Context, _ providers.RenderInput, compiled providers.CompiledTemplate) (providers.RenderedPayload, error) {
-	if p.Type() != "generic_webhook" {
-		return providers.RenderedPayload{}, errRenderUnavailable
-	}
-	output, ok := compiled.Value.(providers.TemplateOutput)
-	if !ok {
-		return providers.RenderedPayload{}, errors.New("generic webhook render requires a compiled template")
-	}
-	if output.Format != "json" {
-		return providers.RenderedPayload{}, errors.New("generic webhook render requires JSON format")
-	}
-	var value any
-	decoder := json.NewDecoder(strings.NewReader(output.Body))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
-		return providers.RenderedPayload{}, fmt.Errorf("generic webhook JSON: %w", err)
-	}
-	return providers.RenderedPayload{Value: value}, nil
+func (p definitionProvider) Render(_ context.Context, _ providers.RenderInput, _ providers.CompiledTemplate) (providers.RenderedPayload, error) {
+	return providers.RenderedPayload{}, errRenderUnavailable
 }
 func (p definitionProvider) Send(context.Context, any, providers.RenderedPayload) providers.SendResult {
 	return providers.SendResult{ProviderCode: "PROVIDER_NOT_IMPLEMENTED", Err: errSendUnavailable}
@@ -81,9 +66,9 @@ func (p definitionProvider) Send(context.Context, any, providers.RenderedPayload
 func NewRegistry() (*providers.Registry, error) {
 	registry := providers.NewRegistry()
 	items := []providers.Provider{
-		definitionProvider{telegramDefinition()}, definitionProvider{smtpDefinition()},
+		telegram.New(telegramDefinition(), telegram.Options{}), definitionProvider{smtpDefinition()},
 		definitionProvider{dingtalkDefinition()}, definitionProvider{feishuDefinition()},
-		definitionProvider{wecomDefinition()}, definitionProvider{webhookDefinition()}, fake.New(),
+		definitionProvider{wecomDefinition()}, genericwebhook.New(webhookDefinition(), genericwebhook.Options{}), fake.New(),
 	}
 	for _, item := range items {
 		if err := registry.Register(item); err != nil {
@@ -222,7 +207,7 @@ func webhookDefinition() providers.ProviderDefinition {
 	signatureHeader := field("signature_header", "签名 Header", "text", true, false)
 	signatureHeader.Default = "X-Signature"
 	signatureHeader.VisibleWhen = signatureSecret.VisibleWhen
-	timestampHeader := field("timestamp_header", "时间戳 Header", "text", false, false)
+	timestampHeader := field("timestamp_header", "时间戳 Header", "text", true, false)
 	timestampHeader.Default = "X-Timestamp"
 	timestampHeader.VisibleWhen = signatureSecret.VisibleWhen
 	timeout := field("timeout_ms", "请求超时（毫秒）", "number", true, false)
@@ -234,10 +219,12 @@ func webhookDefinition() providers.ProviderDefinition {
 	statuses.Validation.Pattern = `^[1-5][0-9]{2}(-[1-5][0-9]{2})?(,[1-5][0-9]{2}(-[1-5][0-9]{2})?)*$`
 	contentType := field("content_type", "Content-Type", "text", true, false)
 	contentType.Default = "application/json"
+	bodyTemplate := field("body_template", "Body 模板", "template", true, false)
+	bodyTemplate.Default = "{{ .Body }}"
 	return definition("generic_webhook", "通用 HTTP Webhook", "向可配置 HTTP 端点投递消息", providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(10, 20, 8), 15000, []string{"text", "markdown", "json"},
 		providers.FormSection{Key: "request", Title: "请求", Fields: []providers.FormField{urlField, selectField("method", "HTTP 方法", true, "POST", option("POST", "POST"), option("PUT", "PUT"), option("PATCH", "PATCH")), contentType, headers, switchField("follow_redirects", "跟随重定向", false), timeout}},
 		providers.FormSection{Key: "authentication", Title: "认证", Fields: []providers.FormField{authType, bearer, username, password, headerName, headerValue}},
-		providers.FormSection{Key: "payload", Title: "Payload", Fields: []providers.FormField{field("body_template", "Body 模板", "template", true, false), selectField("signature_type", "签名方式", true, "none", option("无", "none"), option("HMAC-SHA256", "hmac_sha256")), signatureSecret, signatureHeader, timestampHeader}},
+		providers.FormSection{Key: "payload", Title: "Payload", Fields: []providers.FormField{bodyTemplate, selectField("signature_type", "签名方式", true, "none", option("无", "none"), option("HMAC-SHA256", "hmac_sha256")), signatureSecret, signatureHeader, timestampHeader}},
 		providers.FormSection{Key: "success", Title: "成功判断", Fields: []providers.FormField{statuses, field("success_json_path", "成功 JSON 路径", "text", false, false), field("success_expected_value", "期望值", "text", false, false)}},
 	)
 }

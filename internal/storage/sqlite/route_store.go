@@ -36,7 +36,7 @@ func (s RouteStore) load(ctx context.Context, enabled bool) ([]routing.Rule, err
 	return s.loadWhere(ctx, ``)
 }
 func (s RouteStore) loadWhere(ctx context.Context, where string, args ...any) ([]routing.Rule, error) {
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT r.id,r.name,r.priority,r.enabled,r.stop_on_match,r.match_json,r.created_at_ms,r.updated_at_ms,t.id,t.channel_id,t.template_id,t.enabled,t.delivery_mode,t.delivery_priority,t.aggregate_window_ms,coalesce(t.aggregate_key_template,''),t.aggregate_max_items,t.aggregate_overflow,t.max_attempts_override,t.created_at_ms,t.updated_at_ms,c.name,c.provider_type,c.config_version,c.max_attempts,c.archived_at_ms,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.version,mt.enabled,mt.archived_at_ms FROM routing_rules r LEFT JOIN routing_rule_targets t ON t.rule_id=r.id LEFT JOIN channels c ON c.id=t.channel_id LEFT JOIN message_templates mt ON mt.id=t.template_id `+where+` ORDER BY r.priority,r.created_at_ms,r.id,t.created_at_ms,t.id`, args...)
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT r.id,r.name,r.priority,r.enabled,r.stop_on_match,r.match_json,r.created_at_ms,r.updated_at_ms,t.id,t.channel_id,t.template_id,t.enabled,t.delivery_mode,t.delivery_priority,t.aggregate_window_ms,coalesce(t.aggregate_key_template,''),t.aggregate_max_items,t.aggregate_overflow,t.max_attempts_override,t.created_at_ms,t.updated_at_ms,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.archived_at_ms,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.version,mt.enabled,mt.archived_at_ms FROM routing_rules r LEFT JOIN routing_rule_targets t ON t.rule_id=r.id LEFT JOIN channels c ON c.id=t.channel_id LEFT JOIN message_templates mt ON mt.id=t.template_id `+where+` ORDER BY r.priority,r.created_at_ms,r.id,t.created_at_ms,t.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -48,11 +48,11 @@ func (s RouteStore) loadWhere(ctx context.Context, where string, args ...any) ([
 		var match string
 		var enabled, stop int
 		var created, updated int64
-		var targetID, channelID, templateID, mode, key, overflow, channelName, providerType sql.NullString
+		var targetID, channelID, templateID, mode, key, overflow, channelName, providerType, configJSON sql.NullString
 		var targetEnabled, priority, window, maxItems, maxOverride, targetCreated, targetUpdated, configVersion, channelMax, channelArchived sql.NullInt64
 		var templateProvider, format, subject, title, body, extra sql.NullString
 		var templateVersion, templateEnabled, templateArchived sql.NullInt64
-		if err := rows.Scan(&rule.ID, &rule.Name, &rule.Priority, &enabled, &stop, &match, &created, &updated, &targetID, &channelID, &templateID, &targetEnabled, &mode, &priority, &window, &key, &maxItems, &overflow, &maxOverride, &targetCreated, &targetUpdated, &channelName, &providerType, &configVersion, &channelMax, &channelArchived, &templateProvider, &format, &subject, &title, &body, &extra, &templateVersion, &templateEnabled, &templateArchived); err != nil {
+		if err := rows.Scan(&rule.ID, &rule.Name, &rule.Priority, &enabled, &stop, &match, &created, &updated, &targetID, &channelID, &templateID, &targetEnabled, &mode, &priority, &window, &key, &maxItems, &overflow, &maxOverride, &targetCreated, &targetUpdated, &channelName, &providerType, &configJSON, &configVersion, &channelMax, &channelArchived, &templateProvider, &format, &subject, &title, &body, &extra, &templateVersion, &templateEnabled, &templateArchived); err != nil {
 			return nil, err
 		}
 		rule.Enabled, rule.StopOnMatch, rule.CreatedAt, rule.UpdatedAt = enabled == 1, stop == 1, fromMillis(created), fromMillis(updated)
@@ -66,7 +66,7 @@ func (s RouteStore) loadWhere(ctx context.Context, where string, args ...any) ([
 			index = len(items) - 1
 		}
 		if targetID.Valid {
-			target := routing.Target{ID: targetID.String, RuleID: rule.ID, ChannelID: channelID.String, TemplateID: templateID.String, Enabled: targetEnabled.Int64 == 1, DeliveryMode: mode.String, DeliveryPriority: int(priority.Int64), AggregateWindowMS: int(window.Int64), AggregateKeyTemplate: key.String, AggregateMaxItems: int(maxItems.Int64), AggregateOverflow: overflow.String, CreatedAt: fromMillis(targetCreated.Int64), UpdatedAt: fromMillis(targetUpdated.Int64), Channel: routing.ChannelSnapshot{ID: channelID.String, Name: channelName.String, ProviderType: providerType.String, ConfigVersion: int(configVersion.Int64), MaxAttempts: int(channelMax.Int64), Archived: channelArchived.Valid}}
+			target := routing.Target{ID: targetID.String, RuleID: rule.ID, ChannelID: channelID.String, TemplateID: templateID.String, Enabled: targetEnabled.Int64 == 1, DeliveryMode: mode.String, DeliveryPriority: int(priority.Int64), AggregateWindowMS: int(window.Int64), AggregateKeyTemplate: key.String, AggregateMaxItems: int(maxItems.Int64), AggregateOverflow: overflow.String, CreatedAt: fromMillis(targetCreated.Int64), UpdatedAt: fromMillis(targetUpdated.Int64), Channel: routing.ChannelSnapshot{ID: channelID.String, Name: channelName.String, ProviderType: providerType.String, ConfigJSON: configJSON.String, ConfigVersion: int(configVersion.Int64), MaxAttempts: int(channelMax.Int64), Archived: channelArchived.Valid}}
 			if maxOverride.Valid {
 				value := int(maxOverride.Int64)
 				target.MaxAttemptsOverride = &value

@@ -103,8 +103,9 @@ func TestProviderPreviewContracts(t *testing.T) {
 	if !strings.Contains(fmt.Sprint(fake.Payload), message.Content) {
 		t.Fatalf("fake=%+v", fake)
 	}
-	if _, err := service.Preview(ctx, "telegram", templates.Draft{Format: "html", BodyTemplate: `{{ .Content }}`}, message); err == nil || !strings.Contains(err.Error(), "not available") {
-		t.Fatalf("telegram error=%v", err)
+	telegram, err := service.Preview(ctx, "telegram", templates.Draft{Format: "html", BodyTemplate: `{{ .Content }}`}, message)
+	if err != nil || !strings.Contains(fmt.Sprint(telegram.Payload), message.Content) {
+		t.Fatalf("telegram=%+v error=%v", telegram, err)
 	}
 	if _, err := service.Preview(ctx, "generic_webhook", templates.Draft{Format: "json", BodyTemplate: `{"broken":`}, message); err == nil {
 		t.Fatal("invalid JSON preview succeeded")

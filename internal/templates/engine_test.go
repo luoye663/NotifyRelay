@@ -24,6 +24,12 @@ func TestFunctionWhitelistMetadataAndEscaping(t *testing.T) {
 	}
 }
 
+func TestEscapeMarkdownV2EscapesBackslash(t *testing.T) {
+	if got := escapeMarkdownV2(`path\name_alert`); got != `path\\name\_alert` {
+		t.Fatalf("escaped MarkdownV2=%q", got)
+	}
+}
+
 func TestHTMLJSONAndCacheVersion(t *testing.T) {
 	engine := NewEngine(time.UTC)
 	message := SampleMessage()

@@ -414,6 +414,32 @@ func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, err
 	}
 	now := s.clock.Now()
 	payload := `{"stage":5,"title":"NotifyRelay test","content":"Channel test delivery"}`
+	if item.ProviderType == "generic_webhook" || item.ProviderType == "telegram" {
+		provider, providerErr := s.providers.Provider(item.ProviderType)
+		if providerErr != nil {
+			return "", providerErr
+		}
+		format := "json"
+		body := payload
+		if item.ProviderType == "telegram" {
+			format, body = "text", "NotifyRelay test\nChannel test delivery"
+			switch item.Config["parse_mode"] {
+			case "HTML":
+				format, body = "html", "<b>NotifyRelay test</b>\nChannel test delivery"
+			case "MarkdownV2":
+				format, body = "markdown_v2", "*NotifyRelay test*\nChannel test delivery"
+			}
+		}
+		rendered, renderErr := provider.Render(ctx, providers.RenderInput{Config: item.Config}, providers.CompiledTemplate{Value: providers.TemplateOutput{Format: format, Body: body}})
+		if renderErr != nil {
+			return "", renderErr
+		}
+		raw, marshalErr := json.Marshal(rendered.Value)
+		if marshalErr != nil {
+			return "", marshalErr
+		}
+		payload = string(raw)
+	}
 	hash := sha256.Sum256([]byte(payload))
 	entry := TestEntry{MessageID: messageID, DeliveryID: deliveryID, ChannelID: item.ID, ChannelName: item.Name, ProviderType: item.ProviderType, ConfigVersion: item.ConfigVersion, MaxAttempts: item.MaxAttempts, RequestID: actor.RequestID, PayloadJSON: payload, PayloadHash: hex.EncodeToString(hash[:]), CreatedAt: now}
 	audit, err := s.audit(actor, "channel.test.enqueue", id, []string{"message_id", "delivery_id", "kind", "status"}, now)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -257,7 +258,15 @@ func (w *Writer) render(ctx context.Context, messageID string, input Normalized,
 	if err != nil {
 		return Delivery{}, err
 	}
-	payload, err := provider.Render(ctx, providers.RenderInput{Message: message}, providers.CompiledTemplate{Value: output})
+	publicConfig := map[string]any{}
+	if target.Channel.ConfigJSON != "" {
+		decoder := json.NewDecoder(strings.NewReader(target.Channel.ConfigJSON))
+		decoder.UseNumber()
+		if err := decoder.Decode(&publicConfig); err != nil {
+			return Delivery{}, errors.New("channel public configuration is invalid")
+		}
+	}
+	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: publicConfig}, providers.CompiledTemplate{Value: output})
 	if err != nil {
 		return Delivery{}, err
 	}

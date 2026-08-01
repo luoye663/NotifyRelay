@@ -52,6 +52,7 @@ type Condition struct {
 
 type ChannelSnapshot struct {
 	ID, Name, ProviderType string
+	ConfigJSON             string
 	ConfigVersion          int
 	MaxAttempts            int
 	Archived               bool

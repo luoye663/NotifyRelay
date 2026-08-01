@@ -24,12 +24,12 @@ type IngestStore struct{ DB *Database }
 func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing.Target, error) {
 	result := make([]routing.Target, 0, len(ids))
 	for _, id := range ids {
-		row := s.DB.Read.QueryRowContext(ctx, `SELECT c.id,c.name,c.provider_type,c.config_version,c.max_attempts,c.archived_at_ms,mt.id,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.version,mt.enabled,mt.archived_at_ms FROM channels c JOIN message_templates mt ON mt.id=(SELECT id FROM message_templates WHERE provider_type=c.provider_type AND enabled=1 AND archived_at_ms IS NULL ORDER BY is_builtin DESC,created_at_ms,id LIMIT 1) WHERE c.id=? AND c.archived_at_ms IS NULL`, id)
+		row := s.DB.Read.QueryRowContext(ctx, `SELECT c.id,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.archived_at_ms,mt.id,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.version,mt.enabled,mt.archived_at_ms FROM channels c JOIN message_templates mt ON mt.id=(SELECT id FROM message_templates WHERE provider_type=c.provider_type AND enabled=1 AND archived_at_ms IS NULL ORDER BY is_builtin DESC,created_at_ms,id LIMIT 1) WHERE c.id=? AND c.archived_at_ms IS NULL`, id)
 		var target routing.Target
 		var archived, templateArchived sql.NullInt64
 		var extra string
 		var templateEnabled int
-		if err := row.Scan(&target.Channel.ID, &target.Channel.Name, &target.Channel.ProviderType, &target.Channel.ConfigVersion, &target.Channel.MaxAttempts, &archived, &target.Template.ID, &target.Template.ProviderType, &target.Template.Draft.Format, &target.Template.Draft.SubjectTemplate, &target.Template.Draft.TitleTemplate, &target.Template.Draft.BodyTemplate, &extra, &target.Template.Version, &templateEnabled, &templateArchived); errors.Is(err, sql.ErrNoRows) {
+		if err := row.Scan(&target.Channel.ID, &target.Channel.Name, &target.Channel.ProviderType, &target.Channel.ConfigJSON, &target.Channel.ConfigVersion, &target.Channel.MaxAttempts, &archived, &target.Template.ID, &target.Template.ProviderType, &target.Template.Draft.Format, &target.Template.Draft.SubjectTemplate, &target.Template.Draft.TitleTemplate, &target.Template.Draft.BodyTemplate, &extra, &target.Template.Version, &templateEnabled, &templateArchived); errors.Is(err, sql.ErrNoRows) {
 			continue
 		} else if err != nil {
 			return nil, err
