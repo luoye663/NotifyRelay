@@ -143,15 +143,18 @@ test("live service login, session recovery, token and logout", async ({
       routeStatus: route.status,
       tokenStatus: token.status,
       submitStatus: submitted.status,
+      token: token.body.data.token as string,
     };
   }, testInfo.project.name);
-  expect(digestSetup).toEqual({
-    channelStatus: 200,
-    templateStatus: 201,
-    routeStatus: 201,
-    tokenStatus: 201,
-    submitStatus: 202,
-  });
+  expect(digestSetup).toEqual(
+    expect.objectContaining({
+      channelStatus: 200,
+      templateStatus: 201,
+      routeStatus: 201,
+      tokenStatus: 201,
+      submitStatus: 202,
+    }),
+  );
   await page.getByRole("button", { name: "返回控制台" }).click();
   await page.getByRole("button", { name: "摘要桶" }).click();
   const digestRow = page
@@ -160,6 +163,27 @@ test("live service login, session recovery, token and logout", async ({
   await expect(digestRow).toContainText("1 / 1 / 0");
   page.once("dialog", (dialog) => dialog.accept());
   await digestRow.getByRole("button", { name: "立即关闭" }).click();
+  const lateDigest = await page.evaluate(
+    async ({ project, token }) => {
+      const response = await fetch("/api/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: "Late digest event",
+          content: "must be rejected after manual close",
+          route_key: `digest-${project}`,
+          metadata: { service: `live-${project}` },
+        }),
+      });
+      const body = await response.json();
+      return { status: response.status, code: body.error?.code };
+    },
+    { project: testInfo.project.name, token: digestSetup.token },
+  );
+  expect(lateDigest).toEqual({ status: 409, code: "DIGEST_WINDOW_CLOSED" });
   await expect(digestRow).toContainText("flushed", { timeout: 5_000 });
   await digestRow.getByRole("button", { name: "详情" }).click();
   await expect(page.getByText("输出投递：", { exact: false })).toBeVisible();

@@ -10,6 +10,7 @@ import (
 
 	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/digest"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/ingest"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
@@ -128,6 +129,72 @@ func TestDigestMaxOpenAtomicRaceAndClosedWindow(t *testing.T) {
 	}
 }
 
+func TestDigestZeroLateToleranceUsesStoredWindowEnd(t *testing.T) {
+	db, writer, token, now := stage10Writer(t, 10000, "count_only", 10)
+	current := func(key, content string) ingest.MessageInput {
+		return ingest.MessageInput{Content: content, RouteKey: "digest", Metadata: map[string]any{"service": key}, ScheduledAt: &now}
+	}
+	submit(t, writer, token, []ingest.MessageInput{current("manual", "first")})
+	submit(t, writer, token, []ingest.MessageInput{current("manual", "future open joins")})
+	var bucketID string
+	var count int
+	if err := db.Read.QueryRow(`SELECT id,item_count FROM digest_buckets WHERE aggregation_key='manual'`).Scan(&bucketID, &count); err != nil || count != 2 {
+		t.Fatalf("future open count=%d id=%q err=%v", count, bucketID, err)
+	}
+	service := digest.NewService(storage.DigestStore{DB: db}, clock.Fixed{Time: now})
+	if err := service.Close(context.Background(), bucketID, digest.Actor{ID: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	assertDigestClosedWithoutCountChange(t, db, writer, token, current("manual", "after close"), "manual", 2)
+
+	submit(t, writer, token, []ingest.MessageInput{current("expired", "before expiry")})
+	if _, err := db.Write.Exec(`UPDATE digest_buckets SET window_end_ms=? WHERE aggregation_key='expired'`, now.Add(-time.Millisecond).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	assertDigestClosedWithoutCountChange(t, db, writer, token, current("expired", "expired unclaimed"), "expired", 1)
+
+	oldScheduled := now.Add(-5 * time.Second)
+	old := ingest.MessageInput{Content: "new old window", RouteKey: "digest", Metadata: map[string]any{"service": "old"}, ScheduledAt: &oldScheduled}
+	result := submitResult(writer, token, []ingest.MessageInput{old})
+	if !errors.Is(result.Err, ingest.ErrDigestWindowClosed) {
+		t.Fatalf("new old window error=%v", result.Err)
+	}
+	if err := db.Read.QueryRow(`SELECT count(*) FROM digest_buckets WHERE aggregation_key='old'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("old window buckets=%d err=%v", count, err)
+	}
+	var messagesBefore, messagesAfter int
+	_ = db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&messagesBefore)
+	atomic := submitResult(writer, token, []ingest.MessageInput{current("atomic-valid", "must roll back"), old})
+	if !errors.Is(atomic.Err, ingest.ErrDigestWindowClosed) {
+		t.Fatalf("atomic late error=%v", atomic.Err)
+	}
+	_ = db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&messagesAfter)
+	if messagesAfter != messagesBefore {
+		t.Fatalf("atomic late batch left messages before=%d after=%d", messagesBefore, messagesAfter)
+	}
+	if err := db.Read.QueryRow(`SELECT count(*) FROM digest_buckets WHERE aggregation_key='atomic-valid'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("atomic late batch left buckets=%d err=%v", count, err)
+	}
+	submit(t, writer, token, []ingest.MessageInput{current("normal", "current window")})
+}
+
+func assertDigestClosedWithoutCountChange(t *testing.T, db *storage.Database, writer *ingest.Writer, token auth.APIToken, input ingest.MessageInput, key string, want int) {
+	t.Helper()
+	var messagesBefore, messagesAfter, count int
+	_ = db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&messagesBefore)
+	result := submitResult(writer, token, []ingest.MessageInput{input})
+	if !errors.Is(result.Err, ingest.ErrDigestWindowClosed) {
+		t.Fatalf("key %s late error=%v", key, result.Err)
+	}
+	if err := db.Read.QueryRow(`SELECT item_count FROM digest_buckets WHERE aggregation_key=?`, key).Scan(&count); err != nil || count != want {
+		t.Fatalf("key %s count=%d want=%d err=%v", key, count, want, err)
+	}
+	_ = db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&messagesAfter)
+	if messagesAfter != messagesBefore {
+		t.Fatalf("key %s left message before=%d after=%d", key, messagesBefore, messagesAfter)
+	}
+}
+
 func stage10Writer(t *testing.T, maxOpen int, overflow string, maxItems int) (*storage.Database, *ingest.Writer, auth.APIToken, time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -136,7 +203,7 @@ func stage10Writer(t *testing.T, maxOpen int, overflow string, maxItems int) (*s
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	now := time.Date(2026, 8, 1, 0, 0, 2, 345000000, time.UTC)
+	now := time.Date(2026, 8, 1, 0, 0, 10, 0, time.UTC)
 	seedIngestFixtures(t, db, now)
 	if _, err := db.Write.Exec(`UPDATE routing_rule_targets SET aggregate_key_template='{{ metadata "service" }}',aggregate_overflow=?,aggregate_max_items=? WHERE id='target-digest'`, overflow, maxItems); err != nil {
 		t.Fatal(err)

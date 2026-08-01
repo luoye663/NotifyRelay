@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -145,6 +146,71 @@ func TestRenderErrorRetryAndManualClose(t *testing.T) {
 	if err := db.Read.QueryRow(`SELECT count(*) FROM audit_logs WHERE action IN ('digest.error','digest.retry','digest.close','digest.flush')`).Scan(&audits); err != nil || audits < 4 {
 		t.Fatalf("digest audits=%d err=%v", audits, err)
 	}
+}
+
+func TestParentCancellationKeepsClaimsForLeaseRecovery(t *testing.T) {
+	db, baseStore, now := digestFixture(t, 4)
+	store := &cancelLoadStore{Store: baseStore, entered: make(chan struct{})}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	parent, cancelParent := context.WithCancel(context.Background())
+	flusher := digest.NewFlusher(store, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), logger)
+	if err := flusher.Start(parent); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-store.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("flusher did not reach coordinated LoadClaim")
+	}
+	cancelParent()
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Second)
+	defer closeCancel()
+	if err := flusher.Close(closeCtx); err != nil {
+		t.Fatalf("Close() after parent cancellation: %v", err)
+	}
+	if flusher.Ready() {
+		t.Fatal("flusher remained ready after parent cancellation")
+	}
+	var processing, errorBuckets, errorAudits int
+	if err := db.Read.QueryRow(`SELECT (SELECT count(*) FROM digest_buckets WHERE status='processing'),(SELECT count(*) FROM digest_buckets WHERE status='error'),(SELECT count(*) FROM audit_logs WHERE action='digest.error')`).Scan(&processing, &errorBuckets, &errorAudits); err != nil {
+		t.Fatal(err)
+	}
+	if processing != 4 || errorBuckets != 0 || errorAudits != 0 {
+		t.Fatalf("after cancellation processing=%d error=%d error_audits=%d", processing, errorBuckets, errorAudits)
+	}
+
+	recoveryTime := now.Add(digest.DefaultLease + time.Millisecond)
+	recovered, err := baseStore.RecoverExpired(context.Background(), recoveryTime, 100)
+	if err != nil || recovered != 4 {
+		t.Fatalf("RecoverExpired()=%d,%v", recovered, err)
+	}
+	restarted := digest.NewFlusher(baseStore, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: recoveryTime}, ids.NewULIDGenerator(), logger)
+	claimed, err := restarted.FlushOnce(context.Background())
+	if err != nil || claimed != 4 {
+		t.Fatalf("restarted FlushOnce()=%d,%v", claimed, err)
+	}
+	if _, err := restarted.FlushOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var flushed, messages, deliveries int
+	if err := db.Read.QueryRow(`SELECT (SELECT count(*) FROM digest_buckets WHERE status='flushed'),(SELECT count(*) FROM messages WHERE source='system:digest'),(SELECT count(*) FROM deliveries WHERE kind='system')`).Scan(&flushed, &messages, &deliveries); err != nil {
+		t.Fatal(err)
+	}
+	if flushed != 4 || messages != 4 || deliveries != 4 {
+		t.Fatalf("recovered outputs flushed=%d messages=%d deliveries=%d", flushed, messages, deliveries)
+	}
+}
+
+type cancelLoadStore struct {
+	digest.Store
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (s *cancelLoadStore) LoadClaim(ctx context.Context, _ digest.Claim) (digest.Work, error) {
+	s.once.Do(func() { close(s.entered) })
+	<-ctx.Done()
+	return digest.Work{}, ctx.Err()
 }
 
 func digestFixture(t *testing.T, buckets int) (*storage.Database, storage.DigestStore, time.Time) {

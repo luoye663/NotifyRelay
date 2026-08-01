@@ -169,9 +169,14 @@ func persistCommand(ctx context.Context, tx *sql.Tx, command ingest.PreparedComm
 			target := digest.Target
 			var bucketID string
 			var status string
+			var windowEnd int64
 			var itemCount, stored, maxItems int
-			err = tx.QueryRowContext(ctx, `SELECT id,status,item_count,stored_count,max_items FROM digest_buckets WHERE route_target_id=? AND aggregation_key=? AND window_start_ms=?`, target.ID, digest.AggregationKey, millis(digest.WindowStart)).Scan(&bucketID, &status, &itemCount, &stored, &maxItems)
+			err = tx.QueryRowContext(ctx, `SELECT id,status,window_end_ms,item_count,stored_count,max_items FROM digest_buckets WHERE route_target_id=? AND aggregation_key=? AND window_start_ms=?`, target.ID, digest.AggregationKey, millis(digest.WindowStart)).Scan(&bucketID, &status, &windowEnd, &itemCount, &stored, &maxItems)
 			if errors.Is(err, sql.ErrNoRows) {
+				windowEnd = millis(digest.WindowEnd)
+				if millis(message.Input.Created) >= windowEnd {
+					return ingest.Result{}, ingest.ErrDigestWindowClosed
+				}
 				var open int
 				if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM digest_buckets WHERE status='open'`).Scan(&open); err != nil {
 					return ingest.Result{}, err
@@ -187,7 +192,7 @@ func persistCommand(ctx context.Context, tx *sql.Tx, command ingest.PreparedComm
 			if err != nil {
 				return ingest.Result{}, err
 			}
-			if status != "open" {
+			if status != "open" || millis(message.Input.Created) >= windowEnd {
 				return ingest.Result{}, ingest.ErrDigestWindowClosed
 			}
 			itemCount++

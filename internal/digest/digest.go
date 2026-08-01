@@ -124,7 +124,8 @@ type Flusher struct {
 	lease     time.Duration
 	ctx       context.Context
 	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	mu        sync.Mutex
+	done      chan struct{}
 	running   atomic.Bool
 }
 
@@ -137,28 +138,35 @@ func NewFlusher(store Store, engine *templates.Engine, registry *providers.Regis
 }
 
 func (f *Flusher) Start(ctx context.Context) error {
-	if f.running.Swap(true) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.running.Load() {
 		return nil
 	}
 	if _, err := f.store.RecoverExpired(ctx, f.clock.Now(), 1000); err != nil {
-		f.running.Store(false)
 		return err
 	}
-	f.ctx, f.cancel = context.WithCancel(context.Background())
-	f.wg.Add(1)
-	go f.run()
+	f.ctx, f.cancel = context.WithCancel(ctx)
+	f.done = make(chan struct{})
+	f.running.Store(true)
+	go f.run(f.ctx, f.done)
 	return nil
 }
 
 func (f *Flusher) Ready() bool { return f.running.Load() }
 
 func (f *Flusher) Close(ctx context.Context) error {
-	if !f.running.Swap(false) {
+	f.mu.Lock()
+	done := f.done
+	cancel := f.cancel
+	if done == nil {
+		f.mu.Unlock()
 		return nil
 	}
-	f.cancel()
-	done := make(chan struct{})
-	go func() { f.wg.Wait(); close(done) }()
+	if cancel != nil {
+		cancel()
+	}
+	f.mu.Unlock()
 	select {
 	case <-done:
 		return nil
@@ -167,22 +175,27 @@ func (f *Flusher) Close(ctx context.Context) error {
 	}
 }
 
-func (f *Flusher) run() {
-	defer f.wg.Done()
+func (f *Flusher) run(ctx context.Context, done chan struct{}) {
+	defer func() {
+		f.mu.Lock()
+		f.running.Store(false)
+		close(done)
+		f.mu.Unlock()
+	}()
 	flushTicker := time.NewTicker(f.interval)
 	recoveryTicker := time.NewTicker(RecoveryInterval)
 	defer flushTicker.Stop()
 	defer recoveryTicker.Stop()
 	for {
 		select {
-		case <-f.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-flushTicker.C:
-			if _, err := f.FlushOnce(f.ctx); err != nil && !errors.Is(err, context.Canceled) {
+			if _, err := f.FlushOnce(ctx); err != nil && !contextEnded(ctx, err) {
 				f.logger.Error("digest flush failed", "component", "digest", "error", err)
 			}
 		case <-recoveryTicker.C:
-			if _, err := f.store.RecoverExpired(f.ctx, f.clock.Now(), 1000); err != nil && !errors.Is(err, context.Canceled) {
+			if _, err := f.store.RecoverExpired(ctx, f.clock.Now(), 1000); err != nil && !contextEnded(ctx, err) {
 				f.logger.Error("digest lease recovery failed", "component", "digest", "error", err)
 			}
 		}
@@ -196,8 +209,14 @@ func (f *Flusher) FlushOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	for _, claim := range claims {
-		if err := f.process(ctx, claim); err != nil && !errors.Is(err, context.Canceled) {
+		if err := ctx.Err(); err != nil {
+			return len(claims), err
+		}
+		if err := f.process(ctx, claim); err != nil && !contextEnded(ctx, err) {
 			f.logger.Warn("digest bucket moved to error", "component", "digest", "bucket_id", claim.ID, "error", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return len(claims), err
 		}
 	}
 	return len(claims), nil
@@ -269,6 +288,9 @@ func (f *Flusher) process(ctx context.Context, claim Claim) error {
 }
 
 func (f *Flusher) fail(ctx context.Context, claim Claim, cause error) error {
+	if contextEnded(ctx, cause) {
+		return cause
+	}
 	now := f.clock.Now()
 	failCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -277,6 +299,10 @@ func (f *Flusher) fail(ctx context.Context, claim Claim, cause error) error {
 		return errors.Join(cause, markErr)
 	}
 	return cause
+}
+
+func contextEnded(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
 func safeError(err error) string {
