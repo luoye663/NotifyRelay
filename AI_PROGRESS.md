@@ -168,3 +168,14 @@
 - 回归证据：Store 测试确认 dead+pending 返回 conflict、dead+missing 返回 not found，原 dead/pending 状态不变且 queue audit 为 0；Manager 测试通过阻塞 Provider、管理员取消 processing 和观察 `Complete(false)`，证明 stale retryable failure 后 4 个有效失败仍为 failures=4/blocked=false，stale success 前 2 个有效失败加后续 1 个仍为 failures=3/blocked=false。未暴露生产调试 API。
 - 边界：仅修改 Queue/SQLite Store 及测试；API 既有 ErrConflict/ErrNotFound 到 409/404 映射可直接复用。未修改迁移、Provider 网络实现、Digest Bucket/Flusher 或其他阶段 9+ 内容。
 - 修复提交哈希：`74c63b701ab4af5ce5edb390a91f7caf778fe0ff`
+
+### 阶段 8 Scheduler 限流主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T17:25:30+08:00
+- 主验收问题：Scheduler 在 Claim 前从 token bucket 扣除最多 `capacity` 个 token，但空 Claim、部分 Claim 和 Claim error 都不归还未实际使用的额度；空闲轮询会耗尽 burst，使低速通道的新任务无意义等待完整补充周期。
+- 修复内容：保留 Claim 前 token 预留以确保数据库领取不超过限流；Claim 成功后在 Runtime 锁内归还 `allowed-len(items)`，Claim error 归还全部 `allowed`，`tokenBucket.refund` 始终封顶 burst。max concurrency、Claim 上限、热更新和关闭流程不变。
+- 确定性测试：使用不推进的固定 Clock 和 `.25/s` 低速通道，证明 burst=1 空闲完成 3 次数据库轮询后插入任务仍在 500ms 内成功；burst=3 首次 `limit=3` 只领取 1 条后，两个后续任务在下一次 Claim 中一次领取 2 条；注入首次 Claim error 后唯一 token 也能在下一轮立即复用。没有等待 4 秒补充周期，定向 race 连续 10 次通过。
+- 验证摘要：阶段五条命令、`go test -race ./internal/...`、`make check`、`make build`、默认 Playwright、全新隔离 live desktop/mobile E2E 和 `git diff --check` 均退出 0；live 为 `5 passed`，日志无 ERROR、SQLite lock/BUSY 或凭证，停止后无 WAL/SHM 和进程。
+- 边界：仅修改 Queue Scheduler/token bucket 和 Manager 集成测试；未修改 Store/API/迁移、真实 Provider 网络协议、Digest Flusher 或其他阶段 9+ 内容。
+- 修复提交哈希：`984fe07f57e79dcc41cfbfc39cf5af7ff61e5275`

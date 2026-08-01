@@ -176,3 +176,13 @@
 - 测试与结果：新增 dead+pending/dead+missing 全事务回滚与零审计 Store 测试；新增真实 Manager stale retryable/stale success 测试，后续有效结果分别证明 failures=4 未熔断及 failures=3 未清零。定向 race `-count=10`、阶段五条命令、`go test -race ./internal/...`、`make check`、构建、默认 E2E、全新 live E2E `5 passed` 均通过；日志、WAL/SHM 和进程清理通过。
 - 边界：四个 Queue/Store 源码和测试文件的最小修复；复用既有 409/404 API 映射；迁移零差异，未进入阶段 9/10。
 - 修复提交哈希：`74c63b701ab4af5ce5edb390a91f7caf778fe0ff`
+
+### 阶段 8 Scheduler 限流主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T17:25:30+08:00
+- 验收问题：每 50ms 调度先扣除 allowed tokens，空/部分 Claim 及错误不结算，空闲低速 Channel 会提前耗尽 burst。
+- 修复内容：Claim 前继续预留以限制领取上限；成功归还 `allowed-claimed`，错误归还全部，归还操作在 Runtime 锁内且不超过 burst；并发槽位、热更新和关闭语义保持。
+- 测试与结果：固定 Clock 下 `.25/s, burst=1` 空轮询 3 次后任务 500ms 内成功；`burst=3` 部分 Claim 1 后下一次 Claim 2；首次 Claim error 后 token 立即复用。定向 race `-count=10`、阶段五条命令、内部 race、`make check`、构建、默认 E2E、全新 live E2E `5 passed` 均通过，日志和进程清理通过。
+- 边界：仅 Queue Scheduler 和测试，无迁移/API/阶段 9/10 修改。
+- 修复提交哈希：`984fe07f57e79dcc41cfbfc39cf5af7ff61e5275`
