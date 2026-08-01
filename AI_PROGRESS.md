@@ -123,3 +123,15 @@
 - 事实纠正：此前“验收后无残留进程”的报告不准确。主 Agent 发现 PID 157284 仍运行 `/tmp/go-build.../notifyd serve --bind 127.0.0.1:18088 --data-dir /tmp/opencode/notifyrelay-stage6-acceptance/data`；原流程终止了 `go run` 控制进程，但未正确识别其仍存活的编译子进程。
 - 影响与处置：残留进程占用 18088 并持有已初始化数据库，导致主 Agent 首次 E2E 连接旧实例后 bootstrap 超时。主 Agent 已对 PID 157284 执行 SIGTERM 并删除该隔离目录，随后改用新端口 18089，设置 `CI=1` 强制启动新 Vite，在新隔离环境中真实 E2E `5 passed`，并确认自身进程和数据清理完成。
 - 边界：本项仅纠正验收与清理记录，不涉及源码、迁移或阶段 7 实现。
+
+## 阶段 7：路由、IngestWriter、幂等和接入 API
+
+- 状态：成功
+- 时间：2026-08-01T15:24:00+08:00 至 2026-08-01T16:13:26+08:00
+- Git 实现提交哈希：`5ae11cdafeea3b45da8e49300a78b5a3091b686f`
+- 完成项：受控 Rule Compiler/Matcher（all/any/none、Metadata、glob、RE2）和 `atomic.Pointer` 完整快照；Route CRUD、排序、test-match、事务提交后 reload；Token allowlist/default route key/reject-if-no-route/rate/burst/scope 依赖和完整管理页面；严格 MessageInput 规范化、请求 Hash、Token 内存限流、8192 有界 IngestWriter、5ms/200 聚合、500 条独立原子事务、关闭 flush；immediate 无密钥 Payload 快照/hash/version；Digest Bucket/item/count/drop 和 Message 关联；单条/批量/Token 自有状态 API；Queue/DB/磁盘保护；真实 `notifyload`。
+- 验证摘要：阶段 15.1 五条命令、`go test -race ./internal/...`、最终 `make check`、`make build`、默认 Playwright（2 passed/3 skipped）、全新隔离真实 desktop/mobile Playwright（5 passed）、API 接入预检和最终 60 秒负载均退出 0。真实 API 预检创建 Fake Channel、Template、immediate/digest Route 和 direct allowlist Token，503 条消息全部提交并查询，幂等冲突为 409。最终计时负载 `accepted=17998 verified=17998 errors=0 verify_errors=0 duration=1m0.038s rate=299.8`；数据库精确为 `messages=18501 deliveries=18500 attempts=0 digest_buckets=1 digest_links=1 migrations=2`；日志无 `database is locked`、`SQLITE_BUSY`、ERROR、422、429、500 或 503。
+- 关键决策：预计算在事务外完成，内部批次用单事务和 Command Savepoint 隔离调用方业务失败；公共 500 请求始终是单 Command/单事务。幂等 Hash 排除幂等键并保留“未提供 scheduled_at”的语义，避免重试时间改变 Hash。路由/Channel/Template 修改提交后 reload 完整不可变快照；已有 Digest 历史的 Target 配置变化生成新 Target ID，旧 Target 禁用保留。新增 `0002_message_digest_targets.sql` 记录所有聚合消息与桶关系，即使样本超限也能正确查询状态和幂等结果；`0001_initial.sql` 未修改。直接 Channel 使用首个启用、未归档且 Provider 匹配的默认/用户模板，禁用 Channel 可积压，归档 Channel 被拒绝。
+- 偏差：权威性能示例首次按默认 bind 启动时，全新库 Setup 返回 403；原因是既有默认 `0.0.0.0:8080` 与阶段 3“非 loopback 必须配置 APP_SETUP_TOKEN”约束冲突，计时负载未开始。清理后仅增加 `--bind 127.0.0.1:8080`，完整重跑 60 秒。一次并行运行 ESLint 与 Playwright 时，Playwright 清理 `web/test-results` 导致 ESLint `ENOENT` 退出 2；任务结束后独立重跑及最终 `make check` 均退出 0。执行环境仍是 Node.js 22.22.3，低于目标 Node 24，pnpm 有 engine 警告。
+- 未解决问题：实际远程仓库地址和占位 Go Module 仍未知；未在 Node 24 验证。真实 Provider Render 仍仅 Fake/Generic JSON 可用；其他 Provider 的阶段 6 限制不变。阶段 7 只创建 pending Delivery/open Digest Bucket，不消费任务，不执行 Provider Send，不关闭摘要桶。
+- 下一阶段最小上下文：阶段 8 可从 `deliveries` 的 pending/test 数据、已快照的 `rendered_payload_json/template_version/payload_hash`、当前 Channel 配置和既有 Provider Fake 契约实现 Queue Manager、Scheduler、Claim/Lease、Worker、Retry/Dead/Reconciler；必须保持 Claim 短事务、网络调用在事务外、租约 Token 条件更新，并继续让禁用 Channel 只领取 test。不要在阶段 8 实现真实 Provider 网络协议（阶段 9）或 Digest Flusher（阶段 10）。

@@ -130,3 +130,16 @@
 - 验收影响：残留服务继续占用 18088，并使用已完成初始化的旧隔离数据库；主 Agent 首次重验因此连接到旧实例，`live-bootstrap` 等待一次性 Setup 时超时。该失败不是新代码行为结论，属于验收环境污染。
 - 主 Agent 处置与重验：主 Agent 已向 PID 157284 发送 SIGTERM 并删除 `/tmp/opencode/notifyrelay-stage6-acceptance`，随后使用新端口 18089 和新隔离数据目录，并设置 `CI=1` 强制启动新的 Vite 服务；真实 desktop/mobile E2E 最终 `5 passed`，且主 Agent 已确认其启动的进程与数据清理完成。
 - 边界：本次只修正文档事实，没有源码、测试、迁移、配置或阶段 7 变更。
+
+## 阶段 7：路由、IngestWriter、幂等和接入 API
+
+- 状态：成功
+- 时间：2026-08-01T15:24:00+08:00 至 2026-08-01T16:13:26+08:00
+- 完成项：Routing Rule Compiler/Matcher、不可变原子快照、Route CRUD/reorder/test-match；Token direct allowlist/default route/reject no route/rate/burst/scope 安全语义及管理页面；MessageInput 严格校验和规范 Hash；5ms/200、容量 8192、关闭 flush 的 IngestWriter；Command Savepoint 隔离和 500 条原子事务；immediate Payload 快照、Digest Bucket/计数/样本与全量消息关联；单条/批量/自有状态 API、Token 限流、Queue/DB/磁盘保护；并发真实 HTTP `notifyload`；OpenAPI/生成类型/README/双二进制 Make build。
+- 变更文件：新增 `internal/routing`、`internal/ingest`、SQLite Route/Ingest Store、管理/公共 HTTP、`cmd/notifyload`、`migrations/0002_message_digest_targets.sql`、Route/Token Vue 页面和 API；修改 App 生命周期、Auth Token 字段、Channel/Template 快照 reload、OpenAPI/类型、Makefile/README。`0001_initial.sql` 零差异。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (最终 0)；`go vet ./...` (0)；`pnpm --dir web lint`（与 Playwright 并行首轮因 `test-results` 目录竞态 2，独立及最终 0）；`pnpm --dir web test --run` (0，3 files/7 tests)；`go test -race ./internal/...` (0)；`make check` (0)；`make build` (0，产出 `dist/notifyd`/`dist/notifyload`)；默认 Playwright (0，2 passed/3 skipped)；隔离真实 Playwright (0，5 passed)；真实 API 预检 (0，503 accepted/verified，幂等冲突 409)；最终 `notifyload --rate 300 --duration 60s --batch-size 1` (0，真实 60.038 秒)；`git diff --check`、Secret/运行 DB/进程/`0001_initial.sql` 扫描 (0)。
+- 测试结果：all/any/none、regex/glob/Metadata 深度和规则 stop/order；直接 Channel scope/allowlist；相同幂等 Body 复用、不同 Body 冲突；Command 原子回滚；500 条批量；Digest 样本上限后仍保留状态关联且不重复增桶；Writer queue 满和关闭 flush；真实 API immediate/digest/direct/batch/status；无 Attempt/Send 均通过。最终性能 `accepted=17998 verified=17998 errors=0 verify_errors=0 rate=299.8/s`；含预检数据库为 Message 18501、Delivery 18500、Attempt 0、Bucket/Link 各 1，未出现 SQLite lock/BUSY 或 5xx。
+- 技术决策：内部多个调用方共享事务并以 Savepoint 隔离业务失败，大事务错误仍整批回滚；500 公共请求不拆分。路由快照嵌入 Channel/Template 渲染信息，三类管理变更提交后完整 reload。直接模式与路由模式按 scope 明确二选一/组合，并按 Channel+Template 去重。新增 0002 只补全聚合消息全量关联，不修改已发布初始迁移。历史 Digest 引用的 Target 不删除，配置变化使用新 ID。
+- 偏差与风险：默认非 loopback bind 与 Setup Token 约束使权威示例在全新库首次返回 403；未开始计时，改为 loopback 后完整重跑 60 秒。Node.js 22.22.3 低于目标 24，未视为 Node 24 验证；远程地址/Go Module 未知。没有 Scheduler/Worker/Claim/Retry/Dead/Reconciler、Provider Send 或 Digest Flusher，阶段 5 test Delivery 仍未消费。
+- 下一阶段最小上下文：阶段 8 只消费现有 pending/test Delivery，实现每 Channel Scheduler、Claim/Lease、Worker、Retry/Dead/Reconciler 和租约恢复；使用入队时 Payload 快照、发送时当前 Channel Secret/Config，网络必须在事务外，完成更新必须校验 lease token。真实 Provider 网络发送和 Digest Flusher 分别保留阶段 9/10。
+- 实现提交哈希：`5ae11cdafeea3b45da8e49300a78b5a3091b686f`
