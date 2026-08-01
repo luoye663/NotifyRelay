@@ -33,3 +33,15 @@
 - 偏差：执行环境 Node.js 22.22.3 低于目标 Node.js 24，前端命令出现 engine 警告，未在 Node 24 验证；首次总测试因 readiness 接口补丁未完整落地而失败，修正后所有最终验证通过。
 - 未解决问题：实际远程仓库地址及占位 Go Module 仍未知；Node.js 24 LTS 环境验证尚未执行；阶段边界内未实现 backup 或任何阶段 3 功能。
 - 下一阶段最小上下文：阶段 2 已提供完整初始 DDL、SQLite 双池、嵌入迁移器、doctor、数据库 readiness、事务 helper 和隔离测试库模式；后续阶段可基于显式 `*sql.Tx` 组合数据操作，不应绕过参数绑定或创建嵌套事务假象。
+
+## 阶段 3：密钥、管理员认证和 API Token 基础
+
+- 状态：成功
+- 开始时间：2026-08-01T13:04:00+08:00
+- 完成时间：2026-08-01T13:33:34+08:00
+- Git 实现提交哈希：`9dc39c0163575b9d6a94ad1702cd95c6d9bf684c`
+- 验证摘要：阶段 3 指定的 Go 格式化、完整测试、vet、前端 lint 和 Vitest 均通过；额外的完整 race、`make check`、前端构建、OpenAPI 类型一致性、桌面/移动 Playwright、真实隔离 Go API 浏览器流程及 `govulncheck` 均通过。真实浏览器完成 Setup、刷新恢复 Session/CSRF、创建一次性 API Token、Logout 和再次 Login；数据库及日志扫描无测试密码、Session Token 或完整 API Token，Master Key 为 `0600`，关闭后无 WAL/SHM 或进程残留。
+- 关键决策：`APP_MASTER_KEY` 严格接受 Base64 32 字节，否则原子创建 `data/master.key`；Secret Map 使用规范 JSON、AES-256-GCM、随机 12-byte nonce 和 Channel AAD；密码固定 Argon2id 文档参数及 PHC；所有 Auth/Token 状态组合与审计通过显式事务写入；Session/CSRF/API Token 仅存 SHA-256 Hash，CSRF 明文通过同源 Strict Cookie 恢复到前端内存；活动时间每 60 秒合并写并在关闭时尽力 Flush；默认 CORS 关闭，可信代理仅影响客户端 IP 和 Secure Cookie proto。
+- 偏差：一次前端聚合验证因误在仓库根目录执行而以 `ERR_PNPM_NO_PKG_MANIFEST` 退出 1，随后在 `web/` 正确重跑通过；真实浏览器首轮因 Vite 代理保留浏览器 Origin 但后端看到目标 Host 而被 Origin 校验拒绝，修正开发代理 Origin 后重跑通过；首轮明文扫描尝试使用环境中不存在的 `rg`，随后改用可用的 `grep` 严格重跑通过。当前 Node.js 22.22.3 低于目标 Node.js 24，所有 pnpm 命令均出现 engine 警告，未视为 Node 24 验证。
+- 未解决问题：实际远程仓库地址及占位 Go Module 替换值仍未知；Node.js 24 LTS 环境验证尚未执行；生产单二进制静态资源嵌入尚未到计划阶段，当前浏览器开发验收使用 Vite 同源代理。未实现任何 Provider Registry、动态表单、Channel、消息接入、队列或其他阶段 4+ 功能。
+- 下一阶段最小上下文：阶段 3 提供 `auth.Service`、SQLite `AuthStore`、标准管理 API 响应、Session/CSRF 中间件、API Token scope 中间件、Master Key/Secret Manager、统一日志脱敏及 Setup/Login/Auth Store。阶段 4 只能在这些认证边界后实现 Provider Definition/Registry 和动态表单，不应修改已发布 `0001_initial.sql`，也不应让 Provider 配置或 Secret 进入日志、LocalStorage 或公开 DTO。

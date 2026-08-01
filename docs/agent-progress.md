@@ -30,3 +30,16 @@
 - 偏差与风险：当前 Node.js 22.22.3 低于目标 Node.js 24，未进行 Node 24 验证；实际远程仓库地址和占位 Go Module 仍未知；真实 backup 与阶段 3 及后续功能未实现。
 - 下一阶段最小上下文：SQLite 双池和完整 schema 已就绪；迁移资产位于根 `migrations/`；所有事务组合应显式传递 `*sql.Tx`，所有动态值继续参数绑定；Storage 不进行网络访问。
 - 实现提交哈希：`7ceacf738be04a52384f9f8f97d9b317469bcf7a`
+
+## 阶段 3：密钥、管理员认证和 API Token 基础
+
+- 状态：成功
+- 时间：2026-08-01T13:04:00+08:00 至 2026-08-01T13:33:34+08:00
+- 完成项：Master Key 环境加载/文件生成及 `0600` 检查；AES-256-GCM Secret Manager、随机 nonce 和 Channel AAD；Argon2id PHC；一次性 Setup；Login/Logout/Me/改密/Session 列表与撤销；HttpOnly Strict Session Cookie、Strict CSRF Cookie、Origin/Host、可信代理 Secure proto、CORS 默认关闭；同用户名/同 IP 五次失败锁五分钟及有界内存状态；API Token 创建/列表/更新/轮换/撤销、Hash/Prefix、过期与 scope 中间件、60 秒活动合并与关闭 Flush；Auth/Token 审计；统一管理 API 响应和日志脱敏；OpenAPI；Vue Setup/Login/Auth Store；桌面和窄屏浏览器测试。
+- 变更文件：`internal/auth`、`internal/secrets`、`internal/storage/sqlite/auth_store.go`、`internal/httpapi/admin`、`internal/httpapi/response`、HTTP 安全中间件、日志脱敏、应用/CLI/配置接线、`api/openapi.yaml` 与生成类型、Vue 认证页面/Store/样式/测试、README、Go 依赖；未修改 `migrations/0001_initial.sql`。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node engine 警告)；`pnpm --dir web test --run` (0，Node engine 警告)；`go test -race ./...` (0)；`make check` (0，Node engine 警告)；`pnpm --dir web run api:check` (0，Node engine 警告)；`pnpm --dir web run build` (0，Node engine 警告)；`pnpm --dir web run e2e` (0，桌面/移动各 1 通过，live 用例默认各 1 跳过)；隔离 Go API + `NOTIFYRELAY_LIVE_E2E=1` Playwright (0，真实 Setup/刷新/Token/Logout/Login)；Master Key mode、数据库/日志明文及 WAL/SHM 清理检查 (0)；`go run golang.org/x/vuln/cmd/govulncheck@latest ./...` (0，可达漏洞 0)；`git diff --check` (0)。一次误在仓库根目录执行 pnpm 聚合命令 (1)，在正确目录重跑 (0)；真实浏览器首轮 Origin 代理配置验收 (1)，修正后重跑 (0)；首轮 `rg` 扫描因命令不可用无效，改用 `grep` 重跑 (0)。
+- 测试结果：AES-GCM round trip、随机密文、错误 Key/AAD；环境/文件 Master Key 与权限；Setup 单次和 loopback/non-loopback token；Argon2id 正误密码；用户名/IP 锁定及成功重置；Session idle、CSRF、改密撤销其他会话并轮换 CSRF；可信 HTTPS 代理 Secure Cookie；Token Hash、一次性完整值、scope 中间件、撤销、过期；审计；错误日志脱敏；API Request ID；前端无 LocalStorage 凭证均通过。真实隔离数据库未发现明文密码、Session Token 或 `nr_live_`，无运行文件残留。
+- 技术决策：初始 DDL 已满足阶段 3，不新增迁移；安全组合写与审计同事务；Session 绝对 12h/空闲 2h，活动和 Token `last_used` 最多每 60 秒持久化并关闭 Flush；CSRF 明文仅在同源 Strict Cookie 及 Pinia 内存，Session Cookie 保持 HttpOnly；完整 API Token 仅创建/轮换响应返回；统一 redacting slog Handler 处理敏感键、Query 和 `nr_live_` 模式。
+- 偏差与风险：执行环境 Node.js 22.22.3 低于目标 Node.js 24，未进行 Node 24 验证；实际远程地址和占位 Go Module 仍未知；生产静态资源嵌入未到计划阶段；不包含阶段 4 Provider Registry/DynamicForm 或任何后续业务。
+- 下一阶段最小上下文：可复用 `auth.Service.RequireAPIToken`、管理 Session/CSRF 边界、SQLite 显式事务 Store、`secrets.Manager` 和统一响应/脱敏。阶段 4 仅实现 Provider 契约、Registry、Schema 校验、Definition API 与动态表单，不修改 `0001_initial.sql`，不提前实现 Channel CRUD。
+- 实现提交哈希：`9dc39c0163575b9d6a94ad1702cd95c6d9bf684c`
