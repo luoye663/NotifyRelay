@@ -316,3 +316,12 @@
 - 状态与提交：成功；完成时间 2026-08-01T22:49:48+08:00；修复提交 `b2b5e0e55912fd76f477a32961e415ff8e0eb6ed`。缺口为 `VACUUM INTO` 在umask022下可能产生0644敏感备份，API已有backup目录也未收紧。
 - 修复：VACUUM后Verify前以Lstat、fd Stat、`SameFile`、`File.Chmod`强制文件0600并复核，任一失败清残件；API Create/List拒绝目录symlink/替换并用目录fd收紧0700；CLI不修改已有父目录；列表逐项Lstat跳过symlink。不覆盖和路径防护不回退。
 - 证据：umask022测试严格恢复且不并行；CLI文件0600/父目录0755，API已有0755目录变0700/文件0600，目录symlink拒绝、合法命名条目symlink不列出，在线并发Backup/Verify继续通过。完整Go/race/vet、前端、`make check/build/e2e`、OpenAPI/diff/迁移全0，默认E2E `2 passed/3 skipped`；Node22.22.3警告保留，无临时资源，不进入13。
+
+## 阶段 13：安全加固
+
+- 状态与提交：成功；完成时间2026-08-01T23:27:37+08:00；实现提交`ba69e38586cb8d6f09c804ee55ea50a287315274`，无依赖升级提交。
+- 实现：最外层公共middleware设置文档全部Headers/CSP，无默认CORS，仅直接TLS/可信XFP启用HSTS和Secure Cookie；严格APP_TRUSTED_PROXIES netip CIDR/IP与右向左XFF可信链，malformed/多值/超限安全回退，统一client IP/proto供Setup、Auth、Audit。PUBLIC_BASE_URL严格公开origin/Host，Origin比较scheme/host/port并拒绝null/userinfo/多值，Sec-Fetch-Site补充防跨站且CLI可用。CSRF常量时间；Setup/Login/Reauth按规范username hash+真实IP有界限流，统一登录错误并补安全审计。完整管理mutation矩阵为401/403，新增preview/test-match/re-auth审计。
+- SSRF/注入/脱敏：Generic拒绝模糊URL/整数IP/zone/control/userinfo/非法port，DNS所有答案、redirect每跳和直连dial重验，rebinding/metadata/CGNAT/link-local/multicast/reserved阻断；AllowPrivate只放loopback/RFC1918/ULA，跨origin清敏感Header，Proxy仍目标预检。Header name/hop-by-hop/CRLF/NUL、SMTP/MIME、模板escape、安全函数和机器人JSON测试回归。Redactor覆盖嵌套结构、错误、大小写和常见key/token/secret/signature/password变体、Authorization/Cookie/Set-Cookie、Bot/SMTP/Proxy/Webhook URL；深层值遮罩。SQL/FTS/filter/time/cursor/path恶意HTTP矩阵无500和内部信息，修复Delivery ErrInvalid曾错误返回500。
+- 文档/供应链：新增SECURITY.md（私密报告URL占位、支持版本/响应目标、Secret/Master Key/backup/proxy/webhook、TLS/trusted proxy、日志/SSRF风险），CI固定`govulncheck@v1.6.0`并运行pnpm prod audit，Make增加security-check。PATH原无工具，临时安装到`/tmp/opencode/bin`；govulncheck可达漏洞0，另报导入包5/模块17不可达；pnpm生产依赖无已知漏洞，故不升级依赖。
+- 验收/环境：最终完整Go/race/vet、前端lint/Vitest/build、`make check/build/e2e`、OpenAPI、govulncheck、pnpm audit、diff与0001/0002哈希均0；默认E2E 2 passed/3 live skipped，desktop/mobile Chromium实际Vite资源注入生产CSP后console violation均0，不访问真实Provider。Node22.22.3低于目标24，engine警告保留。无临时DB/Key/WAL/SHM/本阶段进程。
+- 残余与边界：管理员启用出站Proxy后最终DNS/dial由Proxy控制，需可信且自行限制metadata的egress proxy，已写入SECURITY.md。静态embed按阶段15保留，本阶段不做14长稳/性能或15容器发布；未改迁移，未创建阶段14 Agent。
