@@ -107,3 +107,12 @@
 - 偏差：首轮 Go 测试因 Generic Render 补丁未完整落地出现未使用 import，修复后通过；首轮前端 lint 因计时器全局和测试未使用参数失败，修复后通过；首次 `make check` 因新增前端文件未执行 Prettier 退出 2，格式化后完整重跑通过；首次 live E2E 因并行项目共享库时宽泛定位器同时匹配内置模板和另一项目克隆而 1 failed/4 passed，收紧到“内置”状态行并在全新库重跑 5 passed。执行环境仍为 Node.js 22.22.3，低于目标 Node 24，未视为 Node 24 验证。
 - 未解决问题：实际远程仓库地址及占位 Go Module 替换值仍未知；Node.js 24 LTS 环境验证尚未执行。SMTP、Telegram、钉钉、飞书、WeCom Provider Render 在本阶段明确不可用，等待其对应实现阶段；没有网络 Send。阶段 5 pending Delivery 未消费，`0001_initial.sql` 未修改。
 - 下一阶段最小上下文：阶段 6 提供并发安全模板引擎、TemplateMessage/DigestContext、11 个稳定内置模板、Template Store/Service/API/UI、版本冲突保护、Fake/Generic JSON Render 和无网络 Preview。阶段 7 可引用已启用且未归档的 Channel/Template 实现 Route CRUD、受控 Matcher 和 IngestWriter，但不得修改已发布迁移、消费 Delivery、实现 Worker/Send 或 Digest Flusher。
+
+### 阶段 6 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T15:20:15+08:00
+- 修复提交哈希：`807718aaf0fd5335b50772d574cb234d8a953ac4`
+- 验收问题与修复：主 Agent 发现模板 `localTime` 错误依赖进程全局 `time.Local`，且 Digest 默认模板没有显示 `StoredCount`。现由 CLI 将已通过配置校验的 `APP_TIMEZONE` IANA Location 显式传入 App/Engine，`localTime` 使用该固定 Location；Digest 默认正文明确显示 Total、Samples、Omitted，对应 `TotalCount`、`StoredCount`、`DroppedCount`，稳定 ID 保持 `builtin.digest.summary`。
+- 验证摘要：阶段五条通用命令、`go test -race ./...`、`make check`、迁移零差异和 `git diff --check` 均退出 0；新增测试证明 UTC 时间在 `Asia/Shanghai` 下渲染为 `+08:00`，`APP_TIMEZONE` 覆盖及无效 IANA 时区拒绝有效，Digest 三类计数均出现。全新隔离 API 使用 `APP_TIMEZONE=Asia/Shanghai` 的 desktop/mobile live E2E 为 `5 passed`，真实 Preview 同时显示 `api-01` 和 `08:00 +08:00`。
+- 种子语义与边界：`INSERT OR IGNORE` 仍不覆盖既有数据库中的内置模板；阶段 6 尚未发布，本次验收使用全新测试库取得修正后的 Digest 默认正文，不增加后续迁移。未修改 `0001_initial.sql`，未实现阶段 7 Route/Ingest 或任何 Worker/Send/Flusher。

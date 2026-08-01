@@ -111,3 +111,14 @@
 - 偏差与风险：Node.js 22.22.3 低于目标 Node 24，pnpm 全程有 engine 警告，未进行 Node 24 验证；实际远程地址和占位 Go Module 未知。首次 live 失败仅为两个项目共享库后的测试定位歧义，收紧定位并在全新库完整重跑通过。SMTP/Telegram/钉钉/飞书/WeCom Render 按阶段边界返回明确不可用；阶段 9 前无真实 Send。没有 Route/Matcher/Ingest、Queue/Worker、Digest Flusher 或 Security Headers。
 - 下一阶段最小上下文：可复用 Template Service/API 的已启用、未归档模板及版本，Provider Registry 与 Channel Service 已就绪。阶段 7 只实现 Route CRUD、受控 Matcher、IngestWriter 和入站 API，保持普通消息入队时渲染快照的契约；不得开始 Worker/Retry/网络 Send 或 Digest Flusher，不得修改 `0001_initial.sql`。
 - 实现提交哈希：`85e9a18af3b39ccdf1267297d303889ec7dc43da`
+
+### 阶段 6 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T15:20:15+08:00
+- 主验收失败：`internal/templates/engine.go` 的 `localTime` 调用了 `time.Time.Local()`，没有消费阶段 1 已验证的 `APP_TIMEZONE`，模板结果会受进程全局 `time.Local` 影响；`builtin.digest.summary` 只显示总数和丢弃数，没有显示样本数，不满足摘要计数不可误解要求。
+- 修复内容：`templates.Engine` 构造函数显式接收可注入 `*time.Location`，解析和执行函数表均绑定该 Location，nil 也确定性回退 UTC，不读取进程全局时区；CLI 从已通过 `config.Validate` 的 `cfg.Timezone` 加载 IANA Location 并经 App 传入 Engine。Digest 稳定 ID 和其他默认模板不变，其正文改为明确输出 `TotalCount`、`StoredCount`、`DroppedCount`。live E2E 的 Generic JSON 草稿增加 `localTime`，验证真实 Preview 的 `+08:00`。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node engine 警告)；`pnpm --dir web test --run` (0，3 files/7 tests)；`go test -race ./...` (0)；`make check` (0，含格式、race、API 类型一致性和构建)；全新隔离服务 `APP_TIMEZONE=Asia/Shanghai` + `NOTIFYRELAY_LIVE_E2E=1 NOTIFYRELAY_API_TARGET=http://127.0.0.1:18091 pnpm --dir web run e2e` (0，`5 passed`)；`git diff --check` 与 `migrations/0001_initial.sql` 零差异检查 (0)。
+- 测试结果：固定 UTC 时间 `2026-08-01T00:30:00Z` 经注入 `Asia/Shanghai` 渲染为 `2026-08-01 08:30 +08:00`；配置测试确认 `APP_TIMEZONE=UTC` 生效且无效 IANA 名称仍返回 timezone 字段错误；默认 Digest 对 9/4/5 渲染 `Total: 9`、`Samples: 4`、`Omitted: 5`；真实 desktop/mobile Preview 显示 `08:00 +08:00` 和 metadata `api-01`，无网络 Send。
+- 种子决策与边界：保留稳定 ID 与 `INSERT OR IGNORE`，因此不会覆盖任何既有数据库中的内置正文；阶段 6 尚未发布，本次修复和验收采用全新测试库语义，不创建补丁迁移。没有修改 `0001_initial.sql`，没有 Route/Matcher/Ingest、Queue/Worker、Provider Send 或 Digest Flusher。
+- 修复提交哈希：`807718aaf0fd5335b50772d574cb234d8a953ac4`
