@@ -8,10 +8,13 @@ import (
 	"fmt"
 
 	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/providers/dingtalk"
 	"github.com/yourname/notifyrelay/internal/providers/fake"
+	"github.com/yourname/notifyrelay/internal/providers/feishu"
 	"github.com/yourname/notifyrelay/internal/providers/genericwebhook"
 	"github.com/yourname/notifyrelay/internal/providers/outbound"
 	"github.com/yourname/notifyrelay/internal/providers/telegram"
+	"github.com/yourname/notifyrelay/internal/providers/wecom"
 )
 
 var errSendUnavailable = errors.New("provider network sending is not implemented until stage 9")
@@ -74,8 +77,10 @@ func NewRegistryWithOptions(options RegistryOptions) (*providers.Registry, error
 	registry := providers.NewRegistry()
 	items := []providers.Provider{
 		telegram.New(telegramDefinition(), telegram.Options{}), definitionProvider{smtpDefinition()},
-		definitionProvider{dingtalkDefinition()}, definitionProvider{feishuDefinition()},
-		definitionProvider{wecomDefinition()}, genericwebhook.New(webhookDefinition(), genericwebhook.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}), fake.New(),
+		dingtalk.New(dingtalkDefinition(), dingtalk.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
+		feishu.New(feishuDefinition(), feishu.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
+		wecom.New(wecomDefinition(), wecom.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
+		genericwebhook.New(webhookDefinition(), genericwebhook.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}), fake.New(),
 	}
 	for _, item := range items {
 		if err := registry.Register(item); err != nil {
@@ -178,9 +183,7 @@ func dingtalkDefinition() providers.ProviderDefinition {
 }
 
 func feishuDefinition() providers.ProviderDefinition {
-	locale := field("locale", "语言", "text", false, false)
-	locale.Default = "zh_cn"
-	locale.Validation.Pattern = `^[a-z]{2}_[a-z]{2}$`
+	locale := selectField("locale", "语言", true, "zh_cn", option("简体中文", "zh_cn"), option("English", "en_us"))
 	return robotDefinition("feishu_robot", "飞书群机器人", "通过飞书群自定义机器人投递消息", []providers.FormField{
 		secretURLField("webhook_url", "Webhook URL"), field("sign_secret", "签名密钥", "secret", false, true), selectField("message_type", "消息类型", true, "text", option("文本", "text"), option("富文本", "post"), option("卡片", "interactive")), locale, oversizeField(),
 	})
@@ -193,7 +196,13 @@ func wecomDefinition() providers.ProviderDefinition {
 }
 
 func robotDefinition(providerType, name, description string, fields []providers.FormField) providers.ProviderDefinition {
-	return definition(providerType, name, description, providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(.25, 1, 1), 15000, []string{"text", "markdown"}, providers.FormSection{Key: "message", Title: "机器人配置", Fields: fields})
+	formats := []string{"text", "markdown"}
+	if providerType == "feishu_robot" {
+		formats = []string{"text", "post", "card"}
+	} else if providerType == "wecom_robot" {
+		formats = []string{"text", "markdown", "markdown_v2"}
+	}
+	return definition(providerType, name, description, providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(.25, 1, 1), 15000, formats, providers.FormSection{Key: "message", Title: "机器人配置", Fields: fields})
 }
 func oversizeField() providers.FormField {
 	return selectField("oversize_policy", "超长内容处理", true, "truncate", option("截断", "truncate"), option("拒绝", "reject"))

@@ -414,7 +414,7 @@ func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, err
 	}
 	now := s.clock.Now()
 	payload := `{"stage":5,"title":"NotifyRelay test","content":"Channel test delivery"}`
-	if item.ProviderType == "generic_webhook" || item.ProviderType == "telegram" {
+	if item.ProviderType == "generic_webhook" || item.ProviderType == "telegram" || item.ProviderType == "dingtalk_robot" || item.ProviderType == "feishu_robot" || item.ProviderType == "wecom_robot" {
 		provider, providerErr := s.providers.Provider(item.ProviderType)
 		if providerErr != nil {
 			return "", providerErr
@@ -429,8 +429,18 @@ func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, err
 			case "MarkdownV2":
 				format, body = "markdown_v2", "*NotifyRelay test*\nChannel test delivery"
 			}
+		} else if item.ProviderType != "generic_webhook" {
+			format, _ = item.Config["message_type"].(string)
+			body = "NotifyRelay test\nChannel test delivery"
+			if item.ProviderType == "dingtalk_robot" && format == "markdown" {
+				body = "## NotifyRelay test\n\nChannel test delivery"
+			} else if item.ProviderType == "feishu_robot" && format == "post" {
+				body = `{"title":"NotifyRelay test","content":[[{"tag":"text","text":"Channel test delivery"}]]}`
+			} else if item.ProviderType == "feishu_robot" && format == "interactive" {
+				format, body = "card", `{"header":{"title":{"tag":"plain_text","content":"NotifyRelay test"}},"elements":[{"tag":"div","text":{"tag":"plain_text","content":"Channel test delivery"}}]}`
+			}
 		}
-		rendered, renderErr := provider.Render(ctx, providers.RenderInput{Config: item.Config}, providers.CompiledTemplate{Value: providers.TemplateOutput{Format: format, Body: body}})
+		rendered, renderErr := provider.Render(ctx, providers.RenderInput{Config: item.Config}, providers.CompiledTemplate{Value: providers.TemplateOutput{Format: format, Title: "NotifyRelay test", Body: body}})
 		if renderErr != nil {
 			return "", renderErr
 		}

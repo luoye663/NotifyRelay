@@ -104,9 +104,9 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	}
 }
 
-func TestPrivateWebhookOptionOnlyChangesGenericProvider(t *testing.T) {
+func TestPrivateWebhookOptionChangesWebhookProvidersButNotTelegram(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		_, _ = writer.Write([]byte(`{"ok":true}`))
+		_, _ = writer.Write([]byte(`{"ok":true,"errcode":0,"code":0}`))
 	}))
 	defer server.Close()
 
@@ -131,6 +131,23 @@ func TestPrivateWebhookOptionOnlyChangesGenericProvider(t *testing.T) {
 			}
 			if !allowPrivate && result.ProviderCode != "TARGET_NOT_ALLOWED" {
 				t.Fatalf("strict Generic result=%+v", result)
+			}
+			for providerType, payload := range map[string]providers.RenderedPayload{
+				"dingtalk_robot": {Value: map[string]any{"msgtype": "text", "text": map[string]any{"content": "test"}, "at": map[string]any{}}},
+				"feishu_robot":   {Value: map[string]any{"msg_type": "text", "content": map[string]any{"text": "test"}}},
+				"wecom_robot":    {Value: map[string]any{"msgtype": "text", "text": map[string]any{"content": "test"}}},
+			} {
+				provider, providerErr := application.providers.Provider(providerType)
+				if providerErr != nil {
+					t.Fatal(providerErr)
+				}
+				robotResult := provider.Send(context.Background(), map[string]any{"webhook_url": server.URL}, payload)
+				if allowPrivate && !robotResult.Success {
+					t.Fatalf("private %s result=%+v", providerType, robotResult)
+				}
+				if !allowPrivate && robotResult.ProviderCode != "TARGET_NOT_ALLOWED" {
+					t.Fatalf("strict %s result=%+v", providerType, robotResult)
+				}
 			}
 
 			telegramProvider, err := application.providers.Provider("telegram")
