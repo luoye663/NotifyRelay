@@ -88,7 +88,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return errors.Join(fmt.Errorf("timezone: %w", err), listener.Close(), database.Close())
 	}
-	application, err := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, templateLocation, httpapi.Config{
+	application, err := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, templateLocation, cfg.AllowPrivateWebhookTargets, httpapi.Config{
 		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken, TrustedProxies: cfg.TrustedProxyNetworks(),
 	})
 	if err != nil {

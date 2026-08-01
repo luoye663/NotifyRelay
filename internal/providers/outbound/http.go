@@ -115,22 +115,19 @@ func (p Policy) allowed(address netip.Addr) bool {
 	if !address.IsValid() {
 		return false
 	}
-	if p.AllowPrivate {
-		return true
-	}
-	if address.IsUnspecified() || address.IsLoopback() || address.IsPrivate() || address.IsLinkLocalUnicast() || address.IsLinkLocalMulticast() || address.IsMulticast() {
+	if address.IsUnspecified() || address.IsLinkLocalUnicast() || address.IsLinkLocalMulticast() || address.IsMulticast() {
 		return false
 	}
-	if !address.IsGlobalUnicast() {
-		return false
-	}
-	for _, blocked := range []string{"100.64.0.0/10", "100.100.100.200/32", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32"} {
+	for _, blocked := range []string{"0.0.0.0/8", "100.64.0.0/10", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32", "fd00:ec2::254/128"} {
 		prefix := netip.MustParsePrefix(blocked)
 		if prefix.Contains(address) {
 			return false
 		}
 	}
-	return true
+	if address.IsLoopback() || address.IsPrivate() {
+		return p.AllowPrivate
+	}
+	return address.IsGlobalUnicast()
 }
 
 func NewClient(policy Policy, follow bool, sensitiveHeaders map[string]bool, timeout time.Duration) *http.Client {

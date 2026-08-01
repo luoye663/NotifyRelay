@@ -10,6 +10,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/providers/fake"
 	"github.com/yourname/notifyrelay/internal/providers/genericwebhook"
+	"github.com/yourname/notifyrelay/internal/providers/outbound"
 	"github.com/yourname/notifyrelay/internal/providers/telegram"
 )
 
@@ -63,12 +64,18 @@ func (p definitionProvider) Send(context.Context, any, providers.RenderedPayload
 	return providers.SendResult{ProviderCode: "PROVIDER_NOT_IMPLEMENTED", Err: errSendUnavailable}
 }
 
-func NewRegistry() (*providers.Registry, error) {
+type RegistryOptions struct {
+	AllowPrivateWebhookTargets bool
+}
+
+func NewRegistry() (*providers.Registry, error) { return NewRegistryWithOptions(RegistryOptions{}) }
+
+func NewRegistryWithOptions(options RegistryOptions) (*providers.Registry, error) {
 	registry := providers.NewRegistry()
 	items := []providers.Provider{
 		telegram.New(telegramDefinition(), telegram.Options{}), definitionProvider{smtpDefinition()},
 		definitionProvider{dingtalkDefinition()}, definitionProvider{feishuDefinition()},
-		definitionProvider{wecomDefinition()}, genericwebhook.New(webhookDefinition(), genericwebhook.Options{}), fake.New(),
+		definitionProvider{wecomDefinition()}, genericwebhook.New(webhookDefinition(), genericwebhook.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}), fake.New(),
 	}
 	for _, item := range items {
 		if err := registry.Register(item); err != nil {
@@ -79,7 +86,11 @@ func NewRegistry() (*providers.Registry, error) {
 }
 
 func MustRegistry() *providers.Registry {
-	registry, err := NewRegistry()
+	return MustRegistryWithOptions(RegistryOptions{})
+}
+
+func MustRegistryWithOptions(options RegistryOptions) *providers.Registry {
+	registry, err := NewRegistryWithOptions(options)
 	if err != nil {
 		panic(err)
 	}

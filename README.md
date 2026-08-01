@@ -44,7 +44,7 @@ make build
 
 The load generator validates every HTTP response, queries every accepted message through the self-read API, and exits nonzero on request or verification errors.
 
-Configuration uses `APP_BIND`, `APP_DATA_DIR`, `APP_LOG_LEVEL`, `APP_LOG_FORMAT`, `APP_PUBLIC_BASE_URL`, `APP_MASTER_KEY`, `APP_SETUP_TOKEN`, `APP_TRUSTED_PROXIES`, and `APP_TIMEZONE`, or matching `serve` flags. Flags take precedence over environment variables.
+Configuration uses `APP_BIND`, `APP_DATA_DIR`, `APP_LOG_LEVEL`, `APP_LOG_FORMAT`, `APP_PUBLIC_BASE_URL`, `APP_MASTER_KEY`, `APP_SETUP_TOKEN`, `APP_TRUSTED_PROXIES`, `APP_TIMEZONE`, and `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS`, or matching `serve` flags. Flags take precedence over environment variables. Private webhook targets remain disabled by default.
 
 ## Checks
 

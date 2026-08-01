@@ -11,23 +11,51 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.Bind != "0.0.0.0:8080" || cfg.DataDir != "./data" || cfg.LogLevel != "info" || cfg.LogFormat != "json" || cfg.Timezone != "Asia/Shanghai" {
+	if cfg.Bind != "0.0.0.0:8080" || cfg.DataDir != "./data" || cfg.LogLevel != "info" || cfg.LogFormat != "json" || cfg.Timezone != "Asia/Shanghai" || cfg.AllowPrivateWebhookTargets {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
 
 func TestFlagOverridesEnvironment(t *testing.T) {
-	env := map[string]string{"APP_BIND": "127.0.0.1:9000", "APP_DATA_DIR": "from-env"}
+	env := map[string]string{"APP_BIND": "127.0.0.1:9000", "APP_DATA_DIR": "from-env", "APP_ALLOW_PRIVATE_WEBHOOK_TARGETS": "true"}
 	lookup := func(key string) (string, bool) {
 		value, ok := env[key]
 		return value, ok
 	}
-	cfg, err := Load([]string{"--bind", "127.0.0.1:9001", "--data-dir", "from-flag"}, lookup, io.Discard)
+	cfg, err := Load([]string{"--bind", "127.0.0.1:9001", "--data-dir", "from-flag", "--allow-private-webhook-targets=false"}, lookup, io.Discard)
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.Bind != "127.0.0.1:9001" || cfg.DataDir != "from-flag" {
+	if cfg.Bind != "127.0.0.1:9001" || cfg.DataDir != "from-flag" || cfg.AllowPrivateWebhookTargets {
 		t.Fatalf("flags did not override environment: %+v", cfg)
+	}
+}
+
+func TestPrivateWebhookEnvironmentAndFlagPrecedence(t *testing.T) {
+	lookup := func(key string) (string, bool) {
+		if key == "APP_ALLOW_PRIVATE_WEBHOOK_TARGETS" {
+			return "false", true
+		}
+		return "", false
+	}
+	cfg, err := Load([]string{"--allow-private-webhook-targets"}, lookup, io.Discard)
+	if err != nil || !cfg.AllowPrivateWebhookTargets {
+		t.Fatalf("allow_private_webhook_targets=%v err=%v", cfg.AllowPrivateWebhookTargets, err)
+	}
+
+	invalid := func(key string) (string, bool) {
+		if key == "APP_ALLOW_PRIVATE_WEBHOOK_TARGETS" {
+			return "TRUE", true
+		}
+		return "", false
+	}
+	if _, err := Load(nil, invalid, io.Discard); err == nil || !strings.Contains(err.Error(), "configuration error: allow_private_webhook_targets: must be true or false") {
+		t.Fatalf("invalid bool error=%v", err)
+	}
+	// A valid higher-precedence flag replaces even an invalid environment value.
+	cfg, err = Load([]string{"--allow-private-webhook-targets=true"}, invalid, io.Discard)
+	if err != nil || !cfg.AllowPrivateWebhookTargets {
+		t.Fatalf("flag did not override invalid environment: cfg=%+v err=%v", cfg, err)
 	}
 }
 

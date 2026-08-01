@@ -16,6 +16,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/ingest"
+	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
 	"github.com/yourname/notifyrelay/internal/queue"
 	"github.com/yourname/notifyrelay/internal/routing"
@@ -27,19 +28,21 @@ import (
 const ShutdownTimeout = 30 * time.Second
 
 type App struct {
-	logger *slog.Logger
-	server *http.Server
-	ready  atomic.Bool
-	db     *storage.Database
-	auth   *auth.Service
-	ingest *ingest.Writer
-	queue  *queue.Manager
+	logger    *slog.Logger
+	server    *http.Server
+	ready     atomic.Bool
+	db        *storage.Database
+	auth      *auth.Service
+	ingest    *ingest.Writer
+	queue     *queue.Manager
+	providers *providers.Registry
 }
 
-func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, config httpapi.Config) (*App, error) {
+func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config) (*App, error) {
 	application := &App{logger: logger, db: db}
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
-	providerRegistry := builtin.MustRegistry()
+	providerRegistry := builtin.MustRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: allowPrivateWebhookTargets})
+	application.providers = providerRegistry
 	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
 	queueStore := storage.QueueStore{DB: db}
 	queueManager := queue.NewManager(queueStore, providerRegistry, secretManager, timeSource, generator, logger, nil)

@@ -21,15 +21,16 @@ const (
 )
 
 type Config struct {
-	Bind           string
-	DataDir        string
-	LogLevel       string
-	LogFormat      string
-	PublicBaseURL  string
-	MasterKey      string
-	SetupToken     string
-	TrustedProxies string
-	Timezone       string
+	Bind                       string
+	DataDir                    string
+	LogLevel                   string
+	LogFormat                  string
+	PublicBaseURL              string
+	MasterKey                  string
+	SetupToken                 string
+	TrustedProxies             string
+	Timezone                   string
+	AllowPrivateWebhookTargets bool
 }
 
 func (c Config) BindIsLoopback() bool {
@@ -97,7 +98,7 @@ func Defaults() Config {
 
 func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	cfg := Defaults()
-	applyEnvironment(&cfg, lookup)
+	environmentError := applyEnvironment(&cfg, lookup)
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(output)
@@ -120,6 +121,7 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 		values[item.name] = &value
 		fs.StringVar(&value, item.name, "", "")
 	}
+	fs.BoolVar(&cfg.AllowPrivateWebhookTargets, "allow-private-webhook-targets", cfg.AllowPrivateWebhookTargets, "")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}
@@ -134,9 +136,17 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 		"setup-token": &cfg.SetupToken, "trusted-proxies": &cfg.TrustedProxies,
 		"timezone": &cfg.Timezone,
 	}
+	privateFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "allow-private-webhook-targets" {
+			privateFlagSet = true
+			return
+		}
 		*destinations[f.Name] = *values[f.Name]
 	})
+	if environmentError != nil && !privateFlagSet {
+		return Config{}, ValidationErrors{*environmentError}
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -144,9 +154,9 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	return cfg, nil
 }
 
-func applyEnvironment(cfg *Config, lookup LookupEnv) {
+func applyEnvironment(cfg *Config, lookup LookupEnv) *FieldError {
 	if lookup == nil {
-		return
+		return nil
 	}
 	for _, item := range []struct {
 		name string
@@ -166,6 +176,17 @@ func applyEnvironment(cfg *Config, lookup LookupEnv) {
 			*item.dest = value
 		}
 	}
+	if value, ok := lookup("APP_ALLOW_PRIVATE_WEBHOOK_TARGETS"); ok {
+		switch value {
+		case "true":
+			cfg.AllowPrivateWebhookTargets = true
+		case "false":
+			cfg.AllowPrivateWebhookTargets = false
+		default:
+			return &FieldError{"allow_private_webhook_targets", "must be true or false"}
+		}
+	}
+	return nil
 }
 
 func (c Config) Validate() error {
