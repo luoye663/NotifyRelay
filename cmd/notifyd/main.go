@@ -15,8 +15,10 @@ import (
 	"github.com/yourname/notifyrelay/internal/buildinfo"
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/config"
+	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/observability"
+	"github.com/yourname/notifyrelay/internal/secrets"
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
@@ -65,6 +67,13 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 		return fmt.Errorf("data_dir: create directory: %w", err)
 	}
 	logger := observability.NewLogger(stderr, cfg.LogLevel)
+	masterKey, err := secrets.LoadMasterKey(cfg.DataDir, cfg.MasterKey)
+	if err != nil {
+		return fmt.Errorf("master key: %w", err)
+	}
+	if _, err := secrets.NewManager(masterKey); err != nil {
+		return fmt.Errorf("secret manager: %w", err)
+	}
 	database, err := storage.Open(ctx, cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -73,7 +82,9 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return errors.Join(fmt.Errorf("bind: listen on %s: %w", cfg.Bind, err), database.Close())
 	}
-	application := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database)
+	application := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, httpapi.Config{
+		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken, TrustedProxies: cfg.TrustedProxyNetworks(),
+	})
 	serveErr := application.Serve(ctx, listener)
 	return errors.Join(serveErr, database.Close())
 }

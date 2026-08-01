@@ -32,6 +32,42 @@ type Config struct {
 	Timezone       string
 }
 
+func (c Config) BindIsLoopback() bool {
+	host, _, err := net.SplitHostPort(c.Bind)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (c Config) TrustedProxyNetworks() []*net.IPNet {
+	var result []*net.IPNet
+	for _, value := range strings.Split(c.TrustedProxies, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if ip := net.ParseIP(value); ip != nil {
+			bits := 128
+			if ip.To4() != nil {
+				ip = ip.To4()
+				bits = 32
+			}
+			result = append(result, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			continue
+		}
+		_, network, err := net.ParseCIDR(value)
+		if err == nil {
+			result = append(result, network)
+		}
+	}
+	return result
+}
+
 type LookupEnv func(string) (string, bool)
 
 type FieldError struct {

@@ -1,6 +1,6 @@
 # NotifyRelay
 
-NotifyRelay currently provides the stage 1 Go service skeleton, configuration, lifecycle, and health endpoints. Persistence and delivery features are not implemented yet.
+NotifyRelay currently provides the stage 3 foundation: SQLite storage and migrations, health diagnostics, encrypted Secret primitives, administrator setup/session authentication, and API Token management and verification. Provider, Channel, message ingest, routing, and delivery features are not implemented yet.
 
 ## Toolchain
 
@@ -10,29 +10,43 @@ NotifyRelay currently provides the stage 1 Go service skeleton, configuration, l
 
 Versions are declared in `.tool-versions`, `.nvmrc`, `go.mod`, and `web/package.json`. Run `make bootstrap` to check them and install locked frontend dependencies.
 
-The Go module currently uses the placeholder `github.com/yourname/notifyrelay`. Replace it in `go.mod` and future Go import paths when the actual repository location is known.
+The Go module currently uses the placeholder `github.com/yourname/notifyrelay`. Replace it in `go.mod` and Go import paths when the actual repository location is known.
 
-## Available Commands
+## Run
+
+The default bind is non-loopback. First-run setup on a non-loopback bind requires `APP_SETUP_TOKEN`; alternatively bind to loopback for local development:
 
 ```bash
-go run ./cmd/notifyd serve --data-dir ./data
-go run ./cmd/notifyd version
+go run ./cmd/notifyd serve --bind 127.0.0.1:8080 --data-dir ./data
+NOTIFYRELAY_API_TARGET=http://127.0.0.1:8080 pnpm --dir web dev
 ```
 
-The service exposes `/healthz` and a temporary stage 1 `/readyz`. The `doctor`, `migrate`, and `backup` command shapes exist but intentionally report `not implemented in current phase` until their scheduled stages.
+Open the Vite URL to create the first administrator. The service creates `data/master.key` with mode `0600` unless `APP_MASTER_KEY` supplies a Base64-encoded 32-byte key.
+
+Available service commands and endpoints include:
+
+```bash
+go run ./cmd/notifyd version
+go run ./cmd/notifyd migrate status --data-dir ./data
+go run ./cmd/notifyd migrate up --data-dir ./data
+go run ./cmd/notifyd doctor --data-dir ./data
+```
+
+The service exposes `/healthz`, database-backed `/readyz`, and the stage 3 administrator API under `/api/admin/v1`. `backup` remains deferred to its scheduled stage.
 
 Configuration uses `APP_BIND`, `APP_DATA_DIR`, `APP_LOG_LEVEL`, `APP_LOG_FORMAT`, `APP_PUBLIC_BASE_URL`, `APP_MASTER_KEY`, `APP_SETUP_TOKEN`, `APP_TRUSTED_PROXIES`, and `APP_TIMEZONE`, or matching `serve` flags. Flags take precedence over environment variables.
 
+## Checks
+
 ```bash
-make bootstrap     # check tools and install locked frontend dependencies
-make fmt           # format current Go and frontend files
-make lint          # run go vet and ESLint
-make test          # run Go tests and Vitest
-make test-race     # run Go tests with the race detector
-make web-test      # run Vitest
-make api-generate  # generate TypeScript types from api/openapi.yaml
-make e2e           # run the Vite baseline Playwright smoke test
-make check         # run stage 0 checks and the frontend build
-make build         # build web/dist
-make dev           # start the Vite development server
+make bootstrap
+make fmt
+make lint
+make test
+make test-race
+make web-test
+make api-generate
+make e2e
+make check
+make build
 ```

@@ -21,7 +21,8 @@ func NewLogger(output io.Writer, level string) *slog.Logger {
 		slogLevel = slog.LevelInfo
 	}
 	info := buildinfo.Current()
-	return slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{Level: slogLevel})).With(
+	handler := slog.NewJSONHandler(output, &slog.HandlerOptions{Level: slogLevel})
+	return slog.New(redactingHandler{Handler: handler}).With(
 		"service", "notifyrelay",
 		"version", info.Version,
 	)

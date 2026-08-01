@@ -1,0 +1,129 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/clock"
+	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
+	"github.com/yourname/notifyrelay/internal/storage/sqlite"
+)
+
+type sequenceGenerator struct {
+	mu   sync.Mutex
+	next int
+}
+
+func (g *sequenceGenerator) New() (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.next++
+	return fmt.Sprintf("request-%03d", g.next), nil
+}
+func testHandler(t *testing.T, config Config) http.Handler {
+	t.Helper()
+	database, err := sqlite.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	generator := &sequenceGenerator{}
+	service := auth.NewService(sqlite.AuthStore{DB: database}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	return appmiddleware.RequestID(generator, logger)(New(service, config).Routes())
+}
+func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(method, "http://notifyrelay.test"+path, bytes.NewBufferString(body))
+	req.Host = "notifyrelay.test"
+	req.RemoteAddr = remoteAddr
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func TestNonLoopbackSetupTokenCookieAndCSRF(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: false, SetupToken: "one-time-setup-token"})
+	denied := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery","setupToken":"wrong"}`, "192.0.2.5:1234", nil)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("wrong setup token status = %d", denied.Code)
+	}
+	created := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery","setupToken":"one-time-setup-token"}`, "192.0.2.5:1234", nil)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("setup status = %d body=%s", created.Code, created.Body.String())
+	}
+	cookie := created.Result().Cookies()[0]
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" {
+		t.Fatalf("unsafe session cookie: %+v", cookie)
+	}
+	var envelope struct {
+		Data struct {
+			CSRF string `json:"csrf_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	withoutCSRF := request(handler, http.MethodPost, "/auth/logout", "{}", "192.0.2.5:1234", map[string]string{"Cookie": cookie.String()})
+	if withoutCSRF.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF status = %d", withoutCSRF.Code)
+	}
+	loggedOut := request(handler, http.MethodPost, "/auth/logout", "{}", "192.0.2.5:1234", map[string]string{"Cookie": cookie.String(), "X-CSRF-Token": envelope.Data.CSRF})
+	if loggedOut.Code != http.StatusOK {
+		t.Fatalf("logout status = %d body=%s", loggedOut.Code, loggedOut.Body.String())
+	}
+	if loggedOut.Header().Get("X-Request-ID") == "" || !strings.Contains(loggedOut.Body.String(), "request_id") {
+		t.Fatal("response omitted request ID")
+	}
+}
+
+func TestLoopbackAndOriginSetupRules(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	remote := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "192.0.2.5:1234", nil)
+	if remote.Code != http.StatusForbidden {
+		t.Fatalf("remote setup status = %d", remote.Code)
+	}
+	origin := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", map[string]string{"Origin": "https://evil.example"})
+	if origin.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin setup status = %d", origin.Code)
+	}
+	created := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", map[string]string{"Origin": "http://notifyrelay.test"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("loopback setup status = %d: %s", created.Code, created.Body.String())
+	}
+	again := request(handler, http.MethodPost, "/setup", `{"username":"admin2","password":"another good password"}`, "127.0.0.1:1234", nil)
+	if again.Code != http.StatusConflict {
+		t.Fatalf("repeat setup status = %d", again.Code)
+	}
+}
+
+func TestSecureCookieOnlyTrustsConfiguredProxy(t *testing.T) {
+	_, network, err := net.ParseCIDR("127.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := testHandler(t, Config{BindLoopback: false, SetupToken: "setup-token", TrustedProxies: []*net.IPNet{network}})
+	created := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery","setupToken":"setup-token"}`, "127.0.0.1:1234", map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.8"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("proxied setup status = %d: %s", created.Code, created.Body.String())
+	}
+	for _, cookie := range created.Result().Cookies() {
+		if !cookie.Secure {
+			t.Fatalf("cookie %s is not Secure behind trusted HTTPS proxy", cookie.Name)
+		}
+	}
+}

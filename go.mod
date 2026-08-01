@@ -5,6 +5,7 @@ go 1.26.5
 require (
 	github.com/go-chi/chi/v5 v5.3.1
 	github.com/oklog/ulid/v2 v2.1.2
+	golang.org/x/crypto v0.49.0
 	modernc.org/sqlite v1.55.0
 )
 

@@ -1,0 +1,589 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/ids"
+)
+
+const (
+	SessionCookieName = "notifyrelay_session"
+	CSRFCookieName    = "notifyrelay_csrf"
+	SessionAbsolute   = 12 * time.Hour
+	SessionIdle       = 2 * time.Hour
+	activityInterval  = time.Minute
+	lockDuration      = 5 * time.Minute
+	maxLoginFailures  = 5
+	maxFailureEntries = 10000
+)
+
+var (
+	ErrSetupComplete      = errors.New("setup is already complete")
+	ErrInvalidCredentials = errors.New("invalid username or password")
+	ErrLoginLocked        = errors.New("login temporarily locked")
+	ErrUnauthorized       = errors.New("authentication required")
+	ErrCSRF               = errors.New("invalid CSRF token")
+	ErrNotFound           = errors.New("resource not found")
+	ErrTokenInvalid       = errors.New("invalid API token")
+	ErrScope              = errors.New("API token scope denied")
+)
+
+var ValidScopes = map[string]struct{}{
+	"messages:send": {}, "messages:read:self": {}, "messages:send:direct": {}, "messages:send:routes-and-direct": {},
+}
+
+type User struct {
+	ID, Username, PasswordHash string
+	Enabled                    bool
+	FailedLoginCount           int
+	LockedUntil                *time.Time
+	CreatedAt                  time.Time
+}
+
+type Session struct {
+	ID, UserID, Username, IPAddress, UserAgent string
+	TokenHash, CSRFHash                        []byte
+	CreatedAt, LastSeenAt, ExpiresAt           time.Time
+}
+
+type SessionView struct {
+	ID         string    `json:"id"`
+	IPAddress  string    `json:"ip_address"`
+	UserAgent  string    `json:"user_agent"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Current    bool      `json:"current"`
+}
+
+type APIToken struct {
+	ID, Name, Prefix                 string
+	Hash                             []byte
+	Scopes                           []string
+	Enabled                          bool
+	ExpiresAt, LastUsedAt, RevokedAt *time.Time
+	CreatedAt, UpdatedAt             time.Time
+}
+
+type Audit struct {
+	ID, ActorType, ActorID, Action, ResourceType, ResourceID, RequestID, IPAddress string
+	Summary                                                                        map[string]any
+	CreatedAt                                                                      time.Time
+}
+
+type Store interface {
+	AdminCount(context.Context) (int, error)
+	Setup(context.Context, User, Session, Audit) error
+	UserByUsername(context.Context, string) (User, error)
+	RecordLoginFailure(context.Context, string, time.Time, time.Time) (int, error)
+	RecordAudit(context.Context, Audit) error
+	LoginSuccess(context.Context, string, Session, Audit, time.Time) error
+	SessionByTokenHash(context.Context, []byte) (Session, error)
+	TouchSession(context.Context, string, time.Time) error
+	DeleteSession(context.Context, string, string, Audit) (bool, error)
+	ListSessions(context.Context, string, time.Time) ([]Session, error)
+	ChangePassword(context.Context, string, string, string, []byte, Audit, time.Time) error
+	ListAPITokens(context.Context) ([]APIToken, error)
+	CreateAPIToken(context.Context, APIToken, Audit) error
+	UpdateAPIToken(context.Context, APIToken, Audit) error
+	RotateAPIToken(context.Context, APIToken, Audit) error
+	RevokeAPIToken(context.Context, string, Audit, time.Time) (bool, error)
+	APITokenByHash(context.Context, []byte) (APIToken, error)
+	TouchAPIToken(context.Context, string, time.Time) error
+}
+
+type Service struct {
+	store           Store
+	clock           clock.Clock
+	ids             ids.Generator
+	mu              sync.Mutex
+	failures        map[string]failureState
+	sessionActivity map[string]time.Time
+	sessionWrites   map[string]time.Time
+	tokenActivity   map[string]time.Time
+	tokenWrites     map[string]time.Time
+}
+
+type failureState struct {
+	Count       int
+	LockedUntil time.Time
+	LastAttempt time.Time
+}
+
+type Client struct{ IPAddress, UserAgent, RequestID string }
+
+type Credentials struct {
+	SessionToken, CSRFToken string
+	Session                 Session
+}
+
+func NewService(store Store, timeSource clock.Clock, generator ids.Generator) *Service {
+	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}}
+}
+
+func (s *Service) SetupStatus(ctx context.Context) (bool, error) {
+	count, err := s.store.AdminCount(ctx)
+	return count == 0, err
+}
+
+func (s *Service) Setup(ctx context.Context, username, password string, client Client) (User, Credentials, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || len(username) > 128 {
+		return User{}, Credentials{}, errors.New("username must be between 1 and 128 characters")
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return User{}, Credentials{}, err
+	}
+	now := s.clock.Now()
+	userID, err := s.ids.New()
+	if err != nil {
+		return User{}, Credentials{}, err
+	}
+	user := User{ID: userID, Username: username, PasswordHash: hash, Enabled: true, CreatedAt: now}
+	credentials, err := s.newCredentials(user, client, now)
+	if err != nil {
+		return User{}, Credentials{}, err
+	}
+	audit, err := s.audit("admin", user.ID, "auth.setup", "admin_user", user.ID, client, map[string]any{"username": username}, now)
+	if err != nil {
+		return User{}, Credentials{}, err
+	}
+	if err := s.store.Setup(ctx, user, credentials.Session, audit); err != nil {
+		return User{}, Credentials{}, err
+	}
+	return user, credentials, nil
+}
+
+func (s *Service) Login(ctx context.Context, username, password string, client Client) (User, Credentials, error) {
+	now := s.clock.Now()
+	username = strings.TrimSpace(username)
+	usernameKey := "user:" + strings.ToLower(username)
+	ipKey := "ip:" + client.IPAddress
+	if s.isLocked(usernameKey, now) || s.isLocked(ipKey, now) {
+		return User{}, Credentials{}, ErrLoginLocked
+	}
+	user, err := s.store.UserByUsername(ctx, username)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return User{}, Credentials{}, err
+	}
+	valid := err == nil && user.Enabled
+	if valid && user.LockedUntil != nil && now.Before(*user.LockedUntil) {
+		return User{}, Credentials{}, ErrLoginLocked
+	}
+	if valid {
+		valid, err = VerifyPassword(user.PasswordHash, password)
+		if err != nil {
+			valid = false
+		}
+	} else {
+		// Equalize most of the unknown-user path without exposing whether the account exists.
+		_, _ = HashPassword("notifyrelay-invalid-login")
+	}
+	if !valid {
+		usernameLocked := s.recordFailure(usernameKey, now)
+		ipLocked := s.recordFailure(ipKey, now)
+		locked := usernameLocked || ipLocked
+		if user.ID != "" {
+			count, storeErr := s.store.RecordLoginFailure(ctx, user.ID, now, now.Add(lockDuration))
+			if storeErr != nil {
+				return User{}, Credentials{}, storeErr
+			}
+			locked = locked || count >= maxLoginFailures
+		}
+		s.recordLoginFailureAudit(ctx, user.ID, client, now)
+		if locked {
+			return User{}, Credentials{}, ErrLoginLocked
+		}
+		return User{}, Credentials{}, ErrInvalidCredentials
+	}
+	credentials, err := s.newCredentials(user, client, now)
+	if err != nil {
+		return User{}, Credentials{}, err
+	}
+	audit, err := s.audit("admin", user.ID, "auth.login", "admin_session", credentials.Session.ID, client, nil, now)
+	if err != nil {
+		return User{}, Credentials{}, err
+	}
+	if err := s.store.LoginSuccess(ctx, user.ID, credentials.Session, audit, now); err != nil {
+		return User{}, Credentials{}, err
+	}
+	s.clearFailures(usernameKey, ipKey)
+	return user, credentials, nil
+}
+
+func (s *Service) AuthenticateSession(ctx context.Context, token string) (Session, error) {
+	if token == "" {
+		return Session{}, ErrUnauthorized
+	}
+	hash := sha256.Sum256([]byte(token))
+	session, err := s.store.SessionByTokenHash(ctx, hash[:])
+	if err != nil || !session.ExpiresAt.After(s.clock.Now()) {
+		return Session{}, ErrUnauthorized
+	}
+	now := s.clock.Now()
+	s.mu.Lock()
+	last, exists := s.sessionActivity[session.ID]
+	if !exists {
+		last = session.LastSeenAt
+	}
+	if now.Sub(last) > SessionIdle {
+		s.mu.Unlock()
+		return Session{}, ErrUnauthorized
+	}
+	s.sessionActivity[session.ID] = now
+	lastWrite := s.sessionWrites[session.ID]
+	if lastWrite.IsZero() {
+		lastWrite = session.LastSeenAt
+	}
+	shouldWrite := now.Sub(lastWrite) >= activityInterval
+	if shouldWrite {
+		s.sessionWrites[session.ID] = now
+	}
+	s.mu.Unlock()
+	if shouldWrite {
+		_ = s.store.TouchSession(ctx, session.ID, now)
+	}
+	return session, nil
+}
+
+func VerifyCSRF(session Session, value string) bool {
+	hash := sha256.Sum256([]byte(value))
+	return len(session.CSRFHash) == len(hash) && subtleEqual(session.CSRFHash, hash[:])
+}
+
+func (s *Service) Logout(ctx context.Context, session Session, client Client) error {
+	audit, err := s.audit("admin", session.UserID, "auth.logout", "admin_session", session.ID, client, nil, s.clock.Now())
+	if err != nil {
+		return err
+	}
+	_, err = s.store.DeleteSession(ctx, session.UserID, session.ID, audit)
+	s.mu.Lock()
+	delete(s.sessionActivity, session.ID)
+	delete(s.sessionWrites, session.ID)
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Service) Sessions(ctx context.Context, current Session) ([]SessionView, error) {
+	items, err := s.store.ListSessions(ctx, current.UserID, s.clock.Now())
+	if err != nil {
+		return nil, err
+	}
+	result := make([]SessionView, 0, len(items))
+	for _, item := range items {
+		result = append(result, SessionView{ID: item.ID, IPAddress: item.IPAddress, UserAgent: item.UserAgent, CreatedAt: item.CreatedAt, LastSeenAt: item.LastSeenAt, ExpiresAt: item.ExpiresAt, Current: item.ID == current.ID})
+	}
+	return result, nil
+}
+
+func (s *Service) RevokeSession(ctx context.Context, current Session, id string, client Client) (bool, error) {
+	audit, err := s.audit("admin", current.UserID, "auth.session.revoke", "admin_session", id, client, nil, s.clock.Now())
+	if err != nil {
+		return false, err
+	}
+	deleted, err := s.store.DeleteSession(ctx, current.UserID, id, audit)
+	if deleted {
+		s.mu.Lock()
+		delete(s.sessionActivity, id)
+		delete(s.sessionWrites, id)
+		s.mu.Unlock()
+	}
+	return deleted, err
+}
+
+func (s *Service) ChangePassword(ctx context.Context, current Session, oldPassword, newPassword string, client Client) (string, error) {
+	user, err := s.store.UserByUsername(ctx, current.Username)
+	if err != nil {
+		return "", ErrUnauthorized
+	}
+	matched, err := VerifyPassword(user.PasswordHash, oldPassword)
+	if err != nil || !matched {
+		return "", ErrInvalidCredentials
+	}
+	hash, err := HashPassword(newPassword)
+	if err != nil {
+		return "", err
+	}
+	csrf, csrfHash, err := randomValue(32)
+	if err != nil {
+		return "", err
+	}
+	audit, err := s.audit("admin", current.UserID, "auth.password.change", "admin_user", current.UserID, client, nil, s.clock.Now())
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.ChangePassword(ctx, current.UserID, current.ID, hash, csrfHash, audit, s.clock.Now()); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.sessionActivity = map[string]time.Time{current.ID: s.clock.Now()}
+	s.sessionWrites = map[string]time.Time{current.ID: s.clock.Now()}
+	s.mu.Unlock()
+	return csrf, nil
+}
+
+func (s *Service) ListAPITokens(ctx context.Context) ([]APIToken, error) {
+	return s.store.ListAPITokens(ctx)
+}
+
+func (s *Service) CreateAPIToken(ctx context.Context, actor Session, name string, scopes []string, expiresAt *time.Time, client Client) (APIToken, string, error) {
+	if err := validateTokenInput(name, scopes, expiresAt, s.clock.Now()); err != nil {
+		return APIToken{}, "", err
+	}
+	token, hash, prefix, err := newAPITokenValue()
+	if err != nil {
+		return APIToken{}, "", err
+	}
+	id, err := s.ids.New()
+	if err != nil {
+		return APIToken{}, "", err
+	}
+	now := s.clock.Now()
+	item := APIToken{ID: id, Name: strings.TrimSpace(name), Prefix: prefix, Hash: hash, Scopes: scopes, Enabled: true, ExpiresAt: expiresAt, CreatedAt: now, UpdatedAt: now}
+	audit, err := s.audit("admin", actor.UserID, "api_token.create", "api_token", id, client, map[string]any{"name": item.Name, "scopes": scopes}, now)
+	if err != nil {
+		return APIToken{}, "", err
+	}
+	if err := s.store.CreateAPIToken(ctx, item, audit); err != nil {
+		return APIToken{}, "", err
+	}
+	return item, token, nil
+}
+
+func (s *Service) UpdateAPIToken(ctx context.Context, actor Session, item APIToken, client Client) error {
+	if err := validateTokenInput(item.Name, item.Scopes, item.ExpiresAt, s.clock.Now()); err != nil {
+		return err
+	}
+	item.UpdatedAt = s.clock.Now()
+	audit, err := s.audit("admin", actor.UserID, "api_token.update", "api_token", item.ID, client, map[string]any{"name": item.Name, "scopes": item.Scopes, "enabled": item.Enabled}, item.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	return s.store.UpdateAPIToken(ctx, item, audit)
+}
+
+func (s *Service) RotateAPIToken(ctx context.Context, actor Session, id string, client Client) (string, error) {
+	token, hash, prefix, err := newAPITokenValue()
+	if err != nil {
+		return "", err
+	}
+	now := s.clock.Now()
+	item := APIToken{ID: id, Prefix: prefix, Hash: hash, UpdatedAt: now}
+	audit, err := s.audit("admin", actor.UserID, "api_token.rotate", "api_token", id, client, nil, now)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.RotateAPIToken(ctx, item, audit); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func (s *Service) RevokeAPIToken(ctx context.Context, actor Session, id string, client Client) (bool, error) {
+	now := s.clock.Now()
+	audit, err := s.audit("admin", actor.UserID, "api_token.revoke", "api_token", id, client, nil, now)
+	if err != nil {
+		return false, err
+	}
+	return s.store.RevokeAPIToken(ctx, id, audit, now)
+}
+
+func (s *Service) AuthenticateAPIToken(ctx context.Context, value string, requiredScopes ...string) (APIToken, error) {
+	if !strings.HasPrefix(value, "nr_live_") {
+		return APIToken{}, ErrTokenInvalid
+	}
+	hash := sha256.Sum256([]byte(value))
+	item, err := s.store.APITokenByHash(ctx, hash[:])
+	now := s.clock.Now()
+	if err != nil || !item.Enabled || item.RevokedAt != nil || (item.ExpiresAt != nil && !item.ExpiresAt.After(now)) {
+		return APIToken{}, ErrTokenInvalid
+	}
+	has := map[string]bool{}
+	for _, scope := range item.Scopes {
+		has[scope] = true
+	}
+	for _, required := range requiredScopes {
+		if !has[required] {
+			return APIToken{}, ErrScope
+		}
+	}
+	s.mu.Lock()
+	last := s.tokenWrites[item.ID]
+	shouldWrite := last.IsZero() || now.Sub(last) >= activityInterval
+	s.tokenActivity[item.ID] = now
+	if shouldWrite {
+		s.tokenWrites[item.ID] = now
+	}
+	s.mu.Unlock()
+	if shouldWrite {
+		_ = s.store.TouchAPIToken(ctx, item.ID, now)
+	}
+	return item, nil
+}
+
+func (s *Service) FlushActivity(ctx context.Context) {
+	s.mu.Lock()
+	sessions := make(map[string]time.Time, len(s.sessionActivity))
+	for id, value := range s.sessionActivity {
+		sessions[id] = value
+	}
+	tokens := make(map[string]time.Time, len(s.tokenActivity))
+	for id, value := range s.tokenActivity {
+		tokens[id] = value
+	}
+	s.mu.Unlock()
+	for id, value := range sessions {
+		_ = s.store.TouchSession(ctx, id, value)
+	}
+	for id, value := range tokens {
+		_ = s.store.TouchAPIToken(ctx, id, value)
+	}
+}
+
+func (s *Service) newCredentials(user User, client Client, now time.Time) (Credentials, error) {
+	id, err := s.ids.New()
+	if err != nil {
+		return Credentials{}, err
+	}
+	token, tokenHash, err := randomValue(32)
+	if err != nil {
+		return Credentials{}, err
+	}
+	csrf, csrfHash, err := randomValue(32)
+	if err != nil {
+		return Credentials{}, err
+	}
+	session := Session{ID: id, UserID: user.ID, Username: user.Username, TokenHash: tokenHash, CSRFHash: csrfHash, IPAddress: client.IPAddress, UserAgent: truncate(client.UserAgent, 512), CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(SessionAbsolute)}
+	return Credentials{SessionToken: token, CSRFToken: csrf, Session: session}, nil
+}
+
+func (s *Service) audit(actorType, actorID, action, resourceType, resourceID string, client Client, summary map[string]any, now time.Time) (Audit, error) {
+	id, err := s.ids.New()
+	if err != nil {
+		return Audit{}, err
+	}
+	if summary == nil {
+		summary = map[string]any{}
+	}
+	return Audit{ID: id, ActorType: actorType, ActorID: actorID, Action: action, ResourceType: resourceType, ResourceID: resourceID, RequestID: client.RequestID, IPAddress: client.IPAddress, Summary: summary, CreatedAt: now}, nil
+}
+
+func (s *Service) recordLoginFailureAudit(ctx context.Context, userID string, client Client, now time.Time) {
+	audit, err := s.audit("system", "", "auth.login.failed", "admin_user", userID, client, map[string]any{"reason": "invalid_credentials"}, now)
+	if err == nil {
+		_ = s.store.RecordAudit(ctx, audit)
+	}
+}
+
+func (s *Service) isLocked(key string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.failures[key]
+	return now.Before(state.LockedUntil)
+}
+func (s *Service) recordFailure(key string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.failures[key]; !exists && len(s.failures) >= maxFailureEntries {
+		for existingKey, existing := range s.failures {
+			if now.Sub(existing.LastAttempt) >= lockDuration {
+				delete(s.failures, existingKey)
+			}
+		}
+		if len(s.failures) >= maxFailureEntries {
+			return true
+		}
+	}
+	state := s.failures[key]
+	if !state.LockedUntil.IsZero() && !now.Before(state.LockedUntil) {
+		state = failureState{}
+	}
+	state.Count++
+	state.LastAttempt = now
+	if state.Count >= maxLoginFailures {
+		state.LockedUntil = now.Add(lockDuration)
+	}
+	s.failures[key] = state
+	return now.Before(state.LockedUntil)
+}
+func (s *Service) clearFailures(keys ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range keys {
+		delete(s.failures, key)
+	}
+}
+
+func randomValue(size int) (string, []byte, error) {
+	raw := make([]byte, size)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, err
+	}
+	value := base64.RawURLEncoding.EncodeToString(raw)
+	hash := sha256.Sum256([]byte(value))
+	return value, hash[:], nil
+}
+func newAPITokenValue() (string, []byte, string, error) {
+	value, _, err := randomValue(32)
+	if err != nil {
+		return "", nil, "", err
+	}
+	token := "nr_live_" + value
+	hash := sha256.Sum256([]byte(token))
+	return token, hash[:], token[:min(20, len(token))], nil
+}
+func validateTokenInput(name string, scopes []string, expiresAt *time.Time, now time.Time) error {
+	if strings.TrimSpace(name) == "" || len(name) > 128 {
+		return errors.New("token name must be between 1 and 128 characters")
+	}
+	if len(scopes) == 0 {
+		return errors.New("at least one scope is required")
+	}
+	seen := map[string]bool{}
+	for _, scope := range scopes {
+		if _, ok := ValidScopes[scope]; !ok {
+			return errors.New("invalid API token scope")
+		}
+		if seen[scope] {
+			return errors.New("duplicate API token scope")
+		}
+		seen[scope] = true
+	}
+	if expiresAt != nil && !expiresAt.After(now) {
+		return errors.New("token expiration must be in the future")
+	}
+	return nil
+}
+func subtleEqual(left, right []byte) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	var result byte
+	for i := range left {
+		result |= left[i] ^ right[i]
+	}
+	return result == 0
+}
+func truncate(value string, limit int) string {
+	if len(value) > limit {
+		return value[:limit]
+	}
+	return value
+}
+func ClientIP(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil {
+		return host
+	}
+	return remoteAddr
+}

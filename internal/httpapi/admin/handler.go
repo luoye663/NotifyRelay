@@ -1,0 +1,400 @@
+// Package admin implements the administrator HTTP API.
+package admin
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/yourname/notifyrelay/internal/auth"
+	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
+	"github.com/yourname/notifyrelay/internal/httpapi/response"
+)
+
+type Config struct {
+	BindLoopback   bool
+	SetupToken     string
+	TrustedProxies []*net.IPNet
+}
+type Handler struct {
+	auth   *auth.Service
+	config Config
+}
+type sessionKey struct{}
+
+func New(service *auth.Service, config Config) *Handler {
+	return &Handler{auth: service, config: config}
+}
+
+func (h *Handler) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "接口不存在")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		apiError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不允许")
+	})
+	r.Get("/setup/status", h.setupStatus)
+	r.Post("/setup", h.setup)
+	r.Post("/auth/login", h.login)
+	r.Group(func(r chi.Router) {
+		r.Use(h.requireSession)
+		r.Get("/auth/me", h.me)
+		r.Get("/auth/sessions", h.sessions)
+		r.Group(func(r chi.Router) {
+			r.Use(h.requireMutation)
+			r.Post("/auth/logout", h.logout)
+			r.Post("/auth/password", h.password)
+			r.Delete("/auth/sessions/{id}", h.deleteSession)
+			r.Post("/api-tokens", h.createToken)
+			r.Put("/api-tokens/{id}", h.updateToken)
+			r.Post("/api-tokens/{id}/rotate", h.rotateToken)
+			r.Post("/api-tokens/{id}/revoke", h.revokeToken)
+		})
+		r.Get("/api-tokens", h.listTokens)
+	})
+	return r
+}
+
+func (h *Handler) setupStatus(w http.ResponseWriter, r *http.Request) {
+	available, err := h.auth.SetupStatus(r.Context())
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"available": available, "requires_token": !h.config.BindLoopback})
+}
+func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
+	if !validOrigin(r) {
+		forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
+		return
+	}
+	client := h.client(r)
+	var request struct{ Username, Password, SetupToken string }
+	if !decode(w, r, &request) {
+		return
+	}
+	if h.config.BindLoopback {
+		if ip := net.ParseIP(client.IPAddress); ip == nil || !ip.IsLoopback() {
+			forbidden(w, r, "SETUP_NOT_ALLOWED", "初始化仅允许本机访问")
+			return
+		}
+	} else {
+		if !secureStringEqual(request.SetupToken, h.config.SetupToken) || h.config.SetupToken == "" {
+			forbidden(w, r, "SETUP_TOKEN_INVALID", "初始化令牌无效")
+			return
+		}
+		h.finishSetup(w, r, request.Username, request.Password, client)
+		return
+	}
+	h.finishSetup(w, r, request.Username, request.Password, client)
+}
+func (h *Handler) finishSetup(w http.ResponseWriter, r *http.Request, username, password string, client auth.Client) {
+	user, credentials, err := h.auth.Setup(r.Context(), username, password, client)
+	if err != nil {
+		if errors.Is(err, auth.ErrSetupComplete) {
+			apiError(w, r, http.StatusConflict, "SETUP_COMPLETE", "初始化已完成")
+			return
+		}
+		validationOrInternal(w, r, err)
+		return
+	}
+	h.setCookies(w, r, credentials.SessionToken, credentials.CSRFToken, credentials.Session.ExpiresAt)
+	response.JSON(w, r, http.StatusCreated, map[string]any{"user": userResponse(user.ID, user.Username), "csrf_token": credentials.CSRFToken})
+}
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	if !validOrigin(r) {
+		forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
+		return
+	}
+	var request struct{ Username, Password string }
+	if !decode(w, r, &request) {
+		return
+	}
+	user, credentials, err := h.auth.Login(r.Context(), request.Username, request.Password, h.client(r))
+	if err != nil {
+		if errors.Is(err, auth.ErrLoginLocked) {
+			apiError(w, r, http.StatusTooManyRequests, "LOGIN_LOCKED", "登录暂时锁定，请稍后重试")
+			return
+		}
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误")
+			return
+		}
+		internalError(w, r)
+		return
+	}
+	h.setCookies(w, r, credentials.SessionToken, credentials.CSRFToken, credentials.Session.ExpiresAt)
+	response.JSON(w, r, http.StatusOK, map[string]any{"user": userResponse(user.ID, user.Username), "csrf_token": credentials.CSRFToken})
+}
+func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
+	session := currentSession(r)
+	response.JSON(w, r, http.StatusOK, map[string]any{"user": userResponse(session.UserID, session.Username)})
+}
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.Logout(r.Context(), currentSession(r), h.client(r)); err != nil {
+		internalError(w, r)
+		return
+	}
+	h.clearCookie(w, r)
+	response.JSON(w, r, http.StatusOK, map[string]bool{"logged_out": true})
+}
+func (h *Handler) password(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	csrf, err := h.auth.ChangePassword(r.Context(), currentSession(r), request.CurrentPassword, request.NewPassword, h.client(r))
+	if err != nil {
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "当前密码错误")
+			return
+		}
+		validationOrInternal(w, r, err)
+		return
+	}
+	h.setCSRFCookie(w, r, csrf, currentSession(r).ExpiresAt)
+	response.JSON(w, r, http.StatusOK, map[string]string{"csrf_token": csrf})
+}
+func (h *Handler) sessions(w http.ResponseWriter, r *http.Request) {
+	items, err := h.auth.Sessions(r.Context(), currentSession(r))
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": items})
+}
+func (h *Handler) deleteSession(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	deleted, err := h.auth.RevokeSession(r.Context(), currentSession(r), id, h.client(r))
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	if !deleted {
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "会话不存在")
+		return
+	}
+	if id == currentSession(r).ID {
+		h.clearCookie(w, r)
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"revoked": true})
+}
+
+type tokenRequest struct {
+	Name      string     `json:"name"`
+	Scopes    []string   `json:"scopes"`
+	ExpiresAt *time.Time `json:"expires_at"`
+	Enabled   *bool      `json:"enabled,omitempty"`
+}
+
+func (h *Handler) listTokens(w http.ResponseWriter, r *http.Request) {
+	items, err := h.auth.ListAPITokens(r.Context())
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": tokenResponses(items)})
+}
+func (h *Handler) createToken(w http.ResponseWriter, r *http.Request) {
+	var request tokenRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	item, value, err := h.auth.CreateAPIToken(r.Context(), currentSession(r), request.Name, request.Scopes, request.ExpiresAt, h.client(r))
+	if err != nil {
+		validationOrInternal(w, r, err)
+		return
+	}
+	result := tokenResponse(item)
+	result["token"] = value
+	response.JSON(w, r, http.StatusCreated, result)
+}
+func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request) {
+	var request tokenRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	enabled := true
+	if request.Enabled != nil {
+		enabled = *request.Enabled
+	}
+	item := auth.APIToken{ID: chi.URLParam(r, "id"), Name: request.Name, Scopes: request.Scopes, ExpiresAt: request.ExpiresAt, Enabled: enabled}
+	if err := h.auth.UpdateAPIToken(r.Context(), currentSession(r), item, h.client(r)); err != nil {
+		notFoundValidationOrInternal(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"updated": true})
+}
+func (h *Handler) rotateToken(w http.ResponseWriter, r *http.Request) {
+	value, err := h.auth.RotateAPIToken(r.Context(), currentSession(r), chi.URLParam(r, "id"), h.client(r))
+	if err != nil {
+		notFoundValidationOrInternal(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]string{"token": value})
+}
+func (h *Handler) revokeToken(w http.ResponseWriter, r *http.Request) {
+	changed, err := h.auth.RevokeAPIToken(r.Context(), currentSession(r), chi.URLParam(r, "id"), h.client(r))
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	if !changed {
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "API Token 不存在或已撤销")
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"revoked": true})
+}
+
+func (h *Handler) requireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie(auth.SessionCookieName)
+		if err != nil {
+			unauthorized(w, r)
+			return
+		}
+		session, err := h.auth.AuthenticateSession(r.Context(), cookie.Value)
+		if err != nil {
+			h.clearCookie(w, r)
+			unauthorized(w, r)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, session)))
+	})
+}
+func (h *Handler) requireMutation(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !validOrigin(r) {
+			forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
+			return
+		}
+		if !auth.VerifyCSRF(currentSession(r), r.Header.Get("X-CSRF-Token")) {
+			forbidden(w, r, "CSRF_REJECTED", "CSRF 校验失败")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+func currentSession(r *http.Request) auth.Session {
+	item, _ := r.Context().Value(sessionKey{}).(auth.Session)
+	return item
+}
+func (h *Handler) client(r *http.Request) auth.Client {
+	return auth.Client{IPAddress: h.clientIP(r), UserAgent: r.UserAgent(), RequestID: appmiddleware.RequestIDFromContext(r.Context())}
+}
+func (h *Handler) clientIP(r *http.Request) string {
+	direct := auth.ClientIP(r.RemoteAddr)
+	if h.trusted(direct) {
+		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); net.ParseIP(forwarded) != nil {
+			return forwarded
+		}
+	}
+	return direct
+}
+func (h *Handler) trusted(ipText string) bool {
+	ip := net.ParseIP(ipText)
+	for _, network := range h.config.TrustedProxies {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+func (h *Handler) secure(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return h.trusted(auth.ClientIP(r.RemoteAddr)) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+func (h *Handler) setCookies(w http.ResponseWriter, r *http.Request, session, csrf string, expires time.Time) {
+	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Value: session, Path: "/", HttpOnly: true, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(auth.SessionAbsolute.Seconds())})
+	h.setCSRFCookie(w, r, csrf, expires)
+}
+func (h *Handler) setCSRFCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time) {
+	http.SetCookie(w, &http.Cookie{Name: auth.CSRFCookieName, Value: value, Path: "/", HttpOnly: false, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(auth.SessionAbsolute.Seconds())})
+}
+func (h *Handler) clearCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Path: "/", HttpOnly: true, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: time.Unix(1, 0), MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: auth.CSRFCookieName, Path: "/", HttpOnly: false, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: time.Unix(1, 0), MaxAge: -1})
+}
+
+func validOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(parsed.Host, r.Host) && (parsed.Scheme == "http" || parsed.Scheme == "https")
+}
+func decode(w http.ResponseWriter, r *http.Request, destination any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "请求体过大", nil)
+			return false
+		}
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "请求 JSON 不合法", nil)
+		return false
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "请求 JSON 不合法", nil)
+		return false
+	}
+	return true
+}
+func userResponse(id, username string) map[string]string {
+	return map[string]string{"id": id, "username": username}
+}
+func tokenResponses(items []auth.APIToken) []map[string]any {
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, tokenResponse(item))
+	}
+	return result
+}
+func tokenResponse(item auth.APIToken) map[string]any {
+	return map[string]any{"id": item.ID, "name": item.Name, "prefix": item.Prefix, "scopes": item.Scopes, "enabled": item.Enabled, "expires_at": item.ExpiresAt, "last_used_at": item.LastUsedAt, "created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "revoked_at": item.RevokedAt}
+}
+func secureStringEqual(left, right string) bool {
+	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
+}
+func apiError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	response.Error(w, r, status, code, message, nil)
+}
+func forbidden(w http.ResponseWriter, r *http.Request, code, message string) {
+	apiError(w, r, http.StatusForbidden, code, message)
+}
+func unauthorized(w http.ResponseWriter, r *http.Request) {
+	apiError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "需要管理员登录")
+}
+func internalError(w http.ResponseWriter, r *http.Request) {
+	apiError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误")
+}
+func validationOrInternal(w http.ResponseWriter, r *http.Request, err error) {
+	if strings.Contains(err.Error(), "must be") || strings.Contains(err.Error(), "required") || strings.Contains(err.Error(), "scope") || strings.Contains(err.Error(), "duplicate") {
+		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+		return
+	}
+	internalError(w, r)
+}
+func notFoundValidationOrInternal(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, auth.ErrNotFound) {
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "资源不存在")
+		return
+	}
+	validationOrInternal(w, r, err)
+}

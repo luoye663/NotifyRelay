@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
@@ -23,12 +24,15 @@ type App struct {
 	server *http.Server
 	ready  atomic.Bool
 	db     *storage.Database
+	auth   *auth.Service
 }
 
-func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database) *App {
+func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, config httpapi.Config) *App {
 	application := &App{logger: logger, db: db}
+	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
+	application.auth = authService
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, config),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -71,6 +75,9 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 			return err
 		}
 		a.logger.Info("HTTP server stopped", "component", "server")
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		a.auth.FlushActivity(flushCtx)
+		flushCancel()
 		return nil
 	}
 }
