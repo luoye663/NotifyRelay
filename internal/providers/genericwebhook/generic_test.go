@@ -184,12 +184,17 @@ func TestSSRFTimeoutResponseLimitAndSecretRedaction(t *testing.T) {
 
 func TestRejectsProtectedAndInjectedHeaders(t *testing.T) {
 	provider := testProvider(time.Now())
-	for _, headers := range []map[string]any{{"Host": "evil"}, {"Connection": "close"}, {"X-Test\r\nInjected": "yes"}, {"X-Test": "yes\r\nInjected"}} {
+	for _, headers := range []map[string]any{{"Host": "evil"}, {"Connection": "close"}, {"X-Test\r\nInjected": "yes"}, {"X-Test": "yes\r\nInjected"}, {"X-Test": "yes\x00Injected"}} {
 		config := webhookConfig("https://example.com")
 		config["headers"] = headers
 		if err := provider.ValidateConfig(context.Background(), config); err == nil {
 			t.Fatalf("headers accepted: %#v", headers)
 		}
+	}
+	config := webhookConfig("https://example.com")
+	config["auth_type"], config["auth_header_name"], config["auth_header_value"] = "header", "X-Auth", "secret\x00Injected"
+	if err := provider.ValidateConfig(context.Background(), config); err == nil {
+		t.Fatal("controlled header NUL was accepted")
 	}
 }
 

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -56,7 +56,7 @@ func testHandler(t *testing.T, config Config) http.Handler {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config).Routes())
+	return appmiddleware.Security(appmiddleware.SecurityConfig{})(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config).Routes()))
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -126,11 +126,11 @@ func TestLoopbackAndOriginSetupRules(t *testing.T) {
 }
 
 func TestSecureCookieOnlyTrustsConfiguredProxy(t *testing.T) {
-	_, network, err := net.ParseCIDR("127.0.0.0/8")
+	network, err := netip.ParsePrefix("127.0.0.0/8")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := testHandler(t, Config{BindLoopback: false, SetupToken: "setup-token", TrustedProxies: []*net.IPNet{network}})
+	handler := testHandlerWithSecurity(t, Config{BindLoopback: false, SetupToken: "setup-token"}, appmiddleware.SecurityConfig{TrustedProxies: []netip.Prefix{network}})
 	created := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery","setupToken":"setup-token"}`, "127.0.0.1:1234", map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.8"})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("proxied setup status = %d: %s", created.Code, created.Body.String())
@@ -140,6 +140,27 @@ func TestSecureCookieOnlyTrustsConfiguredProxy(t *testing.T) {
 			t.Fatalf("cookie %s is not Secure behind trusted HTTPS proxy", cookie.Name)
 		}
 	}
+}
+
+func testHandlerWithSecurity(t *testing.T, config Config, securityConfig appmiddleware.SecurityConfig) http.Handler {
+	t.Helper()
+	database, err := sqlite.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	generator := &sequenceGenerator{}
+	timeSource := clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
+	service := auth.NewService(sqlite.AuthStore{DB: database}, timeSource, generator)
+	manager, _ := secrets.NewManager(make([]byte, 32))
+	registry := builtin.MustRegistry()
+	channelService := channels.NewService(sqlite.ChannelStore{DB: database}, registry, manager, timeSource, generator)
+	templateService := templates.NewService(sqlite.TemplateStore{DB: database}, registry, templates.NewEngine(time.UTC), timeSource, generator)
+	if err := templateService.Seed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	return appmiddleware.Security(securityConfig)(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config).Routes()))
 }
 
 func TestProviderTypesRequireSession(t *testing.T) {

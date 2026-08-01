@@ -85,7 +85,7 @@ func (p Provider) ValidateConfig(_ context.Context, value any) error {
 		return errors.New("generic webhook method is not allowed")
 	}
 	parsed, err := url.Parse(text(config, "url"))
-	if err != nil || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if err != nil || outbound.ValidateURLSyntax(parsed) != nil {
 		return errors.New("generic webhook URL is invalid")
 	}
 	if err := validateHeaders(config); err != nil {
@@ -242,7 +242,7 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 func validateHeaders(config map[string]any) error {
 	protected := map[string]bool{"host": true, "content-length": true, "connection": true, "keep-alive": true, "proxy-connection": true, "proxy-authenticate": true, "proxy-authorization": true, "te": true, "trailer": true, "transfer-encoding": true, "upgrade": true}
 	for name, value := range stringMap(config["headers"]) {
-		if outbound.ValidateHeaderName(name) != nil || strings.ContainsAny(value, "\r\n") || protected[strings.ToLower(name)] {
+		if outbound.ValidateHeaderName(name) != nil || strings.ContainsAny(value, "\x00\r\n") || protected[strings.ToLower(name)] {
 			return errors.New("generic webhook contains a forbidden header")
 		}
 	}
@@ -250,6 +250,9 @@ func validateHeaders(config map[string]any) error {
 		if name := text(config, key); name != "" && (outbound.ValidateHeaderName(name) != nil || protected[strings.ToLower(name)]) {
 			return errors.New("generic webhook contains an invalid controlled header")
 		}
+	}
+	if strings.ContainsAny(text(config, "auth_header_value"), "\x00\r\n") {
+		return errors.New("generic webhook contains an invalid controlled header")
 	}
 	return nil
 }

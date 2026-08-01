@@ -37,7 +37,7 @@ type Policy struct {
 }
 
 func (p Policy) ValidateURL(ctx context.Context, target *url.URL) error {
-	if target == nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.User != nil {
+	if ValidateURLSyntax(target) != nil {
 		return errors.New("outbound URL is invalid")
 	}
 	addresses, err := p.lookup(ctx, target.Hostname())
@@ -48,6 +48,13 @@ func (p Policy) ValidateURL(ctx context.Context, target *url.URL) error {
 		if !p.allowed(address) {
 			return errors.New("outbound target address is not allowed")
 		}
+	}
+	return nil
+}
+
+func ValidateURLSyntax(target *url.URL) error {
+	if target == nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.User != nil || target.Opaque != "" || target.Fragment != "" || strings.ContainsAny(target.String(), "\x00\r\n\t") || strings.ContainsAny(target.Path, "\x00\r\n") || invalidOutboundHost(target) {
+		return errors.New("outbound URL is invalid")
 	}
 	return nil
 }
@@ -106,7 +113,11 @@ func (p Policy) dialContext(dialer *net.Dialer) func(context.Context, string, st
 }
 
 func (p Policy) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
-	if address, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1")}, nil
+	}
+	if address, err := netip.ParseAddr(host); err == nil && address.Zone() == "" {
 		return []netip.Addr{address.Unmap()}, nil
 	}
 	resolver := p.Resolver
@@ -127,7 +138,7 @@ func (p Policy) allowed(address netip.Addr) bool {
 	if address.IsUnspecified() || address.IsLinkLocalUnicast() || address.IsLinkLocalMulticast() || address.IsMulticast() {
 		return false
 	}
-	for _, blocked := range []string{"0.0.0.0/8", "100.64.0.0/10", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32", "fd00:ec2::254/128"} {
+	for _, blocked := range []string{"0.0.0.0/8", "100.64.0.0/10", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "100::/64", "2001::/32", "2001:10::/28", "2001:20::/28", "2001:db8::/32", "2002::/16", "fd00:ec2::254/128"} {
 		prefix := netip.MustParsePrefix(blocked)
 		if prefix.Contains(address) {
 			return false
@@ -137,6 +148,42 @@ func (p Policy) allowed(address netip.Addr) bool {
 		return p.AllowPrivate
 	}
 	return address.IsGlobalUnicast()
+}
+
+func invalidOutboundHost(target *url.URL) bool {
+	host := target.Hostname()
+	if strings.Contains(host, "%") || strings.TrimSpace(host) != host {
+		return true
+	}
+	if strings.Contains(target.Host, ":") && target.Port() == "" && !strings.HasPrefix(target.Host, "[") {
+		return true
+	}
+	if port := target.Port(); port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 {
+			return true
+		}
+	}
+	normalized := strings.ToLower(strings.TrimSuffix(host, "."))
+	if _, err := netip.ParseAddr(normalized); err == nil {
+		return false
+	}
+	if normalized == "" || strings.HasPrefix(normalized, "0x") {
+		return true
+	}
+	allNumeric := true
+	for _, part := range strings.Split(normalized, ".") {
+		if part == "" {
+			return true
+		}
+		for _, char := range part {
+			if char < '0' || char > '9' {
+				allNumeric = false
+				break
+			}
+		}
+	}
+	return allNumeric
 }
 
 func NewClient(policy Policy, follow bool, sensitiveHeaders map[string]bool, timeout time.Duration) *http.Client {

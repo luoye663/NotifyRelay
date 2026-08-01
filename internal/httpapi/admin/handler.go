@@ -7,9 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +30,8 @@ import (
 )
 
 type Config struct {
-	BindLoopback   bool
-	SetupToken     string
-	TrustedProxies []*net.IPNet
+	BindLoopback bool
+	SetupToken   string
 }
 type Handler struct {
 	auth         *auth.Service
@@ -207,7 +205,8 @@ func (h *Handler) setupStatus(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, map[string]bool{"available": available, "requires_token": !h.config.BindLoopback})
 }
 func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
-	if !validOrigin(r) {
+	if !appmiddleware.ValidSameOrigin(r) {
+		_ = h.auth.RecordSecurityAudit(r.Context(), "auth.setup.origin_rejected", "admin_user", "", h.client(r), nil)
 		forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
 		return
 	}
@@ -216,13 +215,19 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
+	if h.auth.SetupRateLimited(request.Username, client) {
+		apiError(w, r, http.StatusTooManyRequests, "SETUP_LOCKED", "初始化暂时锁定，请稍后重试")
+		return
+	}
 	if h.config.BindLoopback {
-		if ip := net.ParseIP(client.IPAddress); ip == nil || !ip.IsLoopback() {
+		if ip, err := netip.ParseAddr(client.IPAddress); err != nil || !ip.IsLoopback() {
+			h.auth.RecordSetupFailure(r.Context(), request.Username, "remote_address", client)
 			forbidden(w, r, "SETUP_NOT_ALLOWED", "初始化仅允许本机访问")
 			return
 		}
 	} else {
 		if !secureStringEqual(request.SetupToken, h.config.SetupToken) || h.config.SetupToken == "" {
+			h.auth.RecordSetupFailure(r.Context(), request.Username, "invalid_setup_token", client)
 			forbidden(w, r, "SETUP_TOKEN_INVALID", "初始化令牌无效")
 			return
 		}
@@ -234,7 +239,12 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) finishSetup(w http.ResponseWriter, r *http.Request, username, password string, client auth.Client) {
 	user, credentials, err := h.auth.Setup(r.Context(), username, password, client)
 	if err != nil {
+		if errors.Is(err, auth.ErrLoginLocked) {
+			apiError(w, r, http.StatusTooManyRequests, "SETUP_LOCKED", "初始化暂时锁定，请稍后重试")
+			return
+		}
 		if errors.Is(err, auth.ErrSetupComplete) {
+			_ = h.auth.RecordSecurityAudit(r.Context(), "auth.setup.closed", "admin_user", "", client, nil)
 			apiError(w, r, http.StatusConflict, "SETUP_COMPLETE", "初始化已完成")
 			return
 		}
@@ -245,7 +255,8 @@ func (h *Handler) finishSetup(w http.ResponseWriter, r *http.Request, username, 
 	response.JSON(w, r, http.StatusCreated, map[string]any{"user": userResponse(user.ID, user.Username), "csrf_token": credentials.CSRFToken})
 }
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
-	if !validOrigin(r) {
+	if !appmiddleware.ValidSameOrigin(r) {
+		_ = h.auth.RecordSecurityAudit(r.Context(), "auth.login.origin_rejected", "admin_user", "", h.client(r), nil)
 		forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
 		return
 	}
@@ -292,6 +303,7 @@ func (h *Handler) password(w http.ResponseWriter, r *http.Request) {
 	csrf, err := h.auth.ChangePassword(r.Context(), currentSession(r), request.CurrentPassword, request.NewPassword, h.client(r))
 	if err != nil {
 		if errors.Is(err, auth.ErrInvalidCredentials) {
+			_ = h.auth.RecordAdminAudit(r.Context(), currentSession(r), "auth.password.failed", "admin_user", currentSession(r).UserID, h.client(r), map[string]any{"reason": "invalid_credentials"})
 			apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "当前密码错误")
 			return
 		}
@@ -429,11 +441,13 @@ func (h *Handler) requireSession(next http.Handler) http.Handler {
 }
 func (h *Handler) requireMutation(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !validOrigin(r) {
+		if !appmiddleware.ValidSameOrigin(r) {
+			_ = h.auth.RecordAdminAudit(r.Context(), currentSession(r), "auth.origin_rejected", "admin_session", currentSession(r).ID, h.client(r), nil)
 			forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
 			return
 		}
 		if !auth.VerifyCSRF(currentSession(r), r.Header.Get("X-CSRF-Token")) {
+			_ = h.auth.RecordAdminAudit(r.Context(), currentSession(r), "auth.csrf_rejected", "admin_session", currentSession(r).ID, h.client(r), nil)
 			forbidden(w, r, "CSRF_REJECTED", "CSRF 校验失败")
 			return
 		}
@@ -445,51 +459,18 @@ func currentSession(r *http.Request) auth.Session {
 	return item
 }
 func (h *Handler) client(r *http.Request) auth.Client {
-	return auth.Client{IPAddress: h.clientIP(r), UserAgent: r.UserAgent(), RequestID: appmiddleware.RequestIDFromContext(r.Context())}
-}
-func (h *Handler) clientIP(r *http.Request) string {
-	direct := auth.ClientIP(r.RemoteAddr)
-	if h.trusted(direct) {
-		if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); net.ParseIP(forwarded) != nil {
-			return forwarded
-		}
-	}
-	return direct
-}
-func (h *Handler) trusted(ipText string) bool {
-	ip := net.ParseIP(ipText)
-	for _, network := range h.config.TrustedProxies {
-		if network.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-func (h *Handler) secure(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	return h.trusted(auth.ClientIP(r.RemoteAddr)) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return auth.Client{IPAddress: appmiddleware.ClientIP(r), UserAgent: r.UserAgent(), RequestID: appmiddleware.RequestIDFromContext(r.Context())}
 }
 func (h *Handler) setCookies(w http.ResponseWriter, r *http.Request, session, csrf string, expires time.Time) {
-	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Value: session, Path: "/", HttpOnly: true, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(auth.SessionAbsolute.Seconds())})
+	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Value: session, Path: "/", HttpOnly: true, Secure: appmiddleware.IsHTTPS(r), SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(auth.SessionAbsolute.Seconds())})
 	h.setCSRFCookie(w, r, csrf, expires)
 }
 func (h *Handler) setCSRFCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time) {
-	http.SetCookie(w, &http.Cookie{Name: auth.CSRFCookieName, Value: value, Path: "/", HttpOnly: false, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(auth.SessionAbsolute.Seconds())})
+	http.SetCookie(w, &http.Cookie{Name: auth.CSRFCookieName, Value: value, Path: "/", HttpOnly: false, Secure: appmiddleware.IsHTTPS(r), SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(auth.SessionAbsolute.Seconds())})
 }
 func (h *Handler) clearCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Path: "/", HttpOnly: true, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: time.Unix(1, 0), MaxAge: -1})
-	http.SetCookie(w, &http.Cookie{Name: auth.CSRFCookieName, Path: "/", HttpOnly: false, Secure: h.secure(r), SameSite: http.SameSiteStrictMode, Expires: time.Unix(1, 0), MaxAge: -1})
-}
-
-func validOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	parsed, err := url.Parse(origin)
-	return err == nil && strings.EqualFold(parsed.Host, r.Host) && (parsed.Scheme == "http" || parsed.Scheme == "https")
+	http.SetCookie(w, &http.Cookie{Name: auth.SessionCookieName, Path: "/", HttpOnly: true, Secure: appmiddleware.IsHTTPS(r), SameSite: http.SameSiteStrictMode, Expires: time.Unix(1, 0), MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{Name: auth.CSRFCookieName, Path: "/", HttpOnly: false, Secure: appmiddleware.IsHTTPS(r), SameSite: http.SameSiteStrictMode, Expires: time.Unix(1, 0), MaxAge: -1})
 }
 func decode(w http.ResponseWriter, r *http.Request, destination any) bool {
 	decoder := json.NewDecoder(r.Body)

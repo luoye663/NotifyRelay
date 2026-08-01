@@ -85,3 +85,20 @@ func TestTimezoneEnvironmentAndValidation(t *testing.T) {
 		t.Fatalf("invalid timezone error=%v", err)
 	}
 }
+
+func TestTrustedProxyAndPublicOriginValidation(t *testing.T) {
+	cfg, err := Load([]string{"--trusted-proxies", "127.0.0.1,10.0.0.0/8,::ffff:192.0.2.1", "--public-base-url", "https://relay.example:8443"}, nil, io.Discard)
+	if err != nil || len(cfg.TrustedProxyNetworks()) != 3 {
+		t.Fatalf("valid security config: cfg=%+v err=%v", cfg, err)
+	}
+	for _, value := range []string{"bad", "10.0.0.0/99", "10.0.0.1/8", "fe80::1%eth0", "10.0.0.1,,127.0.0.1"} {
+		if _, err := Load([]string{"--trusted-proxies", value}, nil, io.Discard); err == nil {
+			t.Fatalf("trusted proxy %q was accepted", value)
+		}
+	}
+	for _, value := range []string{"https://user@example.com", "https://example.com/path", "https://example.com?token=x", "https://example.com:99999", "https://example.com,evil.test", "https://-invalid.example"} {
+		if _, err := Load([]string{"--public-base-url", value}, nil, io.Discard); err == nil {
+			t.Fatalf("public base URL %q was accepted", value)
+		}
+	}
+}

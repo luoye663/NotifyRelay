@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
-	"net"
 	"strings"
 	"sync"
 	"time"
@@ -152,10 +152,11 @@ func NewService(store Store, timeSource clock.Clock, generator ids.Generator) *S
 	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}, reauth: map[[32]byte]reauthGrant{}}
 }
 
-func (s *Service) Reauthenticate(ctx context.Context, session Session, password string) (string, error) {
+func (s *Service) Reauthenticate(ctx context.Context, session Session, password string, client Client) (string, error) {
 	now := s.clock.Now()
-	key := "reauth:" + session.ID
-	if s.isLocked(key, now) {
+	usernameKey := failureIdentity("reauth:user", session.Username)
+	ipKey := "reauth:ip:" + client.IPAddress
+	if s.isLocked(usernameKey, now) || s.isLocked(ipKey, now) {
 		return "", ErrLoginLocked
 	}
 	user, err := s.store.UserByUsername(ctx, session.Username)
@@ -164,10 +165,12 @@ func (s *Service) Reauthenticate(ctx context.Context, session Session, password 
 	}
 	valid, err := VerifyPassword(user.PasswordHash, password)
 	if err != nil || !valid {
-		s.recordFailure(key, now)
+		s.recordFailure(usernameKey, now)
+		s.recordFailure(ipKey, now)
+		s.recordSecurityAudit(ctx, "auth.reauth.failed", "admin_session", session.ID, client, map[string]any{"reason": "invalid_credentials"}, now)
 		return "", ErrInvalidCredentials
 	}
-	s.clearFailures(key)
+	s.clearFailures(usernameKey, ipKey)
 	value, _, err := randomValue(32)
 	if err != nil {
 		return "", err
@@ -181,6 +184,12 @@ func (s *Service) Reauthenticate(ctx context.Context, session Session, password 
 	}
 	s.reauth[hash] = reauthGrant{SessionID: session.ID, ExpiresAt: now.Add(5 * time.Minute)}
 	s.mu.Unlock()
+	if err := s.RecordAdminAudit(ctx, session, "auth.reauth", "admin_session", session.ID, client, nil); err != nil {
+		s.mu.Lock()
+		delete(s.reauth, hash)
+		s.mu.Unlock()
+		return "", err
+	}
 	return value, nil
 }
 
@@ -204,9 +213,29 @@ func (s *Service) RecordAdminAudit(ctx context.Context, session Session, action,
 	return s.store.RecordAudit(ctx, audit)
 }
 
+func (s *Service) RecordSecurityAudit(ctx context.Context, action, resourceType, resourceID string, client Client, summary map[string]any) error {
+	audit, err := s.audit("system", "", action, resourceType, resourceID, client, summary, s.clock.Now())
+	if err != nil {
+		return err
+	}
+	return s.store.RecordAudit(ctx, audit)
+}
+
 func (s *Service) SetupStatus(ctx context.Context) (bool, error) {
 	count, err := s.store.AdminCount(ctx)
 	return count == 0, err
+}
+
+func (s *Service) SetupRateLimited(username string, client Client) bool {
+	now := s.clock.Now()
+	return s.isLocked(failureIdentity("setup:user", username), now) || s.isLocked("setup:ip:"+client.IPAddress, now)
+}
+
+func (s *Service) RecordSetupFailure(ctx context.Context, username, reason string, client Client) {
+	now := s.clock.Now()
+	s.recordFailure(failureIdentity("setup:user", username), now)
+	s.recordFailure("setup:ip:"+client.IPAddress, now)
+	s.recordSecurityAudit(ctx, "auth.setup.failed", "admin_user", "", client, map[string]any{"reason": reason}, now)
 }
 
 func (s *Service) Setup(ctx context.Context, username, password string, client Client) (User, Credentials, error) {
@@ -214,11 +243,18 @@ func (s *Service) Setup(ctx context.Context, username, password string, client C
 	if username == "" || len(username) > 128 {
 		return User{}, Credentials{}, errors.New("username must be between 1 and 128 characters")
 	}
+	now := s.clock.Now()
+	usernameKey := failureIdentity("setup:user", username)
+	ipKey := "setup:ip:" + client.IPAddress
+	if s.isLocked(usernameKey, now) || s.isLocked(ipKey, now) {
+		return User{}, Credentials{}, ErrLoginLocked
+	}
 	hash, err := HashPassword(password)
 	if err != nil {
+		s.recordFailure(usernameKey, now)
+		s.recordFailure(ipKey, now)
 		return User{}, Credentials{}, err
 	}
-	now := s.clock.Now()
 	userID, err := s.ids.New()
 	if err != nil {
 		return User{}, Credentials{}, err
@@ -235,13 +271,14 @@ func (s *Service) Setup(ctx context.Context, username, password string, client C
 	if err := s.store.Setup(ctx, user, credentials.Session, audit); err != nil {
 		return User{}, Credentials{}, err
 	}
+	s.clearFailures(usernameKey, ipKey)
 	return user, credentials, nil
 }
 
 func (s *Service) Login(ctx context.Context, username, password string, client Client) (User, Credentials, error) {
 	now := s.clock.Now()
 	username = strings.TrimSpace(username)
-	usernameKey := "user:" + strings.ToLower(username)
+	usernameKey := failureIdentity("user", username)
 	ipKey := "ip:" + client.IPAddress
 	if s.isLocked(usernameKey, now) || s.isLocked(ipKey, now) {
 		return User{}, Credentials{}, ErrLoginLocked
@@ -252,7 +289,7 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	}
 	valid := err == nil && user.Enabled
 	if valid && user.LockedUntil != nil && now.Before(*user.LockedUntil) {
-		return User{}, Credentials{}, ErrLoginLocked
+		return User{}, Credentials{}, ErrInvalidCredentials
 	}
 	if valid {
 		valid, err = VerifyPassword(user.PasswordHash, password)
@@ -332,7 +369,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, token string) (Sessio
 
 func VerifyCSRF(session Session, value string) bool {
 	hash := sha256.Sum256([]byte(value))
-	return len(session.CSRFHash) == len(hash) && subtleEqual(session.CSRFHash, hash[:])
+	return len(session.CSRFHash) == len(hash) && subtle.ConstantTimeCompare(session.CSRFHash, hash[:]) == 1
 }
 
 func (s *Service) Logout(ctx context.Context, session Session, client Client) error {
@@ -595,7 +632,11 @@ func (s *Service) audit(actorType, actorID, action, resourceType, resourceID str
 }
 
 func (s *Service) recordLoginFailureAudit(ctx context.Context, userID string, client Client, now time.Time) {
-	audit, err := s.audit("system", "", "auth.login.failed", "admin_user", userID, client, map[string]any{"reason": "invalid_credentials"}, now)
+	s.recordSecurityAudit(ctx, "auth.login.failed", "admin_user", userID, client, map[string]any{"reason": "invalid_credentials"}, now)
+}
+
+func (s *Service) recordSecurityAudit(ctx context.Context, action, resourceType, resourceID string, client Client, summary map[string]any, now time.Time) {
+	audit, err := s.audit("system", "", action, resourceType, resourceID, client, summary, now)
 	if err == nil {
 		_ = s.store.RecordAudit(ctx, audit)
 	}
@@ -640,6 +681,11 @@ func (s *Service) clearFailures(keys ...string) {
 	}
 }
 
+func failureIdentity(scope, username string) string {
+	identity := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(username))))
+	return scope + ":" + base64.RawURLEncoding.EncodeToString(identity[:])
+}
+
 func randomValue(size int) (string, []byte, error) {
 	raw := make([]byte, size)
 	if _, err := rand.Read(raw); err != nil {
@@ -680,26 +726,9 @@ func validateTokenInput(name string, scopes []string, expiresAt *time.Time, now 
 	}
 	return nil
 }
-func subtleEqual(left, right []byte) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	var result byte
-	for i := range left {
-		result |= left[i] ^ right[i]
-	}
-	return result == 0
-}
 func truncate(value string, limit int) string {
 	if len(value) > limit {
 		return value[:limit]
 	}
 	return value
-}
-func ClientIP(remoteAddr string) string {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err == nil {
-		return host
-	}
-	return remoteAddr
 }

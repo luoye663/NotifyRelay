@@ -81,7 +81,12 @@ func (h *Handler) testRouteMatch(w http.ResponseWriter, r *http.Request) {
 	if message.Metadata == nil {
 		message.Metadata = map[string]any{}
 	}
-	response.JSON(w, r, http.StatusOK, h.routes.Test(message))
+	result := h.routes.Test(message)
+	if err := h.auth.RecordAdminAudit(r.Context(), currentSession(r), "route.test_match", "route", "preview", h.client(r), nil); err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
 }
 func (h *Handler) routeActor(r *http.Request) routing.Actor {
 	session := currentSession(r)

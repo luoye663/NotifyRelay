@@ -1,4 +1,4 @@
-.PHONY: bootstrap fmt fmt-check lint test test-race web-test e2e api-generate api-check check build dev docker-build clean
+.PHONY: bootstrap fmt fmt-check lint test test-race web-test e2e api-generate api-check security-check check build dev docker-build clean
 
 bootstrap: ## Check toolchain and install frontend dependencies
 	./scripts/check-toolchain.sh
@@ -35,6 +35,10 @@ api-generate: ## Generate TypeScript types from OpenAPI
 
 api-check: ## Check generated API types without changing files
 	pnpm --dir=web run api:check
+
+security-check: ## Check reachable Go and production frontend vulnerabilities
+	govulncheck ./...
+	pnpm --dir=web audit --prod
 
 check: fmt-check lint test-race web-test api-check ## Run all stage-zero checks
 	pnpm --dir=web run build

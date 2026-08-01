@@ -61,7 +61,7 @@ func TestReauthIsSessionBoundSingleUseAndExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := service.Reauthenticate(ctx, first.Session, "correct horse battery")
+	token, err := service.Reauthenticate(ctx, first.Session, "correct horse battery", auth.Client{IPAddress: "127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestReauthIsSessionBoundSingleUseAndExpires(t *testing.T) {
 	if service.ConsumeReauth(first.Session, token) {
 		t.Fatal("token was reusable")
 	}
-	token, err = service.Reauthenticate(ctx, first.Session, "correct horse battery")
+	token, err = service.Reauthenticate(ctx, first.Session, "correct horse battery", auth.Client{IPAddress: "127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)
 	}

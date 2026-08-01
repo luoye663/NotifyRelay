@@ -36,7 +36,7 @@ func (h *Handler) deliveryList(w http.ResponseWriter, r *http.Request, dead bool
 	q := r.URL.Query()
 	items, err := h.queue.List(r.Context(), queue.ListOptions{Dead: dead, Cursor: cursor, Limit: limit, Status: q.Get("status"), Channel: q.Get("channel"), Provider: q.Get("provider"), FromMS: from, ToMS: to})
 	if err != nil {
-		internalError(w, r)
+		deliveryError(w, r, err)
 		return
 	}
 	response.JSON(w, r, http.StatusOK, items)

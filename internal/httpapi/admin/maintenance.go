@@ -15,7 +15,7 @@ func (h *Handler) reauth(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	token, err := h.auth.Reauthenticate(r.Context(), currentSession(r), request.Password)
+	token, err := h.auth.Reauthenticate(r.Context(), currentSession(r), request.Password, h.client(r))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
 		apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "管理员密码错误")
 		return

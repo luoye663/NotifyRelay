@@ -94,6 +94,10 @@ func (h *Handler) previewTemplate(w http.ResponseWriter, r *http.Request) {
 		h.templateError(w, r, err)
 		return
 	}
+	if err := h.auth.RecordAdminAudit(r.Context(), currentSession(r), "template.preview", "template", "draft", h.client(r), map[string]any{"provider_type": request.ProviderType}); err != nil {
+		internalError(w, r)
+		return
+	}
 	response.JSON(w, r, http.StatusOK, result)
 }
 func (h *Handler) templateActor(r *http.Request) templates.Actor {
