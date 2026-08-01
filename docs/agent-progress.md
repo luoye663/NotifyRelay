@@ -284,3 +284,15 @@
 - 验证与 live：阶段五条、定向 race `-count=10`、Digest lifecycle race `-count=20`、`go test -race ./...`、`make check`、`make build`、默认 Playwright、最终全新 desktop/mobile live E2E、diff/0001/0002 零差异均退出 0。live 两端在人工关闭响应后立即重投均得到 `409 DIGEST_WINDOW_CLOSED`，最终 DB 为 `buckets=2 items=2 links=2 late_messages=0 outputs=2 succeeded=2 error=0 processing=0`。Node.js 22.22.3 保留目标 Node 24 engine 警告。
 - 清理与边界：服务优雅关闭日志无 ERROR、context canceled/deadline、lock/BUSY/panic；Key `0600`，无 WAL/SHM、notifyd/Vite、临时 DB/Key。只修复阶段 10，不改迁移，不进入阶段 11，也未创建阶段 11 Agent。
 - 修复提交哈希：`f41c0bb4ae774c7183ebe4c4fb3c1ee4d0e400da`
+
+## 阶段 11：完整管理端
+
+- 状态：成功
+- 时间：开始时间未在首条命令前单独采集（首个带时间的测试 2026-08-01T20:28:17+08:00）；完成时间 2026-08-01T20:57:29+08:00
+- 完成项：完整管理 API/OpenAPI 与生成类型；Messages `created_at_ms+id` cursor、受控 FTS、详情关联和安全取消；Delivery/Dead cursor/filter/Timeline/原子批量；真实 Dashboard；Audit cursor；Settings 验证、审计及 AES-GCM 代理 URL 持久化且不回显；best-effort SSE heartbeat/每 Session 上限/释放/Queue 完成后 invalidation。Vue Router AdminLayout 和 Dashboard、Channels、Templates、Routes、Tokens、Messages、Deliveries、Dead Letters、Digests、Settings、Audit 全页面；统一 Client、URL filter、cursor、确认、状态、Intl、窄屏和 SSE 重连全量刷新。
+- 关键语义：消息只允许 accepted/routed/no_route 且不存在 processing/succeeded/dead Delivery 或任何 Digest Target 时取消；聚合、已发送、processing 和混合历史稳定 409，不修改 lease、不伪装撤回、不调整摘要计数。FTS 将最多 12 个 Unicode 字母/数字词逐个作为 quoted token 参数绑定，最多 200 rune，用户不能注入 FTS/SQL 语法。Settings 本阶段均明确 `effective=[]`/`restart_required`；代理空输入保持密文，显式 clear 才删除。SSE 不是可靠总线，前端只 invalidate；stale Queue completion 在 Store 返回 false 后不 publish。
+- 测试结果：Go 覆盖同毫秒 cursor、非法 cursor、FTS 特殊字符与既有触发器、取消/审计、设置密文/清除、SSE 3 连接限制/释放/heartbeat/事件；Vitest 为 `5 files/11 tests`，覆盖统一 Client 和 SSE reopen 全量 refresh。最终全新隔离 live Playwright `5 passed`，desktop/mobile 真实覆盖 Setup/Login、Fake、成功/retry/dead/3 Attempt、Dead 批量重放、Digest、Route/Token UI、一次性 Token 清除、Messages FTS/详情/filter reload/51 条 cursor、Settings 校验、Audit，并断言主区域控件不横向溢出；只使用 Fake，不访问外网。
+- 命令与退出码：最终 `gofmt -w ./cmd ./internal` (0)、`go test ./...` (0)、`go vet ./...` (0)、`pnpm --dir web lint` (0)、`pnpm --dir web test --run` (0)、`go test -race ./internal/...` (0)、`make check` (0)、`make build` (0)、`make e2e` (0，默认 `2 passed/3 skipped`)、OpenAPI generate/check (0)、最终 live E2E (0，`5 passed`)、`git diff --check` (0)、0001/0002 零差异 (0)。首轮完整 Go 因消息取消审计 SQL 多占位符退出 1；首轮前端 lint 因 `confirm` 全局退出 1；一次最终 `make check` 因两文件未 Prettier 退出 2，均修正并完整重跑。live 修正过旧首页断言、dead 实时后兜底刷新、并行定位、摘要窗口测试顺序及 Route 创建断言，最终全新环境通过。
+- 环境、清理与边界：Node.js 22.22.3 低于目标 Node 24，所有 pnpm 命令保留 engine 警告，未在 Node 24 验证。一次 shell 后台优先级遗留本阶段 PID 514864，发现后明确 SIGTERM；最终使用 `(exec ...) &` 精确 PID，Key `0600`，优雅停止后无 WAL/SHM、NotifyRelay/Vite、临时 DB/Key。0001/0002 未修改，schema 无缺口故无 0003。未实现阶段 12 Retention Cleaner、Backup/Restore、完整 Metrics/5 秒缓存或阶段 13安全头，未创建阶段 12 Agent。
+- 阶段 12 交接：在现有真实 Dashboard 查询上增加 5 秒缓存、完整 Metrics/ready/disk protection；安全消费可动态生效 Settings，其他继续返回 restart_required；实现 Cleaner、在线 Backup/Verify、WAL/维护和运维文档。SSE 保持提示通道，不得升级为可靠业务总线或泄露代理/Secret/Token。
+- 实现提交哈希：`0fcebf04bf9c9f5c35b9cd684f346ff6f9211c21`
