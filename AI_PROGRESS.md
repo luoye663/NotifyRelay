@@ -135,3 +135,13 @@
 - 偏差：权威性能示例首次按默认 bind 启动时，全新库 Setup 返回 403；原因是既有默认 `0.0.0.0:8080` 与阶段 3“非 loopback 必须配置 APP_SETUP_TOKEN”约束冲突，计时负载未开始。清理后仅增加 `--bind 127.0.0.1:8080`，完整重跑 60 秒。一次并行运行 ESLint 与 Playwright 时，Playwright 清理 `web/test-results` 导致 ESLint `ENOENT` 退出 2；任务结束后独立重跑及最终 `make check` 均退出 0。执行环境仍是 Node.js 22.22.3，低于目标 Node 24，pnpm 有 engine 警告。
 - 未解决问题：实际远程仓库地址和占位 Go Module 仍未知；未在 Node 24 验证。真实 Provider Render 仍仅 Fake/Generic JSON 可用；其他 Provider 的阶段 6 限制不变。阶段 7 只创建 pending Delivery/open Digest Bucket，不消费任务，不执行 Provider Send，不关闭摘要桶。
 - 下一阶段最小上下文：阶段 8 可从 `deliveries` 的 pending/test 数据、已快照的 `rendered_payload_json/template_version/payload_hash`、当前 Channel 配置和既有 Provider Fake 契约实现 Queue Manager、Scheduler、Claim/Lease、Worker、Retry/Dead/Reconciler；必须保持 Claim 短事务、网络调用在事务外、租约 Token 条件更新，并继续让禁用 Channel 只领取 test。不要在阶段 8 实现真实 Provider 网络协议（阶段 9）或 Digest Flusher（阶段 10）。
+
+### 阶段 7 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T16:24:45+08:00
+- 修复提交哈希：`daab287f9725638a9adc7edf85814a8a732f37a0`
+- 主验收失败：幂等 Hash 只覆盖规范化 MessageInput，没有覆盖请求级 `also_apply_routes`。同 Token/Key/Body 的 direct 请求从 false 切换为 true 时会改变路由语义，却错误复用原 Message。
+- 修复内容：新增 `NormalizeRequest`，将规范化 `also_apply_routes=true` 作为 canonical JSON 的请求语义参与 SHA-256；默认 false 使用 `omitempty`，保持既有默认请求 Hash 字节结果稳定。Header/JSON 幂等键继续不参与 Hash，未提供 `scheduled_at` 仍不受重试时间影响。Writer 使用 Command Options 计算 Hash；`notifyload` 真实预检增加 direct 同选项去重和切换选项 409。
+- 验证摘要：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/...`、`make check`、`make build` 均退出 0。Writer 集成测试确认同选项 deduplicated、切换选项冲突且仍为 1 Message/1 Delivery/0 Digest；真实 Public Handler 测试确认 direct-only 202、同选项 202 deduplicated、切换后 409，并以 burst=1000 真实提交 atomic 500 条，返回 500 items 且数据库 500 Message。全新隔离真实 API 预检为 503/503，日志有预期两个 409（Body 变化、选项变化），随后短负载 20/20，无 SQLite lock/BUSY/ERROR。
+- 边界：没有修改 `0001_initial.sql` 或其他迁移，没有实现 Scheduler/Worker/Claim/Retry/Dead/Reconciler、Provider Send 或 Digest Flusher，仍只属于阶段 7。

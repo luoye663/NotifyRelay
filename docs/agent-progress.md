@@ -143,3 +143,13 @@
 - 偏差与风险：默认非 loopback bind 与 Setup Token 约束使权威示例在全新库首次返回 403；未开始计时，改为 loopback 后完整重跑 60 秒。Node.js 22.22.3 低于目标 24，未视为 Node 24 验证；远程地址/Go Module 未知。没有 Scheduler/Worker/Claim/Retry/Dead/Reconciler、Provider Send 或 Digest Flusher，阶段 5 test Delivery 仍未消费。
 - 下一阶段最小上下文：阶段 8 只消费现有 pending/test Delivery，实现每 Channel Scheduler、Claim/Lease、Worker、Retry/Dead/Reconciler 和租约恢复；使用入队时 Payload 快照、发送时当前 Channel Secret/Config，网络必须在事务外，完成更新必须校验 lease token。真实 Provider 网络发送和 Digest Flusher 分别保留阶段 9/10。
 - 实现提交哈希：`5ae11cdafeea3b45da8e49300a78b5a3091b686f`
+
+### 阶段 7 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T16:24:45+08:00
+- 主验收问题：`also_apply_routes` 会改变 direct 请求是否继续匹配路由，但原幂等 Hash 仅包含 MessageInput，导致同 Token/Key/Body 切换该选项时错误去重而非 409。
+- 修复内容：Writer 改用包含 Command Options 的 `NormalizeRequest`；canonical Hash 在 true 时包含 `also_apply_routes`，false 通过 `omitempty` 保持原 Hash 兼容。幂等键本身继续排除，省略 `scheduled_at` 的 Hash 继续稳定。增强 `notifyload` 真实 API 预检。
+- 命令与结果：阶段五条通用命令、`go test -race ./internal/...`、`make check`、`make build` 均退出 0；Writer 与 Public Handler direct 选项回归通过；Public Handler atomic 500 返回 202/500 items/数据库 500；全新隔离 API 预检 `acceptance_accepted=503 acceptance_verified=503`，两个预期 409，短负载 `accepted=20 verified=20 errors=0 verify_errors=0`，无 lock/BUSY/ERROR。
+- 边界：`0001_initial.sql` 和 `0002` 均未修改；无阶段 8 Scheduler/Worker/Claim/Retry/Dead/Reconciler，无 Provider Send 或 Digest Flusher。
+- 修复提交哈希：`daab287f9725638a9adc7edf85814a8a732f37a0`
