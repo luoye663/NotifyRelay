@@ -69,8 +69,17 @@
 - 开始时间：2026-08-01T13:53:15+08:00
 - 完成时间：2026-08-01T14:10:30+08:00
 - Git 实现提交哈希：`c4b6ce01273b99359f230a9a855d11c357ededb6`
-- 验证摘要：阶段指定的 Go 格式化、完整测试、vet、前端 lint 和 Vitest 均通过；`make check`（含 race、格式、API 类型一致性和构建）、默认 desktop/mobile Playwright 及全新隔离数据库的真实 Session API 浏览器验收均通过。真实验收共 `5 passed`，登录后 desktop/mobile 均选择 Telegram 并看到动态表单，服务关闭后无 WAL/SHM；Secret/SQLite/阶段边界扫描无新增问题，`0001_initial.sql` 无差异。Node.js 22.22.3 产生预期的 Node 24 engine 警告。
+- 验证摘要：阶段指定的 Go 格式化、完整测试、vet、前端 lint 和 Vitest 均通过；`make check`（含 race、格式、API 类型一致性和构建）、默认 desktop/mobile Playwright 及全新隔离数据库的真实 Session API 浏览器验收均通过。当时将 `5 passed` 直接记录为完整动态表单真实验收，但没有同时提供 Schema v1、真实 Provider Type 响应来源和数据库零 Channel 的完整证据，该描述不准确并由下方“阶段 4 主验收修复”更正。Secret/SQLite/阶段边界扫描无新增问题，`0001_initial.sql` 无差异。Node.js 22.22.3 产生预期的 Node 24 engine 警告。
 - 关键决策：Registry 注册时拒绝重复 Type、重复 Field Key、非法 Schema/可见性引用及可能泄露默认值的 Secret 字段；六个真实 Provider 只提供完整 Definition，网络 `Send` 明确永久失败且不伪造成功，Fake 独立模拟成功、Context/超时、429、5xx 和永久失败；Secret URL 保留 `type=url` 语义并以 `secret/write_only` 控制拆分和前端遮蔽；创建页只读取认证后的 Provider Type API、内存渲染和校验，不存在 Channel 写请求。
 - 偏差：首轮 Go 测试因 Generic Webhook `content_type` 字段构造参数错误退出 1；首轮 OpenAPI 生成因 YAML 缩进退出 1；首轮 lint 因 Vue 模板类型断言和 DOM 全局规则退出 1；首轮 DynamicForm Vitest 因断言前未等待响应式刷新退出 1。以上均修正并以相同或完整命令重跑通过。执行环境仍为 Node.js 22.22.3，未在目标 Node 24 验证。
 - 未解决问题：实际远程仓库地址及占位 Go Module 替换值仍未知；真实 Provider Render/网络发送按阶段 6/9 保留为明确未实现；当前阶段没有 Channel Store/CRUD、Secret 持久化或测试任务入口。
 - 下一阶段最小上下文：阶段 4 提供 `providers.Provider`/Definition/Form 契约、内存 Registry、后端受控校验与 `SplitConfig`、七个内置 Definition（含测试 Fake）、Session 保护的两个 Provider Type GET API，以及通用 DynamicForm/SecretInput/KeyValueEditor 和只读“新建通道”流程。阶段 5 可复用 Schema 校验和拆分基础实现 Channel 持久化与 Secret 更新语义，但不得绕过既有 Secret Manager、事务和审计边界。
+
+### 阶段 4 主验收修复
+
+- 完成时间：2026-08-01T14:17:53+08:00
+- 状态：成功
+- 修复提交哈希：`55d0a62348e77c4ab8c229af356ef6bd7f1008be`
+- 验收问题与纠正：先前进度把 live E2E 的整体通过等同于完整 Provider 动态表单真实验收，证据不足。现由 desktop/mobile live 用例显式等待真实 `GET /api/admin/v1/provider-types` 的 200 响应并确认其中含 `telegram`/`schema_version=1`，随后选择 Telegram 并断言 Bot Token、Chat ID 和 Schema v1；全流程监听并断言未产生任何 `/api/admin/v1/channels` 写请求。
+- 验证摘要：使用全新临时 data 和 `127.0.0.1:18086` 单 Go API 运行完整并行 live E2E，bootstrap、desktop/mobile live 及 desktop/mobile mock 共 `5 passed`；验收后通过一次性只读 modernc SQLite 查询确认 `channels=0`。服务关闭后 WAL/SHM 不存在，临时进程、数据和查询程序已清理。`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`make check` 和 `git diff --check` 均退出 0；Node.js 仍为 22.22.3，并出现目标 Node 24 engine 警告。
+- 边界：仅增强真实浏览器测试，没有新增或调用 Channel 保存接口，没有修改产品代码、数据库迁移或阶段 5 功能。
