@@ -44,3 +44,17 @@ func TestLoggerRedactsNestedSecretsHeadersAndURLPaths(t *testing.T) {
 		t.Fatalf("safe host/operation or redaction marker missing: %s", logged)
 	}
 }
+
+func TestLoggerRedactsDynamicRecordMessage(t *testing.T) {
+	const canary = "dynamic-message-canary"
+	var output bytes.Buffer
+	logger := NewLogger(&output, "info")
+	logger.Error("request nr_live_" + canary + " failed at https://hooks.example/private-" + canary + "?access_token=" + canary)
+	logged := output.String()
+	if strings.Contains(logged, canary) || strings.Contains(logged, "private-") || strings.Contains(logged, "access_token") {
+		t.Fatalf("record message leaked dynamic secret material: %s", logged)
+	}
+	if !strings.Contains(logged, redacted) || !strings.Contains(logged, "hooks.example") {
+		t.Fatalf("record message omitted safe redacted context: %s", logged)
+	}
+}

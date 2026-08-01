@@ -171,3 +171,40 @@ func TestOriginHostAndPublicBaseURL(t *testing.T) {
 		t.Fatal("multiple Origin header lines were accepted")
 	}
 }
+
+func TestPublicBaseURLRequiresResolvedScheme(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, test := range []struct {
+		name, public, remote, proto, origin string
+		tls                                 bool
+		want                                bool
+	}{
+		{"direct HTTPS", "https://public.test", "192.0.2.1:1", "", "", true, true},
+		{"direct downgrade without Origin", "https://public.test", "192.0.2.1:1", "", "", false, false},
+		{"direct downgrade with HTTPS Origin", "https://public.test", "192.0.2.1:1", "", "https://public.test", false, false},
+		{"untrusted XFP", "https://public.test", "192.0.2.1:1", "https", "", false, false},
+		{"trusted HTTPS", "https://public.test", "10.0.0.1:1", "https", "", false, true},
+		{"trusted HTTPS with Origin", "https://public.test", "10.0.0.1:1", "https", "https://public.test", false, true},
+		{"explicit HTTP deployment", "http://public.test", "192.0.2.1:1", "", "", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var valid bool
+			handler := Security(SecurityConfig{TrustedProxies: trusted, PublicBaseURL: test.public})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { valid = ValidSameOrigin(r) }))
+			request := httptest.NewRequest(http.MethodPost, "http://public.test/api", nil)
+			request.RemoteAddr = test.remote
+			if test.tls {
+				request.TLS = &tls.ConnectionState{}
+			}
+			if test.proto != "" {
+				request.Header.Set("X-Forwarded-Proto", test.proto)
+			}
+			if test.origin != "" {
+				request.Header.Set("Origin", test.origin)
+			}
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+			if valid != test.want {
+				t.Fatalf("ValidSameOrigin=%v want=%v", valid, test.want)
+			}
+		})
+	}
+}

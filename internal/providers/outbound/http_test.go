@@ -61,6 +61,28 @@ func TestPolicyNormalizesLocalhostAndTrailingDot(t *testing.T) {
 	}
 }
 
+func TestPolicyRejectsNonCanonicalDNSHosts(t *testing.T) {
+	resolver := fixedResolver{addresses: []netip.Addr{netip.MustParseAddr("93.184.216.34")}}
+	invalid := []string{
+		"http://例子.测试/hook", "http://under_score.example/hook", "http://-leading.example/hook", "http://trailing-.example/hook",
+		"http://double..example/hook", "http://" + strings.Repeat("a", 64) + ".example/hook", "http://" + strings.Repeat("a.", 126) + "example/hook",
+	}
+	for _, raw := range invalid {
+		if err := (Policy{Resolver: resolver}).ValidateURL(context.Background(), mustURL(t, raw)); err == nil {
+			t.Fatalf("non-canonical host accepted: %s", raw)
+		}
+	}
+	escaped := &url.URL{Scheme: "http", Host: "example%2ecom", Path: "/hook"}
+	if err := (Policy{Resolver: resolver}).ValidateURL(context.Background(), escaped); err == nil {
+		t.Fatal("escaped host was accepted")
+	}
+	for _, raw := range []string{"http://EXAMPLE.com./hook", "http://xn--fsqu00a.xn--0zwm56d/hook"} {
+		if err := (Policy{Resolver: resolver}).ValidateURL(context.Background(), mustURL(t, raw)); err != nil {
+			t.Fatalf("canonical ASCII host rejected: %s: %v", raw, err)
+		}
+	}
+}
+
 func TestDialRevalidatesDNSAgainstRebinding(t *testing.T) {
 	resolver := &sequenceResolver{answers: [][]netip.Addr{{netip.MustParseAddr("93.184.216.34")}, {netip.MustParseAddr("169.254.169.254")}}}
 	policy := Policy{Resolver: resolver}
@@ -98,6 +120,11 @@ func TestPolicyPrivateSwitchAddressTable(t *testing.T) {
 		{"192.0.2.1", false, false},
 		{"198.18.0.1", false, false},
 		{"2001:db8::1", false, false},
+		{"64:ff9b::a9fe:a9fe", false, false},
+		{"64:ff9b:1::1", false, false},
+		{"fec0::1", false, false},
+		{"3fff::1", false, false},
+		{"5f00::1", false, false},
 		{"fd00:ec2::254", false, false},
 	}
 	if (Policy{AllowPrivate: true}).allowed(netip.Addr{}) {

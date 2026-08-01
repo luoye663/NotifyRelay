@@ -142,6 +142,84 @@ func TestSecureCookieOnlyTrustsConfiguredProxy(t *testing.T) {
 	}
 }
 
+func TestPublicHTTPSRejectsDowngradeWithoutCookies(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	handler := testHandlerWithSecurity(t, Config{BindLoopback: false, SetupToken: "setup-token"}, appmiddleware.SecurityConfig{TrustedProxies: trusted, PublicBaseURL: "https://public.test"})
+	body := `{"username":"admin","password":"correct horse battery","setupToken":"setup-token"}`
+	for _, test := range []struct {
+		name, remote, proto, origin string
+	}{
+		{"direct downgrade", "192.0.2.1:1", "", ""},
+		{"direct downgrade with Origin", "192.0.2.1:1", "", "https://public.test"},
+		{"untrusted XFP", "192.0.2.1:1", "https", "https://public.test"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := map[string]string{}
+			if test.proto != "" {
+				headers["X-Forwarded-Proto"] = test.proto
+			}
+			if test.origin != "" {
+				headers["Origin"] = test.origin
+			}
+			response := requestHost(handler, http.MethodPost, "/setup", body, test.remote, "public.test", headers)
+			if response.Code != http.StatusForbidden || len(response.Result().Cookies()) != 0 || len(response.Header().Values("Set-Cookie")) != 0 {
+				t.Fatalf("status=%d cookies=%v headers=%v body=%s", response.Code, response.Result().Cookies(), response.Header().Values("Set-Cookie"), response.Body.String())
+			}
+		})
+	}
+	created := requestHost(handler, http.MethodPost, "/setup", body, "10.0.0.1:1", "public.test", map[string]string{"X-Forwarded-Proto": "https", "Origin": "https://public.test"})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("trusted setup status=%d body=%s", created.Code, created.Body.String())
+	}
+	for _, cookie := range created.Result().Cookies() {
+		if !cookie.Secure {
+			t.Fatalf("trusted HTTPS cookie %s is not Secure", cookie.Name)
+		}
+	}
+	var setupEnvelope struct {
+		Data struct {
+			CSRF string `json:"csrf_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &setupEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	var sessionCookie *http.Cookie
+	for _, cookie := range created.Result().Cookies() {
+		if cookie.Name == auth.SessionCookieName {
+			sessionCookie = cookie
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("trusted setup omitted session cookie")
+	}
+	logoutHeaders := map[string]string{"Cookie": sessionCookie.String(), "X-CSRF-Token": setupEnvelope.Data.CSRF, "Origin": "https://public.test"}
+	logout := requestHost(handler, http.MethodPost, "/auth/logout", `{}`, "192.0.2.1:1", "public.test", logoutHeaders)
+	if logout.Code != http.StatusForbidden || len(logout.Result().Cookies()) != 0 {
+		t.Fatalf("downgraded mutation status=%d cookies=%v body=%s", logout.Code, logout.Result().Cookies(), logout.Body.String())
+	}
+	loginBody := `{"username":"admin","password":"correct horse battery"}`
+	login := requestHost(handler, http.MethodPost, "/auth/login", loginBody, "192.0.2.1:1", "public.test", map[string]string{"Origin": "https://public.test"})
+	if login.Code != http.StatusForbidden || len(login.Result().Cookies()) != 0 {
+		t.Fatalf("downgraded login status=%d cookies=%v body=%s", login.Code, login.Result().Cookies(), login.Body.String())
+	}
+	login = requestHost(handler, http.MethodPost, "/auth/login", loginBody, "10.0.0.1:1", "public.test", map[string]string{"X-Forwarded-Proto": "https", "Origin": "https://public.test"})
+	if login.Code != http.StatusOK {
+		t.Fatalf("trusted login status=%d body=%s", login.Code, login.Body.String())
+	}
+}
+
+func requestHost(handler http.Handler, method, path, body, remoteAddr, host string, headers map[string]string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(method, "http://"+host+path, bytes.NewBufferString(body))
+	req.Host, req.RemoteAddr = host, remoteAddr
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
 func testHandlerWithSecurity(t *testing.T, config Config, securityConfig appmiddleware.SecurityConfig) http.Handler {
 	t.Helper()
 	database, err := sqlite.Open(context.Background(), t.TempDir())

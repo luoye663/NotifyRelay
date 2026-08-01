@@ -138,7 +138,7 @@ func (p Policy) allowed(address netip.Addr) bool {
 	if address.IsUnspecified() || address.IsLinkLocalUnicast() || address.IsLinkLocalMulticast() || address.IsMulticast() {
 		return false
 	}
-	for _, blocked := range []string{"0.0.0.0/8", "100.64.0.0/10", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "100::/64", "2001::/32", "2001:10::/28", "2001:20::/28", "2001:db8::/32", "2002::/16", "fd00:ec2::254/128"} {
+	for _, blocked := range []string{"0.0.0.0/8", "100.64.0.0/10", "100.100.100.200/32", "168.63.129.16/32", "192.0.0.0/24", "192.0.2.0/24", "192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24", "192.175.48.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2002::/16", "2620:4f:8000::/48", "3fff::/20", "5f00::/16", "fec0::/10", "fd00:ec2::254/128"} {
 		prefix := netip.MustParsePrefix(blocked)
 		if prefix.Contains(address) {
 			return false
@@ -168,7 +168,7 @@ func invalidOutboundHost(target *url.URL) bool {
 	if _, err := netip.ParseAddr(normalized); err == nil {
 		return false
 	}
-	if normalized == "" || strings.HasPrefix(normalized, "0x") {
+	if normalized == "" || strings.HasPrefix(normalized, "0x") || !validDNSHost(normalized) {
 		return true
 	}
 	allNumeric := true
@@ -184,6 +184,23 @@ func invalidOutboundHost(target *url.URL) bool {
 		}
 	}
 	return allNumeric
+}
+
+func validDNSHost(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) < 1 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, char := range label {
+			if !((char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func NewClient(policy Policy, follow bool, sensitiveHeaders map[string]bool, timeout time.Duration) *http.Client {

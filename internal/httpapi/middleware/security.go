@@ -82,7 +82,7 @@ func ValidSameOrigin(r *http.Request) bool {
 	expectedScheme, expectedHost := security.Scheme, security.Host
 	if security.publicHost != "" {
 		expectedScheme, expectedHost = security.publicScheme, security.publicHost
-		if canonicalAuthority(r.Host, expectedScheme) != expectedHost {
+		if security.Scheme != expectedScheme || canonicalAuthority(r.Host, expectedScheme) != expectedHost {
 			return false
 		}
 	}

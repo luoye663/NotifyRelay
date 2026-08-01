@@ -128,6 +128,7 @@ type Service struct {
 	tokenActivity   map[string]time.Time
 	tokenWrites     map[string]time.Time
 	reauth          map[[32]byte]reauthGrant
+	failureCapacity int
 }
 
 type reauthGrant struct {
@@ -148,15 +149,19 @@ type Credentials struct {
 	Session                 Session
 }
 
-func NewService(store Store, timeSource clock.Clock, generator ids.Generator) *Service {
-	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}, reauth: map[[32]byte]reauthGrant{}}
+func NewService(store Store, timeSource clock.Clock, generator ids.Generator, capacity ...int) *Service {
+	failureCapacity := maxFailureEntries
+	if len(capacity) > 0 && capacity[0] > 0 {
+		failureCapacity = capacity[0]
+	}
+	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}, reauth: map[[32]byte]reauthGrant{}, failureCapacity: failureCapacity}
 }
 
 func (s *Service) Reauthenticate(ctx context.Context, session Session, password string, client Client) (string, error) {
 	now := s.clock.Now()
 	usernameKey := failureIdentity("reauth:user", session.Username)
 	ipKey := "reauth:ip:" + client.IPAddress
-	if s.isLocked(usernameKey, now) || s.isLocked(ipKey, now) {
+	if s.failuresLimited(now, usernameKey, ipKey) {
 		return "", ErrLoginLocked
 	}
 	user, err := s.store.UserByUsername(ctx, session.Username)
@@ -165,9 +170,12 @@ func (s *Service) Reauthenticate(ctx context.Context, session Session, password 
 	}
 	valid, err := VerifyPassword(user.PasswordHash, password)
 	if err != nil || !valid {
-		s.recordFailure(usernameKey, now)
-		s.recordFailure(ipKey, now)
+		usernameLocked := s.recordFailure(usernameKey, now)
+		ipLocked := s.recordFailure(ipKey, now)
 		s.recordSecurityAudit(ctx, "auth.reauth.failed", "admin_session", session.ID, client, map[string]any{"reason": "invalid_credentials"}, now)
+		if usernameLocked || ipLocked {
+			return "", ErrLoginLocked
+		}
 		return "", ErrInvalidCredentials
 	}
 	s.clearFailures(usernameKey, ipKey)
@@ -228,7 +236,7 @@ func (s *Service) SetupStatus(ctx context.Context) (bool, error) {
 
 func (s *Service) SetupRateLimited(username string, client Client) bool {
 	now := s.clock.Now()
-	return s.isLocked(failureIdentity("setup:user", username), now) || s.isLocked("setup:ip:"+client.IPAddress, now)
+	return s.failuresLimited(now, failureIdentity("setup:user", username), "setup:ip:"+client.IPAddress)
 }
 
 func (s *Service) RecordSetupFailure(ctx context.Context, username, reason string, client Client) {
@@ -246,13 +254,16 @@ func (s *Service) Setup(ctx context.Context, username, password string, client C
 	now := s.clock.Now()
 	usernameKey := failureIdentity("setup:user", username)
 	ipKey := "setup:ip:" + client.IPAddress
-	if s.isLocked(usernameKey, now) || s.isLocked(ipKey, now) {
+	if s.failuresLimited(now, usernameKey, ipKey) {
 		return User{}, Credentials{}, ErrLoginLocked
 	}
 	hash, err := HashPassword(password)
 	if err != nil {
-		s.recordFailure(usernameKey, now)
-		s.recordFailure(ipKey, now)
+		usernameLocked := s.recordFailure(usernameKey, now)
+		ipLocked := s.recordFailure(ipKey, now)
+		if usernameLocked || ipLocked {
+			return User{}, Credentials{}, ErrLoginLocked
+		}
 		return User{}, Credentials{}, err
 	}
 	userID, err := s.ids.New()
@@ -280,7 +291,7 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	username = strings.TrimSpace(username)
 	usernameKey := failureIdentity("user", username)
 	ipKey := "ip:" + client.IPAddress
-	if s.isLocked(usernameKey, now) || s.isLocked(ipKey, now) {
+	if s.failuresLimited(now, usernameKey, ipKey) {
 		return User{}, Credentials{}, ErrLoginLocked
 	}
 	user, err := s.store.UserByUsername(ctx, username)
@@ -642,22 +653,28 @@ func (s *Service) recordSecurityAudit(ctx context.Context, action, resourceType,
 	}
 }
 
-func (s *Service) isLocked(key string, now time.Time) bool {
+func (s *Service) failuresLimited(now time.Time, keys ...string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := s.failures[key]
-	return now.Before(state.LockedUntil)
+	if len(s.failures) >= s.failureCapacity {
+		s.cleanupFailuresLocked(now)
+		if len(s.failures) >= s.failureCapacity {
+			return true
+		}
+	}
+	for _, key := range keys {
+		if now.Before(s.failures[key].LockedUntil) {
+			return true
+		}
+	}
+	return false
 }
 func (s *Service) recordFailure(key string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.failures[key]; !exists && len(s.failures) >= maxFailureEntries {
-		for existingKey, existing := range s.failures {
-			if now.Sub(existing.LastAttempt) >= lockDuration {
-				delete(s.failures, existingKey)
-			}
-		}
-		if len(s.failures) >= maxFailureEntries {
+	if len(s.failures) >= s.failureCapacity {
+		s.cleanupFailuresLocked(now)
+		if len(s.failures) >= s.failureCapacity {
 			return true
 		}
 	}
@@ -672,6 +689,14 @@ func (s *Service) recordFailure(key string, now time.Time) bool {
 	}
 	s.failures[key] = state
 	return now.Before(state.LockedUntil)
+}
+
+func (s *Service) cleanupFailuresLocked(now time.Time) {
+	for key, state := range s.failures {
+		if now.Sub(state.LastAttempt) >= lockDuration {
+			delete(s.failures, key)
+		}
+	}
 }
 func (s *Service) clearFailures(keys ...string) {
 	s.mu.Lock()

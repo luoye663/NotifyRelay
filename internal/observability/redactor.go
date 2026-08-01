@@ -17,13 +17,13 @@ var (
 	botTokenPattern    = regexp.MustCompile(`\b[0-9]{6,}:[A-Za-z0-9_-]{20,}\b`)
 	querySecretPattern = regexp.MustCompile(`(?i)([?&][^=&#\s]*(?:key|token|secret|signature|password|passwd|credential)[^=&#\s]*=)[^&#\s]+`)
 	urlPattern         = regexp.MustCompile(`https?://[^\s"'<>]+`)
-	operationPattern   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
+	safeOperations     = map[string]bool{"send": true, "sendMessage": true}
 )
 
 type redactingHandler struct{ slog.Handler }
 
 func (h redactingHandler) Handle(ctx context.Context, record slog.Record) error {
-	redactedRecord := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	redactedRecord := slog.NewRecord(record.Time, record.Level, RedactString(record.Message), record.PC)
 	record.Attrs(func(attribute slog.Attr) bool {
 		redactedRecord.AddAttrs(redactAttr(attribute))
 		return true
@@ -172,7 +172,7 @@ func safeURL(raw string) string {
 	parts := strings.Split(strings.Trim(parsed.EscapedPath(), "/"), "/")
 	if len(parts) > 0 {
 		candidate, unescapeErr := url.PathUnescape(parts[len(parts)-1])
-		if unescapeErr == nil && len(candidate) <= 64 && !sensitiveKey(candidate) && operationPattern.MatchString(candidate) {
+		if unescapeErr == nil && safeOperations[candidate] {
 			operation = "/" + candidate
 		}
 	}

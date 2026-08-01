@@ -39,7 +39,7 @@ func (g *sequenceIDs) New() (string, error) {
 	return fmt.Sprintf("id-%03d", g.next), nil
 }
 
-func newService(t *testing.T) (*auth.Service, *sqlite.Database, *mutableClock) {
+func newService(t *testing.T, capacity ...int) (*auth.Service, *sqlite.Database, *mutableClock) {
 	t.Helper()
 	database, err := sqlite.Open(context.Background(), t.TempDir())
 	if err != nil {
@@ -47,7 +47,7 @@ func newService(t *testing.T) (*auth.Service, *sqlite.Database, *mutableClock) {
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	clock := &mutableClock{now: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
-	return auth.NewService(sqlite.AuthStore{DB: database}, clock, &sequenceIDs{}), database, clock
+	return auth.NewService(sqlite.AuthStore{DB: database}, clock, &sequenceIDs{}, capacity...), database, clock
 }
 
 func TestReauthIsSessionBoundSingleUseAndExpires(t *testing.T) {
@@ -164,6 +164,46 @@ func TestLoginFailuresLockIPAcrossUsernames(t *testing.T) {
 	}
 	if _, _, err := service.Login(ctx, "admin", "correct horse battery", client); !errors.Is(err, auth.ErrLoginLocked) {
 		t.Fatalf("IP lock did not apply across usernames: %v", err)
+	}
+}
+
+func TestFailureCapacityFailsClosedAcrossAuthenticationPaths(t *testing.T) {
+	ctx := context.Background()
+
+	login, _, loginClock := newService(t, 2)
+	if _, _, err := login.Login(ctx, "first-unknown", "wrong password value", auth.Client{IPAddress: "192.0.2.1"}); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("first login failure=%v", err)
+	}
+	for _, username := range []string{"second-unknown", "FIRST-UNKNOWN"} {
+		if _, _, err := login.Login(ctx, username, "wrong password value", auth.Client{IPAddress: "192.0.2.2"}); !errors.Is(err, auth.ErrLoginLocked) {
+			t.Fatalf("capacity login %q did not fail closed: %v", username, err)
+		}
+	}
+	loginClock.Advance(5*time.Minute + time.Second)
+	if _, _, err := login.Login(ctx, "after-cleanup", "wrong password value", auth.Client{IPAddress: "192.0.2.7"}); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("capacity did not recover after stale window: %v", err)
+	}
+
+	setup, _, _ := newService(t, 2)
+	if _, _, err := setup.Setup(ctx, "first-admin", "short", auth.Client{IPAddress: "192.0.2.3"}); err == nil || errors.Is(err, auth.ErrLoginLocked) {
+		t.Fatalf("first setup validation failure=%v", err)
+	}
+	if _, _, err := setup.Setup(ctx, "second-admin", "correct horse battery", auth.Client{IPAddress: "192.0.2.4"}); !errors.Is(err, auth.ErrLoginLocked) {
+		t.Fatalf("capacity setup did not fail closed: %v", err)
+	}
+
+	reauth, _, _ := newService(t, 2)
+	_, credentials, err := reauth.Setup(ctx, "admin", "correct horse battery", auth.Client{IPAddress: "192.0.2.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reauth.Reauthenticate(ctx, credentials.Session, "wrong password value", auth.Client{IPAddress: "192.0.2.5"}); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("first reauth failure=%v", err)
+	}
+	for _, ip := range []string{"192.0.2.6", "192.0.2.5"} {
+		if _, err := reauth.Reauthenticate(ctx, credentials.Session, "wrong password value", auth.Client{IPAddress: ip}); !errors.Is(err, auth.ErrLoginLocked) {
+			t.Fatalf("capacity reauth for %s did not fail closed: %v", ip, err)
+		}
 	}
 }
 
