@@ -11,6 +11,7 @@ import (
 
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
 func TestSignalContextShutsDownServer(t *testing.T) {
@@ -19,7 +20,8 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 		t.Fatalf("Listen() error = %v", err)
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	application := New(logger, clock.System{}, ids.Fixed("request-id"))
+	database := openTestDatabase(t)
+	application := New(logger, clock.System{}, ids.Fixed("request-id"), database)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- application.Serve(ctx, listener) }()
@@ -47,7 +49,39 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("server did not stop after signal context cancellation")
 	}
-	if application.Ready() {
+	if application.Ready(context.Background()) {
 		t.Fatal("application remained ready after shutdown")
+	}
+}
+
+func openTestDatabase(t *testing.T) *sqlite.Database {
+	t.Helper()
+	database, err := sqlite.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close test database: %v", err)
+		}
+	})
+	return database
+}
+
+func TestReadinessIncludesDatabaseHealth(t *testing.T) {
+	database, err := sqlite.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	application := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), database)
+	application.ready.Store(true)
+	if !application.Ready(context.Background()) {
+		t.Fatal("application is not ready with a healthy current database")
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if application.Ready(context.Background()) {
+		t.Fatal("application remained ready after database closed")
 	}
 }

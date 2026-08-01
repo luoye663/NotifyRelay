@@ -13,6 +13,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
 const ShutdownTimeout = 30 * time.Second
@@ -21,10 +22,11 @@ type App struct {
 	logger *slog.Logger
 	server *http.Server
 	ready  atomic.Bool
+	db     *storage.Database
 }
 
-func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator) *App {
-	application := &App{logger: logger}
+func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database) *App {
+	application := &App{logger: logger, db: db}
 	application.server = &http.Server{
 		Handler:           httpapi.NewRouter(logger, timeSource, generator, application),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -33,8 +35,11 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator) *
 	return application
 }
 
-func (a *App) Ready() bool {
-	return a.ready.Load()
+func (a *App) Ready(ctx context.Context) bool {
+	if !a.ready.Load() || a.db == nil {
+		return false
+	}
+	return a.db.CheckReady(ctx) == nil
 }
 
 func (a *App) Serve(ctx context.Context, listener net.Listener) error {

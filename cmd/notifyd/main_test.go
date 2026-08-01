@@ -27,7 +27,7 @@ func TestVersion(t *testing.T) {
 }
 
 func TestDeferredCommandsAreExplicit(t *testing.T) {
-	for _, args := range [][]string{{"doctor"}, {"migrate", "status"}, {"migrate", "up"}, {"backup", "create"}, {"backup", "verify"}} {
+	for _, args := range [][]string{{"backup", "create"}, {"backup", "verify"}} {
 		err := execute(context.Background(), args, &bytes.Buffer{}, &bytes.Buffer{}, nil)
 		if err == nil || !strings.Contains(err.Error(), "not implemented in current phase") {
 			t.Fatalf("execute(%v) error = %v", args, err)

@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 )
 
 type Readiness interface {
-	Ready() bool
+	Ready(context.Context) bool
 }
 
 func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, readiness Readiness) http.Handler {
@@ -26,8 +27,8 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusOK, "ok")
 	})
-	router.Get("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !readiness.Ready() {
+	router.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !readiness.Ready(r.Context()) {
 			writeStatus(w, http.StatusServiceUnavailable, "not_ready")
 			return
 		}

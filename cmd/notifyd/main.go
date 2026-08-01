@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/config"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/observability"
+	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
 var errNotImplemented = errors.New("not implemented in current phase")
@@ -44,9 +46,9 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 		_, err := fmt.Fprintf(stdout, "notifyd %s\ncommit: %s\nbuild time: %s\n", info.Version, info.Commit, info.BuildTime)
 		return err
 	case "doctor":
-		return placeholder(args, "doctor")
+		return runDoctor(ctx, args[1:], stdout, stderr)
 	case "migrate":
-		return placeholderSubcommand(args, "migrate", "status", "up")
+		return runMigrate(ctx, args[1:], stdout, stderr)
 	case "backup":
 		return placeholderSubcommand(args, "backup", "create", "verify")
 	default:
@@ -62,20 +64,84 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("data_dir: create directory: %w", err)
 	}
+	logger := observability.NewLogger(stderr, cfg.LogLevel)
+	database, err := storage.Open(ctx, cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
 	listener, err := net.Listen("tcp", cfg.Bind)
 	if err != nil {
-		return fmt.Errorf("bind: listen on %s: %w", cfg.Bind, err)
+		return errors.Join(fmt.Errorf("bind: listen on %s: %w", cfg.Bind, err), database.Close())
 	}
-	logger := observability.NewLogger(stderr, cfg.LogLevel)
-	application := app.New(logger, clock.System{}, ids.NewULIDGenerator())
-	return application.Serve(ctx, listener)
+	application := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database)
+	serveErr := application.Serve(ctx, listener)
+	return errors.Join(serveErr, database.Close())
 }
 
-func placeholder(args []string, command string) error {
-	if len(args) < 1 || args[0] != command {
-		return fmt.Errorf("usage: notifyd %s", command)
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", config.DefaultDataDir, "")
+	full := fs.Bool("full", false, "")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	return fmt.Errorf("%s: %w", command, errNotImplemented)
+	if fs.NArg() != 0 {
+		return errors.New("usage: notifyd doctor [--full] [--data-dir DIR]")
+	}
+	report, err := storage.Doctor(ctx, *dataDir, *full)
+	if err != nil {
+		return fmt.Errorf("doctor: %w", err)
+	}
+	checkName := "quick_check"
+	if *full {
+		checkName = "integrity_check"
+	}
+	_, err = fmt.Fprintf(stdout, "data_dir: %s\npermissions: %04o\nfree_disk_bytes: %d\nsqlite_version: %s\njournal_mode: %s\nforeign_keys: %d\nsynchronous: %d\n%s: %s\n",
+		report.DataDir, report.Permissions, report.FreeDiskBytes, report.Checks.SQLiteVersion,
+		report.Checks.JournalMode, report.Checks.ForeignKeys, report.Checks.Synchronous,
+		checkName, report.Checks.Integrity)
+	return err
+}
+
+func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || (args[0] != "status" && args[0] != "up") {
+		return errors.New("usage: notifyd migrate <status|up> [--data-dir DIR]")
+	}
+	subcommand := args[0]
+	fs := flag.NewFlagSet("migrate "+subcommand, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", config.DefaultDataDir, "")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("usage: notifyd migrate <status|up> [--data-dir DIR]")
+	}
+	database, err := storage.Connect(ctx, *dataDir)
+	if err != nil {
+		return fmt.Errorf("migrate %s: %w", subcommand, err)
+	}
+	defer database.Close()
+	if subcommand == "up" {
+		if err := storage.Migrate(ctx, database.Write); err != nil {
+			return fmt.Errorf("migrate up: %w", err)
+		}
+	}
+	status, err := storage.Status(ctx, database.Read)
+	if err != nil {
+		return fmt.Errorf("migrate %s: %w", subcommand, err)
+	}
+	for _, item := range status {
+		state := "pending"
+		if item.Applied {
+			state = "applied"
+		}
+		if _, err := fmt.Fprintf(stdout, "%04d_%s: %s\n", item.Version, item.Name, state); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func placeholderSubcommand(args []string, command string, allowed ...string) error {
