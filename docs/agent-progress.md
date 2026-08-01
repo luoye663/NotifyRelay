@@ -234,3 +234,16 @@
 - 测试结果：DingTalk/Feishu/WeCom 表驱动 httptest 均覆盖 429 malformed、401 malformed、503 空 Body及 200 业务失败；飞书临界 text 实际加签请求 `> MaxUnsignedRequestBytes` 且 `<= 20 KiB` 并成功，临界合法 Post 在 Render 拒绝。完整 Go/App/Queue 测试确认私网开关语义和 Telegram 严格策略不变。
 - 命令与边界：阶段五条命令、内部 race、`make check`、`make build`、diff/迁移检查全部通过；Node 22.22.3 只有目标 Node 24 engine 警告。只修改三个 Provider 及测试，无迁移、SMTP、Digest、签名协议或 outbound Policy 变化，无运行进程/文件残留。
 - 修复提交哈希：`ef4e3a8dad660a9226e31908ca775b1f1ae3da11`
+
+## 阶段 9C：SMTP
+
+- 状态：成功
+- 时间：2026-08-01T18:37:00+08:00 至 2026-08-01T19:01:13+08:00
+- 完成项：真实 SMTP Provider 与 Registry/Channel test 接线；TLS、STARTTLS、plain 无认证；TLS 1.2+、系统 CA/测试 CA 注入、证书链和 hostname 校验；AUTH PLAIN/LOGIN；To/Cc/Bcc/Reply-To、from name、subject prefix；RFC 2047 Header、quoted-printable UTF-8 body、text/plain 和 multipart/alternative。Render 固定 subject/text/html/Date/Message-ID/boundary，Send 只编码 MIME 并执行一次会话。严格地址拒绝 display name、控制字符、空项和跨列表重复，envelope 防御去重且 MIME 永不写 Bcc。
+- 变更文件：新增 `internal/providers/smtp/smtp.go` 及真实本地协议测试，新增 Queue SMTP 加密 Secret 集成测试；修改 builtin Registry/SMTP Schema、Channel test Render、`go.mod/go.sum`。仅新增 `golang.org/x/net/html v0.51.0` 用于安全提取 HTML 文本替代；未修改迁移。
+- 协议与安全决策：依据 RFC 3207/7817，STARTTLS 只在广告后升级、验证身份、丢弃升级前能力并重新 EHLO，绝不 silent downgrade；AUTH 只在 direct TLS/STARTTLS 后执行，plain 凭证双层拒绝。依据 RFC 5321，MAIL/RCPT/DATA/final-dot 4xx retry、5xx permanent，认证拒绝永久；最终 DATA 250 后不因 QUIT 失败重投。依据 RFC 5322/2046，Date/From 必有、Message-ID 固定，Bcc Header 删除，multipart 以 text/plain 在前、text/html 在后，boundary/CRLF/charset/CTE 合规。服务器文本不进入错误，避免回显 password/host credential。
+- 测试结果：本地 TCP fixture 实际覆盖 STARTTLS + 测试 CA、direct TLS、plain、TLS 验证失败、缺 STARTTLS、AUTH PLAIN/LOGIN 成功/失败、Context timeout、MAIL/RCPT/DATA/final-dot 450/550、QUIT、注入/重复/display name、Unicode Subject/From、To/Cc/Reply-To/Bcc envelope 和 MIME 反解析。Queue 对 SMTP success/retry/dead 每例仅一次连接，password 仅存在加密 Secret，Attempt/日志/公开 DB 扫描无命中。
+- 命令与结果：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/providers/smtp ./internal/queue`、`go test -race ./...`、`make check`、`make build`、默认 `pnpm --dir web run e2e`、`git diff --check`、0001/0002 零差异检查均退出 0。默认 Playwright 为 `2 passed/3 skipped`；两次全新隔离 live Playwright 均 `5 passed`。最终 live 日志无 ERROR/lock/BUSY，DB/日志无测试密码，Key `0600`，停止后无 WAL/SHM，临时数据和进程已清理。
+- 偏差与环境：权威文档 SMTP 是 6.3，6.7 为 Generic Webhook且无 6.8。未使用推荐 go-mail/Mailpit，按阶段允许的标准库路径封装 `net/textproto` 并使用更可控的本地真实 SMTP fixture。首次 live 后扫描误用不存在的 `rg`，因 shell 否定条件继续执行清理，故该次扫描证据作废；第二次全新 live 完整重跑并使用可用 `grep -a` 完成有效扫描。Node.js 22.22.3 低于目标 Node 24，pnpm 保留 engine 警告。
+- 阶段边界与阶段 10 交接：未实现 Digest、完整版管理/SSE/Security Headers，未改迁移，未创建下一阶段 Agent。阶段 10 生成 SMTP 摘要 Delivery 时必须沿用入队 Render 快照，使 Message-ID/Date/boundary 在重试中固定；Digest Flusher 不得重渲染或绕过现有 Queue/Provider 单次 Send 契约。
+- 实现提交哈希：`a12831b4f9204cf9ac6d3f6cf3234b8689eae249`

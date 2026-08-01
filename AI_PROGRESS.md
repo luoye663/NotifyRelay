@@ -227,3 +227,16 @@
 - 测试与验证：三家表驱动 httptest 新增 429 malformed + RetryAfter/reset、401 malformed、503 空 Body，并保留 HTTP 200 业务失败/缺业务码断言；飞书临界 text 证明 unsigned 快照不超过安全上限、加签后请求大于安全上限但不超过 20 KiB且真实成功，合法 structured Payload 落在 88-byte 预留区时 Render 拒绝。阶段五条命令、`go test -race ./internal/...`、`make check`、`make build`、`git diff --check` 和迁移零差异均退出 0；App/Queue 全量测试继续证明私网开关应用三机器人而 Telegram 严格、Provider 单次调用与 Secret 安全。
 - 边界与环境：仅修改三个机器人 Provider 及测试；未修改协议签名、outbound 私网策略、迁移，未实现 SMTP/Digest。Node.js 22.22.3 仍低于目标 Node 24，pnpm 只有既有 engine 警告。无验收服务或运行文件产生。
 - 修复提交哈希：`ef4e3a8dad660a9226e31908ca775b1f1ae3da11`
+
+## 阶段 9C：SMTP
+
+- 状态：成功
+- 时间：2026-08-01T18:37:00+08:00 至 2026-08-01T19:01:13+08:00
+- Git 实现提交哈希：`a12831b4f9204cf9ac6d3f6cf3234b8689eae249`
+- 完成项：SMTP TLS、STARTTLS、plain 无认证，TLS 1.2+ 证书链/hostname 校验，AUTH PLAIN/LOGIN，To/Cc/Bcc/Reply-To、subject prefix、RFC 2047 Unicode Header、quoted-printable body、text/plain 与 multipart/alternative。地址以 `net/mail` 严格单邮箱解析并拒绝 display name、CR/LF/NUL、空项和跨列表重复；Bcc 只进入去重 envelope，不进入 MIME Header。Render 在入队前固定 subject/text/可选 HTML、Date、Message-ID 和 boundary，Send 不重渲染且单次会话无内部重试。
+- TLS/错误决策：STARTTLS 必须由 EHLO 广告，升级后重新 EHLO，失败绝不降级；plain 配置凭证在 Validate 和 Send 双层拒绝。SMTP MAIL/RCPT/DATA/final-dot 的 4xx 可重试、5xx 永久，AUTH 拒绝永久；DNS/connect/EOF/timeout/TLS 使用稳定安全 ProviderCode。DATA 获得最终 250 后服务器已接收责任，QUIT 错误不反转成功，避免重试重复邮件；任一 RCPT 失败先尽力 RSET 且不发送 DATA。
+- 本地 SMTP 验证：真实 TCP fixture 覆盖 STARTTLS 成功及测试 CA 注入、direct TLS、plain 无认证、TLS 不受信、缺 STARTTLS、AUTH PLAIN/LOGIN 成功与失败、Context timeout、MAIL/RCPT/DATA/final-dot 450/550、QUIT 拒绝、Unicode MIME、To/Cc/Reply-To 和 Bcc envelope。捕获邮件经 `net/mail`/`mime/multipart` 反解析确认 CRLF、charset、CTE、boundary 和 text→HTML 顺序；相同 Render payload 连续发送保持 Message-ID/Date。Queue + 加密 password 对 success/retry/dead 每例 SMTP 会话精确 1 次，Attempt/日志/公开 DB 字段无密码。
+- 验证摘要：阶段五条命令、`go test -race ./...`、SMTP/Queue 定向 race、`make check`、`make build`、默认 Playwright、`git diff --check` 和迁移零差异均退出 0。两次全新隔离 live desktop/mobile 管理回归均为 `5 passed`，只覆盖既有管理/Fake 流程且不访问外网 SMTP；最终有效扫描确认日志无 ERROR/SQLite lock、DB/日志无测试密码、Master Key `0600`、无 WAL/SHM 或 NotifyRelay/Vite 残留。
+- 权威与偏差：权威实际 SMTP 位于 6.3，6.7 为 Generic Webhook且无 6.8 标题；同时复核 RFC 3207/7817、5321、5322、2046。未采用 9F 推荐的 go-mail/Mailpit，按阶段提示允许路径使用标准库 `net/textproto` 封装和本地真实协议 fixture，以获得 LOGIN、逐阶段状态码和 Context 控制；仅新增轻量 `golang.org/x/net/html` 生成 HTML 的文本替代。首次 live 清理扫描调用环境不存在的 `rg`，否定条件后目录已删除，该次扫描作废；随后全新目录完整重跑 `5 passed` 并用可用二进制扫描取得上述有效证据。Node.js 22.22.3 仍低于目标 Node 24，pnpm 只有既有 engine 警告。
+- 阶段边界：未修改 `0001_initial.sql`、`0002_message_digest_targets.sql`，未实现 Digest、完整管理端、SSE 或 Security Headers，未创建下一阶段 Agent。
+- 阶段 10 最小交接：阶段 10 可复用现有 Template/Render 快照与 Queue Delivery 契约生成摘要 Delivery；SMTP 摘要必须仍在入队时生成固定 MIME 语义 payload，Worker 只读取当前连接配置发送。不要在 Digest Flusher 中重模板渲染、生成新 Message-ID/Date，或改动本阶段 SMTP TLS/认证/错误分类。
