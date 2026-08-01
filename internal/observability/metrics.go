@@ -52,7 +52,7 @@ func NewMetrics() *Metrics {
 	m.WALBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_wal_bytes", Help: "SQLite WAL bytes."})
 	m.DiskFree = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_disk_free_bytes", Help: "Free bytes on the data filesystem."})
 	m.SSEConnections = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_sse_connections", Help: "Current SSE connections."})
-	m.Registry.MustRegister(m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueuePending, m.QueueOldest, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.SQLiteWrite, m.SQLiteBusy, m.DBBytes, m.WALBytes, m.DiskFree, m.SSEConnections)
+	m.Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}), m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueuePending, m.QueueOldest, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.SQLiteWrite, m.SQLiteBusy, m.DBBytes, m.WALBytes, m.DiskFree, m.SSEConnections)
 	// Vector families need one bounded zero-valued series to be visible before
 	// the first channel or provider is configured.
 	m.Deliveries.WithLabelValues("none", "none").Add(0)

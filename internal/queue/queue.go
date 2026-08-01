@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/faultinject"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/observability"
@@ -322,6 +323,9 @@ func (r *runtime) run(ctx context.Context) {
 			r.manager.logger.Error("delivery claim failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
 			continue
 		}
+		if len(items) > 0 {
+			faultinject.Point("claim")
+		}
 		for _, item := range items {
 			r.mu.Lock()
 			r.inflight++
@@ -335,6 +339,7 @@ func (r *runtime) run(ctx context.Context) {
 func (r *runtime) work(item ClaimedDelivery) {
 	defer r.manager.workers.Done()
 	defer func() { r.mu.Lock(); r.inflight--; r.mu.Unlock() }()
+	faultinject.Point("send")
 	result := r.send(item)
 	r.completionMu.Lock()
 	defer r.completionMu.Unlock()
@@ -408,6 +413,7 @@ func (r *runtime) work(item ClaimedDelivery) {
 		r.manager.logger.Warn("stale delivery completion ignored", "component", "queue", "delivery_id", item.ID)
 		return
 	}
+	faultinject.Point("complete")
 	if r.manager.metrics != nil {
 		r.manager.metrics.Deliveries.WithLabelValues(r.channel.ProviderType, completion.Outcome).Inc()
 		r.manager.metrics.DeliveryDuration.WithLabelValues(r.channel.ProviderType).Observe(now.Sub(item.StartedAt).Seconds())

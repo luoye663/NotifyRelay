@@ -48,6 +48,7 @@ build: ## Build the stage-zero frontend artifact
 	mkdir -p dist
 	go build -o dist/notifyd ./cmd/notifyd
 	go build -o dist/notifyload ./cmd/notifyload
+	go build -o dist/notifybench ./cmd/notifybench
 
 dev: ## Start the Vite development server
 	pnpm --dir=web run dev

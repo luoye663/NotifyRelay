@@ -199,6 +199,21 @@ func TestFullWriterQueueReturns503WithoutFalse202(t *testing.T) {
 	}
 }
 
+func TestProtectedIngestReturnsExplicit503(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)
+	writeIngestError(recorder, request, ingest.ErrProtected)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d, want 503", recorder.Code)
+	}
+	if recorder.Header().Get("Retry-After") != "1" {
+		t.Fatalf("Retry-After=%q, want 1", recorder.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(recorder.Body.String(), `"code":"INGEST_PROTECTED"`) {
+		t.Fatalf("body=%s", recorder.Body.String())
+	}
+}
+
 type httpEmptyLoader struct{}
 
 func (httpEmptyLoader) LoadEnabled(context.Context) ([]routing.Rule, error) { return nil, nil }

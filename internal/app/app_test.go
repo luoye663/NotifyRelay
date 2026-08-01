@@ -18,6 +18,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/ingest"
 	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/providers"
@@ -148,6 +149,36 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	}
 	if application.Ready(context.Background()) {
 		t.Fatal("application remained ready after database closed")
+	}
+}
+
+func TestInjectedCriticalDiskProtectsReadinessAndIngest(t *testing.T) {
+	database := openTestDatabase(t)
+	probe := fixedDiskProbe{snapshot: operations.DiskSnapshot{FreeBytes: 0, TotalBytes: 100}}
+	application, err := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.NewULIDGenerator(), database, testSecretManager(t), time.UTC, false, httpapi.Config{BindLoopback: true}, Options{DiskProbe: probe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	application.ready.Store(true)
+	if application.Ready(context.Background()) {
+		t.Fatal("application remained ready with injected full disk")
+	}
+	resultChannel := make(chan ingest.Result, 1)
+	if err := application.ingest.Submit(ingest.Command{Auth: auth.APIToken{ID: "token"}, Inputs: []ingest.MessageInput{{Content: "disk protection"}}, Atomic: true, ResultCh: resultChannel}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-resultChannel:
+		if !errors.Is(result.Err, ingest.ErrProtected) {
+			t.Fatalf("ingest error=%v, want protected", result.Err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for protected ingest result")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := application.ingest.Close(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

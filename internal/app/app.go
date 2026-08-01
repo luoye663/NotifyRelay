@@ -53,10 +53,18 @@ type App struct {
 	shutdownErr  error
 }
 
-func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config) (*App, error) {
+type Options struct {
+	DiskProbe operations.DiskProbe
+}
+
+func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config, options ...Options) (*App, error) {
 	application := &App{logger: logger, db: db}
+	var opts Options
+	if len(options) > 0 {
+		opts = options[0]
+	}
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
-	diskMonitor := operations.NewDiskMonitor(db.Path, nil)
+	diskMonitor := operations.NewDiskMonitor(db.Path, opts.DiskProbe)
 	diskMonitor.Refresh(context.Background())
 	application.disk = diskMonitor
 	settingsStore := storage.ManagementStore{DB: db, Secrets: secretManager, Disk: diskMonitor, Defaults: management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MaxPendingDeliveries: 200000, MaxOpenDigestBuckets: 10000, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10, Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets}}

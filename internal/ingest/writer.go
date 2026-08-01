@@ -13,6 +13,7 @@ import (
 
 	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/faultinject"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/observability"
 	"github.com/yourname/notifyrelay/internal/providers"
@@ -154,6 +155,7 @@ func (w *Writer) process(commands []Command) {
 	}
 	started := time.Now()
 	results := w.store.Persist(context.Background(), prepared)
+	faultinject.Point("ingest")
 	if w.metrics != nil {
 		w.metrics.SQLiteWrite.Observe(time.Since(started).Seconds())
 		for index, result := range results {
