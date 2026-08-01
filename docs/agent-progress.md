@@ -110,4 +110,4 @@
 - 技术决策：函数表不暴露文件、环境、网络、反射或任意方法；metadata/hasTag 在缓存模板 Clone 后绑定当前消息，避免共享可变状态。缓存 Key 同时包含 ID、version 和草稿 Hash，更新使用 SQL 版本条件避免并发成功请求丢失递增。种子使用稳定 `builtin.*` ID 与 `INSERT OR IGNORE`，不覆盖内置现状或用户克隆。保存用固定示例执行 JSON 类草稿以提前拒绝格式错误，Preview 再按实际示例校验。模板错误统一清除逻辑模板名/路径并保留行列，未知存储错误不透传。Preview 不读取 Channel Secret、不调用 Send、不创建 Message/Delivery。
 - 偏差与风险：Node.js 22.22.3 低于目标 Node 24，pnpm 全程有 engine 警告，未进行 Node 24 验证；实际远程地址和占位 Go Module 未知。首次 live 失败仅为两个项目共享库后的测试定位歧义，收紧定位并在全新库完整重跑通过。SMTP/Telegram/钉钉/飞书/WeCom Render 按阶段边界返回明确不可用；阶段 9 前无真实 Send。没有 Route/Matcher/Ingest、Queue/Worker、Digest Flusher 或 Security Headers。
 - 下一阶段最小上下文：可复用 Template Service/API 的已启用、未归档模板及版本，Provider Registry 与 Channel Service 已就绪。阶段 7 只实现 Route CRUD、受控 Matcher、IngestWriter 和入站 API，保持普通消息入队时渲染快照的契约；不得开始 Worker/Retry/网络 Send 或 Digest Flusher，不得修改 `0001_initial.sql`。
-- 实现提交哈希：待回写
+- 实现提交哈希：`85e9a18af3b39ccdf1267297d303889ec7dc43da`

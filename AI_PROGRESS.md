@@ -101,7 +101,7 @@
 - 状态：成功
 - 开始时间：2026-08-01T14:44:00+08:00
 - 完成时间：2026-08-01T15:09:07+08:00
-- Git 实现提交哈希：待回写
+- Git 实现提交哈希：`85e9a18af3b39ccdf1267297d303889ec7dc43da`
 - 验证摘要：阶段 15.1 的 Go 格式化、完整测试、vet、前端 lint 与 Vitest 均退出 0；最终 `make check` 退出 0，包含 race、格式、API 类型一致性和生产构建；默认 desktop/mobile Playwright 为 2 passed/3 skipped；全新隔离 API 的 desktop/mobile live E2E 为 5 passed。真实浏览器各自克隆 Generic JSON 内置模板、编辑草稿、通过真实 Preview 得到 metadata `api-01` 并保存为 v2；隔离库确认模板总数 13、内置 11、可编辑 v2 模板 2、`delivery_attempts=0`、审计 Payload 命中 0，LocalStorage 为空，Master Key 为 `0600`。
 - 关键决策：只开放文档 15 个模板函数，metadata 使用执行时闭包解析最大 8 层简单点路径；编译缓存以模板 ID、版本及草稿 Hash 隔离并用 RWMutex 保护，HTML 格式使用 `html/template`，其他使用 `text/template`。11 个默认模板使用稳定 ID 和 `INSERT OR IGNORE` 幂等种子；内置模板只能克隆，普通模板实际变化才通过版本条件写入 `version+1`。Preview 先经统一安全引擎，再由 Fake 或 Generic JSON Provider 真实 Render；其他 Provider 明确返回阶段 6 不可用。输出同时受 1 MiB 硬上限和 Provider 字节上限约束，JSON/Post/Card 保存及预览均校验完整 JSON。
 - 偏差：首轮 Go 测试因 Generic Render 补丁未完整落地出现未使用 import，修复后通过；首轮前端 lint 因计时器全局和测试未使用参数失败，修复后通过；首次 `make check` 因新增前端文件未执行 Prettier 退出 2，格式化后完整重跑通过；首次 live E2E 因并行项目共享库时宽泛定位器同时匹配内置模板和另一项目克隆而 1 failed/4 passed，收紧到“内置”状态行并在全新库重跑 5 passed。执行环境仍为 Node.js 22.22.3，低于目标 Node 24，未视为 Node 24 验证。
