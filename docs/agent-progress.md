@@ -153,3 +153,16 @@
 - 命令与结果：阶段五条通用命令、`go test -race ./internal/...`、`make check`、`make build` 均退出 0；Writer 与 Public Handler direct 选项回归通过；Public Handler atomic 500 返回 202/500 items/数据库 500；全新隔离 API 预检 `acceptance_accepted=503 acceptance_verified=503`，两个预期 409，短负载 `accepted=20 verified=20 errors=0 verify_errors=0`，无 lock/BUSY/ERROR。
 - 边界：`0001_initial.sql` 和 `0002` 均未修改；无阶段 8 Scheduler/Worker/Claim/Retry/Dead/Reconciler，无 Provider Send 或 Digest Flusher。
 - 修复提交哈希：`daab287f9725638a9adc7edf85814a8a732f37a0`
+
+## 阶段 8：SQLite 队列、Worker、租约、重试和死信
+
+- 状态：成功
+- 时间：2026-08-01T16:25:00+08:00 至 2026-08-01T17:01:17+08:00
+- 完成项：每个未归档 Channel 的可热更新 Runtime、Scheduler、令牌桶和并发槽；启用 normal+test、禁用仅 test；短事务 Claim/RETURNING/Attempt；事务外配置解码和 Fake Send；lease token 条件完成；成功/retry/dead/cancelled；backoff+jitter/Retry-After；启动和周期租约恢复；连续可重试失败熔断及 Channel health/blocked 持久化；Message Reconciler；Delivery/Attempt/Dead 管理 API 和轮询 UI；cancel/retry-now/replay/batch 审计；测试发送完整队列；readiness 与最多 30 秒 Worker 关闭等待。
+- 变更文件：新增 `internal/queue` Manager/Service 和故障测试、SQLite Queue Store/测试、Delivery 管理 Handler、前端 Delivery API/页面；修改 App 生命周期、Channel 热更新回调、Router、OpenAPI/生成类型、README 和 live E2E；删除 queue `.gitkeep`。未新增迁移，`0001_initial.sql`、`0002_message_digest_targets.sql` 均未修改。
+- 命令与结果：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/...`、`make check`、`make build`、默认 Playwright、`git diff --check` 均退出 0；最终两次全新隔离 live E2E 均 `5 passed`。最终 rebuilt 服务日志无 ERROR/context canceled/lock/BUSY/凭证，Key `0600`，无 WAL/SHM 或进程残留。
+- 测试结果：100 Worker 无重复领取；stale lease 完成 0 行；租约恢复 abandoned + retry/dead，过期 processing 改 cancelled；Provider 阻塞不占写事务；禁用 normal 保留且 test 成功；429 blocked 到 Retry-After；401 dead/health error；5 次 retryable 熔断；成功、retry-now、dead、replay 和 Message 汇总保留历史。live 隔离库为 Delivery 6、成功 4、dead 2、replay 2、Attempt 10、running 0、queue audit 2、Secret 命中 0。
+- 技术决策：无 schema 缺口，不新增前向迁移；每 Channel 结果分类和完成事务串行，网络调用保持并发，避免完成反序覆盖连续失败状态；热更新只停止旧 Scheduler，已领取 Worker 使用领取时 Config/Secret 快照，Payload 使用入队快照；恢复和所有管理组合写均为短原子事务。
+- 偏差与风险：首两轮 live E2E 仅因新增下拉定位器歧义/不匹配失败，修正后全新环境连续通过；Node 22.22.3 低于目标 Node 24，未完成 Node 24 验证；远程地址和占位 Go Module 未知。
+- 阶段边界：未实现任何真实 Provider 网络协议，未领取/关闭/flush open digest bucket，未实现 Digest Flusher、SSE 或其他阶段 9+ 功能。
+- 实现提交哈希：`d0e21087a47bd972553770cbf40ea7de4733fa65`

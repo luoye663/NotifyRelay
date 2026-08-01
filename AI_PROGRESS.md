@@ -145,3 +145,15 @@
 - 修复内容：新增 `NormalizeRequest`，将规范化 `also_apply_routes=true` 作为 canonical JSON 的请求语义参与 SHA-256；默认 false 使用 `omitempty`，保持既有默认请求 Hash 字节结果稳定。Header/JSON 幂等键继续不参与 Hash，未提供 `scheduled_at` 仍不受重试时间影响。Writer 使用 Command Options 计算 Hash；`notifyload` 真实预检增加 direct 同选项去重和切换选项 409。
 - 验证摘要：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/...`、`make check`、`make build` 均退出 0。Writer 集成测试确认同选项 deduplicated、切换选项冲突且仍为 1 Message/1 Delivery/0 Digest；真实 Public Handler 测试确认 direct-only 202、同选项 202 deduplicated、切换后 409，并以 burst=1000 真实提交 atomic 500 条，返回 500 items 且数据库 500 Message。全新隔离真实 API 预检为 503/503，日志有预期两个 409（Body 变化、选项变化），随后短负载 20/20，无 SQLite lock/BUSY/ERROR。
 - 边界：没有修改 `0001_initial.sql` 或其他迁移，没有实现 Scheduler/Worker/Claim/Retry/Dead/Reconciler、Provider Send 或 Digest Flusher，仍只属于阶段 7。
+
+## 阶段 8：SQLite 队列、Worker、租约、重试和死信
+
+- 状态：成功
+- 时间：2026-08-01T16:25:00+08:00 至 2026-08-01T17:01:17+08:00
+- Git 实现提交哈希：`d0e21087a47bd972553770cbf40ea7de4733fa65`
+- 完成项：未归档 Channel Runtime/调度器、令牌桶限流和并发槽位；短事务批量 Claim + RETURNING + running Attempt；事务外 Secret 解密、Provider Decode/Validate/Send；60-180 秒租约；lease token 条件完成；成功、retry、永久 dead、过期 cancelled；文档 backoff 与可注入 jitter、429 Retry-After；启动立即及每 30 秒租约恢复；连续可重试失败熔断和持久化 blocked/health；Message 状态汇总；Delivery/Attempt/Dead API、cancel/retry-now/replay/最多 100 条批量操作与审计；轮询管理 UI；禁用 Fake Channel 测试任务全链路消费；readiness、热更新和先停 Claim 后等 Worker 的关闭顺序。
+- 验证摘要：阶段五条命令、`go test -race ./internal/...`、`make check`、`make build`、默认 Playwright 和最终全新隔离 desktop/mobile live E2E 均退出 0；live 为 `5 passed`，每个 viewport 观察 success、retry、3 次 Attempt 后 dead、详情时间线、配置修复后 replay 新 Delivery 成功及启停归档。隔离库抽查为 `deliveries=6 succeeded=4 dead=2 replays=2 attempts=10 running=0 queue_audits=2 secret_matches=0`；最终 rebuilt 日志无 ERROR、context canceled、SQLite lock/BUSY 或凭证命中，Master Key `0600`，停止后无 WAL/SHM、notifyd/Vite 残留。
+- 关键故障测试：100 个并发 Claim 仅一个成功；旧 lease token 完成影响 0 行；Claim 后未完成由恢复标记 Attempt abandoned 并 retry/最终 dead；processing 期间消息过期恢复为 cancelled；网络 Send 阻塞时其他 SQLite 写事务立即完成；禁用 Channel 只领 test；429 持久化 Retry-After blocked；401 直接 dead、health=error；5 个并发 retryable 失败确定性打开 30 秒熔断；retry-now、cancel、replay 保留原 dead 和 Message 汇总均通过 race。
+- 技术决策：既有 `0001_initial.sql` 已包含全部阶段字段且保持零差异，`0002` 也未修改，无需新增迁移。Channel 热更新取消并等待旧 Scheduler 后启动新 Runtime，已 processing Worker 保留领取时配置对象；Payload 始终使用入队快照，连接 Config/Secret 使用领取时当前 Channel 快照。每通道仅串行化结果分类和完成短事务，Provider 网络仍按配置并发，防止并发完成反序覆盖健康计数。
+- 偏差与风险：前两轮 live E2E 分别因“结果”下拉模糊定位和必填标记 exact 定位错误失败，均未形成后端失败结论；改为 label 内 select 定位并在全新数据库重跑两次最终 `5 passed`。环境 Node.js 22.22.3 低于目标 Node 24，pnpm 有 engine 警告，未视为 Node 24 验证；实际远程地址和占位 Go Module 仍未知。
+- 边界：仅 Fake Provider 具备真实 Send；Generic/Telegram/钉钉/飞书/WeCom/SMTP 网络协议仍明确不可用。没有领取或 flush open digest bucket，没有实现 Digest Flusher、SSE 或阶段 9+ 功能。
