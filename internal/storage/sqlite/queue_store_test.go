@@ -258,6 +258,79 @@ func TestRecoverExpiredCancelsMessageThatExpiredWhileProcessing(t *testing.T) {
 	}
 }
 
+func TestPendingCounterTracksQueueLifecycleDeleteAndRollback(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "delivery", "normal", true, 3, now)
+	assertPendingCounter(t, db, 1)
+	store := QueueStore{DB: db}
+	items, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("claim: %v %+v", err, items)
+	}
+	assertPendingCounter(t, db, 0)
+	updated, err := store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: items[0].LeaseToken, Outcome: "retry", AvailableAt: now.Add(time.Second), FinishedAt: now, Retryable: true, HealthStatus: "degraded", ConsecutiveFailures: 1})
+	if err != nil || !updated {
+		t.Fatalf("retry complete: %v %v", updated, err)
+	}
+	assertPendingCounter(t, db, 1)
+	if err := store.RetryNow(context.Background(), "delivery", queue.Actor{ID: "admin"}, now); err != nil {
+		t.Fatal(err)
+	}
+	assertPendingCounter(t, db, 1)
+	items, err = store.ClaimDue(context.Background(), "channel", "owner", 1, now.Add(time.Second), now.Add(time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("second claim: %v %+v", err, items)
+	}
+	assertPendingCounter(t, db, 0)
+	updated, err = store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: items[0].LeaseToken, Outcome: "permanent_failure", FinishedAt: now.Add(2 * time.Second), HealthStatus: "degraded", ConsecutiveFailures: 2})
+	if err != nil || !updated {
+		t.Fatalf("dead complete: %v %v", updated, err)
+	}
+	if _, err := store.Replay(context.Background(), "delivery", queue.Actor{ID: "admin"}, now.Add(3*time.Second), "replay"); err != nil {
+		t.Fatal(err)
+	}
+	assertPendingCounter(t, db, 1)
+	if err := store.Cancel(context.Background(), "replay", queue.Actor{ID: "admin"}, now.Add(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	assertPendingCounter(t, db, 0)
+	seedAdditionalDelivery(t, db, "channel", "delete", "normal", 3, now, nil)
+	assertPendingCounter(t, db, 1)
+	if _, err := db.Write.Exec(`DELETE FROM messages WHERE id='message-delete'`); err != nil {
+		t.Fatal(err)
+	}
+	assertPendingCounter(t, db, 0)
+	tx, err := db.Write.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO messages(id,request_id,content,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('rollback-message','request','body',?,?,?)`, millis(now), millis(now), millis(now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES('rollback','rollback-message','channel','normal','channel','fake',1,'pending','{}','hash',3,?,?,?)`, millis(now), millis(now), millis(now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	assertPendingCounter(t, db, 0)
+}
+
+func assertPendingCounter(t *testing.T, db *Database, want int) {
+	t.Helper()
+	var counter, actual int
+	if err := db.Read.QueryRow(`SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`).Scan(&counter); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Read.QueryRow(`SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`).Scan(&actual); err != nil {
+		t.Fatal(err)
+	}
+	if counter != want || actual != want {
+		t.Fatalf("pending counter=%d actual=%d want=%d", counter, actual, want)
+	}
+}
+
 func TestDeadLetterCancelBatchRejectsNonDeadAndRollsBackEverything(t *testing.T) {
 	db := openTestDatabase(t)
 	now := time.UnixMilli(1_800_000_000_000)

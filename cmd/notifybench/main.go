@@ -27,6 +27,9 @@ type counts struct {
 	Messages                  int64            `json:"messages"`
 	Deliveries                int64            `json:"deliveries"`
 	Attempts                  int64            `json:"attempts"`
+	PendingRetryActual        int64            `json:"pending_retry_actual"`
+	PendingRetryCounter       int64            `json:"pending_retry_counter"`
+	PendingCounterMatches     bool             `json:"pending_counter_matches"`
 	DuplicateDeliveryMessages int64            `json:"duplicate_delivery_messages"`
 	DigestBuckets             int64            `json:"digest_buckets"`
 	DigestItems               int64            `json:"digest_items"`
@@ -79,9 +82,93 @@ func run(args []string) error {
 		return runHoldRead(args[1:])
 	case "analyze":
 		return runAnalyze(args[1:])
+	case "profile-pending":
+		return runProfilePending(args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+type pendingProfile struct {
+	Plan               []string  `json:"plan"`
+	Count              int64     `json:"count"`
+	DurationsMS        []float64 `json:"durations_ms"`
+	CounterPlan        []string  `json:"counter_plan,omitempty"`
+	Counter            int64     `json:"counter,omitempty"`
+	CounterDurationsMS []float64 `json:"counter_durations_ms,omitempty"`
+	Invariant          bool      `json:"invariant,omitempty"`
+}
+
+func runProfilePending(args []string) error {
+	flags := flag.NewFlagSet("profile-pending", flag.ContinueOnError)
+	dataDir := flags.String("data-dir", "./data", "NotifyRelay data directory")
+	repeat := flags.Int("repeat", 5, "number of timed count queries")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *repeat < 1 || *repeat > 100 {
+		return errors.New("repeat must be between 1 and 100")
+	}
+	db, err := readonly(*dataDir)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	result := pendingProfile{}
+	rows, err := db.Query(`EXPLAIN QUERY PLAN SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			rows.Close()
+			return err
+		}
+		result.Plan = append(result.Plan, detail)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for range *repeat {
+		started := time.Now()
+		if err := db.QueryRow(`SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`).Scan(&result.Count); err != nil {
+			return err
+		}
+		result.DurationsMS = append(result.DurationsMS, float64(time.Since(started))/float64(time.Millisecond))
+	}
+	var counterTable int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='delivery_queue_counters'`).Scan(&counterTable); err != nil {
+		return err
+	}
+	if counterTable == 1 {
+		rows, err := db.Query(`EXPLAIN QUERY PLAN SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				rows.Close()
+				return err
+			}
+			result.CounterPlan = append(result.CounterPlan, detail)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for range *repeat {
+			started := time.Now()
+			if err := db.QueryRow(`SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`).Scan(&result.Counter); err != nil {
+				return err
+			}
+			result.CounterDurationsMS = append(result.CounterDurationsMS, float64(time.Since(started))/float64(time.Millisecond))
+		}
+		result.Invariant = result.Counter == result.Count
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
 type trend struct {
@@ -212,6 +299,13 @@ func runQuery(args []string) error {
 			return err
 		}
 	}
+	if err := db.QueryRow(`SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`).Scan(&result.PendingRetryActual); err != nil {
+		return err
+	}
+	if err := db.QueryRow(`SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`).Scan(&result.PendingRetryCounter); err != nil {
+		return err
+	}
+	result.PendingCounterMatches = result.PendingRetryActual == result.PendingRetryCounter
 	if err := grouped(db, "SELECT status,COUNT(*) FROM messages GROUP BY status", result.MessagesByStatus); err != nil {
 		return err
 	}

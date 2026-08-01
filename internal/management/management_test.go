@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"encoding/base64"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,5 +115,82 @@ func TestServiceUsesInjectedClockAndValidatesFilters(t *testing.T) {
 		if _, err := service.AuditLogs(context.Background(), "", 50, filters); err != ErrInvalid {
 			t.Fatalf("AuditLogs(%+v) error = %v", filters, err)
 		}
+	}
+}
+
+type settingsCacheStore struct {
+	clockStore
+	mu      sync.Mutex
+	value   Settings
+	reads   int
+	updates int
+}
+
+func (s *settingsCacheStore) Settings(context.Context) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads++
+	return s.value, nil
+}
+
+func (s *settingsCacheStore) UpdateSettings(_ context.Context, value Settings, _ Actor, at time.Time) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settingsAt = at
+	s.updates++
+	s.value = value
+	return value, nil
+}
+
+func TestSettingsCacheSerializesLoadAndReflectsUpdateImmediately(t *testing.T) {
+	store := &settingsCacheStore{value: Settings{MaxPendingDeliveries: 200000, Timezone: "UTC"}}
+	service := New(store, clock.Fixed{Time: time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)})
+	start := make(chan struct{})
+	results := make(chan Settings, 32)
+	var workers sync.WaitGroup
+	for range 32 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			value, err := service.Settings(context.Background())
+			if err != nil {
+				t.Errorf("Settings: %v", err)
+				return
+			}
+			results <- value
+		}()
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+	for value := range results {
+		if value.MaxPendingDeliveries != 200000 {
+			t.Fatalf("cached value=%d", value.MaxPendingDeliveries)
+		}
+	}
+	store.mu.Lock()
+	reads := store.reads
+	store.mu.Unlock()
+	if reads != 1 {
+		t.Fatalf("store settings reads=%d want 1", reads)
+	}
+
+	updated, err := service.UpdateSettings(context.Background(), Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MaxPendingDeliveries: 300000, MaxOpenDigestBuckets: 10000, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10, Timezone: "UTC"}, Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.Settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MaxPendingDeliveries != updated.MaxPendingDeliveries || got.MaxPendingDeliveries != 300000 {
+		t.Fatalf("settings after update=%d want 300000", got.MaxPendingDeliveries)
+	}
+	store.mu.Lock()
+	reads, updates := store.reads, store.updates
+	store.mu.Unlock()
+	if reads != 1 || updates != 1 {
+		t.Fatalf("store reads=%d updates=%d", reads, updates)
 	}
 }

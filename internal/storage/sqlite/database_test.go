@@ -50,8 +50,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 2 {
-		t.Fatalf("migration count = %d, want 2", count)
+	if count != 3 {
+		t.Fatalf("migration count = %d, want 3", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {
@@ -59,6 +59,109 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	}
 	if checks.JournalMode != "wal" || checks.Synchronous != 2 || checks.ForeignKeys != 1 || checks.Integrity != "ok" {
 		t.Fatalf("unexpected checks: %+v", checks)
+	}
+}
+
+func TestPendingCounterMigrationInitializesExistingDatabase(t *testing.T) {
+	database := openTestDatabase(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`DROP TRIGGER deliveries_pending_counter_insert`,
+		`DROP TRIGGER deliveries_pending_counter_update`,
+		`DROP TRIGGER deliveries_pending_counter_delete`,
+		`DROP INDEX idx_deliveries_test_due`,
+		`DROP INDEX idx_messages_expires`,
+		`DROP TABLE delivery_queue_counters`,
+		`DELETE FROM schema_migrations WHERE version=3`,
+		`INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('channel','channel','fake',1,1,1,1)`,
+		`INSERT INTO messages(id,request_id,content,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('message','request','body',1,1,1)`,
+		`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES('pending','message','channel','channel','fake',1,'pending','{}','hash',1,1,1,1)`,
+		`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES('retry','message','channel','channel','fake',1,'retry','{}','hash',1,1,1,1)`,
+		`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES('done','message','channel','channel','fake',1,'succeeded','{}','hash',1,1,1,1)`,
+	} {
+		if _, err := database.Write.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("prepare old database: %v", err)
+		}
+	}
+	if err := Migrate(ctx, database.Write); err != nil {
+		t.Fatal(err)
+	}
+	var counter, actual int
+	if err := database.Read.QueryRow(`SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`).Scan(&counter); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Read.QueryRow(`SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`).Scan(&actual); err != nil {
+		t.Fatal(err)
+	}
+	if counter != 2 || counter != actual {
+		t.Fatalf("counter=%d actual=%d", counter, actual)
+	}
+}
+
+func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
+	database := openTestDatabase(t)
+	rows, err := database.Read.Query(`EXPLAIN QUERY PLAN SELECT d.id FROM deliveries d JOIN channels c ON c.id=d.channel_id WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.available_at_ms<=? ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT 32`, "channel", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail)
+	}
+	if !strings.Contains(plan.String(), "idx_deliveries_channel_due") {
+		t.Fatalf("claim query plan=%s", plan.String())
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var globalDue int
+	if err := database.Read.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_deliveries_due'`).Scan(&globalDue); err != nil {
+		t.Fatal(err)
+	}
+	if globalDue != 1 {
+		t.Fatalf("idx_deliveries_due count=%d", globalDue)
+	}
+
+	rows, err = database.Read.Query(`EXPLAIN QUERY PLAN SELECT d.id FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id WHERE m.expires_at_ms<=? AND d.channel_id=? AND d.status IN ('pending','retry')`, 1, "channel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	plan.Reset()
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail)
+	}
+	expiryPlan := plan.String()
+	if messagesAt, deliveriesAt := strings.Index(expiryPlan, "idx_messages_expires"), strings.Index(expiryPlan, "idx_deliveries_message"); messagesAt < 0 || deliveriesAt < 0 || messagesAt > deliveriesAt {
+		t.Fatalf("expired query plan=%s", plan.String())
+	}
+
+	rows, err = database.Read.Query(`EXPLAIN QUERY PLAN SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_test_due WHERE d.channel_id=? AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT 32`, "channel", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	plan.Reset()
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail)
+	}
+	if !strings.Contains(plan.String(), "idx_deliveries_test_due") {
+		t.Fatalf("disabled channel claim plan=%s", plan.String())
 	}
 }
 

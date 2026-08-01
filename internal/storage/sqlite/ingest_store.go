@@ -69,13 +69,6 @@ func (s IngestStore) Protected(ctx context.Context, immediate bool) error {
 		}
 		settings = value
 	}
-	var pending int
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`).Scan(&pending); err != nil {
-		return err
-	}
-	if immediate && pending >= settings.MaxPendingDeliveries {
-		return ingest.ErrProtected
-	}
 	if s.Disk != nil {
 		protection := operations.EvaluateStorage(s.Disk.Snapshot(), settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
 		if protection.Critical {
@@ -87,7 +80,19 @@ func (s IngestStore) Protected(ctx context.Context, immediate bool) error {
 
 func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedCommand) []ingest.Result {
 	results := make([]ingest.Result, len(commands))
+	settings, settingsErr := s.ingestSettings(ctx)
+	if settingsErr != nil {
+		for index := range results {
+			results[index].Err = settingsErr
+		}
+		return results
+	}
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		statements, err := prepareIngestStatements(ctx, tx)
+		if err != nil {
+			return err
+		}
+		defer statements.close()
 		for index, command := range commands {
 			if command.Err != nil {
 				results[index].Err = command.Err
@@ -97,7 +102,7 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 			if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
 				return err
 			}
-			result, err := persistCommand(ctx, tx, command, s.openBucketLimit())
+			result, err := persistCommand(ctx, tx, statements, command, settings.MaxOpenDigestBuckets, settings.MaxPendingDeliveries)
 			if err != nil {
 				_, _ = tx.ExecContext(ctx, "ROLLBACK TO "+savepoint)
 				_, _ = tx.ExecContext(ctx, "RELEASE "+savepoint)
@@ -119,20 +124,67 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 	return results
 }
 
-func (s IngestStore) openBucketLimit() int {
+type ingestStatements struct {
+	counter, message, delivery *sql.Stmt
+}
+
+func prepareIngestStatements(ctx context.Context, tx *sql.Tx) (*ingestStatements, error) {
+	result := &ingestStatements{}
+	var err error
+	if result.counter, err = tx.PrepareContext(ctx, `SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`); err == nil {
+		result.message, err = tx.PrepareContext(ctx, `INSERT INTO messages(id,api_token_id,request_id,source,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	}
+	if err == nil {
+		result.delivery, err = tx.PrepareContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,'normal',?,?,?,?, 'pending',?,?,?,?,?,?,?)`)
+	}
+	if err != nil {
+		result.close()
+		return nil, err
+	}
+	return result, nil
+}
+
+func (s *ingestStatements) close() {
+	if s == nil {
+		return
+	}
+	if s.counter != nil {
+		_ = s.counter.Close()
+	}
+	if s.message != nil {
+		_ = s.message.Close()
+	}
+	if s.delivery != nil {
+		_ = s.delivery.Close()
+	}
+}
+
+func (s IngestStore) ingestSettings(ctx context.Context) (management.Settings, error) {
+	result := management.Settings{MaxPendingDeliveries: maxPendingDeliveries, MaxOpenDigestBuckets: DefaultMaxOpenDigestBuckets}
 	if s.Settings != nil {
-		if value, err := s.Settings(context.Background()); err == nil && value.MaxOpenDigestBuckets > 0 {
-			return value.MaxOpenDigestBuckets
+		value, err := s.Settings(ctx)
+		if err != nil {
+			return management.Settings{}, err
+		}
+		if value.MaxPendingDeliveries > 0 {
+			result.MaxPendingDeliveries = value.MaxPendingDeliveries
+		}
+		if value.MaxOpenDigestBuckets > 0 {
+			result.MaxOpenDigestBuckets = value.MaxOpenDigestBuckets
 		}
 	}
 	if s.MaxOpenDigestBuckets > 0 {
-		return s.MaxOpenDigestBuckets
+		result.MaxOpenDigestBuckets = s.MaxOpenDigestBuckets
 	}
-	return DefaultMaxOpenDigestBuckets
+	return result, nil
 }
 
-func persistCommand(ctx context.Context, tx *sql.Tx, command ingest.PreparedCommand, openBucketLimit int) (ingest.Result, error) {
+func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatements, command ingest.PreparedCommand, openBucketLimit, maxPending int) (ingest.Result, error) {
 	result := ingest.Result{Messages: make([]ingest.MessageResult, 0, len(command.Messages))}
+	var pending int
+	if err := statements.counter.QueryRowContext(ctx).Scan(&pending); err != nil {
+		return ingest.Result{}, err
+	}
 	for _, message := range command.Messages {
 		if message.Input.IdempotencyKey != "" {
 			var id, hash, status string
@@ -151,16 +203,20 @@ func persistCommand(ctx context.Context, tx *sql.Tx, command ingest.PreparedComm
 				return ingest.Result{}, err
 			}
 		}
+		if pending+len(message.Deliveries) > maxPending {
+			return ingest.Result{}, ingest.ErrProtected
+		}
+		pending += len(message.Deliveries)
 		tags, _ := json.Marshal(message.Input.Tags)
 		metadata, _ := json.Marshal(message.Input.Metadata)
 		matched, _ := json.Marshal(message.MatchedRules)
-		_, err := tx.ExecContext(ctx, `INSERT INTO messages(id,api_token_id,request_id,source,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, message.ID, command.Auth.ID, message.RequestID, message.Input.Source, message.Input.RouteKey, nullString(message.Input.IdempotencyKey), nullString(message.Input.IdempotencyHash), message.Input.Title, message.Input.Content, message.Input.ContentFormat, message.Input.Level, message.Input.URL, string(tags), string(metadata), string(matched), message.Status, millis(message.Input.Scheduled), nullableMillis(message.Input.ExpiresAt), millis(message.Input.Created), millis(message.Input.Created))
+		_, err := statements.message.ExecContext(ctx, message.ID, command.Auth.ID, message.RequestID, message.Input.Source, message.Input.RouteKey, nullString(message.Input.IdempotencyKey), nullString(message.Input.IdempotencyHash), message.Input.Title, message.Input.Content, message.Input.ContentFormat, message.Input.Level, message.Input.URL, string(tags), string(metadata), string(matched), message.Status, millis(message.Input.Scheduled), nullableMillis(message.Input.ExpiresAt), millis(message.Input.Created), millis(message.Input.Created))
 		if err != nil {
 			return ingest.Result{}, err
 		}
 		for _, delivery := range message.Deliveries {
 			target := delivery.Target
-			_, err = tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,'normal',?,?,?,?, 'pending',?,?,?,?,?,?,?)`, delivery.ID, message.ID, target.ChannelID, target.TemplateID, target.Channel.Name, target.Channel.ProviderType, target.Channel.ConfigVersion, target.Template.Version, target.DeliveryPriority, delivery.PayloadJSON, delivery.PayloadHash, delivery.MaxAttempts, millis(message.Input.Scheduled), millis(message.Input.Created), millis(message.Input.Created))
+			_, err = statements.delivery.ExecContext(ctx, delivery.ID, message.ID, target.ChannelID, target.TemplateID, target.Channel.Name, target.Channel.ProviderType, target.Channel.ConfigVersion, target.Template.Version, target.DeliveryPriority, delivery.PayloadJSON, delivery.PayloadHash, delivery.MaxAttempts, millis(message.Input.Scheduled), millis(message.Input.Created), millis(message.Input.Created))
 			if err != nil {
 				return ingest.Result{}, err
 			}

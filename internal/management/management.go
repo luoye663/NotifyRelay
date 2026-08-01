@@ -153,6 +153,9 @@ type Store interface {
 type Service struct {
 	store       Store
 	clock       clock.Clock
+	settingsMu  sync.Mutex
+	settings    Settings
+	settingsSet bool
 	dashboardMu sync.Mutex
 	dashboard   Dashboard
 	dashboardAt time.Time
@@ -245,7 +248,18 @@ func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) {
 	}
 	return value, err
 }
-func (s *Service) Settings(ctx context.Context) (Settings, error) { return s.store.Settings(ctx) }
+func (s *Service) Settings(ctx context.Context) (Settings, error) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	if s.settingsSet {
+		return s.settings, nil
+	}
+	value, err := s.store.Settings(ctx)
+	if err == nil {
+		s.settings, s.settingsSet = value, true
+	}
+	return value, err
+}
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
 	if value.CompletedDays == 0 {
 		value.CompletedDays = value.RetentionDays
@@ -284,7 +298,12 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 		}
 	}
 	value.RetentionDays, value.BacklogWarningThreshold = 0, 0
+	s.settingsMu.Lock()
 	updated, err := s.store.UpdateSettings(ctx, value, actor, s.clock.Now())
+	if err == nil {
+		s.settings, s.settingsSet = updated, true
+	}
+	s.settingsMu.Unlock()
 	if err == nil {
 		s.dashboardMu.Lock()
 		s.dashboardAt = time.Time{}

@@ -1,0 +1,39 @@
+{
+  "notifyload": {
+    "started_at": "2026-08-01T17:49:06.917111343Z",
+    "finished_at": "2026-08-01T18:17:35.944781277Z",
+    "target_duration_seconds": 1800,
+    "actual_duration_seconds": 1800.006132645,
+    "verify_mode": "all",
+    "requests": 8999,
+    "accepted_messages": 8999,
+    "verified_messages": 8999,
+    "request_errors": 0,
+    "verify_errors": 0,
+    "actual_message_rate": 4.999427411270268,
+    "latency_ms": {"mean": 12.378808903544838, "p50": 12.289514, "p95": 16.469124, "p99": 21.01924, "max": 112.161709}
+  },
+  "database": {
+    "messages": 9503,
+    "deliveries": 9502,
+    "attempts": 9502,
+    "deliveries_succeeded": 9502,
+    "database_bytes": 15138816,
+    "foreign_keys": 1,
+    "synchronous": 2,
+    "journal_mode": "wal",
+    "schema_version": 2
+  },
+  "resources": {
+    "samples": 181,
+    "wall_sample_duration_seconds": 1708.121745648,
+    "second_half": {
+      "fds": {"first": 19, "last": 19, "max": 19, "slope_per_hour": 0.0},
+      "goroutines": {"first": 17, "last": 18, "max": 18, "slope_per_hour": -1.0948422274558702},
+      "rss_bytes": {"first": 51539968, "last": 66588672, "max": 67403776, "slope_per_hour": 65490450.4141821}
+    },
+    "raw_jsonl_sha256": "8908145e56365cf915f7b92648d24e8a5e14b339232215032d5a0f0097753325"
+  },
+  "waiver": "24h未执行，按用户明确要求豁免",
+  "residual_risk": "30m evidence does not clear long-term RSS growth"
+}

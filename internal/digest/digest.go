@@ -33,6 +33,7 @@ const (
 	DefaultLease     = 30 * time.Second
 	DefaultInterval  = 250 * time.Millisecond
 	RecoveryInterval = 10 * time.Second
+	ClaimGrace       = time.Second
 )
 
 type Claim struct {

@@ -150,8 +150,19 @@ func (w *Writer) run() {
 }
 func (w *Writer) process(commands []Command) {
 	prepared := make([]PreparedCommand, len(commands))
+	immediate := false
 	for index, command := range commands {
 		prepared[index] = w.prepare(command)
+		for _, message := range prepared[index].Messages {
+			immediate = immediate || len(message.Deliveries) > 0
+		}
+	}
+	if err := w.store.Protected(context.Background(), immediate); err != nil {
+		for index := range prepared {
+			if prepared[index].Err == nil {
+				prepared[index].Err = err
+			}
+		}
 	}
 	started := time.Now()
 	results := w.store.Persist(context.Background(), prepared)
@@ -269,13 +280,6 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 			message.Status = "aggregated"
 		}
 		result.Messages = append(result.Messages, message)
-	}
-	immediate := false
-	for _, message := range result.Messages {
-		immediate = immediate || len(message.Deliveries) > 0
-	}
-	if err := w.store.Protected(context.Background(), immediate); err != nil {
-		result.Err = err
 	}
 	return result
 }

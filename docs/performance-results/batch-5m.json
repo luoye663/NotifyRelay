@@ -1,0 +1,41 @@
+{
+  "notifyload": {
+    "started_at": "2026-08-01T20:05:23.110294903Z",
+    "finished_at": "2026-08-01T20:10:18.806254137Z",
+    "target_duration_seconds": 300,
+    "actual_duration_seconds": 300.176581113,
+    "verify_mode": "all",
+    "requests": 180,
+    "batch_size": 500,
+    "accepted_messages": 90000,
+    "verified_messages": 90000,
+    "request_errors": 0,
+    "verify_errors": 0,
+    "actual_message_rate": 299.8235227621569,
+    "mean_batch_write_ms": 177.0864160222222,
+    "latency_ms": {"p50": 155.373973, "p95": 323.011331, "p99": 412.253407, "max": 410.810638},
+    "http_statuses": {"202": 180}
+  },
+  "database": {
+    "messages": 90504,
+    "deliveries": 90503,
+    "pending_retry_actual": 90503,
+    "pending_retry_counter": 90503,
+    "pending_counter_matches": true,
+    "database_bytes": 105574400,
+    "foreign_keys": 1,
+    "synchronous": 2,
+    "journal_mode": "wal"
+  },
+  "resources": {
+    "samples": 31,
+    "wall_sample_duration_seconds": 289.210104089,
+    "second_half": {
+      "fds": {"first": 19, "last": 19, "max": 19, "slope_per_hour": 0.0},
+      "goroutines": {"first": 19, "last": 19, "max": 20, "slope_per_hour": 3.3316480623013573},
+      "rss_bytes": {"first": 133869568, "last": 212156416, "max": 212156416, "slope_per_hour": 2253260292.7720504}
+    },
+    "raw_jsonl_sha256": "0ae38eaefb58015145515a9cd09f0b96dbddbaa5c6c0e996844cc27b1135515a"
+  },
+  "conclusion": "pass"
+}

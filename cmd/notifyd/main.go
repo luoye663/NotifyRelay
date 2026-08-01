@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime/pprof"
 	"syscall"
 	"time"
 
@@ -106,6 +107,11 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return err
 	}
+	stopProfile, err := startHarnessCPUProfile(lookup)
+	if err != nil {
+		return err
+	}
+	defer stopProfile()
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("data_dir: create directory: %w", err)
 	}
@@ -138,6 +144,29 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	}
 	serveErr := application.Serve(ctx, listener)
 	return errors.Join(serveErr, database.Close())
+}
+
+func startHarnessCPUProfile(lookup config.LookupEnv) (func(), error) {
+	if lookup == nil {
+		return func() {}, nil
+	}
+	harness, _ := lookup("NOTIFYRELAY_HARNESS")
+	path, _ := lookup("NOTIFYRELAY_CPU_PROFILE")
+	if harness != "1" || path == "" {
+		return func() {}, nil
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("cpu profile: %w", err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("cpu profile: %w", err)
+	}
+	return func() {
+		pprof.StopCPUProfile()
+		_ = file.Close()
+	}, nil
 }
 
 func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) error {

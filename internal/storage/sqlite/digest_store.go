@@ -11,12 +11,19 @@ import (
 	"github.com/yourname/notifyrelay/internal/templates"
 )
 
-type DigestStore struct{ DB *Database }
+type DigestStore struct {
+	DB    *Database
+	Grace time.Duration
+}
 
 func (s DigestStore) ClaimDue(ctx context.Context, owner string, limit int, now, leaseUntil time.Time) ([]digest.Claim, error) {
+	grace := s.Grace
+	if grace == 0 {
+		grace = digest.ClaimGrace
+	}
 	items := []digest.Claim{}
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `UPDATE digest_buckets SET status='processing',lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,last_error=NULL,updated_at_ms=? WHERE id IN (SELECT id FROM digest_buckets WHERE status='open' AND window_end_ms<=? ORDER BY window_end_ms,id LIMIT ?) RETURNING id,lease_token`, owner, millis(leaseUntil), millis(now), millis(now), limit)
+		rows, err := tx.QueryContext(ctx, `UPDATE digest_buckets SET status='processing',lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,last_error=NULL,updated_at_ms=? WHERE id IN (SELECT id FROM digest_buckets WHERE status='open' AND window_end_ms<=? ORDER BY window_end_ms,id LIMIT ?) RETURNING id,lease_token`, owner, millis(leaseUntil), millis(now), millis(now.Add(-grace)), limit)
 		if err != nil {
 			return err
 		}

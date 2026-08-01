@@ -178,6 +178,46 @@ func TestDigestZeroLateToleranceUsesStoredWindowEnd(t *testing.T) {
 	submit(t, writer, token, []ingest.MessageInput{current("normal", "current window")})
 }
 
+func TestDigestClaimGraceAcceptsInflightPreBoundaryAndSealsAtEnd(t *testing.T) {
+	db, writer, token, created := stage10Writer(t, 10000, "count_only", 10)
+	input := ingest.MessageInput{Content: "before", RouteKey: "digest", Metadata: map[string]any{"service": "grace"}, ScheduledAt: &created}
+	submit(t, writer, token, []ingest.MessageInput{input})
+	var endMS int64
+	if err := db.Read.QueryRow(`SELECT window_end_ms FROM digest_buckets WHERE aggregation_key='grace'`).Scan(&endMS); err != nil {
+		t.Fatal(err)
+	}
+	end := time.UnixMilli(endMS)
+	store := storage.DigestStore{DB: db}
+	claims, err := store.ClaimDue(context.Background(), "early", 1, end.Add(digest.ClaimGrace/2), end.Add(time.Minute))
+	if err != nil || len(claims) != 0 {
+		t.Fatalf("claim inside grace=%v err=%v", claims, err)
+	}
+	submit(t, writer, token, []ingest.MessageInput{{Content: "queued before end", RouteKey: "digest", Metadata: map[string]any{"service": "grace"}, ScheduledAt: &created}})
+	registry := routing.NewRegistry(storage.RouteStore{DB: db})
+	if err := registry.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	postWriter := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: end}, ids.NewULIDGenerator(), ingest.QueueCapacity)
+	defer postWriter.Close(context.Background())
+	late := submitResult(postWriter, token, []ingest.MessageInput{{Content: "at end", RouteKey: "digest", Metadata: map[string]any{"service": "grace"}, ScheduledAt: &created}})
+	if !errors.Is(late.Err, ingest.ErrDigestWindowClosed) {
+		t.Fatalf("post-boundary error=%v", late.Err)
+	}
+	claimAt := end.Add(digest.ClaimGrace)
+	claims, err = store.ClaimDue(context.Background(), "on-time", 1, claimAt, claimAt.Add(time.Minute))
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claim after grace=%v err=%v", claims, err)
+	}
+	again, err := store.ClaimDue(context.Background(), "duplicate", 1, claimAt, claimAt.Add(time.Minute))
+	if err != nil || len(again) != 0 {
+		t.Fatalf("duplicate claim=%v err=%v", again, err)
+	}
+	var total int
+	if err := db.Read.QueryRow(`SELECT item_count FROM digest_buckets WHERE aggregation_key='grace'`).Scan(&total); err != nil || total != 2 {
+		t.Fatalf("item_count=%d err=%v", total, err)
+	}
+}
+
 func assertDigestClosedWithoutCountChange(t *testing.T, db *storage.Database, writer *ingest.Writer, token auth.APIToken, input ingest.MessageInput, key string, want int) {
 	t.Helper()
 	var messagesBefore, messagesAfter, count int

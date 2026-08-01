@@ -40,7 +40,17 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 		if err := cancelExpired(ctx, tx, channelID, millis(now)); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,first_attempt_at_ms=coalesce(first_attempt_at_ms,?),updated_at_ms=? WHERE id IN (SELECT d.id FROM deliveries d JOIN channels c ON c.id=d.channel_id WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (c.enabled=1 OR d.kind='test') AND c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)) ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,first_attempt_at_ms`, owner, millis(leaseUntil), millis(now), millis(now), channelID, millis(now), millis(now), millis(now), limit)
+		var enabled bool
+		if err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?)`, channelID, millis(now)).Scan(&enabled); errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		due := `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_channel_due WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)) ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?`
+		if !enabled {
+			due = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_test_due WHERE d.channel_id=? AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)) ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?`
+		}
+		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,first_attempt_at_ms=coalesce(first_attempt_at_ms,?),updated_at_ms=? WHERE id IN (`+due+`) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,first_attempt_at_ms`, owner, millis(leaseUntil), millis(now), millis(now), channelID, millis(now), millis(now), limit)
 		if err != nil {
 			return err
 		}
@@ -360,7 +370,7 @@ func scanDelivery(row scanner) (queue.Delivery, error) {
 }
 
 func cancelExpired(ctx context.Context, tx *sql.Tx, channelID string, now int64) error {
-	rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='MESSAGE_EXPIRED',last_error_message='message expired',updated_at_ms=? WHERE channel_id=? AND status IN ('pending','retry') AND EXISTS(SELECT 1 FROM messages m WHERE m.id=deliveries.message_id AND m.expires_at_ms IS NOT NULL AND m.expires_at_ms<=?) RETURNING id`, now, now, channelID, now)
+	rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='MESSAGE_EXPIRED',last_error_message='message expired',updated_at_ms=? WHERE id IN (SELECT d.id FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id WHERE m.expires_at_ms<=? AND d.channel_id=? AND d.status IN ('pending','retry')) RETURNING id`, now, now, now, channelID)
 	if err != nil {
 		return err
 	}

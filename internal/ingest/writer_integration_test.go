@@ -12,6 +12,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/ingest"
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
 	"github.com/yourname/notifyrelay/internal/routing"
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
@@ -135,6 +136,75 @@ func TestWriterCloseFlushesAndQueueIsBounded(t *testing.T) {
 	}
 	if store.persisted() != 2 {
 		t.Fatalf("persisted=%d", store.persisted())
+	}
+}
+
+func TestPendingCounterEnforcesAtomicAndConcurrentThreshold(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		limit         int
+		batchAccepted bool
+	}{
+		{name: "atomic rollback", limit: 499},
+		{name: "exact boundary", limit: 501, batchAccepted: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := storage.Open(ctx, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+			seedIngestFixtures(t, db, now)
+			registry := routing.NewRegistry(storage.RouteStore{DB: db})
+			if err := registry.Reload(ctx); err != nil {
+				t.Fatal(err)
+			}
+			settings := func(context.Context) (management.Settings, error) {
+				return management.Settings{MaxPendingDeliveries: test.limit, MaxOpenDigestBuckets: 10000}, nil
+			}
+			writer := ingest.NewWriter(storage.IngestStore{DB: db, Settings: settings}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), ingest.QueueCapacity)
+			defer writer.Close(ctx)
+			token := auth.APIToken{ID: "token", Scopes: []string{"messages:send"}}
+			inputs := make([]ingest.MessageInput, 500)
+			for index := range inputs {
+				inputs[index] = ingest.MessageInput{Title: fmt.Sprintf("threshold-%d", index), Content: "body", RouteKey: "immediate"}
+			}
+			batch := submitResult(writer, token, inputs)
+			if test.batchAccepted && batch.Err != nil {
+				t.Fatal(batch.Err)
+			}
+			if !test.batchAccepted && !errors.Is(batch.Err, ingest.ErrProtected) {
+				t.Fatalf("batch error=%v", batch.Err)
+			}
+			want := 0
+			if test.batchAccepted {
+				want = 500
+			}
+			var counter, messages int
+			_ = db.Read.QueryRow(`SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`).Scan(&counter)
+			_ = db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&messages)
+			if counter != want || messages != want {
+				t.Fatalf("counter=%d messages=%d want=%d", counter, messages, want)
+			}
+			if test.batchAccepted {
+				results := make(chan ingest.Result, 2)
+				for range 2 {
+					go func() {
+						results <- submitResult(writer, token, []ingest.MessageInput{{Content: "one", RouteKey: "immediate"}})
+					}()
+				}
+				one, two := <-results, <-results
+				if (one.Err == nil) == (two.Err == nil) || (!errors.Is(one.Err, ingest.ErrProtected) && !errors.Is(two.Err, ingest.ErrProtected)) {
+					t.Fatalf("concurrent results=%v/%v", one.Err, two.Err)
+				}
+				_ = db.Read.QueryRow(`SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`).Scan(&counter)
+				if counter != 501 {
+					t.Fatalf("counter crossed threshold: %d", counter)
+				}
+			}
+		})
 	}
 }
 

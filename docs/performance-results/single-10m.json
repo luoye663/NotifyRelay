@@ -1,0 +1,58 @@
+{
+  "notifyload": {
+    "started_at": "2026-08-01T21:00:18.851611262Z",
+    "finished_at": "2026-08-01T21:09:59.27992427Z",
+    "target_duration_seconds": 600,
+    "actual_duration_seconds": 600.023406729,
+    "verify_mode": "all",
+    "requests": 179990,
+    "accepted_messages": 179990,
+    "verified_messages": 179990,
+    "request_errors": 0,
+    "message_errors": 0,
+    "verify_errors": 0,
+    "actual_request_rate": 299.9716310755395,
+    "actual_message_rate": 299.9716310755395,
+    "latency_ms": {"mean": 17.191712668781598, "p50": 17.29258, "p95": 26.826468, "p99": 32.60774, "max": 101.929692},
+    "http_statuses": {"202": 179990},
+    "bootstrap_channel_enabled": false,
+    "bootstrap_max_pending": 1000000
+  },
+  "database": {
+    "messages": 180494,
+    "deliveries": 180493,
+    "attempts": 0,
+    "pending_retry_actual": 180493,
+    "pending_retry_counter": 180493,
+    "pending_counter_matches": true,
+    "duplicate_delivery_messages": 0,
+    "database_bytes": 219852800,
+    "foreign_keys": 1,
+    "synchronous": 2,
+    "journal_mode": "wal"
+  },
+  "writer": {
+    "messages_total": 180495,
+    "transactions": 33698,
+    "messages_per_transaction": 5.3562525965932695,
+    "write_duration_seconds_sum": 236.83425413100045,
+    "mean_write_ms": 7.02813977479377,
+    "sqlite_busy": 0,
+    "process_cpu_seconds": 245.62
+  },
+  "resources": {
+    "samples": 60,
+    "wall_sample_duration_seconds": 560.482673849,
+    "second_half": {
+      "fds": {"first": 49, "last": 34, "max": 49, "slope_per_hour": -223.66252648264256},
+      "goroutines": {"first": 49, "last": 36, "max": 54, "slope_per_hour": -205.72350141655753},
+      "rss_bytes": {"first": 46047232, "last": 60014592, "max": 64823296, "slope_per_hour": 2403642.492404636}
+    },
+    "raw_jsonl_sha256": "db60c60c16988b4b28b3aabf0cc6adbb353d85ff0cdb1a796a874cf5fd5906ee"
+  },
+  "source_sha256": {
+    "load_json": "9dc631a6d6157d6390ad8c8460a4b34080f69ae62e3cdf8280d4032377036d87",
+    "counts_json": "c6b1164bee4f6687fcd5b98ec113ba6c924ce128bb3fc269f627cd3be3da2410"
+  },
+  "conclusion": "pass"
+}

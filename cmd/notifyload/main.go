@@ -217,7 +217,12 @@ func run() error {
 	if cfg.rate < 1 || cfg.batch < 1 || cfg.batch > 500 || cfg.duration <= 0 || cfg.concurrency < 1 || cfg.verifySample < 1 || cfg.bootstrapFakeRate <= 0 || cfg.bootstrapFakeBurst < 1 || cfg.bootstrapFakeConcurrency < 1 || cfg.bootstrapFakeConcurrency > 64 || (cfg.bootstrapMaxPending != 0 && (cfg.bootstrapMaxPending < 100 || cfg.bootstrapMaxPending > 10000000)) || (cfg.verifyMode != "all" && cfg.verifyMode != "sample" && cfg.verifyMode != "none") {
 		return fmt.Errorf("invalid load settings")
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = cfg.concurrency
+	transport.MaxIdleConnsPerHost = cfg.concurrency
+	transport.MaxConnsPerHost = cfg.concurrency
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	defer transport.CloseIdleConnections()
 	bootstrapped := cfg.token == ""
 	if cfg.token == "" {
 		info, err := bootstrap(client, cfg)

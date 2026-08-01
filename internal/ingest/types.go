@@ -16,7 +16,7 @@ const (
 	MaxBatchBody        = 10 << 20
 	MaxInternalMessages = 200
 	MaxInternalCommands = 200
-	BatchWait           = 5 * time.Millisecond
+	BatchWait           = 10 * time.Millisecond
 )
 
 var (

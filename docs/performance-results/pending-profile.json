@@ -1,0 +1,11 @@
+{
+  "schema_before": 2,
+  "rows": 540003,
+  "scan_plan": "SEARCH deliveries USING COVERING INDEX idx_deliveries_dead (status=?)",
+  "scan_ms": [1022.770704, 36.495808, 33.885597, 33.295095, 32.92379, 33.322627, 32.742884, 33.386656, 32.749002, 33.224737],
+  "schema_after": 3,
+  "counter_plan": "SEARCH delivery_queue_counters USING INTEGER PRIMARY KEY (rowid=?)",
+  "counter": 540003,
+  "counter_ms": [0.016762, 0.011808, 0.010332, 0.010016, 0.009699, 0.009594, 0.009594, 0.00991, 0.009805, 0.0233],
+  "invariant": true
+}

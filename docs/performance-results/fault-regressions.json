@@ -1,0 +1,28 @@
+{
+  "low_limit": {
+    "duration_seconds": 40.003824473,
+    "accepted_verified": 104,
+    "protected_503": 11895,
+    "retry_after_1": 11895,
+    "pending_retry_actual": 100,
+    "pending_retry_counter": 100,
+    "counter_matches": true,
+    "warning": "QUEUE_BACKLOG"
+  },
+  "kill9": {
+    "ingest": {"accepted_verified": 448, "messages": 449, "succeeded": 449, "abandoned": 0, "counter": 0, "counter_matches": true, "duplicate_logical_delivery": 0},
+    "claim": {"accepted_verified": 450, "messages": 450, "succeeded": 450, "abandoned": 1, "counter": 0, "counter_matches": true, "duplicate_logical_delivery": 0},
+    "send": {"accepted_verified": 449, "messages": 449, "succeeded": 449, "abandoned": 2, "counter": 0, "counter_matches": true, "duplicate_logical_delivery": 0},
+    "complete": {"accepted_verified": 449, "messages": 449, "succeeded": 449, "abandoned": 1, "counter": 0, "counter_matches": true, "duplicate_logical_delivery": 0}
+  },
+  "wal": {
+    "duration_seconds": 60.028125346,
+    "accepted_verified": 17998,
+    "held": {"busy": 0, "log_frames": 34401, "checkpointed_frames": 57},
+    "released_racing_writer": {"busy": 1, "log_frames": -1, "checkpointed_frames": -1},
+    "settled": {"busy": 0, "log_frames": 858, "checkpointed_frames": 858},
+    "pending_retry_actual": 17998,
+    "pending_retry_counter": 17998,
+    "counter_matches": true
+  }
+}

@@ -138,7 +138,8 @@ func TestRenderErrorRetryAndManualClose(t *testing.T) {
 	if err := service.Close(context.Background(), "bucket-000", actor); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := store.ClaimDue(context.Background(), "manual", 1, now, now.Add(time.Minute))
+	claimAt := now.Add(digest.ClaimGrace)
+	claims, err := store.ClaimDue(context.Background(), "manual", 1, claimAt, claimAt.Add(time.Minute))
 	if err != nil || len(claims) != 1 {
 		t.Fatalf("manual close claims=%d err=%v", len(claims), err)
 	}

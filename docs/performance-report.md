@@ -2,104 +2,149 @@
 
 ## Verdict
 
-Stage 14 is **not fully accepted**. The 30-minute atomic batch test, backlog protection, Kill-9 recovery, injected disk protection, WAL long-reader drill, and a 30-minute short soak produced usable evidence. The authoritative 10-minute single-request run did not sustain 300 req/s or meet the 100ms p95 target. The 30-minute digest run preserved every 202 and exact accepted-message counts, but returned 3,641 explicit window-boundary conflicts. The required 24-hour soak was not run, and the short soak is insufficient to clear memory-growth risk.
+Stage 14 interactive acceptance **passes**. The final 10-minute single-message run sustained 299.97 req/s with 26.83ms p95, the authoritative 10-minute digest run sustained 299.98 msg/s with exact bucket accounting, and the 5-minute atomic batch run sustained 299.82 msg/s. Every accepted ID in those runs was verified. SQLite busy errors and request errors were zero.
 
-No migration was changed. SQLite remained WAL, `synchronous=FULL` (`2`), and `foreign_keys=ON` (`1`) in every queried database. No real Provider or external network endpoint was used.
+**24h未执行，按用户明确要求豁免。** The existing 30-minute soak is retained as supporting evidence, not as a substitute for long-term stability. Long-term RSS behavior remains a residual risk.
+
+Real Providers and external network endpoints were not used. SQLite remained WAL, `synchronous=FULL` (`2`), and `foreign_keys=ON` (`1`). Migrations `0001` and `0002` were not modified.
 
 ## Environment
 
-Collected at `2026-08-02T02:29:31+08:00`, implementation base commit `afd69b9ab3c19f0408e95e4f54bf69732de505fb`.
+Evidence was collected on Ubuntu 22.04.5 LTS under WSL2, Linux 6.6.87.2 x86_64, an AMD Ryzen 9 5950X, 31.3 GiB RAM, and an ext4 virtual disk. Toolchains were Go 1.26.5, Node 22.22.3, and pnpm 11.5.1. Node is below the repository's Node 24 target, so pnpm emitted the expected engine warning.
 
-| Item | Value |
-| --- | --- |
-| OS / kernel | Ubuntu 22.04.5 LTS under WSL2; Linux 6.6.87.2, x86_64 |
-| CPU | AMD Ryzen 9 5950X, 16 cores / 32 logical CPUs |
-| RAM / swap | 31.3 GiB RAM, 8 GiB swap |
-| Filesystem | `/dev/sdd`, ext4, virtual 1 TiB disk, `rw,relatime,discard,data=ordered` |
-| Space before / after | 894 GiB free (7% used) / 888 GiB free (8% used) |
-| Toolchain | Go 1.26.5; Node 22.22.3; pnpm 11.5.1 |
+The WSL wall clock stepped backwards during some tests. Durations and rates use Go monotonic elapsed time. Production uses `clock.System{}`; the temporary process-wide stable clock experiment was removed because it would ignore legitimate NTP and host-suspend wall-clock movement. Digest ClaimGrace is the only production boundary mitigation.
 
-Node is below the repository's Node 24 target. Every pnpm build emitted the expected engine warning. Hostname and user were intentionally not recorded. WSL wall time stepped backwards during several runs; durations and rates below use Go monotonic elapsed time, while ISO timestamps and timestamp-derived sample slopes are subject to that clock issue.
+## Final Results
 
-## Harness
+| Scenario | Target / actual | Accepted / verified | Errors / busy | Actual rate | p95 | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Single, concurrency 128, verify all | 600s / 600.023s | 179,990 / 179,990 | 0 / 0 | 299.972 req/s | 26.826ms | PASS |
+| Digest, concurrency 128, verify all | 600s / 600.008s | 179,993 / 179,993 | 0 / 0 | 299.984 msg/s | 20.018ms | PASS |
+| Atomic batch 500, verify all | 300s / 300.177s | 90,000 / 90,000 | 0 / 0 | 299.824 msg/s | 323.011ms/request | PASS |
+| Digest post-change smoke | 120s / 120.018s | 35,999 / 35,999 | 0 / 0 | 299.947 msg/s | 26.826ms | PASS |
+| Atomic batch post-change smoke | 120s / 120.222s | 36,000 / 36,000 | 0 / 0 | 299.447 msg/s | 188.858ms/request | PASS |
 
-`notifyload` now records bounded logarithmic request-latency histograms (5% bucket width), p50/p95/p99/max/mean, actual request and message rates, accepted/verified/errors, HTTP status, stable error code, and Retry-After classifications. `--verify=all` remains the default and spools IDs to a temporary file before bounded-worker API verification; `sample` is explicit and reports its mode. JSON reports contain no token, password, or secret.
+Single and batch intentionally disabled the Fake Channel to isolate durable ingestion and used a test-only pending threshold of 1,000,000. Production defaults were unchanged. Digest enabled only the local Fake Provider.
 
-`notifybench` provides fixed SQLite counts, process/Go resource sampling, JSONL trend analysis, PASSIVE checkpoint, and held read transactions without an external `sqlite3` binary. Repository scripts create a fresh `/tmp/opencode` data directory per scenario, sample resources, clean processes, and retain only out-of-repository evidence. Harness bootstrap can explicitly configure Fake rate/concurrency, channel enabled state, and a test-only pending threshold; production defaults are unchanged.
+The final single database contained 180,494 messages and 180,493 deliveries, including bootstrap fixtures. Pending/retry actual and counter were both 180,493. There were no duplicate-delivery messages. Writer metrics recorded 180,495 accepted messages over 33,698 write transactions, 5.356 messages/transaction, 7.028ms mean write duration, and 245.62 process CPU-seconds.
 
-## Load Results
+## Pending Counter
 
-| Scenario / command | Target / actual duration | Requests / messages / errors | Actual rate | Request p95 | Busy | DB / peak WAL | CPU / RSS / FD / goroutine | Conclusion |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Single final: `CONCURRENCY=128 perf-stage14.sh single 10m` | 600s / 601.42s | 111,944 / 111,944 / 0; all 111,944 verified | 186.1 req/s | 1205.95ms | 0 | 136.9MB / 5.8MB | 969.5 CPU-s; 253MB final RSS; load/verify peak FD 146 and goroutine 274, both 18 after | **FAIL** 300 req/s and p95; persistence passed |
-| Single baseline with active Fake | 600s / 600.54s | 72,355 / 72,355 / 0; all verified | 120.5 req/s | 580.08ms | 0 | 94.0MB / 4.6MB | 680.2 CPU-s; about 166MB final RSS; FD 18 / goroutine 48 | **FAIL**; Fake Complete writes worsen single-writer contention |
-| Atomic batch: `perf-stage14.sh batch 30m` | 1800s / 1807.22s | 1,079 / 539,500 / 0; all verified | 298.5 msg/s, 0.597 req/s | 3889.31ms; mean 1118.87ms/request | 0 | 650.2MB / 9.9MB | 1991.8 CPU-s; 239MB final RSS; FD 18 / goroutine 18 | **PASS** throughput, atomicity, persistence; test threshold 1,000,000 |
-| Digest: `CONCURRENCY=128 perf-stage14.sh digest 30m` | 1800s / 1800.01s | 539,967 / 536,326 accepted / 3,641 errors; all 202 verified | 298.0 accepted msg/s | 24.33ms | 0 | 454.0MB / 6.2MB | sampled RSS about 21MB to 81MB; FD 23-27 / goroutine 25-34 late | **PARTIAL** exact accepted counts and drained queue; 409 boundary errors |
-| Low limit: `perf-stage14.sh low-limit 2m` | 120s / 120.00s | 35,997 / 113 accepted / 35,884 protected | 300 attempted req/s | 6.84ms | 0 | 0.41MB / 3.4MB | about 32MB RSS; FD 18 / goroutine 16 final | **PASS** backlog/oldest/warning/protection |
-| Short soak: `RATE=5 perf-stage14.sh soak 30m` | 1800s / 1800.01s | 8,999 / 8,999 / 0; all verified | 5.0 msg/s | 16.47ms | 0 | 15.1MB / 4.2MB | 71.6 CPU-s; sampled RSS 21-161MB, 66.6MB last; FD 18 / goroutine 16 final | **PARTIAL** only 30m; 24h not run |
+The previous protection query counted every `pending`/`retry` delivery. On a migrated schema-2 database with 540,003 matching rows, the covering-index scan was about 33ms warm and 1022.77ms cold:
 
-Single and batch used a disabled Fake Channel to isolate durable ingestion from Provider completion writes. The JSON records `bootstrap_channel_enabled=false` and `bootstrap_max_pending=1000000`; this threshold was needed because the batch scenario intentionally accumulated 540,003 pending deliveries. A 2-minute, concurrency-128 single trial reached 298.9 req/s but p95 was 307.63ms and verification was explicitly `sample=10000`; it is tuning evidence only and does not replace the failed 10-minute result.
-
-The final single database contained 112,448 messages (111,944 load + 503 bootstrap IDs + one digest bootstrap message), 112,447 deliveries, zero attempts, and no duplicate-delivery message. The batch database contained 540,004 messages and 540,003 pending deliveries. All fixed queries reported FULL/FK/WAL.
-
-## Digest Accounting
-
-The full digest database had 344 actual wall-clock windows, affected by the documented WSL clock step. All 344 buckets were flushed and no queue item remained pending:
-
-| Raw assigned | Stored | Dropped | Outputs | Output state |
-| ---: | ---: | ---: | ---: | --- |
-| 536,327 | 34,400 | 501,927 | 344 | 344 succeeded |
-
-`536327 = 34400 + 501927`. The extra one raw item is the bootstrap digest check. Deliveries and attempts were both 846: 502 bootstrap immediate deliveries plus 344 digest outputs, all succeeded. The 3,641 failed requests were all HTTP 409 `DIGEST_WINDOW_CLOSED`: commands prepared near a five-second boundary sometimes waited behind the writer until the Flusher had claimed that window. They were never returned as 202 and are excluded from bucket totals. This is a real behavior limitation, not a lost-message result.
-
-## Backlog Protection
-
-The low-limit database used Fake `0.1 msg/s`, burst/concurrency 1, and an isolated pending threshold of 100. It reached 101 pending with oldest age 114.6s. Dashboard returned `queue.backlog.warning` / `QUEUE_BACKLOG`. Thereafter 35,884 requests returned HTTP 503 `INGEST_PROTECTED`, all with `Retry-After: 1`; the 113 prior 202 IDs were all verified. The next scenario used a new database and default settings, so the injected threshold did not leak into another run.
-
-## Kill-9 Drill
-
-`perf-stage14-kill9.sh` enables fault points only when `NOTIFYRELAY_HARNESS=1` and names one of `ingest`, `claim`, `send`, or `complete`. The process was SIGKILLed after the signal file appeared, restarted without hooks, and Claim/Send/Complete waited 95 seconds for the unchanged production 60-second lease and 30-second recovery loop.
-
-| Point | 202 accepted / verified | Transport errors | Final deliveries | Attempts | Lost 202 | Duplicate logical delivery |
-| --- | ---: | ---: | --- | --- | ---: | ---: |
-| Ingest, after commit before response | 448 / 448 | 2 | 449 succeeded | 449 success | 0 | 0 |
-| Claim, after claim commit | 449 / 449 | 1 | 449 succeeded | 2 abandoned + 449 success | 0 | 0 |
-| Send, before Provider call | 448 / 448 | 1 | 448 succeeded | 2 abandoned + 448 success | 0 | 0 |
-| Complete, after completion commit | 450 / 450 | 0 | 450 succeeded | 1 abandoned + 450 success | 0 | 0 |
-
-The Ingest database has one more committed message than returned 202 because SIGKILL occurred after commit but before the response; this is allowed and is not a false 202. Real Providers remain at-least-once at the Send/Complete boundary: a remote service may accept a request before local Complete commits, so replay can duplicate externally unless that Provider supports idempotency. The Fake drill cannot prove exactly-once delivery at a real remote endpoint.
-
-## Disk And WAL
-
-Disk-full behavior used an injected `DiskProbe`; the host disk was never filled. A critical snapshot made readiness return 503 and made Ingest return `ErrProtected`. A focused HTTP test verified the public mapping is HTTP 503 `INGEST_PROTECTED` with `Retry-After: 1`.
-
-During the WAL drill, a read transaction established a snapshot at 2,948 messages while writes continued. PASSIVE checkpoint while held reported 30,272 log frames but only 530 checkpointed. In the settled rerun it reported 32,322 / 588 while held, then 69,404 / 69,404 immediately after reader release, and 845 / 845 after load completion. The 60-second writer load produced 17,998/17,998 verified 202 responses with zero busy errors. No data was deleted.
-
-## Stability And Capacity
-
-The 30-minute soak produced 181 nominal 10-second samples. WSL clock movement makes timestamp regression duration 1,708s rather than the monotonic 1,800s load duration. In the second half, FD slope was 0/h and goroutine slope was -1.09/h. RSS moved from about 51.5MB to 66.6MB with a noisy regression of +65.5MB/h; startup/GC peaks reached 161MB and final metrics scrape was 96.7MB. This does not prove a leak, but it also does not clear memory stability. The required 24-hour soak remains unexecuted.
-
-Observed immediate-message storage was about 1.2KB per message+delivery: 540,003 pending deliveries used a 650MB database. At 300 msg/s with no delivery drain, the production default 200,000 pending guard is reached in about 11 minutes. A 5GiB DB limit would be later, so pending protection is the practical first boundary. Digest storage was about 454MB for 536K raw messages with 34.4K retained samples.
-
-Production recommendations:
-
-1. Do not claim 300 req/s sustained single-message capacity on this WSL/ext4 virtual disk. Prefer atomic batch ingestion where clients can use it.
-2. Investigate growth-dependent single-ingest cost, especially FTS maintenance and per-command savepoints, using a native Linux SSD before changing the allowed 5ms/200 writer defaults.
-3. Keep FULL, foreign keys, WAL, and commit-before-202 unchanged. No stage-14 result justifies weakening them.
-4. Size `max_pending_deliveries` from measured Provider drain rate and alert well before the hard guard. Raising it increases disk and recovery time; the one-million setting was test-only.
-5. Resolve or explicitly document digest boundary conflicts before advertising error-free 300 msg/s digest ingestion.
-6. Run the supplied 24-hour soak on production-like storage and require stable post-GC RSS, goroutine, and FD slopes before completing stage 14.
-
-## Evidence Location
-
-Large logs, databases, JSONL samples, and generated results remain under `/tmp/opencode/notifyrelay-stage14-*` and are intentionally not committed. Reproducible entry points are:
-
-```bash
-./scripts/perf-stage14.sh single 10m
-./scripts/perf-stage14.sh batch 30m
-CONCURRENCY=128 ./scripts/perf-stage14.sh digest 30m
-./scripts/perf-stage14.sh low-limit 2m
-RATE=5 ./scripts/perf-stage14.sh soak 24h
-./scripts/perf-stage14-wal.sh 90s
-./scripts/perf-stage14-kill9.sh
+```text
+SEARCH deliveries USING COVERING INDEX idx_deliveries_dead (status=?)
 ```
+
+Migration `0003_delivery_pending_counter.sql` creates one durable singleton counter initialized from existing rows. INSERT, status UPDATE, and DELETE triggers maintain it for every transition. The post-migration primary-key lookup was about 0.01ms and returned exactly 540,003:
+
+```text
+SEARCH delivery_queue_counters USING INTEGER PRIMARY KEY (rowid=?)
+```
+
+The hard limit is read and enforced inside the same write transaction as message persistence. Atomic 500 rollback, exact-boundary concurrency, claim to processing, retry return, terminal completion, RetryNow, replay, cancel, cascade deletion, retention deletion, and transaction rollback tests all preserve `counter = count(status IN ('pending','retry'))`.
+
+The existing global `idx_deliveries_due` and channel `idx_deliveries_channel_due` indexes are retained. EXPLAIN tests require normal Claim to use the channel index. `0003` additionally adds a partial message-expiry index and a partial test-delivery due index.
+
+## Single Profile
+
+The initial stage-14 single run failed at 237.16 req/s and 899.90ms p95 despite the O(1) pending counter. It accepted and verified all 142,411 IDs with zero errors. Its 6,280 writer transactions averaged 22.76 messages and 89.54ms each.
+
+A subsequent full CPU profile identified queue polling, not ingest persistence, as the remaining bottleneck:
+
+| Profile path | Cumulative CPU | Profile share |
+| --- | ---: | ---: |
+| `QueueStore.ClaimDue` | 421.34s | 71.53% |
+| `cancelExpired` | 120.85s | 20.52% |
+| `IngestStore.Persist` | 58.73s | 9.97% |
+| SQLite prepare/parser | 19.13s | 3.25% |
+| FTS savepoint/flush | 11.05s | 1.88% |
+
+The test disabled its Fake Channel, but Claim polled every 50ms. The SQL predicate `(channel enabled OR delivery kind=test)` repeatedly scanned the growing normal pending queue to prove no test delivery was due. The expiry join could also be reordered from the delivery side.
+
+Claim now reads enabled/archive/block state once in its write transaction. Enabled channels use the normal channel-due index. Disabled channels use a tiny partial `kind='test'` due index, preserving test-delivery behavior without scanning normal backlog. Expiry cancellation uses `messages.expires_at_ms` first with a forced CROSS JOIN order. A post-fix profile no longer showed Claim or expiry cancellation in its top 35 cumulative nodes.
+
+Per-command savepoints remain because they implement command isolation. Transaction-scoped prepared message, delivery, and counter statements remain. Profiling did not justify changing that isolation structure or weakening FTS search behavior.
+
+## Settings And Batching
+
+Management Settings are cached in process after the first successful database read. First load and UpdateSettings share one mutex, so a concurrent old read cannot overwrite an update. A successful API update refreshes the cache before returning and invalidates the dashboard cache. A 32-worker concurrent test produces one store read and verifies that the next Settings call immediately sees the update.
+
+Writer protection and persistence previously invoked Settings twice per writer transaction. They now use the in-process value after warmup.
+
+The 2-minute BatchWait comparison used the same 300 req/s, concurrency-128, verify-all scenario:
+
+| Wait | Accepted / verified | Rate | p95 | Transactions | Messages/tx | Mean write | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5ms | 36,000 / 36,000 | 299.921/s | 34.238ms | 8,216 | 4.443 | 8.966ms | 74.47s |
+| 10ms | 35,999 / 35,999 | 299.894/s | 37.748ms | 5,849 | 6.241 | 9.747ms | 72.81s |
+
+The authoritative allowed maximum of 10ms reduces transactions by 28.8% and CPU by 2.2%, while remaining below the 100ms p95 target. It is the selected production value and does not exceed the specification limit.
+
+## Digest Boundary
+
+Automatic Claim waits until `window_end + 1s`. Commands whose Created time is strictly before the stored WindowEnd can commit during that grace. Commands with `Created >= WindowEnd` are rejected. Manual close seals immediately and is not delayed by ClaimGrace. Tests cover all four states and ensure a bucket is claimed once.
+
+The authoritative digest database had 121 flushed buckets and exact accounting:
+
+```text
+179994 total = 12100 stored + 167894 dropped
+121 outputs = 121 succeeded
+pending/retry actual = counter = 0
+```
+
+One post-change System-clock smoke encountered 76 explicit 409 conflicts while the WSL wall clock moved backwards about 2.54 seconds during a 120-second monotonic run. Every one of its 35,920 accepted IDs verified and all bucket accounting was exact. A repeated 2-minute System-clock smoke passed with 35,999/35,999 and zero errors. This environment event is retained as residual timing risk; production time semantics were not changed to make the benchmark pass.
+
+## Fault Regressions
+
+Low-limit protection ran for 40.004s. It accepted and verified 104 messages, then returned 11,895 HTTP 503 responses, all `Retry-After: 1`. Pending/retry actual and counter stopped exactly at 100 and Dashboard emitted `QUEUE_BACKLOG`.
+
+Kill-9 recovery results:
+
+| Fault point | Accepted / verified | Final succeeded | Abandoned attempts | Counter | Duplicate logical delivery |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ingest | 448 / 448 | 449 | 0 | 0 | 0 |
+| Claim | 450 / 450 | 450 | 1 | 0 | 0 |
+| Send | 449 / 449 | 449 | 2 | 0 | 0 |
+| Complete | 449 / 449 | 449 | 1 | 0 | 0 |
+
+The extra committed Ingest message is the allowed commit-before-response SIGKILL case, not a false 202. Real Providers remain at-least-once across the remote-send/local-complete boundary.
+
+The 60.028s WAL long-reader drill accepted and verified 17,998 messages. While held, PASSIVE checkpoint reported 34,401 log frames and 57 checkpointed. A release-time race reported one busy checkpoint result; after settling, checkpoint was 858/858. Ingest itself recorded no busy error and its counter matched 17,998.
+
+Disk-full behavior used an injected DiskProbe; the host disk was not filled. Critical storage made readiness fail and Ingest return HTTP 503 `INGEST_PROTECTED` with `Retry-After: 1`.
+
+## Historical Runs
+
+Earlier stage-14 runs are retained for comparison:
+
+| Scenario | Result | Key observation |
+| --- | --- | --- |
+| Single with active Fake, 10m | FAIL, 120.5 req/s | Provider Complete writes contended with ingestion |
+| Single isolated, 10m | FAIL, 186.1 req/s, p95 1205.95ms | Growth-dependent pending scan before `0003` |
+| Atomic batch, 30m | PASS, 539,500 verified, 298.5 msg/s | Durable atomic batching already met throughput |
+| Digest, 30m | PARTIAL, 536,326 verified, 3,641 explicit 409 | No loss, but pre-grace boundary race |
+| Short soak, 30m | PARTIAL, 8,999 verified at 5 msg/s | FD/goroutine stable; RSS inconclusive |
+
+The retained 30-minute soak had second-half FD slope 0/h and goroutine slope -1.09/h. RSS moved from 51.5MB to 66.6MB with a noisy +65.5MB/h regression. The final 10-minute single run's second-half RSS slope was about +2.4MB/h, but neither duration clears long-term memory behavior.
+
+## Capacity
+
+The final single database used 219,852,800 bytes for 180,493 immediate deliveries plus bootstrap data, about 1.2KB per message/delivery. At 300 msg/s with no drain, the production default 200,000 pending guard is reached in roughly 11 minutes. The pending guard is expected to engage before the default 5GiB database limit.
+
+Digest used 153,083,904 bytes for 179,994 assigned items while retaining 12,100 samples. Operators should size pending limits from measured Provider drain rate and alert before the hard guard. Raising the limit increases disk use and recovery time.
+
+## Evidence
+
+Committed, scrubbed JSON evidence:
+
+- [`performance-results/pending-profile.json`](performance-results/pending-profile.json)
+- [`performance-results/single-profile.json`](performance-results/single-profile.json)
+- [`performance-results/single-10m.json`](performance-results/single-10m.json)
+- [`performance-results/digest-10m.json`](performance-results/digest-10m.json)
+- [`performance-results/batch-5m.json`](performance-results/batch-5m.json)
+- [`performance-results/post-change-smoke.json`](performance-results/post-change-smoke.json)
+- [`performance-results/fault-regressions.json`](performance-results/fault-regressions.json)
+- [`performance-results/soak-30m.json`](performance-results/soak-30m.json)
+
+Large databases, keys, logs, raw JSONL, and CPU profiles are not committed. The small JSON evidence records hashes where raw-source traceability is useful; it contains no token, password, master key, hostname, or user identity.

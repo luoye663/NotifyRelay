@@ -1,0 +1,34 @@
+{
+  "digest_2m": {
+    "started_at": "2026-08-01T21:15:20.560588663Z",
+    "finished_at": "2026-08-01T21:17:16.391174712Z",
+    "actual_duration_seconds": 120.017879283,
+    "accepted_verified": 35999,
+    "request_errors": 0,
+    "verify_errors": 0,
+    "actual_message_rate": 299.9469763593723,
+    "p95_ms": 26.826468,
+    "digest_total": 36000,
+    "digest_stored": 2300,
+    "digest_dropped": 33700,
+    "buckets_flushed": 23,
+    "pending_retry_actual": 0,
+    "pending_retry_counter": 0,
+    "raw_jsonl_sha256": "aa6cec23552d691d7d1545ffc17bd50dd11b5390a00aacbf1ddf3338e0288d42"
+  },
+  "batch_2m": {
+    "started_at": "2026-08-01T21:13:13.02751453Z",
+    "finished_at": "2026-08-01T21:15:09.03108634Z",
+    "actual_duration_seconds": 120.221618822,
+    "requests": 72,
+    "batch_size": 500,
+    "accepted_verified": 36000,
+    "request_errors": 0,
+    "verify_errors": 0,
+    "actual_message_rate": 299.44697428589416,
+    "mean_batch_write_ms": 132.50701597222223,
+    "pending_retry_actual": 36503,
+    "pending_retry_counter": 36503,
+    "raw_jsonl_sha256": "5b0977d47bafa68433a93c7949100eee1f56e7077a0be5c9ca46de0c7dc5ce25"
+  }
+}

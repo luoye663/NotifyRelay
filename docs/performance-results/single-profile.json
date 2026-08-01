@@ -1,0 +1,43 @@
+{
+  "failed_full_profile": {
+    "duration_seconds": 611.81,
+    "cpu_samples_seconds": 589.01,
+    "claim_due_cumulative_seconds": 421.34,
+    "claim_due_cpu_percent": 71.53,
+    "cancel_expired_cumulative_seconds": 120.85,
+    "cancel_expired_cpu_percent": 20.52,
+    "ingest_persist_cumulative_seconds": 58.73,
+    "ingest_persist_cpu_percent": 9.97,
+    "sqlite_prepare_cumulative_seconds": 19.13,
+    "sqlite_prepare_cpu_percent": 3.25,
+    "fts_savepoint_flush_cumulative_seconds": 11.05,
+    "fts_savepoint_flush_cpu_percent": 1.88,
+    "settings_sampled_hotspot": false,
+    "cpu_pprof_sha256": "43d5fa7c148821db4a692c2f620954820bfb98cf44eddc53476af1b82e8324c3"
+  },
+  "root_cause": "disabled channel claim used enabled OR kind=test and repeatedly scanned the growing normal pending queue; the expiry join was also reordered from deliveries",
+  "fix": "read channel schedulability once in the claim transaction, use a partial test-delivery due index for disabled channels, force expiry lookup from the partial message expiry index, and retain the normal channel/global due indexes",
+  "fixed_two_minute_profile": {
+    "duration_seconds": 123.22,
+    "cpu_samples_seconds": 41.39,
+    "claim_due_in_top_35_cumulative": false,
+    "cancel_expired_in_top_35_cumulative": false,
+    "ingest_persist_cumulative_seconds": 15.75,
+    "process_cpu_seconds": 48.57,
+    "cpu_pprof_sha256": "40c0a183a5eac0324df6ce4c11759a2bfe172413c5efc4b1b26da8bab0b070b0"
+  },
+  "settings_cache": {
+    "before_reads_per_writer_transaction": 2,
+    "after_database_reads_after_warmup": 0,
+    "concurrent_first_read_test_workers": 32,
+    "concurrent_first_read_store_calls": 1,
+    "update_is_serialized_with_load_and_immediately_refreshes_cache": true
+  },
+  "batch_wait_ab": {
+    "5ms": {"duration_seconds": 120.031652774, "accepted_verified": 36000, "request_rate": 299.92088893237286, "p95_ms": 34.238127, "transactions": 8216, "messages_per_transaction": 4.443159688412853, "mean_write_ms": 8.965678970788677, "process_cpu_seconds": 74.47},
+    "10ms": {"duration_seconds": 120.039035217, "accepted_verified": 35999, "request_rate": 299.89411306849456, "p95_ms": 37.747535, "transactions": 5849, "messages_per_transaction": 6.241066849034023, "mean_write_ms": 9.746546051632755, "process_cpu_seconds": 72.81},
+    "selected_ms": 10
+  },
+  "command_isolation": "per-command savepoints retained",
+  "prepared_statements": "transaction-scoped message, delivery, and counter statements retained; no broader prepare change because profiling did not justify changing isolation structure"
+}
