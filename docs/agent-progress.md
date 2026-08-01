@@ -307,3 +307,16 @@
 - 命令与退出码：`gofmt -w ./cmd ./internal` (0)、`go test ./...` (0)、`go vet ./...` (0)、`pnpm --dir web lint` (0)、`pnpm --dir web test --run` (0)、`go test -race ./internal/...` (0)、`make check` (0)、`make build` (0)、`make e2e` (0，`2 passed/3 skipped`)、OpenAPI generate/check (0)、最终 live E2E (0，`5 passed`)、`git diff --check` 和迁移零差异 (0)。live 每端 25 个高频 Fake test Delivery，desktop/mobile 验证 Channels及三页时间筛选刷新保持、反向时间拒绝、cursor、Dead batch 和无控件溢出。两轮早期 live 因 label 模糊定位和旧固定数量断言失败，测试收紧后全新环境通过。
 - 环境与边界：Node.js 22.22.3 低于目标 Node 24，pnpm engine 警告如实保留。最终 Key `0600`，优雅关闭无 WAL/SHM、NotifyRelay/Vite、临时 DB/Key；0001/0002 零差异且无 0003。未实现阶段 12 cleaner/backup/metrics cache，未创建阶段 12 Agent。
 - 修复提交哈希：`7bd54e5c7124a359a2fb5522a0d465c72f68e421`
+
+## 阶段 12：指标、健康、维护、备份和保留
+
+- 状态：成功
+- 时间：开始时间未在首条命令前单独采集（首个带时间的前端定向测试 2026-08-01T21:43:16+08:00）；完成时间 2026-08-01T22:12:01+08:00
+- 实现提交哈希：`40300e288f84a2d49c169697957fd5933ddfd0c3`
+- 可观测性与健康：独立 Prometheus Registry 提供文档 14.2 全部 19 个指标；HTTP 仅 method/status/Chi route pattern，Delivery 仅受控 provider/status/reason，无正文、ID、错误文本或 Secret 标签。Dashboard 以注入 Clock 做 5 秒 mutex/singleflight 缓存并返回有效阈值，磁盘/DB/WAL 使用共享 30 秒快照。`healthz` 保持纯存活；`readyz` 检查 SELECT 1、WAL/FK、最新迁移、Ingest/Queue/Digest、真实主库写入并 rollback、数据目录写入及严重磁盘保护，Provider 错误不降全局 ready。
+- 设置与出站：保留项收口为 completed=7/dead=30/audit=90，加入 max pending/open digest/database、min free bytes/percent；动态项直接供 Cleaner、Ingest 保护、Dashboard/告警消费。兼容阶段 11 `retention_days/backlog_warning_threshold` JSON；timezone/private/proxy/Generic proxy policy 明确 restart_required 并在重启装配时读取，代理仅运行时解密、不回显/记录。Generic 按开关走代理且发送/重定向仍做 SSRF 目标校验；机器人不继承 Generic 代理，Telegram 不继承机器人私网策略。
+- 维护与保留：每小时 Cleaner 先分批清理终态 digest 历史，再以每事务最多 1000 Message 多批删除；排除 pending/retry/processing、open/processing/error digest、活跃 lease/FK，并清过期 Session 和 Audit。每 5 分钟/关闭 PASSIVE checkpoint，每日 optimize，不在线 VACUUM。Queue 父 context 停止新 claim，进行中 Provider 由 Close 等待或超时取消，正常取消不伪造失败且租约可恢复。
+- Backup/API/UI：CLI `backup create/verify` 使用在线 `VACUUM INTO`、不覆盖、祖先 symlink/路径防护、失败清残件、无 Verify sidecar并检查 integrity/migration；API 只生成 data/backups 名称且互斥，Master Key 明确单独备份。新增 session 绑定、hash、5 分钟、一次性 re-auth，受 CSRF/失败锁定；checkpoint/integrity/backup 写 Audit。Settings UI desktop/mobile 可执行确认、查看备份元数据，不显示 Master Key 内容；无 restore API。`docs/operations.md` 覆盖部署、健康/Metrics/告警、维护、备份/密钥、停服恢复、保留、磁盘满和关闭。
+- 测试与真实验收：覆盖 1001 条清理及 processing 保留、并发写 Backup/Verify、CLI、覆盖/symlink/sidecar、并发 checkpoint/integrity、re-auth session 隔离/单次/过期、metrics race/全名称/无高基数、Dashboard fixed Clock、只读 DB/data dir/disk ready、磁盘 warning、SSE Flusher。最终阶段五条、`go test -race ./internal/...`、maintenance race `-count=5`、`make check/build/e2e`、OpenAPI、diff、0001/0002 零差异全 0；默认 E2E `2 passed/3 skipped`，最终全新 live `5 passed`。两端均执行维护/备份并在 backup 期间各继续 20 个 Fake 接入，SSE 200，live CLI verify=ok，无 ERROR/500/BUSY/lock/panic。
+- 失败修复与环境：依次修复 live dialog/旧 notice 同步、首次 backup 目录、reader integrity 并发锁、HTTP wrapper Flusher；一次最终 `make check` 因 warning 注入值未越阈值失败，改 0 free 后定向 race 5 次及完整重跑通过。Node 22.22.3 低于目标 24，pnpm 11.5.1 engine 警告保留；Go 1.26.5。Key `0600`，优雅 checkpoint busy=0/shutdown 35ms，无临时 DB/Key/backup/log/WAL/SHM/process；无 0003，未进入 13/14/15，未创建 13 Agent。
+- 阶段 13 交接：继续安全 Header/Trusted Proxy、日志/响应脱敏、Generic SSRF 绕过、模板/Header/SQL 注入、Session/CSRF/Origin、mutation 审计及 govuln/audit；保持当前 Metrics/re-auth/proxy Secret 边界，不提前做 restore、长稳或容器发布。
