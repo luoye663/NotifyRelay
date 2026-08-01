@@ -310,3 +310,9 @@
 - Retention：terminal bucket按 output any dead 使用30天，否则7天，先分批删除 bucket/target/sample，再选择无任何 digest引用且无活动Delivery的Message，每事务<=1000。aggregated和completed类按7天；failed/partial含dead按30天，否则7天。固定Clock覆盖success/dead/cancelled、open/processing/error、lease、partial、normal/test/system output、idempotency释放及1001边界。
 - Storage/lifecycle：单一 `EvaluateStorage` 统一 DB+WAL max、free bytes/percent和probe error，供Ingest/ready/warning/Dashboard；App复用同一动态Settings，DB limit `/readyz` 503，warning限频。signal、Serve异常及worker startup error进入幂等共同shutdown，完整停止组件、checkpoint和flush activity；失败listener验证无Maintenance/worker goroutine、checkpoint一次、Session activity落库和原错误保留。
 - 验收：阶段五条、完整race、App/Maintenance race `-count=5`、`make check/build/e2e`、OpenAPI/diff/迁移均0；默认 `2 passed/3 skipped`。Live两次并行先后因既有Digest关闭立即重投和Dead等待时序失败，mobile均通过；全新库单worker顺序desktop/mobile最终 `5 passed`。ready/metrics 200、CLI backup verify=ok、无ERROR/500/BUSY/lock/panic，Key0600，checkpoint busy0、shutdown37ms。Node22.22.3警告保留；临时数据/process清理，无迁移/0003，不进入13。
+
+### 阶段 12 Backup 权限主验收修复
+
+- 状态与提交：成功；完成时间 2026-08-01T22:49:48+08:00；修复提交 `b2b5e0e55912fd76f477a32961e415ff8e0eb6ed`。缺口为 `VACUUM INTO` 在umask022下可能产生0644敏感备份，API已有backup目录也未收紧。
+- 修复：VACUUM后Verify前以Lstat、fd Stat、`SameFile`、`File.Chmod`强制文件0600并复核，任一失败清残件；API Create/List拒绝目录symlink/替换并用目录fd收紧0700；CLI不修改已有父目录；列表逐项Lstat跳过symlink。不覆盖和路径防护不回退。
+- 证据：umask022测试严格恢复且不并行；CLI文件0600/父目录0755，API已有0755目录变0700/文件0600，目录symlink拒绝、合法命名条目symlink不列出，在线并发Backup/Verify继续通过。完整Go/race/vet、前端、`make check/build/e2e`、OpenAPI/diff/迁移全0，默认E2E `2 passed/3 skipped`；Node22.22.3警告保留，无临时资源，不进入13。

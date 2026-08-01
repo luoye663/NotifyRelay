@@ -332,3 +332,12 @@
 - 验收与失败修复：最终 `gofmt`、`go test ./...`、`go vet ./...`、`go test -race ./internal/...`、App/Maintenance race `-count=5`、前端 lint/test/build、`make check/build/e2e`、OpenAPI check、diff和0001/0002零差异均为0；默认E2E `2 passed/3 skipped`。Live前两轮并行分别在既有 Digest close立即重投和 Dead异步等待处失败，mobile均通过，失败均早于本次维护路径；第三轮全新库 `--workers=1` 顺序 desktop/mobile最终 `5 passed`。ready/metrics 200、CLI live backup verify=ok、日志无 ERROR/500/BUSY/lock/panic；Key `0600`，signal shutdown checkpoint busy=0、duration=37ms。
 - 环境与清理：Node 22.22.3 低于目标24，pnpm engine警告保留；Go 1.26.5。三轮隔离 DB/Key/backup/log及所有 NotifyRelay/Vite进程已清理；无迁移修改/0003，不进入阶段13。
 - 修复提交哈希：`2d2bdfcb1417ef42efaea11b3decd417f6b417f4`
+
+### 阶段 12 Backup 权限主验收修复
+
+- 状态：成功；完成时间 2026-08-01T22:49:48+08:00
+- 主验收失败：SQLite `VACUUM INTO` 输出继承进程 umask，CLI 可写入已有任意目录；umask 022 下包含正文、审计、配置密文和认证 Hash 的备份可能为 0644。API 已有 `data/backups` 目录也未主动从 group/world 可访问权限收紧。
+- 修复内容：`VACUUM INTO` 成功后、Verify 前，先 Lstat regular/non-symlink，再打开文件并以 `SameFile` 校验路径与 fd，`File.Chmod(0600)` 后再次 Lstat/校验权限；任一打开、校验、Chmod 或 Verify 错误均保持 failed=true并删除残件。不覆盖、父目录/祖先 symlink和路径逃逸策略不变。API Create/List 通过目录 fd、Lstat/`SameFile` 拒绝 symlink/替换并强制 `data/backups` 为0700；CLI输出始终0600但已有用户父目录权限不变。列表对每项使用 Lstat，合法备份名 symlink不跟随/不返回。
+- 测试与文档：测试进程暂设 umask 022并defer恢复，未并行；真实 CLI create后文件0600且父目录仍0755，API将已有0755目录收紧0700且文件0600；覆盖整个backup目录symlink拒绝、列表条目symlink忽略、在线并发写/Verify/不覆盖原回归。`docs/operations.md` 明确backup文件0600、API目录0700、CLI不改父目录、内容敏感且master.key独立。
+- 验收：`gofmt`、`go test ./...`、`go vet ./...`、`go test -race ./internal/...`、前端lint/test/build、`make check/build/e2e`、OpenAPI check、diff和0001/0002零差异均0；默认E2E `2 passed/3 skipped`。Node22.22.3低于目标24警告保留；Go1.26.5。无临时DB/Key/backup/process，无迁移/0003，不进入13。
+- 修复提交哈希：`b2b5e0e55912fd76f477a32961e415ff8e0eb6ed`
