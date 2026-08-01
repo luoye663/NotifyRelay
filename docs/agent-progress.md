@@ -166,3 +166,13 @@
 - 偏差与风险：首两轮 live E2E 仅因新增下拉定位器歧义/不匹配失败，修正后全新环境连续通过；Node 22.22.3 低于目标 Node 24，未完成 Node 24 验证；远程地址和占位 Go Module 未知。
 - 阶段边界：未实现任何真实 Provider 网络协议，未领取/关闭/flush open digest bucket，未实现 Digest Flusher、SSE 或其他阶段 9+ 功能。
 - 实现提交哈希：`d0e21087a47bd972553770cbf40ea7de4733fa65`
+
+### 阶段 8 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T17:13:58+08:00
+- 验收问题：Dead Letter cancel-batch 未限制输入必须为 dead，可越权取消普通 pending/processing；stale Worker 在 Store lease 更新失败前已改变 Runtime failures/retryableFailures/circuitLevel/lastSuccessPersist。
+- 修复内容：所有 dead batch 在单事务内先完成全量 dead 状态校验，非 dead 为 conflict、不存在为 not found，随后才允许 cancel/replay；单任务 cancel 保持原状态范围。Worker 结果改为计算独立 Runtime 健康候选，只有 lease 条件 `Complete` 返回 true 才提交候选，false/error 不改变内存；同通道 completion 串行顺序保持。
+- 测试与结果：新增 dead+pending/dead+missing 全事务回滚与零审计 Store 测试；新增真实 Manager stale retryable/stale success 测试，后续有效结果分别证明 failures=4 未熔断及 failures=3 未清零。定向 race `-count=10`、阶段五条命令、`go test -race ./internal/...`、`make check`、构建、默认 E2E、全新 live E2E `5 passed` 均通过；日志、WAL/SHM 和进程清理通过。
+- 边界：四个 Queue/Store 源码和测试文件的最小修复；复用既有 409/404 API 映射；迁移零差异，未进入阶段 9/10。
+- 修复提交哈希：`74c63b701ab4af5ce5edb390a91f7caf778fe0ff`

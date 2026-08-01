@@ -157,3 +157,14 @@
 - 技术决策：既有 `0001_initial.sql` 已包含全部阶段字段且保持零差异，`0002` 也未修改，无需新增迁移。Channel 热更新取消并等待旧 Scheduler 后启动新 Runtime，已 processing Worker 保留领取时配置对象；Payload 始终使用入队快照，连接 Config/Secret 使用领取时当前 Channel 快照。每通道仅串行化结果分类和完成短事务，Provider 网络仍按配置并发，防止并发完成反序覆盖健康计数。
 - 偏差与风险：前两轮 live E2E 分别因“结果”下拉模糊定位和必填标记 exact 定位错误失败，均未形成后端失败结论；改为 label 内 select 定位并在全新数据库重跑两次最终 `5 passed`。环境 Node.js 22.22.3 低于目标 Node 24，pnpm 有 engine 警告，未视为 Node 24 验证；实际远程地址和占位 Go Module 仍未知。
 - 边界：仅 Fake Provider 具备真实 Send；Generic/Telegram/钉钉/飞书/WeCom/SMTP 网络协议仍明确不可用。没有领取或 flush open digest bucket，没有实现 Digest Flusher、SSE 或阶段 9+ 功能。
+
+### 阶段 8 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T17:13:58+08:00
+- 主验收问题：`dead-letters/cancel-batch` 复用了允许 pending/retry/processing/dead 的单任务取消函数，导致死信批量 API 可取消非 dead Delivery；旧 Worker 又会在 lease 条件完成返回 0 行前修改 Runtime 的失败、熔断层级和成功持久化节流状态，污染后续有效任务。
+- 修复内容：Queue Store 的 dead batch 在同一写事务中先校验全部 ID 存在且当前为 dead，全部通过后才执行 replay/cancel，任一 pending 等非 dead 返回 conflict、任一不存在返回 not found，事务无状态/审计/重放残留；单 Delivery cancel 范围不变。Runtime 在每通道 completion 串行区复制健康候选，只把候选传给 Store，且仅在 `Complete(updated=true)` 后提交内存状态，false/error 完全丢弃候选；熔断 block 计算改为无副作用候选函数。
+- 验证摘要：阶段五条命令、`go test -race ./internal/...`、`make check`、`make build`、默认 Playwright、全新隔离 live desktop/mobile E2E 和 `git diff --check` 均退出 0；live 为 `5 passed`，日志无 ERROR、SQLite lock/BUSY 或凭证，停止后无 WAL/SHM 和进程。新增 Queue/Store race 定向测试连续 10 次通过。
+- 回归证据：Store 测试确认 dead+pending 返回 conflict、dead+missing 返回 not found，原 dead/pending 状态不变且 queue audit 为 0；Manager 测试通过阻塞 Provider、管理员取消 processing 和观察 `Complete(false)`，证明 stale retryable failure 后 4 个有效失败仍为 failures=4/blocked=false，stale success 前 2 个有效失败加后续 1 个仍为 failures=3/blocked=false。未暴露生产调试 API。
+- 边界：仅修改 Queue/SQLite Store 及测试；API 既有 ErrConflict/ErrNotFound 到 409/404 映射可直接复用。未修改迁移、Provider 网络实现、Digest Bucket/Flusher 或其他阶段 9+ 内容。
+- 修复提交哈希：`74c63b701ab4af5ce5edb390a91f7caf778fe0ff`
