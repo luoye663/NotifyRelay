@@ -200,3 +200,13 @@
 - 阶段边界：没有 DingTalk/Feishu/WeCom/SMTP/Digest/完整版管理端/Security Headers，没有外网或用户凭证测试，没有下一阶段 Agent。
 - 下一阶段最小上下文：9B 只需基于现有 outbound helper、Registry 和 Queue SendResult 契约实现 DingTalk/Feishu/WeCom 协议与 httptest；Provider 不自重试，机器人 URL/签名 Secret 不得进入日志、错误、DTO 或 Attempt。
 - 实现提交哈希：`13180c1219bd05326e018f5779a2412307999240`
+
+### 阶段 9A 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T18:03:52+08:00
+- 验收失败：权威 `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS=false` 没有 Config/Flag/App/Registry 接线，Generic 生产策略固定严格；底层 `AllowPrivate=true` 无条件放行全部地址，包含 unspecified、multicast、link-local metadata、云 metadata 和危险保留地址。
+- 修复内容：新增默认 false、环境仅接受精确 `true`/`false`、支持 `--allow-private-webhook-targets` 且 Flag 高于 env 的配置；CLI→App→Builtin Registry 仅配置 Generic Policy，Telegram 保持严格。地址分类先永久拒绝 invalid/unspecified/multicast/link-local、CGNAT、保留网和 AWS/Azure/Alibaba metadata，再按开关仅放行 loopback、RFC1918、IPv6 ULA；DNS 全答案与实际 Dial IP 二次检查不变。
+- 测试结果：Config precedence/非法 bool；Policy 双开关地址表和混合 DNS；App Registry + Generic loopback httptest 默认拒绝/开启成功、Telegram 同目标仍拒绝。阶段五条命令、完整内部 race、定向 race、`make check`、`make build`、diff/迁移/运行文件/进程检查全部通过；Node 22.22.3 保留目标 Node 24 engine 警告。
+- 边界：URL/Secret 不进入日志、错误或 Attempt；迁移零差异；未实现 9B/9C，未启动下一阶段 Agent。
+- 修复提交哈希：`16d90d97c6e185cf4961b628d173041cdf0fb807`

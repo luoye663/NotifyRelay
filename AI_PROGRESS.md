@@ -192,3 +192,13 @@
 - 偏差与限制：Node.js 22.22.3 低于目标 Node 24，pnpm 仅产生已知 engine 警告，未视为 Node 24 验证；实际远程地址和占位 Go Module 仍未知。私网 Webhook 的底层策略开关已具备，但当前没有系统设置管理面，生产 Registry 保持严格拒绝；Generic 不经代理。Telegram `getMe` 没有独立直连入口，既有 Channel 测试语义仍是入队后 `sendMessage`。
 - 阶段边界：未实现 DingTalk、Feishu、WeCom、SMTP、Digest、管理端完整版或阶段 13 Security Headers；未新增或修改迁移；未创建或启动下一阶段 Agent。
 - 下一阶段最小上下文：9B 可复用 `internal/providers/outbound` 的 SSRF/Dial/Redirect/Retry-After/截断脱敏基础和现有 Registry/Queue 契约实现 DingTalk、Feishu、WeCom；不得在 Provider 内重试，不得让 Webhook URL/签名 Secret 进入错误、日志或 Attempt。Telegram/Generic Payload 已在入队前完成协议 Render，Queue 继续只使用快照发送。
+
+### 阶段 9A 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T18:03:52+08:00
+- 主验收问题：`APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` 未进入 Config/CLI/App/Registry，生产 Generic 永远使用严格策略；`Policy.AllowPrivate` 又在底层无条件允许全部地址，错误放行 unspecified、multicast、link-local metadata、云 metadata 和危险保留地址。
+- 修复内容：Config 新增默认 false 的 `AllowPrivateWebhookTargets`，严格接受环境值 `true`/`false`，新增 `--allow-private-webhook-targets` 布尔 Flag 并保持 default→env→flag 优先级，合法 Flag 可覆盖环境值；CLI 经 App 和 `RegistryOptions` 只把开关传给 Generic Webhook，Telegram 继续使用严格 Policy。Policy 无论开关都拒绝 invalid、unspecified、multicast、link-local、CGNAT、协议/文档/基准保留段以及 AWS/Azure/Alibaba metadata；开启时仅额外允许 loopback、RFC1918 和 IPv6 ULA。DNS 任一危险答案整体拒绝，DialContext 二次校验保持不变。
+- 测试与验证：Config 默认、env/flag 双向覆盖、非法大写 bool 及合法 Flag 覆盖非法 env；Policy 双模式地址表、开启私网后的 metadata 混合 DNS；App 真实 Registry + httptest 证明默认 Generic 拒绝 loopback、显式开启成功发送，同时 Telegram 仍拒绝同一 loopback API Base。阶段五条命令、`go test -race ./internal/...`、修复相关定向 race、`make check`、`make build`、`git diff --check` 和迁移零差异检查均退出 0；Node 22.22.3 仍只有目标 Node 24 engine 警告。
+- 安全与边界：URL 仍只存在于加密 Channel Secret 和请求构造，不进入日志/错误/Attempt；未修改迁移，未实现 9B/9C 或启动下一阶段 Agent。仓库无 DB/Key/WAL/SHM 和 NotifyRelay 进程；发现的 `/root/go-img` Vite 属于其他工作区，未操作。
+- 修复提交哈希：`16d90d97c6e185cf4961b628d173041cdf0fb807`
