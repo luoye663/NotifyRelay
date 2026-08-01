@@ -325,3 +325,9 @@
 - 文档/供应链：新增SECURITY.md（私密报告URL占位、支持版本/响应目标、Secret/Master Key/backup/proxy/webhook、TLS/trusted proxy、日志/SSRF风险），CI固定`govulncheck@v1.6.0`并运行pnpm prod audit，Make增加security-check。PATH原无工具，临时安装到`/tmp/opencode/bin`；govulncheck可达漏洞0，另报导入包5/模块17不可达；pnpm生产依赖无已知漏洞，故不升级依赖。
 - 验收/环境：最终完整Go/race/vet、前端lint/Vitest/build、`make check/build/e2e`、OpenAPI、govulncheck、pnpm audit、diff与0001/0002哈希均0；默认E2E 2 passed/3 live skipped，desktop/mobile Chromium实际Vite资源注入生产CSP后console violation均0，不访问真实Provider。Node22.22.3低于目标24，engine警告保留。无临时DB/Key/WAL/SHM/本阶段进程。
 - 残余与边界：管理员启用出站Proxy后最终DNS/dial由Proxy控制，需可信且自行限制metadata的egress proxy，已写入SECURITY.md。静态embed按阶段15保留，本阶段不做14长稳/性能或15容器发布；未改迁移，未创建阶段14 Agent。
+
+### 阶段 13 主验收修复
+
+- 状态与提交：成功；完成时间2026-08-01T23:46:20+08:00；修复提交`2a0b1cb8c8e5bb0857c1ca8cbd96857dce77dfea`。失败为public HTTPS未绑定可信解析scheme、outbound DNS label/fec0特殊段缺口、failure map满载信号未被Setup/Reauth消费、slog动态Message未脱敏。
+- 修复：PUBLIC_BASE_URL现在强制解析scheme+规范authority同时匹配，HTTPS必须直接TLS或可信单值XFP；direct HTTP/untrusted XFP无论Origin有无均403且不Set-Cookie，HTTP public仍可显式使用，真实Setup/Login/logout和Secure Cookie覆盖。Outbound严格ASCII DNS label/长度/尾点规范，拒绝Unicode/underscore/escaped/zone/歧义host，补NAT64/fec0/IETF/documentation/AS112/SRv6等特殊段且AllowPrivate不放行。认证失败map支持小容量测试，满载清理后仍满则全局fail-closed，三条认证路径统一消费容量结果并在窗口后恢复，mutex无race且错误不按身份key分叉。Record.Message进入RedactString，URL operation改受控白名单。
+- 验收：完整Go/race/vet、37 mutation、Headers/proxy/Origin/Cookie、SSRF/rebinding、Redactor canary、前端lint/Vitest/build、`make check/build/e2e`、desktop/mobile CSP console 0、govulncheck和pnpm prod audit全部通过；迁移、依赖零差异。Node22.22.3警告保留，无依赖升级/临时敏感资源/本阶段进程，不进入14。
