@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.5.0
+  version: 0.6.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -223,6 +223,57 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/templates:
+    get:
+      operationId: listTemplates
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createTemplate
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/Template" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/templates/{id}:
+    get:
+      operationId: getTemplate
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateTemplate
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      requestBody: { $ref: "#/components/requestBodies/Template" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/templates/{id}/clone:
+    post:
+      operationId: cloneTemplate
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/templates/{id}/archive:
+    post:
+      operationId: archiveTemplate
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/templates/preview:
+    post:
+      operationId: previewTemplate
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/TemplatePreview" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     ID:
@@ -307,6 +358,22 @@ components:
               max_concurrency: { type: integer, minimum: 1, maximum: 64 }
               timeout_ms: { type: integer, minimum: 1000, maximum: 120000 }
               max_attempts: { type: integer, minimum: 1, maximum: 32 }
+    Template:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/TemplateDraft" }
+    TemplatePreview:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [provider_type, draft, message]
+            properties:
+              provider_type: { type: string }
+              draft: { $ref: "#/components/schemas/TemplateDraft" }
+              message: { $ref: "#/components/schemas/TemplateMessage" }
   schemas:
     SecretState:
       type: object
@@ -349,6 +416,36 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         archived_at: { type: [string, "null"], format: date-time }
+    TemplateDraft:
+      type: object
+      required: [name, provider_type, format, body_template]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 128 }
+        provider_type: { type: string }
+        format: { type: string }
+        subject_template: { type: string }
+        title_template: { type: string }
+        body_template: { type: string, minLength: 1 }
+        extra_template_fields:
+          type: object
+          additionalProperties: { type: string }
+        enabled: { type: boolean }
+    TemplateMessage:
+      type: object
+      required: [id, title, content, content_format, level, source, route_key, url, tags, metadata, created_at, scheduled_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        content: { type: string }
+        content_format: { type: string }
+        level: { type: string }
+        source: { type: string }
+        route_key: { type: string }
+        url: { type: string }
+        tags: { type: array, items: { type: string } }
+        metadata: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+        scheduled_at: { type: string, format: date-time }
     ProviderDefinition:
       type: object
       required: [type, display_name, description, schema_version, capabilities, form, default_rate_limit, default_timeout_ms, default_max_attempts, supported_formats]

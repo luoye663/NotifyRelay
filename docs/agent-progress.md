@@ -98,3 +98,16 @@
 - 偏差与风险：真实验收服务首次后台启动命令超时且未产生服务，改用独立 session 后成功，验收结束已优雅停止并清理数据。当前 Node.js 22.22.3 低于目标 Node 24，所有 pnpm 命令有 engine 警告，未进行 Node 24 验证；实际远程地址和占位 Go Module 仍未知。没有实现阶段 6 模板、阶段 7 路由/Ingest、阶段 8 Worker/Retry/Dead、阶段 9 网络发送或阶段 13 Security Headers。
 - 下一阶段最小上下文：Channel 管理、加密配置、Secret mask、配置版本和 pending 测试 Delivery 已可复用；阶段 6 只实现模板 Store/Service/API/UI、受控模板编译与 Preview、默认模板和 Provider Render 接口适配。不得开始路由/Ingest、队列消费、重试调度或真实 Provider `Send`。
 - 实现提交哈希：`3b153a9ae84294a0da4c109e0241c48c872c1f92`
+
+## 阶段 6：模板编译、预览和默认模板
+
+- 状态：成功
+- 时间：2026-08-01T14:44:00+08:00 至 2026-08-01T15:09:07+08:00
+- 完成项：`text/template` 与 SMTP HTML 的 `html/template` 安全引擎；文档 15 函数白名单；TemplateMessage/DigestContext；metadata 最大 8 层简单点路径；并发安全版本/草稿隔离编译缓存；1 MiB 硬上限和 Provider 输出上限；JSON/Post/Card 完整 JSON 校验；稳定 ID 的 11 个内置默认模板及幂等种子；Template CRUD、详情、克隆、归档、引用计数、实际更新版本递增及并发版本冲突；审计；无网络 Preview；Fake 与 Generic JSON 真实 Provider Render；OpenAPI/生成类型；Provider 筛选、编辑器、示例 JSON、防抖及显式纯文本预览的 desktop/mobile 模板页。
+- 变更文件：新增 `internal/templates` 引擎、默认模板、Service 及测试，新增 `internal/storage/sqlite/template_store.go`、`internal/httpapi/admin/templates.go`、`web/src/templates/api.ts` 和模板页/测试；修改 Provider Render 契约及 Fake/Generic 实现、应用/Router/Admin 接线与测试、OpenAPI/生成类型、App/CSS 和 mock/live E2E；删除模板目录 `.gitkeep`。未修改 `migrations/0001_initial.sql`。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (首轮 1，修正 Generic Render 接线后最终 0)；`go vet ./...` (0)；`pnpm --dir web lint` (首轮 1，修正浏览器计时器全局及测试未使用参数后最终 0，Node engine 警告)；`pnpm --dir web test --run` (0，3 files/7 tests)；`pnpm --dir web run api:generate` (0)；`pnpm --dir web run api:check` (0)；`pnpm --dir web build` (0)；默认 `pnpm --dir web run e2e` (0，2 passed/3 skipped)；首次 live E2E (1，4 passed/1 failed，定位器并发歧义)，全新隔离库最终 live E2E (0，5 passed)；首次 `make check` (2，Prettier)，格式化后完整重跑 (0，含 race/API 类型/构建)；`git diff --check` 与迁移零差异检查 (0)。
+- 测试结果：白名单拒绝非允许函数；HTML 自动转义、MarkdownV2/JSON 显式转义；metadata 命中与深度限制；DigestContext；版本缓存不复用旧草稿；非法 JSON 卡片；模板 1 MiB 硬上限与 Provider 限制；11 个种子重复执行幂等；内置不可更新/归档、克隆可编辑；无变化不升版、实际变化升至 v2；Fake/Generic JSON Payload；其他 Provider 明确错误；Template API Session/CSRF、克隆/更新/预览；页面纯文本预览且无 `v-html`。最终真实 desktop/mobile 各自克隆 Generic JSON、编辑 metadata 模板、真实 Preview 命中 `api-01` 并保存 v2；验收库为 `templates=13 builtins=11 editable_v2=2 delivery_attempts=0 audit_payload_matches=0`，LocalStorage 为空，Master Key `0600`。
+- 技术决策：函数表不暴露文件、环境、网络、反射或任意方法；metadata/hasTag 在缓存模板 Clone 后绑定当前消息，避免共享可变状态。缓存 Key 同时包含 ID、version 和草稿 Hash，更新使用 SQL 版本条件避免并发成功请求丢失递增。种子使用稳定 `builtin.*` ID 与 `INSERT OR IGNORE`，不覆盖内置现状或用户克隆。保存用固定示例执行 JSON 类草稿以提前拒绝格式错误，Preview 再按实际示例校验。模板错误统一清除逻辑模板名/路径并保留行列，未知存储错误不透传。Preview 不读取 Channel Secret、不调用 Send、不创建 Message/Delivery。
+- 偏差与风险：Node.js 22.22.3 低于目标 Node 24，pnpm 全程有 engine 警告，未进行 Node 24 验证；实际远程地址和占位 Go Module 未知。首次 live 失败仅为两个项目共享库后的测试定位歧义，收紧定位并在全新库完整重跑通过。SMTP/Telegram/钉钉/飞书/WeCom Render 按阶段边界返回明确不可用；阶段 9 前无真实 Send。没有 Route/Matcher/Ingest、Queue/Worker、Digest Flusher 或 Security Headers。
+- 下一阶段最小上下文：可复用 Template Service/API 的已启用、未归档模板及版本，Provider Registry 与 Channel Service 已就绪。阶段 7 只实现 Route CRUD、受控 Matcher、IngestWriter 和入站 API，保持普通消息入队时渲染快照的契约；不得开始 Worker/Retry/网络 Send 或 Digest Flusher，不得修改 `0001_initial.sql`。
+- 实现提交哈希：待回写

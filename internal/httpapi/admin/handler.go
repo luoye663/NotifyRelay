@@ -19,6 +19,7 @@ import (
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
 	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/templates"
 )
 
 type Config struct {
@@ -30,12 +31,13 @@ type Handler struct {
 	auth      *auth.Service
 	channels  *channels.Service
 	providers *providers.Registry
+	templates *templates.Service
 	config    Config
 }
 type sessionKey struct{}
 
-func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, config Config) *Handler {
-	return &Handler{auth: service, channels: channelService, providers: providerRegistry, config: config}
+func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config) *Handler {
+	return &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config}
 }
 
 func (h *Handler) Routes() http.Handler {
@@ -58,6 +60,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/channels", h.listChannels)
 		r.Get("/channels/{id}", h.getChannel)
 		r.Get("/channels/{id}/health", h.channelHealth)
+		r.Get("/templates", h.listTemplates)
+		r.Get("/templates/{id}", h.getTemplate)
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
@@ -74,6 +78,11 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/channels/{id}/archive", h.archiveChannel)
 			r.Post("/channels/{id}/clone", h.cloneChannel)
 			r.Post("/channels/{id}/test", h.testChannel)
+			r.Post("/templates", h.createTemplate)
+			r.Put("/templates/{id}", h.updateTemplate)
+			r.Post("/templates/{id}/clone", h.cloneTemplate)
+			r.Post("/templates/{id}/archive", h.archiveTemplate)
+			r.Post("/templates/preview", h.previewTemplate)
 		})
 		r.Get("/api-tokens", h.listTokens)
 	})

@@ -43,8 +43,12 @@ func (p Provider) MigrateConfig(_ context.Context, fromVersion int, publicJSON [
 	}
 	return publicJSON, providers.SchemaVersion, nil
 }
-func (Provider) Render(_ context.Context, in providers.RenderInput, _ providers.CompiledTemplate) (providers.RenderedPayload, error) {
-	return providers.RenderedPayload{Value: in.Message}, nil
+func (Provider) Render(_ context.Context, _ providers.RenderInput, compiled providers.CompiledTemplate) (providers.RenderedPayload, error) {
+	output, ok := compiled.Value.(providers.TemplateOutput)
+	if !ok {
+		return providers.RenderedPayload{}, errors.New("fake render requires a compiled template")
+	}
+	return providers.RenderedPayload{Value: map[string]any{"provider": "fake", "format": output.Format, "subject": output.Subject, "title": output.Title, "body": output.Body, "extra": output.Extra}}, nil
 }
 func (Provider) Send(ctx context.Context, config any, _ providers.RenderedPayload) providers.SendResult {
 	values, ok := config.(map[string]any)

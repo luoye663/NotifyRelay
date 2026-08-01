@@ -15,7 +15,7 @@ test("live service login, session recovery, token and logout", async ({
       new URL(response.url()).pathname === "/api/admin/v1/provider-types" &&
       response.request().method() === "GET",
   );
-  await page.getByRole("button", { name: "新建通道" }).click();
+  await page.getByRole("button", { name: "管理通道" }).click();
   const providerTypes = await providerTypesResponse;
   expect(providerTypes.status()).toBe(200);
   const providerTypesBody = await providerTypes.json();
@@ -52,6 +52,37 @@ test("live service login, session recovery, token and logout", async ({
   page.once("dialog", (dialog) => dialog.accept());
   await edited.getByRole("button", { name: "归档" }).click();
   await expect(edited).toContainText("已归档");
+  await page.getByRole("button", { name: "返回控制台" }).click();
+  await page.getByRole("button", { name: "管理模板" }).click();
+  const generic = page
+    .locator(".template-row")
+    .filter({
+      has: page.locator(".channel-state", { hasText: /^内置$/ }),
+    })
+    .filter({ hasText: "Generic JSON" });
+  await expect(generic).toContainText("内置");
+  await generic.getByRole("button", { name: "克隆" }).click();
+  await expect(page.getByRole("heading", { name: "编辑模板" })).toBeVisible();
+  await page.getByLabel("模板名称").fill(`generic-${testInfo.project.name}`);
+  await page
+    .getByLabel("正文模板")
+    .fill(
+      '{"project":{{ json .Source }},"server":{{ json (metadata "server.name") }}}',
+    );
+  const previewResponse = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/admin/v1/templates/preview" &&
+      response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "刷新预览" }).click();
+  expect((await previewResponse).status()).toBe(200);
+  await expect(page.locator(".payload-preview")).toContainText("api-01");
+  await page.getByRole("button", { name: "保存模板" }).click();
+  await expect(
+    page
+      .locator(".template-row")
+      .filter({ hasText: `generic-${testInfo.project.name}` }),
+  ).toContainText("v2");
   await page.reload();
   await expect(page.getByRole("heading", { name: "系统已就绪" })).toBeVisible();
   const tokenResult = await page.evaluate(async (tokenName) => {

@@ -23,7 +23,10 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	database := openTestDatabase(t)
-	application := New(logger, clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
+	application, err := New(logger, clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- application.Serve(ctx, listener) }()
@@ -75,7 +78,10 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	application := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
+	application, err := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	application.ready.Store(true)
 	if !application.Ready(context.Background()) {
 		t.Fatal("application is not ready with a healthy current database")

@@ -4,6 +4,23 @@ test("completes setup and reaches the authenticated console", async ({
   page,
 }) => {
   const channels: Array<Record<string, unknown>> = [];
+  const builtinTemplate = {
+    id: "builtin.generic.json",
+    name: "Generic JSON",
+    provider_type: "generic_webhook",
+    format: "json",
+    subject_template: "",
+    title_template: "",
+    body_template: '{"title":{{ json .Title }}}',
+    extra_template_fields: {},
+    version: 1,
+    enabled: true,
+    is_builtin: true,
+    reference_count: 0,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    archived_at: null,
+  };
   await page.route("**/api/admin/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/setup/status")) {
@@ -85,6 +102,44 @@ test("completes setup and reaches the authenticated console", async ({
       });
       return;
     }
+    if (path.endsWith("/templates") && route.request().method() === "GET") {
+      await route.fulfill({
+        json: {
+          data: { items: [builtinTemplate] },
+          request_id: "e2e-templates",
+        },
+      });
+      return;
+    }
+    if (path.endsWith("/templates/builtin.generic.json/clone")) {
+      await route.fulfill({
+        status: 201,
+        json: {
+          data: {
+            ...builtinTemplate,
+            id: "clone-1",
+            name: "Generic JSON 副本",
+            is_builtin: false,
+          },
+          request_id: "e2e-clone",
+        },
+      });
+      return;
+    }
+    if (path.endsWith("/templates/preview")) {
+      await route.fulfill({
+        json: {
+          data: {
+            payload: { title: "Database latency high" },
+            character_length: 33,
+            byte_length: 33,
+            truncated: false,
+          },
+          request_id: "e2e-preview",
+        },
+      });
+      return;
+    }
     await route.fulfill({
       status: 201,
       json: {
@@ -102,11 +157,21 @@ test("completes setup and reaches the authenticated console", async ({
   await page.getByLabel("确认密码").fill("correct horse battery");
   await page.getByRole("button", { name: "创建管理员" }).click();
   await expect(page.getByRole("heading", { name: "系统已就绪" })).toBeVisible();
-  await page.getByRole("button", { name: "新建通道" }).click();
+  await page.getByRole("button", { name: "管理通道" }).click();
   await page.getByRole("button", { name: "新建通道" }).click();
   await page.getByLabel("通道名称").fill("fake channel");
   await page.getByLabel("Provider").selectOption("fake");
   await page.getByRole("button", { name: "保存通道" }).click();
   await expect(page.locator(".channel-row")).toContainText("fake channel");
+  await page.getByRole("button", { name: "返回控制台" }).click();
+  await page.getByRole("button", { name: "管理模板" }).click();
+  await page
+    .locator(".template-row")
+    .getByRole("button", { name: "克隆" })
+    .click();
+  await page.getByRole("button", { name: "刷新预览" }).click();
+  await expect(page.locator(".payload-preview")).toContainText(
+    "Database latency high",
+  );
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({});
 });

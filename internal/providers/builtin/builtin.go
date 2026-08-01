@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/providers/fake"
 )
 
 var errSendUnavailable = errors.New("provider network sending is not implemented until stage 9")
-var errRenderUnavailable = errors.New("provider rendering is not implemented until stage 6")
+var errRenderUnavailable = errors.New("provider rendering is not available for this provider in stage 6")
 
 type definitionProvider struct{ definition providers.ProviderDefinition }
 
@@ -54,8 +55,24 @@ func (p definitionProvider) MigrateConfig(_ context.Context, fromVersion int, pu
 	}
 	return publicJSON, fromVersion, nil
 }
-func (p definitionProvider) Render(context.Context, providers.RenderInput, providers.CompiledTemplate) (providers.RenderedPayload, error) {
-	return providers.RenderedPayload{}, errRenderUnavailable
+func (p definitionProvider) Render(_ context.Context, _ providers.RenderInput, compiled providers.CompiledTemplate) (providers.RenderedPayload, error) {
+	if p.Type() != "generic_webhook" {
+		return providers.RenderedPayload{}, errRenderUnavailable
+	}
+	output, ok := compiled.Value.(providers.TemplateOutput)
+	if !ok {
+		return providers.RenderedPayload{}, errors.New("generic webhook render requires a compiled template")
+	}
+	if output.Format != "json" {
+		return providers.RenderedPayload{}, errors.New("generic webhook render requires JSON format")
+	}
+	var value any
+	decoder := json.NewDecoder(strings.NewReader(output.Body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return providers.RenderedPayload{}, fmt.Errorf("generic webhook JSON: %w", err)
+	}
+	return providers.RenderedPayload{Value: value}, nil
 }
 func (p definitionProvider) Send(context.Context, any, providers.RenderedPayload) providers.SendResult {
 	return providers.SendResult{ProviderCode: "PROVIDER_NOT_IMPLEMENTED", Err: errSendUnavailable}

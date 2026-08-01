@@ -4,11 +4,12 @@ import LoginPage from "./pages/auth/LoginPage.vue";
 import SetupPage from "./pages/auth/SetupPage.vue";
 import { useAuthStore } from "./stores/auth";
 import NewChannelPage from "./pages/channels/NewChannelPage.vue";
+import TemplatesPage from "./pages/templates/TemplatesPage.vue";
 
 const auth = useAuthStore();
 const busy = ref(false);
 const error = ref("");
-const view = ref<"home" | "new-channel">("home");
+const view = ref<"home" | "new-channel" | "templates">("home");
 
 onMounted(() => auth.initialize());
 
@@ -78,10 +79,12 @@ async function run(action: () => Promise<void>) {
     <section v-if="view === 'home'" class="empty-workspace">
       <p class="eyebrow">ADMIN CONSOLE</p>
       <h1>系统已就绪</h1>
-      <button class="primary workspace-command" @click="view = 'new-channel'">
-        新建通道
-      </button>
+      <div class="workspace-commands">
+        <button class="primary" @click="view = 'new-channel'">管理通道</button
+        ><button class="secondary" @click="view = 'templates'">管理模板</button>
+      </div>
     </section>
-    <NewChannelPage v-else @close="view = 'home'" />
+    <NewChannelPage v-else-if="view === 'new-channel'" @close="view = 'home'" />
+    <TemplatesPage v-else @close="view = 'home'" />
   </main>
 </template>

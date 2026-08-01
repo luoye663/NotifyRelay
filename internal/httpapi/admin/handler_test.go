@@ -22,6 +22,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
 	"github.com/yourname/notifyrelay/internal/secrets"
 	"github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/yourname/notifyrelay/internal/templates"
 )
 
 type sequenceGenerator struct {
@@ -50,8 +51,12 @@ func testHandler(t *testing.T, config Config) http.Handler {
 	}
 	registry := builtin.MustRegistry()
 	channelService := channels.NewService(sqlite.ChannelStore{DB: database}, registry, manager, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	templateService := templates.NewService(sqlite.TemplateStore{DB: database}, registry, templates.NewEngine(), clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	if err := templateService.Seed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, config).Routes())
+	return appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config).Routes())
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -206,5 +211,47 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	enable := request(handler, http.MethodPost, "/channels/"+id+"/enable", `{}`, "127.0.0.1:1234", headers)
 	if enable.Code != http.StatusConflict {
 		t.Fatalf("archived enable status=%d body=%s", enable.Code, enable.Body.String())
+	}
+}
+
+func TestTemplateAPISeedCloneUpdateAndPreview(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	var setupBody struct {
+		Data struct {
+			CSRF string `json:"csrf_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &setupBody); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": setupBody.Data.CSRF}
+	listed := request(handler, http.MethodGet, "/templates", "", "127.0.0.1:1234", headers)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"builtin.generic.json"`) {
+		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	clone := request(handler, http.MethodPost, "/templates/builtin.generic.json/clone", `{}`, "127.0.0.1:1234", headers)
+	if clone.Code != http.StatusCreated || !strings.Contains(clone.Body.String(), `"is_builtin":false`) {
+		t.Fatalf("clone status=%d body=%s", clone.Code, clone.Body.String())
+	}
+	var cloneBody struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(clone.Body.Bytes(), &cloneBody); err != nil {
+		t.Fatal(err)
+	}
+	updated := request(handler, http.MethodPut, "/templates/"+cloneBody.Data.ID, `{"name":"Custom JSON","provider_type":"generic_webhook","format":"json","body_template":"{\"source\":{{ json .Source }}}","extra_template_fields":{},"enabled":true}`, "127.0.0.1:1234", headers)
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"version":2`) {
+		t.Fatalf("update status=%d body=%s", updated.Code, updated.Body.String())
+	}
+	preview := request(handler, http.MethodPost, "/templates/preview", `{"provider_type":"generic_webhook","draft":{"name":"Preview","provider_type":"generic_webhook","format":"json","body_template":"{\"server\":{{ json (metadata \"server.name\") }}}"},"message":{"id":"m1","title":"Alert","content":"Body","content_format":"text","level":"warning","source":"test","route_key":"ops","url":"","tags":["env:prod"],"metadata":{"server":{"name":"api-01"}},"created_at":"2026-08-01T00:00:00Z","scheduled_at":"2026-08-01T00:00:00Z"}}`, "127.0.0.1:1234", headers)
+	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), `"server":"api-01"`) || !strings.Contains(preview.Body.String(), `"byte_length"`) {
+		t.Fatalf("preview status=%d body=%s", preview.Code, preview.Body.String())
+	}
+	invalid := request(handler, http.MethodPost, "/templates", `{"name":"Broken card","provider_type":"feishu_robot","format":"card","body_template":"{\"broken\":"}`, "127.0.0.1:1234", headers)
+	if invalid.Code != http.StatusUnprocessableEntity || !strings.Contains(invalid.Body.String(), "line 1 column 1") {
+		t.Fatalf("invalid status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
 }
