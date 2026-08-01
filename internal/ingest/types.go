@@ -1,0 +1,111 @@
+// Package ingest validates, routes, renders, and durably writes inbound messages.
+package ingest
+
+import (
+	"errors"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/routing"
+)
+
+const (
+	QueueCapacity       = 8192
+	MaxBatchMessages    = 500
+	MaxSingleBody       = 1 << 20
+	MaxBatchBody        = 10 << 20
+	MaxInternalMessages = 200
+	MaxInternalCommands = 200
+	BatchWait           = 5 * time.Millisecond
+)
+
+var (
+	ErrClosed              = errors.New("ingest writer is closed")
+	ErrOverloaded          = errors.New("ingest queue is overloaded")
+	ErrValidation          = errors.New("message validation failed")
+	ErrIdempotencyConflict = errors.New("idempotency key conflict")
+	ErrNoRoute             = errors.New("no route matched")
+	ErrPermission          = errors.New("direct channel permission denied")
+	ErrProtected           = errors.New("ingest protection active")
+)
+
+type MessageInput struct {
+	Title          string         `json:"title"`
+	Content        string         `json:"content"`
+	ContentFormat  string         `json:"content_format"`
+	Level          string         `json:"level"`
+	Source         string         `json:"source"`
+	RouteKey       string         `json:"route_key"`
+	URL            string         `json:"url"`
+	Tags           []string       `json:"tags"`
+	Metadata       map[string]any `json:"metadata"`
+	IdempotencyKey string         `json:"idempotency_key"`
+	ScheduledAt    *time.Time     `json:"scheduled_at"`
+	ExpiresAt      *time.Time     `json:"expires_at"`
+	ChannelIDs     []string       `json:"channel_ids,omitempty"`
+}
+
+type Options struct{ AlsoApplyRoutes bool }
+type Command struct {
+	Auth                 auth.APIToken
+	Inputs               []MessageInput
+	Atomic               bool
+	Options              Options
+	RequestID            string
+	HeaderIdempotencyKey string
+	ResultCh             chan Result
+}
+type MessageResult struct {
+	MessageID         string `json:"message_id"`
+	Status            string `json:"status"`
+	DeliveryCount     int    `json:"delivery_count"`
+	DigestTargetCount int    `json:"digest_target_count"`
+	Deduplicated      bool   `json:"deduplicated"`
+}
+type Result struct {
+	Messages []MessageResult `json:"messages,omitempty"`
+	Err      error           `json:"-"`
+}
+
+type Normalized struct {
+	MessageInput
+	Scheduled       time.Time
+	Created         time.Time
+	IdempotencyHash string
+}
+
+type Delivery struct {
+	ID                       string
+	Target                   routing.Target
+	PayloadJSON, PayloadHash string
+	MaxAttempts              int
+}
+type Digest struct {
+	ID                     string
+	Target                 routing.Target
+	AggregationKey         string
+	WindowStart, WindowEnd time.Time
+}
+type PreparedMessage struct {
+	ID, RequestID string
+	Input         Normalized
+	MatchedRules  []string
+	Deliveries    []Delivery
+	Digests       []Digest
+	Status        string
+}
+type PreparedCommand struct {
+	Auth     auth.APIToken
+	Messages []PreparedMessage
+	Results  []MessageResult
+	Err      error
+}
+
+type MessageStatus struct {
+	MessageID         string    `json:"message_id"`
+	Status            string    `json:"status"`
+	DeliveryCount     int       `json:"delivery_count"`
+	DigestTargetCount int       `json:"digest_target_count"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}

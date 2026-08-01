@@ -1,6 +1,6 @@
 # NotifyRelay
 
-NotifyRelay currently provides the stage 3 foundation: SQLite storage and migrations, health diagnostics, encrypted Secret primitives, administrator setup/session authentication, and API Token management and verification. Provider, Channel, message ingest, routing, and delivery features are not implemented yet.
+NotifyRelay currently provides durable SQLite storage, administrator and API Token authentication, encrypted Channel configuration, safe templates, routing rules, and bearer-authenticated message ingestion. Ingestion creates pending Delivery payload snapshots or open digest buckets; queue workers and provider network sending are intentionally not available yet.
 
 ## Toolchain
 
@@ -32,7 +32,17 @@ go run ./cmd/notifyd migrate up --data-dir ./data
 go run ./cmd/notifyd doctor --data-dir ./data
 ```
 
-The service exposes `/healthz`, database-backed `/readyz`, and the stage 3 administrator API under `/api/admin/v1`. `backup` remains deferred to its scheduled stage.
+The service exposes `/healthz`, database-backed `/readyz`, the administrator API under `/api/admin/v1`, and message ingestion under `/api/v1`. `backup` remains deferred to its scheduled stage.
+
+`make build` produces `dist/notifyd` and `dist/notifyload`. Against a fresh local database, `notifyload` bootstraps an isolated Fake Channel, Template, Route, and API Token before sending traffic; pass `--token` when using an already initialized server:
+
+```bash
+make build
+./dist/notifyd serve --data-dir ./tmp/load-data
+./dist/notifyload --rate 300 --duration 60s --batch-size 1
+```
+
+The load generator validates every HTTP response, queries every accepted message through the self-read API, and exits nonzero on request or verification errors.
 
 Configuration uses `APP_BIND`, `APP_DATA_DIR`, `APP_LOG_LEVEL`, `APP_LOG_FORMAT`, `APP_PUBLIC_BASE_URL`, `APP_MASTER_KEY`, `APP_SETUP_TOKEN`, `APP_TRUSTED_PROXIES`, and `APP_TIMEZONE`, or matching `serve` flags. Flags take precedence over environment variables.
 

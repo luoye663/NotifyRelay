@@ -41,6 +41,9 @@ check: fmt-check lint test-race web-test api-check ## Run all stage-zero checks
 
 build: ## Build the stage-zero frontend artifact
 	pnpm --dir=web run build
+	mkdir -p dist
+	go build -o dist/notifyd ./cmd/notifyd
+	go build -o dist/notifyload ./cmd/notifyload
 
 dev: ## Start the Vite development server
 	pnpm --dir=web run dev

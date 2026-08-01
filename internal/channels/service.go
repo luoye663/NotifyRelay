@@ -113,6 +113,15 @@ type Service struct {
 	secrets   *secrets.Manager
 	clock     clock.Clock
 	ids       ids.Generator
+	onChange  func(context.Context) error
+}
+
+func (s *Service) SetOnChange(callback func(context.Context) error) { s.onChange = callback }
+func (s *Service) changed(ctx context.Context) error {
+	if s.onChange != nil {
+		return s.onChange(ctx)
+	}
+	return nil
 }
 
 type CreateInput struct {
@@ -204,6 +213,9 @@ func (s *Service) Create(ctx context.Context, input CreateInput, actor Actor) (V
 		return View{}, err
 	}
 	if err := s.store.Create(ctx, item, audit); err != nil {
+		return View{}, err
+	}
+	if err := s.changed(ctx); err != nil {
 		return View{}, err
 	}
 	return s.view(item)
@@ -302,6 +314,9 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput, acto
 	if err := s.store.Update(ctx, item, configChanged, audit); err != nil {
 		return View{}, err
 	}
+	if err := s.changed(ctx); err != nil {
+		return View{}, err
+	}
 	return s.view(item)
 }
 
@@ -321,7 +336,10 @@ func (s *Service) setEnabled(ctx context.Context, id string, enabled bool, actor
 	if err != nil {
 		return err
 	}
-	return s.store.SetEnabled(ctx, id, enabled, now, audit)
+	if err := s.store.SetEnabled(ctx, id, enabled, now, audit); err != nil {
+		return err
+	}
+	return s.changed(ctx)
 }
 
 func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
@@ -330,7 +348,10 @@ func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
 	if err != nil {
 		return err
 	}
-	return s.store.Archive(ctx, id, now, audit)
+	if err := s.store.Archive(ctx, id, now, audit); err != nil {
+		return err
+	}
+	return s.changed(ctx)
 }
 
 func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, error) {
@@ -367,6 +388,9 @@ func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, erro
 	}
 	audit.Summary["source_channel_id"] = source.ID
 	if err := s.store.Create(ctx, item, audit); err != nil {
+		return View{}, err
+	}
+	if err := s.changed(ctx); err != nil {
 		return View{}, err
 	}
 	return s.view(item)

@@ -72,7 +72,17 @@ type Service struct {
 	engine    *Engine
 	clock     clock.Clock
 	ids       ids.Generator
+	onChange  func(context.Context) error
 }
+
+func (s *Service) SetOnChange(callback func(context.Context) error) { s.onChange = callback }
+func (s *Service) changed(ctx context.Context) error {
+	if s.onChange != nil {
+		return s.onChange(ctx)
+	}
+	return nil
+}
+
 type Input struct {
 	Name, ProviderType string
 	Draft              Draft
@@ -135,6 +145,9 @@ func (s *Service) Create(ctx context.Context, input Input, actor Actor) (View, e
 	if err = s.store.Create(ctx, item, audit); err != nil {
 		return View{}, err
 	}
+	if err = s.changed(ctx); err != nil {
+		return View{}, err
+	}
 	return s.Get(ctx, id)
 }
 func (s *Service) Update(ctx context.Context, id string, input Input, actor Actor) (View, error) {
@@ -172,6 +185,9 @@ func (s *Service) Update(ctx context.Context, id string, input Input, actor Acto
 	if err = s.store.Update(ctx, candidate, audit); err != nil {
 		return View{}, err
 	}
+	if err = s.changed(ctx); err != nil {
+		return View{}, err
+	}
 	return s.Get(ctx, id)
 }
 func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, error) {
@@ -200,6 +216,9 @@ func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, erro
 	if err = s.store.Create(ctx, source, audit); err != nil {
 		return View{}, err
 	}
+	if err = s.changed(ctx); err != nil {
+		return View{}, err
+	}
 	return s.Get(ctx, newID)
 }
 func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
@@ -218,7 +237,10 @@ func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
 	if err != nil {
 		return err
 	}
-	return s.store.Archive(ctx, id, now, audit)
+	if err := s.store.Archive(ctx, id, now, audit); err != nil {
+		return err
+	}
+	return s.changed(ctx)
 }
 func (s *Service) Preview(ctx context.Context, providerType string, draft Draft, message TemplateMessage) (PreviewResult, error) {
 	if err := s.validateProviderFormat(providerType, draft.Format); err != nil {

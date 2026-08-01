@@ -69,9 +69,25 @@ type APIToken struct {
 	ID, Name, Prefix                 string
 	Hash                             []byte
 	Scopes                           []string
+	AllowedChannelIDs                []string
+	DefaultRouteKey                  string
+	RejectIfNoRoute                  bool
+	RatePerSecond                    float64
+	Burst                            int
 	Enabled                          bool
 	ExpiresAt, LastUsedAt, RevokedAt *time.Time
 	CreatedAt, UpdatedAt             time.Time
+}
+
+type APITokenOptions struct {
+	Name                      string
+	Scopes, AllowedChannelIDs []string
+	DefaultRouteKey           string
+	RejectIfNoRoute           bool
+	RatePerSecond             float64
+	Burst                     int
+	ExpiresAt                 *time.Time
+	Enabled                   bool
 }
 
 type Audit struct {
@@ -337,7 +353,11 @@ func (s *Service) ListAPITokens(ctx context.Context) ([]APIToken, error) {
 }
 
 func (s *Service) CreateAPIToken(ctx context.Context, actor Session, name string, scopes []string, expiresAt *time.Time, client Client) (APIToken, string, error) {
-	if err := validateTokenInput(name, scopes, expiresAt, s.clock.Now()); err != nil {
+	return s.CreateAPITokenWithOptions(ctx, actor, APITokenOptions{Name: name, Scopes: scopes, ExpiresAt: expiresAt, Enabled: true, RatePerSecond: 100, Burst: 200}, client)
+}
+
+func (s *Service) CreateAPITokenWithOptions(ctx context.Context, actor Session, options APITokenOptions, client Client) (APIToken, string, error) {
+	if err := validateTokenOptions(options, s.clock.Now()); err != nil {
 		return APIToken{}, "", err
 	}
 	token, hash, prefix, err := newAPITokenValue()
@@ -349,8 +369,8 @@ func (s *Service) CreateAPIToken(ctx context.Context, actor Session, name string
 		return APIToken{}, "", err
 	}
 	now := s.clock.Now()
-	item := APIToken{ID: id, Name: strings.TrimSpace(name), Prefix: prefix, Hash: hash, Scopes: scopes, Enabled: true, ExpiresAt: expiresAt, CreatedAt: now, UpdatedAt: now}
-	audit, err := s.audit("admin", actor.UserID, "api_token.create", "api_token", id, client, map[string]any{"name": item.Name, "scopes": scopes}, now)
+	item := APIToken{ID: id, Name: strings.TrimSpace(options.Name), Prefix: prefix, Hash: hash, Scopes: options.Scopes, AllowedChannelIDs: options.AllowedChannelIDs, DefaultRouteKey: strings.TrimSpace(options.DefaultRouteKey), RejectIfNoRoute: options.RejectIfNoRoute, RatePerSecond: options.RatePerSecond, Burst: options.Burst, Enabled: options.Enabled, ExpiresAt: options.ExpiresAt, CreatedAt: now, UpdatedAt: now}
+	audit, err := s.audit("admin", actor.UserID, "api_token.create", "api_token", id, client, map[string]any{"name": item.Name, "scopes": item.Scopes, "allowed_channel_ids": item.AllowedChannelIDs}, now)
 	if err != nil {
 		return APIToken{}, "", err
 	}
@@ -361,7 +381,7 @@ func (s *Service) CreateAPIToken(ctx context.Context, actor Session, name string
 }
 
 func (s *Service) UpdateAPIToken(ctx context.Context, actor Session, item APIToken, client Client) error {
-	if err := validateTokenInput(item.Name, item.Scopes, item.ExpiresAt, s.clock.Now()); err != nil {
+	if err := validateTokenOptions(APITokenOptions{Name: item.Name, Scopes: item.Scopes, AllowedChannelIDs: item.AllowedChannelIDs, DefaultRouteKey: item.DefaultRouteKey, RejectIfNoRoute: item.RejectIfNoRoute, RatePerSecond: item.RatePerSecond, Burst: item.Burst, ExpiresAt: item.ExpiresAt, Enabled: item.Enabled}, s.clock.Now()); err != nil {
 		return err
 	}
 	item.UpdatedAt = s.clock.Now()
@@ -370,6 +390,39 @@ func (s *Service) UpdateAPIToken(ctx context.Context, actor Session, item APITok
 		return err
 	}
 	return s.store.UpdateAPIToken(ctx, item, audit)
+}
+
+func validateTokenOptions(options APITokenOptions, now time.Time) error {
+	if options.RatePerSecond <= 0 || options.RatePerSecond > 10000 || options.Burst < 1 || options.Burst > 100000 {
+		return errors.New("rate_per_second and burst must be within limits")
+	}
+	if len(options.AllowedChannelIDs) > 500 {
+		return errors.New("allowed_channel_ids must contain at most 500 values")
+	}
+	seen := map[string]bool{}
+	scopes := map[string]bool{}
+	for _, scope := range options.Scopes {
+		scopes[scope] = true
+	}
+	if scopes["messages:send:direct"] && !scopes["messages:send"] {
+		return errors.New("messages:send:direct scope requires messages:send")
+	}
+	if scopes["messages:send:routes-and-direct"] && (!scopes["messages:send"] || !scopes["messages:send:direct"]) {
+		return errors.New("messages:send:routes-and-direct scope requires send and direct scopes")
+	}
+	if len(options.AllowedChannelIDs) > 0 && !scopes["messages:send:direct"] {
+		return errors.New("allowed_channel_ids requires messages:send:direct scope")
+	}
+	for _, id := range options.AllowedChannelIDs {
+		if strings.TrimSpace(id) == "" || len(id) > 128 || seen[id] {
+			return errors.New("allowed_channel_ids must contain unique valid IDs")
+		}
+		seen[id] = true
+	}
+	if len(options.DefaultRouteKey) > 256 {
+		return errors.New("default_route_key must be at most 256 characters")
+	}
+	return validateTokenInput(options.Name, options.Scopes, options.ExpiresAt, now)
 }
 
 func (s *Service) RotateAPIToken(ctx context.Context, actor Session, id string, client Client) (string, error) {

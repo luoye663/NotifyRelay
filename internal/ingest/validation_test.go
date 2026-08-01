@@ -1,0 +1,37 @@
+package ingest
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNormalizeStrictLimitsAndStableHash(t *testing.T) {
+	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	first, err := Normalize(MessageInput{Title: strings.Repeat("界", 256), Content: "body", Tags: []string{"a", "a"}, Metadata: map[string]any{"a": map[string]any{"b": "c"}}}, now)
+	if err != nil {
+		t.Fatalf("Normalize() error = %v", err)
+	}
+	second, err := Normalize(MessageInput{Title: strings.Repeat("界", 256), Content: "body", Tags: []string{"a"}, Metadata: map[string]any{"a": map[string]any{"b": "c"}}}, now.Add(time.Hour))
+	if err != nil || first.IdempotencyHash != second.IdempotencyHash {
+		t.Fatalf("omitted scheduled_at hash changed: %v", err)
+	}
+	if _, err = Normalize(MessageInput{Title: strings.Repeat("界", 257), Content: "body"}, now); !errors.Is(err, ErrValidation) {
+		t.Fatalf("title error = %v", err)
+	}
+	if _, err = Normalize(MessageInput{Content: strings.Repeat("x", 64<<10+1)}, now); !errors.Is(err, ErrValidation) {
+		t.Fatalf("content error = %v", err)
+	}
+	deep := any("x")
+	for range 9 {
+		deep = []any{deep}
+	}
+	if _, err = Normalize(MessageInput{Content: "x", Metadata: map[string]any{"deep": deep}}, now); !errors.Is(err, ErrValidation) {
+		t.Fatalf("depth error = %v", err)
+	}
+	late := now.Add(31 * 24 * time.Hour)
+	if _, err = Normalize(MessageInput{Content: "x", ScheduledAt: &late}, now); !errors.Is(err, ErrValidation) {
+		t.Fatalf("schedule error = %v", err)
+	}
+}

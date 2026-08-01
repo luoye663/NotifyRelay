@@ -15,7 +15,9 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/ingest"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
+	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/secrets"
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 	"github.com/yourname/notifyrelay/internal/templates"
@@ -29,6 +31,7 @@ type App struct {
 	ready  atomic.Bool
 	db     *storage.Database
 	auth   *auth.Service
+	ingest *ingest.Writer
 }
 
 func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, config httpapi.Config) (*App, error) {
@@ -36,13 +39,23 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
 	providerRegistry := builtin.MustRegistry()
 	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
-	templateService := templates.NewService(storage.TemplateStore{DB: db}, providerRegistry, templates.NewEngine(templateLocation), timeSource, generator)
+	templateEngine := templates.NewEngine(templateLocation)
+	templateService := templates.NewService(storage.TemplateStore{DB: db}, providerRegistry, templateEngine, timeSource, generator)
 	if err := templateService.Seed(context.Background()); err != nil {
 		return nil, err
 	}
 	application.auth = authService
+	routeStore := storage.RouteStore{DB: db}
+	routeRegistry := routing.NewRegistry(routeStore)
+	if err := routeRegistry.Reload(context.Background()); err != nil {
+		return nil, err
+	}
+	routeService := routing.NewService(routeStore, routeRegistry, timeSource, generator)
+	channelService.SetOnChange(routeRegistry.Reload)
+	templateService.SetOnChange(routeRegistry.Reload)
+	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -68,10 +81,13 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	select {
 	case err := <-serveErr:
 		a.ready.Store(false)
+		writerCtx, writerCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		writerErr := a.ingest.Close(writerCtx)
+		writerCancel()
 		if errors.Is(err, http.ErrServerClosed) {
-			return nil
+			return writerErr
 		}
-		return err
+		return errors.Join(err, writerErr)
 	case <-ctx.Done():
 		a.ready.Store(false)
 		a.logger.Info("HTTP server shutting down", "component", "server")
@@ -85,9 +101,12 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 			return err
 		}
 		a.logger.Info("HTTP server stopped", "component", "server")
+		writerCtx, writerCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		writerErr := a.ingest.Close(writerCtx)
+		writerCancel()
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		a.auth.FlushActivity(flushCtx)
 		flushCancel()
-		return nil
+		return writerErr
 	}
 }

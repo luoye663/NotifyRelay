@@ -19,6 +19,7 @@ import (
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
 	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/templates"
 )
 
@@ -32,12 +33,17 @@ type Handler struct {
 	channels  *channels.Service
 	providers *providers.Registry
 	templates *templates.Service
+	routes    *routing.Service
 	config    Config
 }
 type sessionKey struct{}
 
-func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config) *Handler {
-	return &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config}
+func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, routeServices ...*routing.Service) *Handler {
+	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config}
+	if len(routeServices) > 0 {
+		handler.routes = routeServices[0]
+	}
+	return handler
 }
 
 func (h *Handler) Routes() http.Handler {
@@ -62,6 +68,10 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/channels/{id}/health", h.channelHealth)
 		r.Get("/templates", h.listTemplates)
 		r.Get("/templates/{id}", h.getTemplate)
+		if h.routes != nil {
+			r.Get("/routes", h.listRoutes)
+			r.Get("/routes/{id}", h.getRoute)
+		}
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
@@ -83,6 +93,13 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/templates/{id}/clone", h.cloneTemplate)
 			r.Post("/templates/{id}/archive", h.archiveTemplate)
 			r.Post("/templates/preview", h.previewTemplate)
+			if h.routes != nil {
+				r.Post("/routes", h.createRoute)
+				r.Put("/routes/{id}", h.updateRoute)
+				r.Delete("/routes/{id}", h.deleteRoute)
+				r.Post("/routes/reorder", h.reorderRoutes)
+				r.Post("/routes/test-match", h.testRouteMatch)
+			}
 		})
 		r.Get("/api-tokens", h.listTokens)
 	})
@@ -235,10 +252,15 @@ func (h *Handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 }
 
 type tokenRequest struct {
-	Name      string     `json:"name"`
-	Scopes    []string   `json:"scopes"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	Enabled   *bool      `json:"enabled,omitempty"`
+	Name              string     `json:"name"`
+	Scopes            []string   `json:"scopes"`
+	AllowedChannelIDs []string   `json:"allowed_channel_ids"`
+	DefaultRouteKey   string     `json:"default_route_key"`
+	RejectIfNoRoute   bool       `json:"reject_if_no_route"`
+	RatePerSecond     *float64   `json:"rate_per_second"`
+	Burst             *int       `json:"burst"`
+	ExpiresAt         *time.Time `json:"expires_at"`
+	Enabled           *bool      `json:"enabled,omitempty"`
 }
 
 func (h *Handler) listTokens(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +276,14 @@ func (h *Handler) createToken(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	item, value, err := h.auth.CreateAPIToken(r.Context(), currentSession(r), request.Name, request.Scopes, request.ExpiresAt, h.client(r))
+	rate, burst := 100.0, 200
+	if request.RatePerSecond != nil {
+		rate = *request.RatePerSecond
+	}
+	if request.Burst != nil {
+		burst = *request.Burst
+	}
+	item, value, err := h.auth.CreateAPITokenWithOptions(r.Context(), currentSession(r), auth.APITokenOptions{Name: request.Name, Scopes: request.Scopes, AllowedChannelIDs: request.AllowedChannelIDs, DefaultRouteKey: request.DefaultRouteKey, RejectIfNoRoute: request.RejectIfNoRoute, RatePerSecond: rate, Burst: burst, ExpiresAt: request.ExpiresAt, Enabled: true}, h.client(r))
 	if err != nil {
 		validationOrInternal(w, r, err)
 		return
@@ -272,7 +301,14 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request) {
 	if request.Enabled != nil {
 		enabled = *request.Enabled
 	}
-	item := auth.APIToken{ID: chi.URLParam(r, "id"), Name: request.Name, Scopes: request.Scopes, ExpiresAt: request.ExpiresAt, Enabled: enabled}
+	rate, burst := 100.0, 200
+	if request.RatePerSecond != nil {
+		rate = *request.RatePerSecond
+	}
+	if request.Burst != nil {
+		burst = *request.Burst
+	}
+	item := auth.APIToken{ID: chi.URLParam(r, "id"), Name: request.Name, Scopes: request.Scopes, AllowedChannelIDs: request.AllowedChannelIDs, DefaultRouteKey: request.DefaultRouteKey, RejectIfNoRoute: request.RejectIfNoRoute, RatePerSecond: rate, Burst: burst, ExpiresAt: request.ExpiresAt, Enabled: enabled}
 	if err := h.auth.UpdateAPIToken(r.Context(), currentSession(r), item, h.client(r)); err != nil {
 		notFoundValidationOrInternal(w, r, err)
 		return
@@ -409,7 +445,7 @@ func tokenResponses(items []auth.APIToken) []map[string]any {
 	return result
 }
 func tokenResponse(item auth.APIToken) map[string]any {
-	return map[string]any{"id": item.ID, "name": item.Name, "prefix": item.Prefix, "scopes": item.Scopes, "enabled": item.Enabled, "expires_at": item.ExpiresAt, "last_used_at": item.LastUsedAt, "created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "revoked_at": item.RevokedAt}
+	return map[string]any{"id": item.ID, "name": item.Name, "prefix": item.Prefix, "scopes": item.Scopes, "allowed_channel_ids": item.AllowedChannelIDs, "default_route_key": item.DefaultRouteKey, "reject_if_no_route": item.RejectIfNoRoute, "rate_per_second": item.RatePerSecond, "burst": item.Burst, "enabled": item.Enabled, "expires_at": item.ExpiresAt, "last_used_at": item.LastUsedAt, "created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "revoked_at": item.RevokedAt}
 }
 func secureStringEqual(left, right string) bool {
 	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1

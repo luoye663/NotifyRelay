@@ -1,0 +1,192 @@
+// Package public implements bearer-authenticated message ingestion APIs.
+package public
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/clock"
+	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
+	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/ingest"
+)
+
+type Handler struct {
+	auth    *auth.Service
+	writer  *ingest.Writer
+	clock   clock.Clock
+	limiter *tokenLimiter
+}
+
+func New(authService *auth.Service, writer *ingest.Writer, timeSource clock.Clock) *Handler {
+	return &Handler{auth: authService, writer: writer, clock: timeSource, limiter: newTokenLimiter()}
+}
+func (h *Handler) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages", h.message)
+	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages/batch", h.batch)
+	r.With(h.auth.RequireAPIToken("messages:read:self")).Get("/messages/{id}", h.status)
+	return r
+}
+
+func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
+	var input ingest.MessageInput
+	if !decode(w, r, &input) {
+		return
+	}
+	token, _ := auth.APITokenFromContext(r.Context())
+	if input.RouteKey == "" {
+		input.RouteKey = token.DefaultRouteKey
+	}
+	if !h.allow(w, r, token, 1) {
+		return
+	}
+	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, r.Header.Get("Idempotency-Key"))
+	if ok {
+		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
+	}
+}
+func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Atomic   *bool                 `json:"atomic"`
+		Messages []ingest.MessageInput `json:"messages"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	if request.Atomic == nil || !*request.Atomic || len(request.Messages) == 0 || len(request.Messages) > ingest.MaxBatchMessages {
+		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "批量请求必须 atomic=true 且包含 1 到 500 条消息", nil)
+		return
+	}
+	token, _ := auth.APITokenFromContext(r.Context())
+	for index := range request.Messages {
+		if request.Messages[index].RouteKey == "" {
+			request.Messages[index].RouteKey = token.DefaultRouteKey
+		}
+	}
+	if !h.allow(w, r, token, len(request.Messages)) {
+		return
+	}
+	result, ok := h.submit(w, r, token, request.Messages, "")
+	if ok {
+		response.JSON(w, r, http.StatusAccepted, map[string]any{"items": result.Messages})
+	}
+}
+func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
+	token, _ := auth.APITokenFromContext(r.Context())
+	item, err := h.writer.Status(r.Context(), token.ID, chi.URLParam(r, "id"))
+	if err != nil {
+		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "消息不存在", nil)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.APIToken, inputs []ingest.MessageInput, headerKey string) (ingest.Result, bool) {
+	resultCh := make(chan ingest.Result, 1)
+	also, rerr := strconv.ParseBool(r.URL.Query().Get("also_apply_routes"))
+	if r.URL.Query().Get("also_apply_routes") == "" {
+		also = false
+		rerr = nil
+	}
+	if rerr != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "also_apply_routes 不合法", nil)
+		return ingest.Result{}, false
+	}
+	command := ingest.Command{Auth: token, Inputs: inputs, Atomic: true, Options: ingest.Options{AlsoApplyRoutes: also}, RequestID: appmiddleware.RequestIDFromContext(r.Context()), HeaderIdempotencyKey: strings.TrimSpace(headerKey), ResultCh: resultCh}
+	if err := h.writer.Submit(command); err != nil {
+		w.Header().Set("Retry-After", "1")
+		response.Error(w, r, http.StatusServiceUnavailable, "QUEUE_INGEST_OVERLOADED", "接入队列繁忙", nil)
+		return ingest.Result{}, false
+	}
+	select {
+	case result := <-resultCh:
+		if result.Err != nil {
+			writeIngestError(w, r, result.Err)
+			return result, false
+		}
+		return result, true
+	case <-r.Context().Done():
+		return ingest.Result{}, false
+	}
+}
+func (h *Handler) allow(w http.ResponseWriter, r *http.Request, token auth.APIToken, cost int) bool {
+	if h.limiter.Allow(token.ID, token.RatePerSecond, token.Burst, cost, h.clock.Now()) {
+		return true
+	}
+	w.Header().Set("Retry-After", "1")
+	response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "API Token 请求频率过高", nil)
+	return false
+}
+func writeIngestError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ingest.ErrValidation):
+		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "消息参数不合法", map[string]string{"message": err.Error()})
+	case errors.Is(err, ingest.ErrPermission):
+		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "直接通道权限不足", nil)
+	case errors.Is(err, ingest.ErrIdempotencyConflict):
+		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_KEY_CONFLICT", "幂等键已用于不同请求", nil)
+	case errors.Is(err, ingest.ErrNoRoute):
+		response.Error(w, r, http.StatusUnprocessableEntity, "NO_ROUTE_MATCHED", "没有匹配路由", nil)
+	case errors.Is(err, ingest.ErrProtected), errors.Is(err, ingest.ErrOverloaded), errors.Is(err, ingest.ErrClosed):
+		w.Header().Set("Retry-After", "1")
+		response.Error(w, r, http.StatusServiceUnavailable, "INGEST_PROTECTED", "接入暂不可用", nil)
+	default:
+		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误", nil)
+	}
+}
+func decode(w http.ResponseWriter, r *http.Request, destination any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	decoder.UseNumber()
+	if err := decoder.Decode(destination); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "请求体过大", nil)
+		} else {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "请求 JSON 不合法", nil)
+		}
+		return false
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "请求 JSON 不合法", nil)
+		return false
+	}
+	return true
+}
+
+type bucket struct {
+	tokens  float64
+	updated time.Time
+}
+type tokenLimiter struct {
+	mu    sync.Mutex
+	items map[string]bucket
+}
+
+func newTokenLimiter() *tokenLimiter { return &tokenLimiter{items: map[string]bucket{}} }
+func (l *tokenLimiter) Allow(id string, rate float64, burst, cost int, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	item, ok := l.items[id]
+	if !ok {
+		item = bucket{tokens: float64(burst), updated: now}
+	} else {
+		item.tokens = min(float64(burst), item.tokens+now.Sub(item.updated).Seconds()*rate)
+		item.updated = now
+	}
+	if item.tokens < float64(cost) {
+		l.items[id] = item
+		return false
+	}
+	item.tokens -= float64(cost)
+	l.items[id] = item
+	return true
+}

@@ -1,0 +1,200 @@
+package routing
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+func MatchRules(rules []CompiledRule, message Message) MatchResult {
+	result := MatchResult{}
+	seen := map[string]bool{}
+	for _, rule := range rules {
+		matched, details := matchRule(rule, message)
+		result.Rules = append(result.Rules, RuleMatch{RuleID: rule.ID, Name: rule.Name, Matched: matched, Conditions: details})
+		if !matched {
+			continue
+		}
+		result.MatchedIDs = append(result.MatchedIDs, rule.ID)
+		for _, target := range rule.Targets {
+			if !target.Enabled {
+				continue
+			}
+			key := target.ChannelID + "\x00" + target.TemplateID
+			if !seen[key] {
+				seen[key] = true
+				result.Targets = append(result.Targets, target)
+			}
+		}
+		if rule.StopOnMatch {
+			break
+		}
+	}
+	return result
+}
+
+func matchRule(rule CompiledRule, message Message) (bool, []MatchDetail) {
+	details := make([]MatchDetail, 0, len(rule.All)+len(rule.Any)+len(rule.None))
+	all := true
+	for _, condition := range rule.All {
+		ok := matchCondition(condition, message)
+		all = all && ok
+		details = append(details, detail(condition, ok))
+	}
+	any := len(rule.Any) == 0
+	for _, condition := range rule.Any {
+		ok := matchCondition(condition, message)
+		any = any || ok
+		details = append(details, detail(condition, ok))
+	}
+	none := true
+	for _, condition := range rule.None {
+		ok := matchCondition(condition, message)
+		none = none && !ok
+		details = append(details, detail(condition, ok))
+	}
+	return all && any && none, details
+}
+
+func detail(condition CompiledCondition, matched bool) MatchDetail {
+	return MatchDetail{Field: condition.Field, Op: condition.Op, Matched: matched}
+}
+
+func matchCondition(condition CompiledCondition, message Message) bool {
+	value, exists := fieldValue(condition.Field, message)
+	if condition.Op == "exists" {
+		return exists
+	}
+	if !exists {
+		return condition.Op == "neq" || condition.Op == "not_in"
+	}
+	if values, ok := value.([]string); ok {
+		return matchList(condition, values)
+	}
+	text := fmt.Sprint(value)
+	switch condition.Op {
+	case "eq":
+		return text == condition.Value
+	case "neq":
+		return text != condition.Value
+	case "in":
+		values, _ := condition.Value.([]string)
+		return slices.Contains(values, text)
+	case "not_in":
+		values, _ := condition.Value.([]string)
+		return !slices.Contains(values, text)
+	case "contains":
+		return strings.Contains(text, condition.Value.(string))
+	case "prefix":
+		return strings.HasPrefix(text, condition.Value.(string))
+	case "suffix":
+		return strings.HasSuffix(text, condition.Value.(string))
+	case "glob":
+		return globMatch(condition.Value.(string), text)
+	case "regex":
+		return condition.regex.MatchString(text)
+	default:
+		return false
+	}
+}
+
+func matchList(condition CompiledCondition, values []string) bool {
+	switch condition.Op {
+	case "eq", "contains":
+		return slices.Contains(values, condition.Value.(string))
+	case "neq":
+		return !slices.Contains(values, condition.Value.(string))
+	case "in", "not_in":
+		wanted, _ := condition.Value.([]string)
+		found := false
+		for _, value := range values {
+			found = found || slices.Contains(wanted, value)
+		}
+		if condition.Op == "not_in" {
+			return !found
+		}
+		return found
+	case "prefix", "suffix", "glob", "regex":
+		for _, value := range values {
+			copy := condition
+			copy.Field = "title"
+			if matchConditionValue(copy, value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchConditionValue(condition CompiledCondition, value string) bool {
+	switch condition.Op {
+	case "prefix":
+		return strings.HasPrefix(value, condition.Value.(string))
+	case "suffix":
+		return strings.HasSuffix(value, condition.Value.(string))
+	case "glob":
+		return globMatch(condition.Value.(string), value)
+	case "regex":
+		return condition.regex.MatchString(value)
+	}
+	return false
+}
+
+func fieldValue(field string, message Message) (any, bool) {
+	switch field {
+	case "route_key":
+		return message.RouteKey, true
+	case "level":
+		return message.Level, true
+	case "source":
+		return message.Source, true
+	case "title":
+		return message.Title, true
+	case "content":
+		return message.Content, true
+	case "tags":
+		return message.Tags, true
+	}
+	current := any(message.Metadata)
+	for _, part := range strings.Split(strings.TrimPrefix(field, "metadata."), ".") {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = object[part]
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
+}
+
+func RenderAggregationKey(source string, message Message) string {
+	if strings.TrimSpace(source) == "" {
+		source = `{{ .RouteKey }}|{{ .Level }}|{{ metadata "service" }}`
+	}
+	pattern, _ := CompileAggregationKey(source)
+	result := pattern.ReplaceAllStringFunc(source, func(token string) string {
+		expression := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(token, "{{"), "}}"))
+		switch expression {
+		case ".RouteKey":
+			return message.RouteKey
+		case ".Level":
+			return message.Level
+		}
+		key := strings.Trim(strings.TrimSpace(strings.TrimPrefix(expression, "metadata")), `"`)
+		if value, ok := fieldValue("metadata."+key, message); ok {
+			return fmt.Sprint(value)
+		}
+		return ""
+	})
+	result = strings.TrimSpace(result)
+	if result == "" {
+		return "_default"
+	}
+	chars := []rune(result)
+	if len(chars) > 256 {
+		result = string(chars[:256])
+	}
+	return result
+}

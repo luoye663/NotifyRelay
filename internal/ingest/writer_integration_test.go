@@ -1,0 +1,194 @@
+package ingest_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/ingest"
+	"github.com/yourname/notifyrelay/internal/providers/builtin"
+	"github.com/yourname/notifyrelay/internal/routing"
+	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/yourname/notifyrelay/internal/templates"
+)
+
+func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	seedIngestFixtures(t, db, now)
+	routeStore := storage.RouteStore{DB: db}
+	registry := routing.NewRegistry(routeStore)
+	if err = registry.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), 64)
+	defer writer.Close(ctx)
+	token := auth.APIToken{ID: "token", Scopes: []string{"messages:send", "messages:read:self", "messages:send:direct", "messages:send:routes-and-direct"}, AllowedChannelIDs: []string{"channel"}, RatePerSecond: 10000, Burst: 10000}
+	first := submit(t, writer, token, []ingest.MessageInput{{Title: "first", Content: "body", RouteKey: "immediate", IdempotencyKey: "same"}})
+	second := submit(t, writer, token, []ingest.MessageInput{{Title: "first", Content: "body", RouteKey: "immediate", IdempotencyKey: "same"}})
+	if first.Messages[0].MessageID != second.Messages[0].MessageID || !second.Messages[0].Deduplicated {
+		t.Fatalf("dedup results: %#v %#v", first, second)
+	}
+	direct := submit(t, writer, token, []ingest.MessageInput{{Title: "direct", Content: "body", ChannelIDs: []string{"channel"}}})
+	if direct.Messages[0].DeliveryCount != 1 {
+		t.Fatalf("direct result = %#v", direct)
+	}
+	deniedToken := token
+	deniedToken.AllowedChannelIDs = nil
+	if denied := submitResult(writer, deniedToken, []ingest.MessageInput{{Content: "body", ChannelIDs: []string{"channel"}}}); !errors.Is(denied.Err, ingest.ErrPermission) {
+		t.Fatalf("direct permission = %v", denied.Err)
+	}
+	conflict := submitResult(writer, token, []ingest.MessageInput{{Title: "changed", Content: "body", RouteKey: "immediate", IdempotencyKey: "same"}})
+	if !errors.Is(conflict.Err, ingest.ErrIdempotencyConflict) {
+		t.Fatalf("conflict = %v", conflict.Err)
+	}
+	digest := submit(t, writer, token, []ingest.MessageInput{{Title: "digest", Content: "body", RouteKey: "digest", IdempotencyKey: "digest-key"}})
+	_ = submit(t, writer, token, []ingest.MessageInput{{Title: "digest", Content: "body", RouteKey: "digest", IdempotencyKey: "digest-key"}})
+	var itemCount int
+	if err = db.Read.QueryRow(`SELECT item_count FROM digest_buckets`).Scan(&itemCount); err != nil || itemCount != 1 {
+		t.Fatalf("digest item_count=%d err=%v result=%#v", itemCount, err, digest)
+	}
+	if _, err = db.Write.Exec(`UPDATE digest_buckets SET max_items=1 WHERE route_target_id='target-digest'`); err != nil {
+		t.Fatal(err)
+	}
+	dropped := submit(t, writer, token, []ingest.MessageInput{{Title: "digest dropped sample", Content: "body", RouteKey: "digest", IdempotencyKey: "digest-key-2"}})
+	status, err := writer.Status(ctx, token.ID, dropped.Messages[0].MessageID)
+	if err != nil || status.DigestTargetCount != 1 {
+		t.Fatalf("dropped digest status=%#v err=%v", status, err)
+	}
+	var stored, droppedCount int
+	if err = db.Read.QueryRow(`SELECT stored_count,dropped_count FROM digest_buckets`).Scan(&stored, &droppedCount); err != nil || stored != 1 || droppedCount != 1 {
+		t.Fatalf("digest counts stored=%d dropped=%d err=%v", stored, droppedCount, err)
+	}
+	rollback := submitResult(writer, token, []ingest.MessageInput{{Title: "new", Content: "body", RouteKey: "immediate", IdempotencyKey: "new-key"}, {Title: "changed", Content: "body", RouteKey: "immediate", IdempotencyKey: "same"}})
+	if !errors.Is(rollback.Err, ingest.ErrIdempotencyConflict) {
+		t.Fatalf("rollback error=%v", rollback.Err)
+	}
+	var count int
+	_ = db.Read.QueryRow(`SELECT count(*) FROM messages WHERE idempotency_key='new-key'`).Scan(&count)
+	if count != 0 {
+		t.Fatalf("atomic rollback left %d messages", count)
+	}
+	inputs := make([]ingest.MessageInput, 500)
+	for index := range inputs {
+		inputs[index] = ingest.MessageInput{Title: fmt.Sprintf("batch-%d", index), Content: "body", RouteKey: "immediate"}
+	}
+	batch := submit(t, writer, token, inputs)
+	if len(batch.Messages) != 500 {
+		t.Fatalf("batch results=%d", len(batch.Messages))
+	}
+	_ = db.Read.QueryRow(`SELECT count(*) FROM messages WHERE title LIKE 'batch-%'`).Scan(&count)
+	if count != 500 {
+		t.Fatalf("batch DB count=%d", count)
+	}
+}
+
+func TestWriterCloseFlushesAndQueueIsBounded(t *testing.T) {
+	store := &blockingStore{started: make(chan struct{}), release: make(chan struct{})}
+	registry := routing.NewRegistry(emptyLoader{})
+	_ = registry.Reload(context.Background())
+	writer := ingest.NewWriter(store, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, ids.NewULIDGenerator(), 1)
+	token := auth.APIToken{ID: "token"}
+	first := ingest.Command{Auth: token, Inputs: []ingest.MessageInput{{Content: "one"}}, Atomic: true, ResultCh: make(chan ingest.Result, 1)}
+	if err := writer.Submit(first); err != nil {
+		t.Fatal(err)
+	}
+	<-store.started
+	second := ingest.Command{Auth: token, Inputs: []ingest.MessageInput{{Content: "two"}}, Atomic: true, ResultCh: make(chan ingest.Result, 1)}
+	if err := writer.Submit(second); err != nil {
+		t.Fatal(err)
+	}
+	third := ingest.Command{Auth: token, Inputs: []ingest.MessageInput{{Content: "three"}}, Atomic: true, ResultCh: make(chan ingest.Result, 1)}
+	if err := writer.Submit(third); !errors.Is(err, ingest.ErrOverloaded) {
+		t.Fatalf("third Submit()=%v", err)
+	}
+	close(store.release)
+	closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := writer.Close(closeCtx); err != nil {
+		t.Fatal(err)
+	}
+	if store.persisted() != 2 {
+		t.Fatalf("persisted=%d", store.persisted())
+	}
+}
+
+func submit(t *testing.T, writer *ingest.Writer, token auth.APIToken, inputs []ingest.MessageInput) ingest.Result {
+	t.Helper()
+	result := submitResult(writer, token, inputs)
+	if result.Err != nil {
+		t.Fatalf("submit error=%v", result.Err)
+	}
+	return result
+}
+func submitResult(writer *ingest.Writer, token auth.APIToken, inputs []ingest.MessageInput) ingest.Result {
+	ch := make(chan ingest.Result, 1)
+	if err := writer.Submit(ingest.Command{Auth: token, Inputs: inputs, Atomic: true, RequestID: "request", ResultCh: ch}); err != nil {
+		return ingest.Result{Err: err}
+	}
+	return <-ch
+}
+func seedIngestFixtures(t *testing.T, db *storage.Database, now time.Time) {
+	t.Helper()
+	stamp := now.UnixMilli()
+	statements := []string{
+		`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,created_at_ms,updated_at_ms) VALUES('token','token','prefix',x'01','["messages:send"]',?,?)`,
+		`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES('channel','Fake','fake',1,'{"mode":"success","delay_ms":0}',100,100,1,15000,3,?,?)`,
+		`INSERT INTO message_templates(id,name,provider_type,format,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms) VALUES('template','Fake text','fake','text','{{ .Title }}: {{ .Content }}','{}',1,1,0,?,?)`,
+		`INSERT INTO routing_rules(id,name,priority,enabled,stop_on_match,match_json,created_at_ms,updated_at_ms) VALUES('immediate','Immediate',10,1,1,'{"all":[{"field":"route_key","op":"eq","value":"immediate"}]}',?,?)`,
+		`INSERT INTO routing_rules(id,name,priority,enabled,stop_on_match,match_json,created_at_ms,updated_at_ms) VALUES('digest','Digest',20,1,1,'{"all":[{"field":"route_key","op":"eq","value":"digest"}]}',?,?)`,
+		`INSERT INTO routing_rule_targets(id,rule_id,channel_id,template_id,enabled,delivery_mode,delivery_priority,aggregate_max_items,aggregate_overflow,created_at_ms,updated_at_ms) VALUES('target-immediate','immediate','channel','template',1,'immediate',0,100,'count_only',?,?)`,
+		`INSERT INTO routing_rule_targets(id,rule_id,channel_id,template_id,enabled,delivery_mode,delivery_priority,aggregate_window_ms,aggregate_key_template,aggregate_max_items,aggregate_overflow,created_at_ms,updated_at_ms) VALUES('target-digest','digest','channel','template',1,'digest',0,5000,'{{ .RouteKey }}',100,'count_only',?,?)`}
+	for _, statement := range statements {
+		if _, err := db.Write.Exec(statement, stamp, stamp); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+}
+
+type emptyLoader struct{}
+
+func (emptyLoader) LoadEnabled(context.Context) ([]routing.Rule, error) { return nil, nil }
+
+type blockingStore struct {
+	started, release chan struct{}
+	once             sync.Once
+	mu               sync.Mutex
+	count            int
+}
+
+func (b *blockingStore) DirectTargets(context.Context, []string) ([]routing.Target, error) {
+	return nil, nil
+}
+func (b *blockingStore) Persist(_ context.Context, commands []ingest.PreparedCommand) []ingest.Result {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	b.mu.Lock()
+	b.count += len(commands)
+	b.mu.Unlock()
+	results := make([]ingest.Result, len(commands))
+	for index, command := range commands {
+		if command.Err != nil {
+			results[index].Err = command.Err
+		} else {
+			results[index].Messages = []ingest.MessageResult{{MessageID: "ok"}}
+		}
+	}
+	return results
+}
+func (b *blockingStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
+	return ingest.MessageStatus{}, nil
+}
+func (b *blockingStore) Protected(context.Context, bool) error { return nil }
+func (b *blockingStore) persisted() int                        { b.mu.Lock(); defer b.mu.Unlock(); return b.count }

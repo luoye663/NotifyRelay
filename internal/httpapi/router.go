@@ -14,8 +14,11 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi/admin"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
+	publicapi "github.com/yourname/notifyrelay/internal/httpapi/public"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/ingest"
 	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/templates"
 )
 
@@ -29,12 +32,17 @@ type Config struct {
 	TrustedProxies []*net.IPNet
 }
 
-func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, readiness Readiness, authService *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config) http.Handler {
+type Dependencies struct {
+	Routes *routing.Service
+	Ingest *ingest.Writer
+}
+
+func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, readiness Readiness, authService *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) http.Handler {
 	router := chi.NewRouter()
 	router.Use(appmiddleware.RequestID(generator, logger))
 	router.Use(appmiddleware.Recoverer(logger))
 	router.Use(appmiddleware.AccessLog(logger, timeSource))
-	router.Use(appmiddleware.BodyLimit(appmiddleware.MaxBodyBytes))
+	router.Use(appmiddleware.APIBodyLimit)
 
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusOK, "ok")
@@ -46,7 +54,14 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 		}
 		writeStatus(w, http.StatusOK, "ready")
 	})
-	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken, TrustedProxies: config.TrustedProxies}).Routes())
+	var deps Dependencies
+	if len(dependencies) > 0 {
+		deps = dependencies[0]
+	}
+	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken, TrustedProxies: config.TrustedProxies}, deps.Routes).Routes())
+	if deps.Ingest != nil {
+		router.Mount("/api/v1", publicapi.New(authService, deps.Ingest, timeSource).Routes())
+	}
 
 	return router
 }

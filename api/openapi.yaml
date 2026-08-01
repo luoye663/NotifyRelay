@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.6.0
+  version: 0.7.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -274,7 +274,78 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/routes:
+    get:
+      operationId: listRoutes
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      operationId: createRoute
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/Route" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/routes/{id}:
+    get:
+      operationId: getRoute
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateRoute
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/Route" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    delete:
+      operationId: deleteRoute
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/routes/reorder:
+    post:
+      operationId: reorderRoutes
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/routes/test-match:
+    post:
+      operationId: testRouteMatch
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/v1/messages:
+    post:
+      operationId: ingestMessage
+      security: [{ bearerAuth: [] }]
+      requestBody: { $ref: "#/components/requestBodies/Message" }
+      responses:
+        "202": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/messages/batch:
+    post:
+      operationId: ingestMessageBatch
+      security: [{ bearerAuth: [] }]
+      responses:
+        "202": { $ref: "#/components/responses/Success" }
+  /api/v1/messages/{id}:
+    get:
+      operationId: getOwnMessage
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
   parameters:
     ID:
       name: id
@@ -326,6 +397,11 @@ components:
                   enum: [messages:send, messages:read:self, messages:send:direct, messages:send:routes-and-direct]
               expires_at: { type: [string, "null"], format: date-time }
               enabled: { type: boolean }
+              allowed_channel_ids: { type: array, uniqueItems: true, maxItems: 500, items: { type: string } }
+              default_route_key: { type: string, maxLength: 256 }
+              reject_if_no_route: { type: boolean }
+              rate_per_second: { type: number, exclusiveMinimum: 0, maximum: 10000 }
+              burst: { type: integer, minimum: 1, maximum: 100000 }
     ChannelCreate:
       required: true
       content:
@@ -374,7 +450,45 @@ components:
               provider_type: { type: string }
               draft: { $ref: "#/components/schemas/TemplateDraft" }
               message: { $ref: "#/components/schemas/TemplateMessage" }
+    Route:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Route" }
+    Message:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/MessageInput" }
   schemas:
+    MessageInput:
+      type: object
+      required: [content]
+      properties:
+        title: { type: string, maxLength: 256 }
+        content: { type: string, maxLength: 65536 }
+        content_format: { type: string, enum: [text, markdown] }
+        level: { type: string, enum: [debug, info, success, warning, error, critical] }
+        source: { type: string }
+        route_key: { type: string }
+        url: { type: string, format: uri, maxLength: 2048 }
+        tags: { type: array, maxItems: 32, items: { type: string, maxLength: 64 } }
+        metadata: { type: object, additionalProperties: true }
+        idempotency_key: { type: string, maxLength: 256 }
+        scheduled_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        channel_ids: { type: array, uniqueItems: true, items: { type: string } }
+    Route:
+      type: object
+      required: [name, priority, enabled, stop_on_match, match, targets]
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 128 }
+        priority: { type: integer }
+        enabled: { type: boolean }
+        stop_on_match: { type: boolean }
+        match: { type: object, additionalProperties: true }
+        targets: { type: array, items: { type: object, additionalProperties: true } }
     SecretState:
       type: object
       required: [is_set, masked]

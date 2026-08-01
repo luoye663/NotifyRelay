@@ -73,6 +73,17 @@ func BodyLimit(limit int64) func(http.Handler) http.Handler {
 	}
 }
 
+func APIBodyLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := int64(MaxBodyBytes)
+		if r.URL.Path == "/api/v1/messages/batch" {
+			limit = 10 << 20
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next.ServeHTTP(w, r)
+	})
+}
+
 func AccessLog(logger *slog.Logger, timeSource clock.Clock) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

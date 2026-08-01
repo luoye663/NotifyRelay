@@ -1,0 +1,302 @@
+package ingest
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/routing"
+	"github.com/yourname/notifyrelay/internal/templates"
+)
+
+type Store interface {
+	DirectTargets(context.Context, []string) ([]routing.Target, error)
+	Persist(context.Context, []PreparedCommand) []Result
+	Status(context.Context, string, string) (MessageStatus, error)
+	Protected(context.Context, bool) error
+}
+
+type Writer struct {
+	store     Store
+	routes    *routing.Registry
+	templates *templates.Engine
+	providers *providers.Registry
+	clock     clock.Clock
+	ids       ids.Generator
+	queue     chan Command
+	mu        sync.Mutex
+	accepting bool
+	done      chan struct{}
+}
+
+func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int) *Writer {
+	if capacity <= 0 || capacity > QueueCapacity {
+		capacity = QueueCapacity
+	}
+	writer := &Writer{store: store, routes: routes, templates: engine, providers: providersRegistry, clock: timeSource, ids: generator, queue: make(chan Command, capacity), accepting: true, done: make(chan struct{})}
+	go writer.run()
+	return writer
+}
+func (w *Writer) Submit(command Command) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.accepting {
+		return ErrClosed
+	}
+	select {
+	case w.queue <- command:
+		return nil
+	default:
+		return ErrOverloaded
+	}
+}
+func (w *Writer) Close(ctx context.Context) error {
+	w.mu.Lock()
+	if w.accepting {
+		w.accepting = false
+		close(w.queue)
+	}
+	w.mu.Unlock()
+	select {
+	case <-w.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (w *Writer) Status(ctx context.Context, tokenID, messageID string) (MessageStatus, error) {
+	return w.store.Status(ctx, tokenID, messageID)
+}
+
+func (w *Writer) run() {
+	defer close(w.done)
+	for {
+		first, ok := <-w.queue
+		if !ok {
+			return
+		}
+		commands := []Command{first}
+		messageCount := len(first.Inputs)
+		if len(first.Inputs) > MaxInternalMessages {
+			w.process(commands)
+			continue
+		}
+		timer := time.NewTimer(BatchWait)
+	collect:
+		for len(commands) < MaxInternalCommands && messageCount < MaxInternalMessages {
+			select {
+			case command, ok := <-w.queue:
+				if !ok {
+					timer.Stop()
+					w.process(commands)
+					return
+				}
+				if len(command.Inputs) > MaxInternalMessages {
+					w.process(commands)
+					w.process([]Command{command})
+					timer.Stop()
+					commands = nil
+					break collect
+				}
+				if messageCount+len(command.Inputs) > MaxInternalMessages {
+					w.process(commands)
+					commands = []Command{command}
+					messageCount = len(command.Inputs)
+					timer.Reset(BatchWait)
+					continue
+				}
+				commands = append(commands, command)
+				messageCount += len(command.Inputs)
+			case <-timer.C:
+				break collect
+			}
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		if len(commands) > 0 {
+			w.process(commands)
+		}
+	}
+}
+func (w *Writer) process(commands []Command) {
+	prepared := make([]PreparedCommand, len(commands))
+	for index, command := range commands {
+		prepared[index] = w.prepare(command)
+	}
+	results := w.store.Persist(context.Background(), prepared)
+	for index, command := range commands {
+		command.ResultCh <- results[index]
+	}
+}
+
+func (w *Writer) prepare(command Command) PreparedCommand {
+	result := PreparedCommand{Auth: command.Auth}
+	if !command.Atomic || len(command.Inputs) == 0 || len(command.Inputs) > MaxBatchMessages {
+		result.Err = validation("atomic or messages")
+		return result
+	}
+	now := w.clock.Now()
+	for index, input := range command.Inputs {
+		if index == 0 && command.HeaderIdempotencyKey != "" {
+			input.IdempotencyKey = command.HeaderIdempotencyKey
+		}
+		normalized, err := Normalize(input, now)
+		if err != nil {
+			result.Err = err
+			return result
+		}
+		messageID, err := w.ids.New()
+		if err != nil {
+			result.Err = err
+			return result
+		}
+		message := PreparedMessage{ID: messageID, RequestID: command.RequestID, Input: normalized}
+		routeMessage := routing.Message{Title: normalized.Title, Content: normalized.Content, ContentFormat: normalized.ContentFormat, Level: normalized.Level, Source: normalized.Source, RouteKey: normalized.RouteKey, URL: normalized.URL, Tags: normalized.Tags, Metadata: normalized.Metadata}
+		targets := []routing.Target{}
+		if len(normalized.ChannelIDs) > 0 {
+			if !hasScope(command.Auth, "messages:send:direct") {
+				result.Err = ErrPermission
+				return result
+			}
+			for _, id := range normalized.ChannelIDs {
+				if !contains(command.Auth.AllowedChannelIDs, id) {
+					result.Err = ErrPermission
+					return result
+				}
+			}
+			direct, err := w.store.DirectTargets(context.Background(), normalized.ChannelIDs)
+			if err != nil {
+				result.Err = err
+				return result
+			}
+			if len(direct) != len(normalized.ChannelIDs) {
+				result.Err = ErrPermission
+				return result
+			}
+			targets = append(targets, direct...)
+			if command.Options.AlsoApplyRoutes {
+				if !hasScope(command.Auth, "messages:send:routes-and-direct") {
+					result.Err = ErrPermission
+					return result
+				}
+				match := w.routes.Match(routeMessage)
+				message.MatchedRules = match.MatchedIDs
+				targets = append(targets, match.Targets...)
+			}
+		} else {
+			match := w.routes.Match(routeMessage)
+			message.MatchedRules = match.MatchedIDs
+			targets = match.Targets
+		}
+		targets = deduplicateTargets(targets)
+		for _, target := range targets {
+			if target.Channel.Archived || target.Template.Archived || !target.Template.Enabled {
+				result.Err = ErrValidation
+				return result
+			}
+			if target.DeliveryMode == "digest" {
+				id, err := w.ids.New()
+				if err != nil {
+					result.Err = err
+					return result
+				}
+				key := routing.RenderAggregationKey(target.AggregateKeyTemplate, routeMessage)
+				start := time.UnixMilli((normalized.Scheduled.UnixMilli() / int64(target.AggregateWindowMS)) * int64(target.AggregateWindowMS))
+				message.Digests = append(message.Digests, Digest{ID: id, Target: target, AggregationKey: key, WindowStart: start, WindowEnd: start.Add(time.Duration(target.AggregateWindowMS) * time.Millisecond)})
+				continue
+			}
+			delivery, err := w.render(context.Background(), messageID, normalized, target)
+			if err != nil {
+				result.Err = err
+				return result
+			}
+			message.Deliveries = append(message.Deliveries, delivery)
+		}
+		if len(message.Deliveries) == 0 && len(message.Digests) == 0 {
+			if command.Auth.RejectIfNoRoute {
+				result.Err = ErrNoRoute
+				return result
+			}
+			message.Status = "no_route"
+		} else if len(message.Deliveries) > 0 {
+			message.Status = "routed"
+		} else {
+			message.Status = "aggregated"
+		}
+		result.Messages = append(result.Messages, message)
+	}
+	immediate := false
+	for _, message := range result.Messages {
+		immediate = immediate || len(message.Deliveries) > 0
+	}
+	if err := w.store.Protected(context.Background(), immediate); err != nil {
+		result.Err = err
+	}
+	return result
+}
+func (w *Writer) render(ctx context.Context, messageID string, input Normalized, target routing.Target) (Delivery, error) {
+	message := templates.TemplateMessage{ID: messageID, Title: input.Title, Content: input.Content, ContentFormat: input.ContentFormat, Level: input.Level, Source: input.Source, RouteKey: input.RouteKey, URL: input.URL, Tags: input.Tags, Metadata: input.Metadata, CreatedAt: input.Created, ScheduledAt: input.Scheduled}
+	output, err := w.templates.Render(target.Template.ID, target.Template.Version, target.Template.Draft, message)
+	if err != nil {
+		return Delivery{}, fmt.Errorf("render template: %w", err)
+	}
+	provider, err := w.providers.Provider(target.Channel.ProviderType)
+	if err != nil {
+		return Delivery{}, err
+	}
+	payload, err := provider.Render(ctx, providers.RenderInput{Message: message}, providers.CompiledTemplate{Value: output})
+	if err != nil {
+		return Delivery{}, err
+	}
+	raw, err := json.Marshal(payload.Value)
+	if err != nil {
+		return Delivery{}, err
+	}
+	if len(raw) > templates.HardOutputBytes {
+		return Delivery{}, errors.New("rendered payload exceeds limit")
+	}
+	hash := sha256.Sum256(raw)
+	id, err := w.ids.New()
+	if err != nil {
+		return Delivery{}, err
+	}
+	attempts := target.Channel.MaxAttempts
+	if target.MaxAttemptsOverride != nil {
+		attempts = *target.MaxAttemptsOverride
+	}
+	return Delivery{ID: id, Target: target, PayloadJSON: string(raw), PayloadHash: hex.EncodeToString(hash[:]), MaxAttempts: attempts}, nil
+}
+func deduplicateTargets(items []routing.Target) []routing.Target {
+	seen := map[string]bool{}
+	result := make([]routing.Target, 0, len(items))
+	for _, item := range items {
+		key := item.ChannelID + "\x00" + item.TemplateID
+		if !seen[key] {
+			seen[key] = true
+			result = append(result, item)
+		}
+	}
+	return result
+}
+func hasScope(token auth.APIToken, scope string) bool { return contains(token.Scopes, scope) }
+func contains(values []string, value string) bool {
+	for _, item := range values {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}

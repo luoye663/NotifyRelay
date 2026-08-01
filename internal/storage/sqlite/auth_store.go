@@ -157,7 +157,7 @@ func (s AuthStore) ChangePassword(ctx context.Context, userID, currentID, passwo
 }
 
 func (s AuthStore) ListAPITokens(ctx context.Context) ([]auth.APIToken, error) {
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT id,name,token_prefix,scopes_json,enabled,expires_at_ms,last_used_at_ms,created_at_ms,updated_at_ms,revoked_at_ms FROM api_tokens ORDER BY created_at_ms DESC`)
+	rows, err := s.DB.Read.QueryContext(ctx, apiTokenSelect+` ORDER BY created_at_ms DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -175,8 +175,12 @@ func (s AuthStore) ListAPITokens(ctx context.Context) ([]auth.APIToken, error) {
 
 func (s AuthStore) CreateAPIToken(ctx context.Context, item auth.APIToken, audit auth.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		if err := validateAllowedChannels(ctx, tx, item.AllowedChannelIDs); err != nil {
+			return err
+		}
 		scopes, _ := json.Marshal(item.Scopes)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO api_tokens(id,name,token_prefix,token_hash,enabled,scopes_json,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?)`, item.ID, item.Name, item.Prefix, item.Hash, boolInt(item.Enabled), string(scopes), nullableMillis(item.ExpiresAt), millis(item.CreatedAt), millis(item.UpdatedAt)); err != nil {
+		allowed, _ := json.Marshal(item.AllowedChannelIDs)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO api_tokens(id,name,token_prefix,token_hash,enabled,scopes_json,allowed_channel_ids_json,default_route_key,reject_if_no_route,rate_per_second,burst,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, item.Name, item.Prefix, item.Hash, boolInt(item.Enabled), string(scopes), string(allowed), nullString(item.DefaultRouteKey), boolInt(item.RejectIfNoRoute), item.RatePerSecond, item.Burst, nullableMillis(item.ExpiresAt), millis(item.CreatedAt), millis(item.UpdatedAt)); err != nil {
 			return err
 		}
 		return insertAudit(ctx, tx, audit)
@@ -185,8 +189,12 @@ func (s AuthStore) CreateAPIToken(ctx context.Context, item auth.APIToken, audit
 
 func (s AuthStore) UpdateAPIToken(ctx context.Context, item auth.APIToken, audit auth.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		if err := validateAllowedChannels(ctx, tx, item.AllowedChannelIDs); err != nil {
+			return err
+		}
 		scopes, _ := json.Marshal(item.Scopes)
-		result, err := tx.ExecContext(ctx, `UPDATE api_tokens SET name=?,scopes_json=?,enabled=?,expires_at_ms=?,updated_at_ms=? WHERE id=? AND revoked_at_ms IS NULL`, item.Name, string(scopes), boolInt(item.Enabled), nullableMillis(item.ExpiresAt), millis(item.UpdatedAt), item.ID)
+		allowed, _ := json.Marshal(item.AllowedChannelIDs)
+		result, err := tx.ExecContext(ctx, `UPDATE api_tokens SET name=?,scopes_json=?,allowed_channel_ids_json=?,default_route_key=?,reject_if_no_route=?,rate_per_second=?,burst=?,enabled=?,expires_at_ms=?,updated_at_ms=? WHERE id=? AND revoked_at_ms IS NULL`, item.Name, string(scopes), string(allowed), nullString(item.DefaultRouteKey), boolInt(item.RejectIfNoRoute), item.RatePerSecond, item.Burst, boolInt(item.Enabled), nullableMillis(item.ExpiresAt), millis(item.UpdatedAt), item.ID)
 		if err != nil {
 			return err
 		}
@@ -196,6 +204,19 @@ func (s AuthStore) UpdateAPIToken(ctx context.Context, item auth.APIToken, audit
 		}
 		return insertAudit(ctx, tx, audit)
 	})
+}
+func validateAllowedChannels(ctx context.Context, tx *sql.Tx, ids []string) error {
+	for _, id := range ids {
+		var archived sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT archived_at_ms FROM channels WHERE id=?`, id).Scan(&archived); errors.Is(err, sql.ErrNoRows) {
+			return errors.New("allowed_channel_ids contains an unknown channel")
+		} else if err != nil {
+			return err
+		} else if archived.Valid {
+			return errors.New("allowed_channel_ids contains an archived channel")
+		}
+	}
+	return nil
 }
 func (s AuthStore) RotateAPIToken(ctx context.Context, item auth.APIToken, audit auth.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
@@ -227,7 +248,7 @@ func (s AuthStore) RevokeAPIToken(ctx context.Context, id string, audit auth.Aud
 	return changed, err
 }
 func (s AuthStore) APITokenByHash(ctx context.Context, hash []byte) (auth.APIToken, error) {
-	row := s.DB.Read.QueryRowContext(ctx, `SELECT id,name,token_prefix,scopes_json,enabled,expires_at_ms,last_used_at_ms,created_at_ms,updated_at_ms,revoked_at_ms FROM api_tokens WHERE token_hash=?`, hash)
+	row := s.DB.Read.QueryRowContext(ctx, apiTokenSelect+` WHERE token_hash=?`, hash)
 	item, err := scanAPIToken(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.APIToken{}, auth.ErrTokenInvalid
@@ -243,17 +264,22 @@ type scanner interface{ Scan(...any) error }
 
 func scanAPIToken(row scanner) (auth.APIToken, error) {
 	var item auth.APIToken
-	var scopes string
-	var enabled int
+	var scopes, allowed string
+	var enabled, reject int
+	var defaultRoute sql.NullString
 	var expires, last, revoked sql.NullInt64
 	var created, updated int64
-	err := row.Scan(&item.ID, &item.Name, &item.Prefix, &scopes, &enabled, &expires, &last, &created, &updated, &revoked)
+	err := row.Scan(&item.ID, &item.Name, &item.Prefix, &scopes, &allowed, &defaultRoute, &reject, &item.RatePerSecond, &item.Burst, &enabled, &expires, &last, &created, &updated, &revoked)
 	if err != nil {
 		return item, err
 	}
 	if err := json.Unmarshal([]byte(scopes), &item.Scopes); err != nil {
 		return item, err
 	}
+	if err := json.Unmarshal([]byte(allowed), &item.AllowedChannelIDs); err != nil {
+		return item, err
+	}
+	item.DefaultRouteKey, item.RejectIfNoRoute = defaultRoute.String, reject == 1
 	item.Enabled = enabled == 1
 	item.CreatedAt = fromMillis(created)
 	item.UpdatedAt = fromMillis(updated)
@@ -262,6 +288,9 @@ func scanAPIToken(row scanner) (auth.APIToken, error) {
 	item.RevokedAt = timePtr(revoked)
 	return item, nil
 }
+
+const apiTokenSelect = `SELECT id,name,token_prefix,scopes_json,allowed_channel_ids_json,default_route_key,reject_if_no_route,rate_per_second,burst,enabled,expires_at_ms,last_used_at_ms,created_at_ms,updated_at_ms,revoked_at_ms FROM api_tokens`
+
 func insertSession(ctx context.Context, tx *sql.Tx, item auth.Session) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO admin_sessions(id,token_hash,user_id,csrf_token_hash,ip_address,user_agent,created_at_ms,last_seen_at_ms,expires_at_ms) VALUES(?,?,?,?,?,?,?,?,?)`, item.ID, item.TokenHash, item.UserID, item.CSRFHash, item.IPAddress, item.UserAgent, millis(item.CreatedAt), millis(item.LastSeenAt), millis(item.ExpiresAt))
 	return err

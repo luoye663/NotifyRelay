@@ -436,10 +436,157 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listRoutes"];
+        put?: never;
+        post: operations["createRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/routes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getRoute"];
+        put: operations["updateRoute"];
+        post?: never;
+        delete: operations["deleteRoute"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/routes/reorder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reorderRoutes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/routes/test-match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["testRouteMatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ingestMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/messages/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ingestMessageBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/messages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getOwnMessage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        MessageInput: {
+            title?: string;
+            content: string;
+            /** @enum {string} */
+            content_format?: "text" | "markdown";
+            /** @enum {string} */
+            level?: "debug" | "info" | "success" | "warning" | "error" | "critical";
+            source?: string;
+            route_key?: string;
+            /** Format: uri */
+            url?: string;
+            tags?: string[];
+            metadata?: {
+                [key: string]: unknown;
+            };
+            idempotency_key?: string;
+            /** Format: date-time */
+            scheduled_at?: string;
+            /** Format: date-time */
+            expires_at?: string;
+            channel_ids?: string[];
+        };
+        Route: {
+            id?: string;
+            name: string;
+            priority: number;
+            enabled: boolean;
+            stop_on_match: boolean;
+            match: {
+                [key: string]: unknown;
+            };
+            targets: {
+                [key: string]: unknown;
+            }[];
+        };
         SecretState: {
             is_set: boolean;
             masked: string;
@@ -651,6 +798,11 @@ export interface components {
                     /** Format: date-time */
                     expires_at?: string | null;
                     enabled?: boolean;
+                    allowed_channel_ids?: string[];
+                    default_route_key?: string;
+                    reject_if_no_route?: boolean;
+                    rate_per_second?: number;
+                    burst?: number;
                 };
             };
         };
@@ -700,6 +852,16 @@ export interface components {
                     draft: components["schemas"]["TemplateDraft"];
                     message: components["schemas"]["TemplateMessage"];
                 };
+            };
+        };
+        Route: {
+            content: {
+                "application/json": components["schemas"]["Route"];
+            };
+        };
+        Message: {
+            content: {
+                "application/json": components["schemas"]["MessageInput"];
             };
         };
     };
@@ -1217,6 +1379,151 @@ export interface operations {
         responses: {
             200: components["responses"]["Success"];
             422: components["responses"]["Error"];
+        };
+    };
+    listRoutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+        };
+    };
+    createRoute: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Route"];
+        responses: {
+            201: components["responses"]["Success"];
+            422: components["responses"]["Error"];
+        };
+    };
+    getRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            404: components["responses"]["Error"];
+        };
+    };
+    updateRoute: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path: {
+                id: components["parameters"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Route"];
+        responses: {
+            200: components["responses"]["Success"];
+        };
+    };
+    deleteRoute: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path: {
+                id: components["parameters"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+        };
+    };
+    reorderRoutes: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+        };
+    };
+    testRouteMatch: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+        };
+    };
+    ingestMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Message"];
+        responses: {
+            202: components["responses"]["Success"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    ingestMessageBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Success"];
+        };
+    };
+    getOwnMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            404: components["responses"]["Error"];
         };
     };
 }

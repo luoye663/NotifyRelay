@@ -1,0 +1,105 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/routing"
+)
+
+func (h *Handler) listRoutes(w http.ResponseWriter, r *http.Request) {
+	items, err := h.routes.List(r.Context())
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": items, "revision": h.routes.Revision()})
+}
+func (h *Handler) getRoute(w http.ResponseWriter, r *http.Request) {
+	item, err := h.routes.Get(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, routing.ErrNotFound) {
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "路由不存在")
+		return
+	}
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+func (h *Handler) createRoute(w http.ResponseWriter, r *http.Request) {
+	var input routing.Rule
+	if !decode(w, r, &input) {
+		return
+	}
+	item, err := h.routes.Create(r.Context(), input, h.routeActor(r))
+	if err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusCreated, item)
+}
+func (h *Handler) updateRoute(w http.ResponseWriter, r *http.Request) {
+	var input routing.Rule
+	if !decode(w, r, &input) {
+		return
+	}
+	item, err := h.routes.Update(r.Context(), chi.URLParam(r, "id"), input, h.routeActor(r))
+	if err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+func (h *Handler) deleteRoute(w http.ResponseWriter, r *http.Request) {
+	if err := h.routes.Delete(r.Context(), chi.URLParam(r, "id"), h.routeActor(r)); err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"deleted": true})
+}
+func (h *Handler) reorderRoutes(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		IDs []string `json:"ids"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	if err := h.routes.Reorder(r.Context(), request.IDs, h.routeActor(r)); err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"reordered": true})
+}
+func (h *Handler) testRouteMatch(w http.ResponseWriter, r *http.Request) {
+	var message routing.Message
+	if !decode(w, r, &message) {
+		return
+	}
+	if message.Metadata == nil {
+		message.Metadata = map[string]any{}
+	}
+	response.JSON(w, r, http.StatusOK, h.routes.Test(message))
+}
+func (h *Handler) routeActor(r *http.Request) routing.Actor {
+	session := currentSession(r)
+	client := h.client(r)
+	return routing.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress}
+}
+func routeError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, routing.ErrNotFound) {
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "路由不存在")
+		return
+	}
+	if errors.Is(err, routing.ErrInvalid) {
+		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "路由规则不合法")
+		return
+	}
+	if errors.Is(err, routing.ErrInUse) {
+		apiError(w, r, http.StatusConflict, "ROUTE_IN_USE", "路由存在摘要历史，不能删除")
+		return
+	}
+	internalError(w, r)
+}

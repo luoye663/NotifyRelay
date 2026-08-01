@@ -18,6 +18,7 @@ const Filename = "notifyrelay.db"
 type Database struct {
 	Read  *sql.DB
 	Write *sql.DB
+	Path  string
 }
 
 func Open(ctx context.Context, dataDir string) (*Database, error) {
@@ -72,7 +73,7 @@ func Connect(ctx context.Context, dataDir string) (*Database, error) {
 		return nil, fmt.Errorf("connect read database: %w", err)
 	}
 
-	return &Database{Read: readDB, Write: writeDB}, nil
+	return &Database{Read: readDB, Write: writeDB, Path: path}, nil
 }
 
 func DSN(path string, readOnly bool) string {
