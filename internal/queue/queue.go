@@ -144,6 +144,11 @@ type runtime struct {
 	lastSuccessPersist                                  time.Time
 }
 
+type runtimeHealth struct {
+	failures, retryableFailures, circuitLevel int
+	lastSuccessPersist                        time.Time
+}
+
 func NewManager(store Store, registry *providers.Registry, manager *secrets.Manager, timeSource clock.Clock, generator ids.Generator, logger *slog.Logger, jitter Jitter) *Manager {
 	if jitter == nil {
 		jitter = randomJitter
@@ -303,18 +308,19 @@ func (r *runtime) work(item ClaimedDelivery) {
 	defer r.completionMu.Unlock()
 	now := r.manager.clock.Now()
 	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: result.Retryable}
+	r.mu.Lock()
+	candidate := runtimeHealth{failures: r.failures, retryableFailures: r.retryableFailures, circuitLevel: r.circuitLevel, lastSuccessPersist: r.lastSuccessPersist}
+	r.mu.Unlock()
 	if result.Err != nil {
 		completion.ErrorMessage = result.Err.Error()
 	}
 	if result.Success {
 		completion.Outcome, completion.HealthStatus = "success", "healthy"
-		r.mu.Lock()
-		completion.PersistHealth = r.failures > 0 || r.lastSuccessPersist.IsZero() || !now.Before(r.lastSuccessPersist.Add(30*time.Second))
+		completion.PersistHealth = candidate.failures > 0 || candidate.lastSuccessPersist.IsZero() || !now.Before(candidate.lastSuccessPersist.Add(30*time.Second))
 		if completion.PersistHealth {
-			r.lastSuccessPersist = now
+			candidate.lastSuccessPersist = now
 		}
-		r.failures, r.retryableFailures, r.circuitLevel = 0, 0, 0
-		r.mu.Unlock()
+		candidate.failures, candidate.retryableFailures, candidate.circuitLevel = 0, 0, 0
 	} else if !result.Retryable || item.AttemptNo >= item.MaxAttempts {
 		completion.Outcome = "permanent_failure"
 		if result.HTTPStatus == 401 || result.HTTPStatus == 403 {
@@ -322,13 +328,12 @@ func (r *runtime) work(item ClaimedDelivery) {
 		} else {
 			completion.HealthStatus = "degraded"
 		}
-		r.mu.Lock()
-		r.failures++
-		completion.ConsecutiveFailures = r.failures
+		candidate.failures++
+		completion.ConsecutiveFailures = candidate.failures
 		if result.Retryable {
-			r.retryableFailures++
+			candidate.retryableFailures++
 		} else {
-			r.retryableFailures = 0
+			candidate.retryableFailures = 0
 		}
 		if result.HTTPStatus == 401 || result.HTTPStatus == 403 {
 			completion.BlockedUntil = now.Add(30 * time.Second)
@@ -336,10 +341,11 @@ func (r *runtime) work(item ClaimedDelivery) {
 		if result.HTTPStatus == 429 && result.RetryAfter > 0 {
 			completion.BlockedUntil = now.Add(result.RetryAfter)
 		}
-		if r.retryableFailures >= 5 {
-			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(r.nextCircuitBlock()))
+		if candidate.retryableFailures >= 5 {
+			var block time.Duration
+			block, candidate.circuitLevel = nextCircuitBlock(candidate.circuitLevel)
+			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(block))
 		}
-		r.mu.Unlock()
 	} else {
 		completion.Outcome, completion.HealthStatus = "retry", "degraded"
 		delay := r.manager.backoff(item.AttemptNo)
@@ -347,17 +353,17 @@ func (r *runtime) work(item ClaimedDelivery) {
 			delay = result.RetryAfter
 		}
 		completion.RetryAfter, completion.AvailableAt = now.Add(delay), now.Add(delay)
-		r.mu.Lock()
-		r.failures++
-		r.retryableFailures++
-		completion.ConsecutiveFailures = r.failures
+		candidate.failures++
+		candidate.retryableFailures++
+		completion.ConsecutiveFailures = candidate.failures
 		if result.HTTPStatus == 429 {
 			completion.BlockedUntil = now.Add(delay)
 		}
-		if r.retryableFailures >= 5 {
-			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(r.nextCircuitBlock()))
+		if candidate.retryableFailures >= 5 {
+			var block time.Duration
+			block, candidate.circuitLevel = nextCircuitBlock(candidate.circuitLevel)
+			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(block))
 		}
-		r.mu.Unlock()
 	}
 	completeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -368,14 +374,16 @@ func (r *runtime) work(item ClaimedDelivery) {
 	}
 	if !updated {
 		r.manager.logger.Warn("stale delivery completion ignored", "component", "queue", "delivery_id", item.ID)
+		return
 	}
+	r.mu.Lock()
+	r.failures, r.retryableFailures, r.circuitLevel, r.lastSuccessPersist = candidate.failures, candidate.retryableFailures, candidate.circuitLevel, candidate.lastSuccessPersist
+	r.mu.Unlock()
 }
 
-func (r *runtime) nextCircuitBlock() time.Duration {
+func nextCircuitBlock(level int) (time.Duration, int) {
 	blocks := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
-	level := min(r.circuitLevel, len(blocks)-1)
-	r.circuitLevel++
-	return blocks[level]
+	return blocks[min(level, len(blocks)-1)], level + 1
 }
 
 func later(left, right time.Time) time.Time {

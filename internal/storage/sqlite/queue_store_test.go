@@ -2,6 +2,8 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -206,6 +208,55 @@ func TestRecoverExpiredCancelsMessageThatExpiredWhileProcessing(t *testing.T) {
 	}
 	if item.Status != "cancelled" || item.LastErrorCode != "MESSAGE_EXPIRED" || item.Attempts[0].Outcome != "abandoned" {
 		t.Fatalf("delivery=%+v", item)
+	}
+}
+
+func TestDeadLetterCancelBatchRejectsNonDeadAndRollsBackEverything(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "dead", "normal", true, 3, now)
+	seedAdditionalDelivery(t, db, "channel", "pending", "normal", 3, now, nil)
+	if _, err := db.Write.Exec(`UPDATE deliveries SET status='dead',completed_at_ms=? WHERE id='dead'`, millis(now)); err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	actor := queue.Actor{ID: "admin", RequestID: "request"}
+	newIDCalls := 0
+	_, err := store.Batch(context.Background(), []string{"dead", "pending"}, false, actor, now, func() (string, error) {
+		newIDCalls++
+		return "unused", nil
+	})
+	if !errors.Is(err, queue.ErrConflict) {
+		t.Fatalf("mixed dead batch error = %v, want conflict", err)
+	}
+	assertDeliveryStatus(t, db.Read, "dead", "dead")
+	assertDeliveryStatus(t, db.Read, "pending", "pending")
+	if newIDCalls != 0 {
+		t.Fatalf("ID generator called %d times for cancel batch", newIDCalls)
+	}
+	var audits int
+	if err := db.Read.QueryRow(`SELECT count(*) FROM audit_logs WHERE action IN ('delivery.cancel','dead_letter.cancel_batch')`).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if audits != 0 {
+		t.Fatalf("rolled back batch audits = %d, want 0", audits)
+	}
+
+	_, err = store.Batch(context.Background(), []string{"dead", "missing"}, false, actor, now, func() (string, error) { return "unused", nil })
+	if !errors.Is(err, queue.ErrNotFound) {
+		t.Fatalf("missing dead batch error = %v, want not found", err)
+	}
+	assertDeliveryStatus(t, db.Read, "dead", "dead")
+}
+
+func assertDeliveryStatus(t *testing.T, db *sql.DB, id, want string) {
+	t.Helper()
+	var got string
+	if err := db.QueryRow(`SELECT status FROM deliveries WHERE id=?`, id).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("delivery %s status = %q, want %q", id, got, want)
 	}
 }
 

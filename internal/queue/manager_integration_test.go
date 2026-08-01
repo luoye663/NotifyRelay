@@ -2,9 +2,12 @@ package queue_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,6 +135,124 @@ func TestFiveRetryableFailuresOpenCircuit(t *testing.T) {
 	}
 }
 
+func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
+	t.Run("retryable failure is discarded", func(t *testing.T) {
+		db := openQueueDB(t)
+		now := time.Now()
+		seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
+		seedRuntimeDelivery(t, db, "channel", "stale-failure", "normal", now)
+		entered, release := make(chan struct{}), make(chan struct{})
+		provider := controlledProvider(entered, release)
+		store := newObservedStore(sqlite.QueueStore{DB: db}, "stale-failure")
+		manager := newManagerWithStore(t, store, provider)
+		startManager(t, manager)
+		waitSignal(t, entered, "stale failure Provider.Send")
+		if err := store.Store.Cancel(context.Background(), "stale-failure", queue.Actor{}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		waitSignal(t, store.staleDone, "stale failure completion")
+		for i := 0; i < 4; i++ {
+			seedRuntimeDelivery(t, db, "channel", fmt.Sprintf("valid-failure-%d", i), "normal", time.Now())
+		}
+		for i := 0; i < 4; i++ {
+			waitStatus(t, db, fmt.Sprintf("valid-failure-%d", i), "retry")
+		}
+		assertChannelFailures(t, db, 4, false)
+	})
+
+	t.Run("success is discarded", func(t *testing.T) {
+		db := openQueueDB(t)
+		now := time.Now()
+		seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
+		entered, release := make(chan struct{}), make(chan struct{})
+		provider := controlledProvider(entered, release)
+		store := newObservedStore(sqlite.QueueStore{DB: db}, "stale-success")
+		manager := newManagerWithStore(t, store, provider)
+		startManager(t, manager)
+		for i := 0; i < 2; i++ {
+			seedRuntimeDelivery(t, db, "channel", fmt.Sprintf("initial-failure-%d", i), "normal", time.Now())
+		}
+		for i := 0; i < 2; i++ {
+			id := fmt.Sprintf("initial-failure-%d", i)
+			waitStatus(t, db, id, "retry")
+			if err := store.Store.Cancel(context.Background(), id, queue.Actor{}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertChannelFailures(t, db, 2, false)
+		seedRuntimeDelivery(t, db, "channel", "stale-success", "normal", time.Now())
+		waitSignal(t, entered, "stale success Provider.Send")
+		if err := store.Store.Cancel(context.Background(), "stale-success", queue.Actor{}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		waitSignal(t, store.staleDone, "stale success completion")
+		seedRuntimeDelivery(t, db, "channel", "final-failure", "normal", time.Now())
+		waitStatus(t, db, "final-failure", "retry")
+		assertChannelFailures(t, db, 3, false)
+	})
+}
+
+type observedStore struct {
+	queue.Store
+	staleID   string
+	staleDone chan struct{}
+	once      sync.Once
+}
+
+func newObservedStore(store queue.Store, staleID string) *observedStore {
+	return &observedStore{Store: store, staleID: staleID, staleDone: make(chan struct{})}
+}
+
+func (s *observedStore) Complete(ctx context.Context, completion queue.Completion) (bool, error) {
+	updated, err := s.Store.Complete(ctx, completion)
+	if completion.DeliveryID == s.staleID {
+		s.once.Do(func() { close(s.staleDone) })
+	}
+	return updated, err
+}
+
+func controlledProvider(entered chan<- struct{}, release <-chan struct{}) providerWithResult {
+	var once sync.Once
+	return providerWithResult{send: func(ctx context.Context, _ any, payload providers.RenderedPayload) providers.SendResult {
+		id, _ := payload.Value.(map[string]any)["id"].(string)
+		if strings.HasPrefix(id, "stale-") {
+			once.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return providers.SendResult{Retryable: true, ProviderCode: "CONTEXT_DONE", Err: ctx.Err()}
+			}
+			if id == "stale-success" {
+				return providers.SendResult{Success: true, HTTPStatus: 200, ProviderCode: "OK"}
+			}
+		}
+		return providers.SendResult{Retryable: true, HTTPStatus: 503, ProviderCode: "SERVER_ERROR"}
+	}}
+}
+
+func waitSignal(t *testing.T, signal <-chan struct{}, name string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", name)
+	}
+}
+
+func assertChannelFailures(t *testing.T, db *sqlite.Database, want int, blocked bool) {
+	t.Helper()
+	var failures int
+	var blockedUntil sql.NullInt64
+	if err := db.Read.QueryRow(`SELECT consecutive_failures,blocked_until_ms FROM channels WHERE id='channel'`).Scan(&failures, &blockedUntil); err != nil {
+		t.Fatal(err)
+	}
+	if failures != want || blockedUntil.Valid != blocked {
+		t.Fatalf("channel failures=%d blocked=%v, want failures=%d blocked=%v", failures, blockedUntil.Valid, want, blocked)
+	}
+}
+
 type providerWithResult struct {
 	send func(context.Context, any, providers.RenderedPayload) providers.SendResult
 }
@@ -165,6 +286,10 @@ func openQueueDB(t *testing.T) *sqlite.Database {
 }
 func newManager(t *testing.T, db *sqlite.Database, p providers.Provider) *queue.Manager {
 	t.Helper()
+	return newManagerWithStore(t, sqlite.QueueStore{DB: db}, p)
+}
+func newManagerWithStore(t *testing.T, store queue.Store, p providers.Provider) *queue.Manager {
+	t.Helper()
 	registry := providers.NewRegistry()
 	if err := registry.Register(p); err != nil {
 		t.Fatal(err)
@@ -173,7 +298,7 @@ func newManager(t *testing.T, db *sqlite.Database, p providers.Provider) *queue.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return queue.NewManager(sqlite.QueueStore{DB: db}, registry, managerKey, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(io.Discard, nil)), func(d time.Duration) time.Duration { return d })
+	return queue.NewManager(store, registry, managerKey, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(io.Discard, nil)), func(d time.Duration) time.Duration { return d })
 }
 func startManager(t *testing.T, m *queue.Manager) {
 	t.Helper()
@@ -206,7 +331,7 @@ func seedRuntimeDelivery(t *testing.T, db *sqlite.Database, channel, id, kind st
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'fake',1,'pending','{}','hash',3,?,?,?)`, id, message, channel, kind, channel, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+	_, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'fake',1,'pending',json_object('id',?),'hash',3,?,?,?)`, id, message, channel, kind, channel, id, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}

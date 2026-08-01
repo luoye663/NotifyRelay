@@ -272,6 +272,11 @@ func (s QueueStore) Batch(ctx context.Context, ids []string, replay bool, actor 
 	created := []string{}
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		for _, id := range ids {
+			if err := requireDead(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		for _, id := range ids {
 			if replay {
 				value, err := newID()
 				if err != nil {
@@ -292,6 +297,21 @@ func (s QueueStore) Batch(ctx context.Context, ids []string, replay bool, actor 
 		return insertQueueAudit(ctx, tx, actor, action, "", map[string]any{"delivery_ids": ids, "created_ids": created}, now)
 	})
 	return created, err
+}
+
+func requireDead(ctx context.Context, tx *sql.Tx, id string) error {
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT status FROM deliveries WHERE id=?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return queue.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status != "dead" {
+		return queue.ErrConflict
+	}
+	return nil
 }
 
 const deliverySelect = `SELECT d.id,d.message_id,d.channel_id,d.channel_name_snapshot,d.provider_type_snapshot,d.kind,d.status,coalesce(d.replay_of_delivery_id,''),d.priority,d.attempt_count,d.max_attempts,d.available_at_ms,d.lease_until_ms,d.first_attempt_at_ms,d.completed_at_ms,coalesce(d.provider_message_id,''),coalesce(d.last_error_code,''),coalesce(d.last_error_message,''),d.last_http_status,d.created_at_ms,d.updated_at_ms FROM deliveries d`
