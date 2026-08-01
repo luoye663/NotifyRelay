@@ -83,3 +83,15 @@
 - 验收问题与纠正：先前进度把 live E2E 的整体通过等同于完整 Provider 动态表单真实验收，证据不足。现由 desktop/mobile live 用例显式等待真实 `GET /api/admin/v1/provider-types` 的 200 响应并确认其中含 `telegram`/`schema_version=1`，随后选择 Telegram 并断言 Bot Token、Chat ID 和 Schema v1；全流程监听并断言未产生任何 `/api/admin/v1/channels` 写请求。
 - 验证摘要：使用全新临时 data 和 `127.0.0.1:18086` 单 Go API 运行完整并行 live E2E，bootstrap、desktop/mobile live 及 desktop/mobile mock 共 `5 passed`；验收后通过一次性只读 modernc SQLite 查询确认 `channels=0`。服务关闭后 WAL/SHM 不存在，临时进程、数据和查询程序已清理。`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`make check` 和 `git diff --check` 均退出 0；Node.js 仍为 22.22.3，并出现目标 Node 24 engine 警告。
 - 边界：仅增强真实浏览器测试，没有新增或调用 Channel 保存接口，没有修改产品代码、数据库迁移或阶段 5 功能。
+
+## 阶段 5：Channel CRUD、Secret 更新语义和测试任务入口
+
+- 状态：成功
+- 开始时间：2026-08-01T14:21:54+08:00
+- 完成时间：2026-08-01T14:41:42+08:00
+- Git 实现提交哈希：`3b153a9ae84294a0da4c109e0241c48c872c1f92`
+- 验证摘要：阶段 15.1 的 Go 格式化、完整测试、vet、前端 lint 与 Vitest 均退出 0；最终 `make check` 退出 0，包含 race、格式、API 类型一致性和生产构建；默认 desktop/mobile Playwright 为 2 passed/3 skipped；全新隔离 Go API 的 desktop/mobile live E2E 为 5 passed。真实浏览器各自完成 Fake Channel 创建、编辑、测试入队、启用、禁用和归档；隔离库确认 `channels=2`、`kind=test/status=pending` Delivery 为 2、`delivery_attempts=0`、审计值匹配为 0，LocalStorage 为空。
+- 关键决策：Channel Service 统一执行 Provider Schema 默认值、公开配置/Secret 拆分、Provider Decode/Validate 和 Secret 三态合并；Secret Map 使用现有 AES-GCM Manager 与精确 Channel ID + Provider Type AAD。创建、更新、启停、归档、克隆、测试任务及审计均通过 SQLite 显式单事务；克隆以新 Channel AAD 重新加密并默认禁用；测试仅写系统 Message 和 pending/test Delivery，不调用 Render/Send。任何连接配置或 Secret 实际变化才递增 `config_version` 并重置 health、失败计数和 blocked 时间；Provider Type 不可修改。API/前端只返回静态 `********` mask 和 `is_set`，不回显 Secret。
+- 偏差：新增集成测试首次发现 Channel 审计 INSERT 多一个 SQL 占位符并退出 1，修正后事务测试及完整测试通过；首次 `make check` 在新增 Vue 测试的 DOM 元素类型推断处退出 2，显式收窄为 `HTMLInputElement` 后完整重跑通过；真实服务首次后台启动命令超时且未启动进程，改用独立 session 启动后验收通过。执行环境仍为 Node.js 22.22.3，低于目标 Node 24，pnpm 全程有 engine 警告，未视为 Node 24 验证。
+- 未解决问题：实际远程仓库地址与占位 Go Module 替换值仍未知；Node.js 24 LTS 环境验证尚未执行。阶段 5 不包含模板、路由/Ingest、Scheduler/Worker/Retry/Dead、真实 Provider 网络发送或 Security Headers；`0001_initial.sql` 未修改。
+- 下一阶段最小上下文：阶段 5 已提供可安全创建多个实例的 Channel Store/Service/DTO、完整管理 API/OpenAPI、加密 Secret 更新语义、生命周期/健康/版本、审计及 pending 测试任务入口和管理页面。阶段 6 只应实现模板 CRUD、编译、Preview 与默认模板，并复用现有 Provider Render 契约和 Channel Provider Type；不得消费 pending Delivery、启动 Worker、实现路由/Ingest 或真实网络发送。

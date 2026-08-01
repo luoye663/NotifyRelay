@@ -85,3 +85,16 @@
 - 命令与退出码：全新临时 data 启动 `127.0.0.1:18086` 后执行 `NOTIFYRELAY_LIVE_E2E=1 NOTIFYRELAY_API_TARGET=http://127.0.0.1:18086 pnpm --dir web run e2e` (0，`5 passed`)；一次性只读 modernc SQLite 查询 `SELECT COUNT(*) FROM channels` (0，`channels=0`)；服务关闭及 WAL/SHM、临时查询程序/数据/进程清理检查 (0)；`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node engine 警告)；`pnpm --dir web test --run` (0，2 files/5 tests，Node engine 警告)；`make check` (0，含 race、API 类型检查和前端构建)；`git diff --check` (0)。
 - 边界与风险：测试修复仅修改 live E2E；没有 Channel Store/CRUD/Secret 持久化、数据库 schema、真实发送或其他阶段 5+ 修改。Node.js 22.22.3 仍低于目标 Node 24。
 - 修复提交哈希：`55d0a62348e77c4ab8c229af356ef6bd7f1008be`
+
+## 阶段 5：Channel CRUD、Secret 更新语义和测试任务入口
+
+- 状态：成功
+- 时间：2026-08-01T14:21:54+08:00 至 2026-08-01T14:41:42+08:00
+- 完成项：Channel Store/Service/DTO；多个同 Provider 实例；Schema 默认值、公开配置与 Secret 拆分和 Provider Decode/Validate；AES-GCM Secret Map 与 Channel ID + Provider Type AAD；Secret 缺省保持、非空替换、空字符串保持、`clear_secret_keys` 显式清除及 Required 清除拒绝；Provider Type 不可变；默认禁用；启用、禁用、归档、克隆；归档事务禁用引用目标；Secret mask、详情/列表和 health；配置变化版本递增及 health/blocked/连续失败重置；全部管理写审计且摘要仅含动作/字段名；系统 Message + pending/test Delivery 数据入口；Channel API/OpenAPI/生成类型；桌面和移动管理页面及 Secret 清除控件。
+- 变更文件：新增 `internal/channels/service.go` 与集成测试、`internal/storage/sqlite/channel_store.go`、`internal/httpapi/admin/channels.go`、`web/src/channels/api.ts`；修改应用/CLI/Router/管理 Handler 接线与测试、OpenAPI 和生成类型、DynamicForm、Channel 页面、App/CSS 及 mock/live E2E。未修改 `migrations/0001_initial.sql`，未新增迁移。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node engine 警告)；`pnpm --dir web test --run` (0，2 files/6 tests，Node engine 警告)；`pnpm --dir web run api:generate` (0)；`pnpm --dir web run build` (0)；默认 `pnpm --dir web run e2e` (0，desktop/mobile mock 2 passed，live 3 skipped)；隔离 API `NOTIFYRELAY_LIVE_E2E=1 NOTIFYRELAY_API_TARGET=http://127.0.0.1:18087 pnpm --dir web run e2e` (0，5 passed)；最终 `make check` (0，包含 race、格式、lint、Vitest、API 类型检查和构建)；`git diff --check` (0)。集成测试首轮因审计 SQL 占位符错误退出 1，修正后通过；首次 `make check` 因 Vue 测试 DOM 类型推断退出 2，修正后完整重跑通过。
+- 测试结果：两个同类型 Channel 可独立创建；创建默认禁用；密文不含明文且错误 Channel AAD 解密失败；Secret 保存、空值保持、替换、可选清除和 Required 清除回滚；非法配置不产生 Channel/Secret/审计半记录；配置变化递增版本并重置 health、blocked 和连续失败；归档禁用目标且不能启用/测试；Provider Type 更新冲突；克隆重新加密并禁用；列表/API/审计无明文 Secret；测试入口仅生成系统 Message 和 pending/test Delivery，Spy Provider `Send` 调用为 0、attempt 为 0。真实 desktop/mobile 各自完成 Fake 创建、编辑、测试、启用、禁用、归档；验收库为 `channels=2 pending_tests=2 attempts=0 audit_value_matches=0`，LocalStorage 为空。
+- 技术决策：Service 是 Schema、Secret 和状态语义边界，Store 只执行参数化 SQL 与显式事务；创建和更新在写事务前完成完整校验和加密，Store 将 Channel/Secret/审计作为单一原子写；Secret mask 固定为 `********`，不暴露尾字符；仅公开配置或 Secret 的实际变化递增 `config_version` 和重置连接健康，名称/投递参数变化不伪造连接版本；克隆解密后必须绑定新 Channel AAD；测试 payload 是无密钥的阶段 5 固定快照，不实现模板，且阶段 8 前不消费任务。
+- 偏差与风险：真实验收服务首次后台启动命令超时且未产生服务，改用独立 session 后成功，验收结束已优雅停止并清理数据。当前 Node.js 22.22.3 低于目标 Node 24，所有 pnpm 命令有 engine 警告，未进行 Node 24 验证；实际远程地址和占位 Go Module 仍未知。没有实现阶段 6 模板、阶段 7 路由/Ingest、阶段 8 Worker/Retry/Dead、阶段 9 网络发送或阶段 13 Security Headers。
+- 下一阶段最小上下文：Channel 管理、加密配置、Secret mask、配置版本和 pending 测试 Delivery 已可复用；阶段 6 只实现模板 Store/Service/API/UI、受控模板编译与 Preview、默认模板和 Provider Render 接口适配。不得开始路由/Ingest、队列消费、重试调度或真实 Provider `Send`。
+- 实现提交哈希：`3b153a9ae84294a0da4c109e0241c48c872c1f92`
