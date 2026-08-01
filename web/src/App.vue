@@ -82,6 +82,6 @@ async function run(action: () => Promise<void>) {
         新建通道
       </button>
     </section>
-    <NewChannelPage v-else />
+    <NewChannelPage v-else @close="view = 'home'" />
   </main>
 </template>

@@ -12,6 +12,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/secrets"
 	"github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
@@ -22,7 +23,7 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	database := openTestDatabase(t)
-	application := New(logger, clock.System{}, ids.Fixed("request-id"), database, httpapi.Config{BindLoopback: true})
+	application := New(logger, clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- application.Serve(ctx, listener) }()
@@ -74,7 +75,7 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	application := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), database, httpapi.Config{BindLoopback: true})
+	application := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
 	application.ready.Store(true)
 	if !application.Ready(context.Background()) {
 		t.Fatal("application is not ready with a healthy current database")
@@ -85,4 +86,13 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	if application.Ready(context.Background()) {
 		t.Fatal("application remained ready after database closed")
 	}
+}
+
+func testSecretManager(t *testing.T) *secrets.Manager {
+	t.Helper()
+	manager, err := secrets.NewManager(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager
 }

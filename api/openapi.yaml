@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.4.0
+  version: 0.5.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -144,6 +144,85 @@ paths:
                   request_id: { type: string }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels:
+    get:
+      operationId: listChannels
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createChannel
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/ChannelCreate" }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}:
+    get:
+      operationId: getChannel
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateChannel
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      requestBody: { $ref: "#/components/requestBodies/ChannelUpdate" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/enable:
+    post:
+      operationId: enableChannel
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/disable:
+    post:
+      operationId: disableChannel
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/channels/{id}/archive:
+    post:
+      operationId: archiveChannel
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/channels/{id}/clone:
+    post:
+      operationId: cloneChannel
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/channels/{id}/test:
+    post:
+      operationId: testChannel
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "202": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/health:
+    get:
+      operationId: getChannelHealth
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     ID:
@@ -196,7 +275,80 @@ components:
                   enum: [messages:send, messages:read:self, messages:send:direct, messages:send:routes-and-direct]
               expires_at: { type: [string, "null"], format: date-time }
               enabled: { type: boolean }
+    ChannelCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, provider_type, config]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 128 }
+              provider_type: { type: string }
+              config: { type: object, additionalProperties: true }
+              rate_per_second: { type: number, exclusiveMinimum: 0 }
+              burst: { type: integer, minimum: 1 }
+              max_concurrency: { type: integer, minimum: 1, maximum: 64 }
+              timeout_ms: { type: integer, minimum: 1000, maximum: 120000 }
+              max_attempts: { type: integer, minimum: 1, maximum: 32 }
+    ChannelUpdate:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              name: { type: string, minLength: 1, maxLength: 128 }
+              provider_type: { type: string, description: Immutable after creation }
+              config: { type: object, additionalProperties: true }
+              clear_secret_keys: { type: array, uniqueItems: true, items: { type: string } }
+              rate_per_second: { type: number, exclusiveMinimum: 0 }
+              burst: { type: integer, minimum: 1 }
+              max_concurrency: { type: integer, minimum: 1, maximum: 64 }
+              timeout_ms: { type: integer, minimum: 1000, maximum: 120000 }
+              max_attempts: { type: integer, minimum: 1, maximum: 32 }
   schemas:
+    SecretState:
+      type: object
+      required: [is_set, masked]
+      properties:
+        is_set: { type: boolean }
+        masked: { type: string }
+    ChannelHealth:
+      type: object
+      required: [status, consecutive_failures]
+      properties:
+        status: { type: string, enum: [unknown, healthy, degraded, error] }
+        consecutive_failures: { type: integer, minimum: 0 }
+        blocked_until: { type: string, format: date-time }
+        last_test_at: { type: string, format: date-time }
+        last_success_at: { type: string, format: date-time }
+        last_error_at: { type: string, format: date-time }
+        last_error_code: { type: string }
+        last_error_message: { type: string }
+    Channel:
+      type: object
+      required: [id, name, provider_type, provider_schema_version, enabled, config, config_version, rate_per_second, burst, max_concurrency, timeout_ms, max_attempts, health, secrets, created_at, updated_at]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        provider_type: { type: string }
+        provider_schema_version: { type: integer }
+        enabled: { type: boolean }
+        config: { type: object, additionalProperties: true }
+        config_version: { type: integer }
+        rate_per_second: { type: number }
+        burst: { type: integer }
+        max_concurrency: { type: integer }
+        timeout_ms: { type: integer }
+        max_attempts: { type: integer }
+        health: { $ref: "#/components/schemas/ChannelHealth" }
+        secrets:
+          type: object
+          additionalProperties: { $ref: "#/components/schemas/SecretState" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        archived_at: { type: [string, "null"], format: date-time }
     ProviderDefinition:
       type: object
       required: [type, display_name, description, schema_version, capabilities, form, default_rate_limit, default_timeout_ms, default_max_attempts, supported_formats]

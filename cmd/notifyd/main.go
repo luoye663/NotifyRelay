@@ -71,7 +71,8 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return fmt.Errorf("master key: %w", err)
 	}
-	if _, err := secrets.NewManager(masterKey); err != nil {
+	secretManager, err := secrets.NewManager(masterKey)
+	if err != nil {
 		return fmt.Errorf("secret manager: %w", err)
 	}
 	database, err := storage.Open(ctx, cfg.DataDir)
@@ -82,7 +83,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return errors.Join(fmt.Errorf("bind: listen on %s: %w", cfg.Bind, err), database.Close())
 	}
-	application := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, httpapi.Config{
+	application := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, httpapi.Config{
 		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken, TrustedProxies: cfg.TrustedProxyNetworks(),
 	})
 	serveErr := application.Serve(ctx, listener)

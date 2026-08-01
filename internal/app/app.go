@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/channels"
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
+	"github.com/yourname/notifyrelay/internal/secrets"
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
@@ -28,13 +30,14 @@ type App struct {
 	auth   *auth.Service
 }
 
-func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, config httpapi.Config) *App {
+func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, config httpapi.Config) *App {
 	application := &App{logger: logger, db: db}
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
 	providerRegistry := builtin.MustRegistry()
+	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
 	application.auth = authService
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, providerRegistry, config),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, config),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

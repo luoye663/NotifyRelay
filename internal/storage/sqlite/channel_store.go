@@ -1,0 +1,184 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/channels"
+)
+
+type ChannelStore struct{ DB *Database }
+
+func (s ChannelStore) List(ctx context.Context) ([]channels.Channel, error) {
+	rows, err := s.DB.Read.QueryContext(ctx, channelSelect+` ORDER BY c.created_at_ms DESC,c.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []channels.Channel{}
+	for rows.Next() {
+		item, scanErr := scanChannel(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (s ChannelStore) Get(ctx context.Context, id string) (channels.Channel, error) {
+	item, err := scanChannel(s.DB.Read.QueryRowContext(ctx, channelSelect+` WHERE c.id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return channels.Channel{}, channels.ErrNotFound
+	}
+	return item, err
+}
+
+func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit channels.Audit) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		config, err := json.Marshal(item.Config)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO channels(id,name,provider_type,provider_schema_ver,enabled,config_json,config_version,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,health_status,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, item.Name, item.ProviderType, item.ProviderSchemaVersion, boolInt(item.Enabled), string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, millis(item.CreatedAt), millis(item.UpdatedAt))
+		if err != nil {
+			return err
+		}
+		if err := writeChannelSecret(ctx, tx, item); err != nil {
+			return err
+		}
+		return insertChannelAudit(ctx, tx, audit)
+	})
+}
+
+func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configChanged bool, audit channels.Audit) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		config, err := json.Marshal(item.Config)
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE channels SET name=?,config_json=?,config_version=?,rate_per_second=?,burst=?,max_concurrency=?,timeout_ms=?,max_attempts=?,health_status=?,consecutive_failures=?,blocked_until_ms=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, item.Name, string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, item.Health.ConsecutiveFailures, nullableMillis(item.Health.BlockedUntil), millis(item.UpdatedAt), item.ID)
+		if err != nil {
+			return err
+		}
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			return channels.ErrNotFound
+		}
+		if configChanged {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM channel_secrets WHERE channel_id=?`, item.ID); err != nil {
+				return err
+			}
+			if err := writeChannelSecret(ctx, tx, item); err != nil {
+				return err
+			}
+		}
+		return insertChannelAudit(ctx, tx, audit)
+	})
+}
+
+func (s ChannelStore) SetEnabled(ctx context.Context, id string, enabled bool, now time.Time, audit channels.Audit) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, boolInt(enabled), millis(now), id)
+		if err != nil {
+			return err
+		}
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			var archived sql.NullInt64
+			if scanErr := tx.QueryRowContext(ctx, `SELECT archived_at_ms FROM channels WHERE id=?`, id).Scan(&archived); errors.Is(scanErr, sql.ErrNoRows) {
+				return channels.ErrNotFound
+			}
+			if archived.Valid {
+				return channels.ErrArchived
+			}
+			return channels.ErrNotFound
+		}
+		return insertChannelAudit(ctx, tx, audit)
+	})
+}
+
+func (s ChannelStore) Archive(ctx context.Context, id string, now time.Time, audit channels.Audit) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=0,archived_at_ms=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, millis(now), millis(now), id)
+		if err != nil {
+			return err
+		}
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			return channels.ErrNotFound
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE routing_rule_targets SET enabled=0,updated_at_ms=? WHERE channel_id=? AND enabled=1`, millis(now), id); err != nil {
+			return err
+		}
+		return insertChannelAudit(ctx, tx, audit)
+	})
+}
+
+func (s ChannelStore) CreateTest(ctx context.Context, item channels.TestEntry, audit channels.Audit) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		var archived sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT archived_at_ms FROM channels WHERE id=?`, item.ChannelID).Scan(&archived); errors.Is(err, sql.ErrNoRows) {
+			return channels.ErrNotFound
+		} else if err != nil {
+			return err
+		} else if archived.Valid {
+			return channels.ErrArchived
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO messages(id,request_id,source,title,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'routed',?,?,?)`, item.MessageID, item.RequestID, "system:channel_test", "NotifyRelay test", "Channel test delivery", millis(item.CreatedAt), millis(item.CreatedAt), millis(item.CreatedAt))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,'test',?,?,?,'pending',?,?,?,?,?,?)`, item.DeliveryID, item.MessageID, item.ChannelID, item.ChannelName, item.ProviderType, item.ConfigVersion, item.PayloadJSON, item.PayloadHash, item.MaxAttempts, millis(item.CreatedAt), millis(item.CreatedAt), millis(item.CreatedAt))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE channels SET last_test_at_ms=?,updated_at_ms=? WHERE id=?`, millis(item.CreatedAt), millis(item.CreatedAt), item.ChannelID); err != nil {
+			return err
+		}
+		return insertChannelAudit(ctx, tx, audit)
+	})
+}
+
+const channelSelect = `SELECT c.id,c.name,c.provider_type,c.provider_schema_ver,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,c.max_attempts,c.health_status,c.consecutive_failures,c.blocked_until_ms,c.last_test_at_ms,c.last_success_at_ms,c.last_error_at_ms,coalesce(c.last_error_code,''),coalesce(c.last_error_message,''),c.created_at_ms,c.updated_at_ms,c.archived_at_ms,s.cipher_version,s.nonce,s.ciphertext,s.updated_at_ms FROM channels c LEFT JOIN channel_secrets s ON s.channel_id=c.id`
+
+func scanChannel(row scanner) (channels.Channel, error) {
+	var item channels.Channel
+	var config string
+	var enabled int
+	var blocked, lastTest, lastSuccess, lastError, archived sql.NullInt64
+	var cipherVersion, secretUpdated sql.NullInt64
+	var nonce, ciphertext []byte
+	var created, updated int64
+	err := row.Scan(&item.ID, &item.Name, &item.ProviderType, &item.ProviderSchemaVersion, &enabled, &config, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.MaxAttempts, &item.Health.Status, &item.Health.ConsecutiveFailures, &blocked, &lastTest, &lastSuccess, &lastError, &item.Health.LastErrorCode, &item.Health.LastErrorMessage, &created, &updated, &archived, &cipherVersion, &nonce, &ciphertext, &secretUpdated)
+	if err != nil {
+		return item, err
+	}
+	if err := json.Unmarshal([]byte(config), &item.Config); err != nil {
+		return item, err
+	}
+	item.Enabled, item.CreatedAt, item.UpdatedAt = enabled == 1, fromMillis(created), fromMillis(updated)
+	item.ArchivedAt, item.Health.BlockedUntil, item.Health.LastTestAt, item.Health.LastSuccessAt, item.Health.LastErrorAt = timePtr(archived), timePtr(blocked), timePtr(lastTest), timePtr(lastSuccess), timePtr(lastError)
+	if cipherVersion.Valid {
+		item.Secret = &channels.EncryptedSecrets{Version: int(cipherVersion.Int64), Nonce: nonce, Ciphertext: ciphertext, UpdatedAt: fromMillis(secretUpdated.Int64)}
+	}
+	return item, nil
+}
+func writeChannelSecret(ctx context.Context, tx *sql.Tx, item channels.Channel) error {
+	if item.Secret == nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO channel_secrets(channel_id,cipher_version,nonce,ciphertext,updated_at_ms) VALUES(?,?,?,?,?)`, item.ID, item.Secret.Version, item.Secret.Nonce, item.Secret.Ciphertext, millis(item.Secret.UpdatedAt))
+	return err
+}
+func insertChannelAudit(ctx context.Context, tx *sql.Tx, item channels.Audit) error {
+	summary, err := json.Marshal(item.Summary)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,?,'channel',?,?,?,?,?)`, item.ID, nullString(item.ActorID), item.Action, nullString(item.ResourceID), nullString(item.RequestID), nullString(item.IPAddress), string(summary), millis(item.CreatedAt))
+	return err
+}

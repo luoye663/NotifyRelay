@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/channels"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
 	"github.com/yourname/notifyrelay/internal/providers"
@@ -27,13 +28,14 @@ type Config struct {
 }
 type Handler struct {
 	auth      *auth.Service
+	channels  *channels.Service
 	providers *providers.Registry
 	config    Config
 }
 type sessionKey struct{}
 
-func New(service *auth.Service, providerRegistry *providers.Registry, config Config) *Handler {
-	return &Handler{auth: service, providers: providerRegistry, config: config}
+func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, config Config) *Handler {
+	return &Handler{auth: service, channels: channelService, providers: providerRegistry, config: config}
 }
 
 func (h *Handler) Routes() http.Handler {
@@ -53,6 +55,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/auth/sessions", h.sessions)
 		r.Get("/provider-types", h.providerTypes)
 		r.Get("/provider-types/{type}", h.providerType)
+		r.Get("/channels", h.listChannels)
+		r.Get("/channels/{id}", h.getChannel)
+		r.Get("/channels/{id}/health", h.channelHealth)
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
@@ -62,6 +67,13 @@ func (h *Handler) Routes() http.Handler {
 			r.Put("/api-tokens/{id}", h.updateToken)
 			r.Post("/api-tokens/{id}/rotate", h.rotateToken)
 			r.Post("/api-tokens/{id}/revoke", h.revokeToken)
+			r.Post("/channels", h.createChannel)
+			r.Put("/channels/{id}", h.updateChannel)
+			r.Post("/channels/{id}/enable", h.enableChannel)
+			r.Post("/channels/{id}/disable", h.disableChannel)
+			r.Post("/channels/{id}/archive", h.archiveChannel)
+			r.Post("/channels/{id}/clone", h.cloneChannel)
+			r.Post("/channels/{id}/test", h.testChannel)
 		})
 		r.Get("/api-tokens", h.listTokens)
 	})

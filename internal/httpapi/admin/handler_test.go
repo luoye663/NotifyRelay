@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/channels"
 	"github.com/yourname/notifyrelay/internal/clock"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
+	"github.com/yourname/notifyrelay/internal/secrets"
 	"github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
@@ -42,8 +44,14 @@ func testHandler(t *testing.T, config Config) http.Handler {
 	t.Cleanup(func() { _ = database.Close() })
 	generator := &sequenceGenerator{}
 	service := auth.NewService(sqlite.AuthStore{DB: database}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	manager, err := secrets.NewManager(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := builtin.MustRegistry()
+	channelService := channels.NewService(sqlite.ChannelStore{DB: database}, registry, manager, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return appmiddleware.RequestID(generator, logger)(New(service, builtin.MustRegistry(), config).Routes())
+	return appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, config).Routes())
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -148,5 +156,55 @@ func TestProviderTypesRequireSession(t *testing.T) {
 	missing := request(handler, http.MethodGet, "/provider-types/missing", "", "127.0.0.1:1234", map[string]string{"Cookie": cookie.String()})
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing status = %d", missing.Code)
+	}
+}
+
+func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup status=%d body=%s", setup.Code, setup.Body.String())
+	}
+	var setupBody struct {
+		Data struct {
+			CSRF string `json:"csrf_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &setupBody); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": setupBody.Data.CSRF}
+	created := request(handler, http.MethodPost, "/channels", `{"name":"telegram one","provider_type":"telegram","config":{"bot_token":"api-secret-value","chat_id":"chat-1"}}`, "127.0.0.1:1234", headers)
+	if created.Code != http.StatusCreated || strings.Contains(created.Body.String(), "api-secret-value") || !strings.Contains(created.Body.String(), `"masked":"********"`) {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	var createdBody struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &createdBody); err != nil {
+		t.Fatal(err)
+	}
+	id := createdBody.Data.ID
+	listed := request(handler, http.MethodGet, "/channels", "", "127.0.0.1:1234", headers)
+	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), "api-secret-value") {
+		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	immutable := request(handler, http.MethodPut, "/channels/"+id, `{"provider_type":"smtp"}`, "127.0.0.1:1234", headers)
+	if immutable.Code != http.StatusConflict {
+		t.Fatalf("immutable status=%d body=%s", immutable.Code, immutable.Body.String())
+	}
+	tested := request(handler, http.MethodPost, "/channels/"+id+"/test", `{}`, "127.0.0.1:1234", headers)
+	if tested.Code != http.StatusAccepted || !strings.Contains(tested.Body.String(), `"status":"pending"`) {
+		t.Fatalf("test status=%d body=%s", tested.Code, tested.Body.String())
+	}
+	archived := request(handler, http.MethodPost, "/channels/"+id+"/archive", `{}`, "127.0.0.1:1234", headers)
+	if archived.Code != http.StatusOK {
+		t.Fatalf("archive status=%d body=%s", archived.Code, archived.Body.String())
+	}
+	enable := request(handler, http.MethodPost, "/channels/"+id+"/enable", `{}`, "127.0.0.1:1234", headers)
+	if enable.Code != http.StatusConflict {
+		t.Fatalf("archived enable status=%d body=%s", enable.Code, enable.Body.String())
 	}
 }

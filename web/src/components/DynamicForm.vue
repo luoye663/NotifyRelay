@@ -9,11 +9,18 @@ const props = withDefaults(
     schema: FormSchema;
     modelValue: Record<string, unknown>;
     errors?: Record<string, string>;
+    setSecrets?: Record<string, boolean>;
+    clearSecretKeys?: string[];
   }>(),
-  { errors: () => ({}) },
+  {
+    errors: () => ({}),
+    setSecrets: () => ({}),
+    clearSecretKeys: () => [],
+  },
 );
 const emit = defineEmits<{
   "update:modelValue": [value: Record<string, unknown>];
+  "toggle-secret-clear": [key: string, clear: boolean];
 }>();
 const localErrors = reactive<Record<string, string>>({});
 
@@ -87,7 +94,11 @@ function validate() {
       if (!visible(field)) continue;
       const value = props.modelValue[field.key];
       const empty = value === undefined || value === null || value === "";
-      if (field.required && empty) {
+      const keptSecret =
+        field.secret &&
+        props.setSecrets[field.key] &&
+        !props.clearSecretKeys.includes(field.key);
+      if (field.required && empty && !keptSecret) {
         localErrors[field.key] = "此字段为必填项";
         continue;
       }
@@ -163,6 +174,26 @@ defineExpose({ validate });
             :placeholder="field.placeholder"
             @update:model-value="setValue(field.key, $event)"
           />
+          <span
+            v-if="field.secret && setSecrets[field.key]"
+            class="secret-state"
+          >
+            <small>{{
+              clearSecretKeys.includes(field.key)
+                ? "保存后清除"
+                : "已安全保存，留空保持不变"
+            }}</small>
+            <label class="clear-secret">
+              <input
+                type="checkbox"
+                :checked="clearSecretKeys.includes(field.key)"
+                @change="
+                  emit('toggle-secret-clear', field.key, checked($event))
+                "
+              />
+              清除
+            </label>
+          </span>
           <input
             v-else-if="['text', 'url', 'email'].includes(field.type)"
             :type="field.type === 'text' ? 'text' : field.type"

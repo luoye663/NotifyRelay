@@ -1,0 +1,585 @@
+// Package channels implements channel configuration and lifecycle management.
+package channels
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/secrets"
+)
+
+var (
+	ErrNotFound          = errors.New("channel not found")
+	ErrArchived          = errors.New("channel is archived")
+	ErrProviderImmutable = errors.New("provider type is immutable")
+	ErrInvalid           = errors.New("channel input is invalid")
+)
+
+type Channel struct {
+	ID, Name, ProviderType                        string
+	ProviderSchemaVersion, ConfigVersion          int
+	Enabled                                       bool
+	Config                                        map[string]any
+	RatePerSecond                                 float64
+	Burst, MaxConcurrency, TimeoutMS, MaxAttempts int
+	Health                                        Health
+	CreatedAt, UpdatedAt                          time.Time
+	ArchivedAt                                    *time.Time
+	Secret                                        *EncryptedSecrets
+}
+
+type Health struct {
+	Status              string     `json:"status"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+	BlockedUntil        *time.Time `json:"blocked_until,omitempty"`
+	LastTestAt          *time.Time `json:"last_test_at,omitempty"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastErrorAt         *time.Time `json:"last_error_at,omitempty"`
+	LastErrorCode       string     `json:"last_error_code,omitempty"`
+	LastErrorMessage    string     `json:"last_error_message,omitempty"`
+}
+
+type EncryptedSecrets struct {
+	Version    int
+	Nonce      []byte
+	Ciphertext []byte
+	UpdatedAt  time.Time
+}
+
+type SecretState struct {
+	IsSet  bool   `json:"is_set"`
+	Masked string `json:"masked"`
+}
+
+type View struct {
+	ID                    string                 `json:"id"`
+	Name                  string                 `json:"name"`
+	ProviderType          string                 `json:"provider_type"`
+	ProviderSchemaVersion int                    `json:"provider_schema_version"`
+	Enabled               bool                   `json:"enabled"`
+	Config                map[string]any         `json:"config"`
+	ConfigVersion         int                    `json:"config_version"`
+	RatePerSecond         float64                `json:"rate_per_second"`
+	Burst                 int                    `json:"burst"`
+	MaxConcurrency        int                    `json:"max_concurrency"`
+	TimeoutMS             int                    `json:"timeout_ms"`
+	MaxAttempts           int                    `json:"max_attempts"`
+	Health                Health                 `json:"health"`
+	Secrets               map[string]SecretState `json:"secrets"`
+	CreatedAt             time.Time              `json:"created_at"`
+	UpdatedAt             time.Time              `json:"updated_at"`
+	ArchivedAt            *time.Time             `json:"archived_at"`
+}
+
+type Actor struct{ ID, RequestID, IPAddress string }
+
+type Audit struct {
+	ID, ActorID, Action, ResourceID, RequestID, IPAddress string
+	Summary                                               map[string]any
+	CreatedAt                                             time.Time
+}
+
+type TestEntry struct {
+	MessageID, DeliveryID, ChannelID, ChannelName, ProviderType string
+	ConfigVersion, MaxAttempts                                  int
+	RequestID, PayloadJSON, PayloadHash                         string
+	CreatedAt                                                   time.Time
+}
+
+type Store interface {
+	List(context.Context) ([]Channel, error)
+	Get(context.Context, string) (Channel, error)
+	Create(context.Context, Channel, Audit) error
+	Update(context.Context, Channel, bool, Audit) error
+	SetEnabled(context.Context, string, bool, time.Time, Audit) error
+	Archive(context.Context, string, time.Time, Audit) error
+	CreateTest(context.Context, TestEntry, Audit) error
+}
+
+type Service struct {
+	store     Store
+	providers *providers.Registry
+	secrets   *secrets.Manager
+	clock     clock.Clock
+	ids       ids.Generator
+}
+
+type CreateInput struct {
+	Name, ProviderType                            string
+	Config                                        map[string]any
+	RatePerSecond                                 *float64
+	Burst, MaxConcurrency, TimeoutMS, MaxAttempts *int
+}
+
+type UpdateInput struct {
+	Name            *string
+	ProviderType    *string
+	Config          map[string]any
+	ClearSecretKeys []string
+	RatePerSecond   *float64
+	Burst           *int
+	MaxConcurrency  *int
+	TimeoutMS       *int
+	MaxAttempts     *int
+}
+
+func NewService(store Store, registry *providers.Registry, manager *secrets.Manager, timeSource clock.Clock, generator ids.Generator) *Service {
+	return &Service{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator}
+}
+
+func (s *Service) List(ctx context.Context) ([]View, error) {
+	items, err := s.store.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]View, 0, len(items))
+	for _, item := range items {
+		view, err := s.view(item)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, view)
+	}
+	return views, nil
+}
+
+func (s *Service) Get(ctx context.Context, id string) (View, error) {
+	item, err := s.store.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	return s.view(item)
+}
+
+func (s *Service) Create(ctx context.Context, input CreateInput, actor Actor) (View, error) {
+	provider, err := s.providers.Provider(input.ProviderType)
+	if err != nil {
+		return View{}, validation("provider_type")
+	}
+	name := strings.TrimSpace(input.Name)
+	if name == "" || len(name) > 128 {
+		return View{}, validation("name")
+	}
+	definition := provider.Definition()
+	config := withDefaults(definition.Form, input.Config)
+	public, secretValues, err := providers.SplitConfig(definition.Form, config)
+	if err != nil {
+		return View{}, err
+	}
+	decoded, err := provider.DecodeConfig(mustJSON(public), secretValues)
+	if err != nil {
+		return View{}, err
+	}
+	if err := provider.ValidateConfig(ctx, decoded); err != nil {
+		return View{}, err
+	}
+	if err := validateDelivery(input.RatePerSecond, input.Burst, input.MaxConcurrency, input.TimeoutMS, input.MaxAttempts); err != nil {
+		return View{}, err
+	}
+	now := s.clock.Now()
+	id, err := s.ids.New()
+	if err != nil {
+		return View{}, err
+	}
+	item := Channel{ID: id, Name: name, ProviderType: definition.Type, ProviderSchemaVersion: definition.SchemaVersion, ConfigVersion: 1, Config: public, RatePerSecond: valueOr(input.RatePerSecond, definition.DefaultRateLimit.RatePerSecond), Burst: valueOr(input.Burst, definition.DefaultRateLimit.Burst), MaxConcurrency: valueOr(input.MaxConcurrency, definition.DefaultRateLimit.MaxConcurrency), TimeoutMS: valueOr(input.TimeoutMS, definition.DefaultTimeoutMS), MaxAttempts: valueOr(input.MaxAttempts, definition.DefaultMaxAttempts), Health: Health{Status: "unknown"}, CreatedAt: now, UpdatedAt: now}
+	if len(secretValues) > 0 {
+		item.Secret, err = s.encrypt(id, definition.Type, secretValues, now)
+		if err != nil {
+			return View{}, err
+		}
+	}
+	audit, err := s.audit(actor, "channel.create", id, []string{"name", "provider_type", "config", "secret_keys", "delivery_settings"}, now)
+	if err != nil {
+		return View{}, err
+	}
+	if err := s.store.Create(ctx, item, audit); err != nil {
+		return View{}, err
+	}
+	return s.view(item)
+}
+
+func (s *Service) Update(ctx context.Context, id string, input UpdateInput, actor Actor) (View, error) {
+	item, err := s.store.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	if item.ArchivedAt != nil {
+		return View{}, ErrArchived
+	}
+	if input.ProviderType != nil && *input.ProviderType != item.ProviderType {
+		return View{}, ErrProviderImmutable
+	}
+	provider, err := s.providers.Provider(item.ProviderType)
+	if err != nil {
+		return View{}, err
+	}
+	definition := provider.Definition()
+	secretValues, err := s.decrypt(item)
+	if err != nil {
+		return View{}, err
+	}
+	changed := []string{}
+	configChanged := false
+	if input.Name != nil {
+		name := strings.TrimSpace(*input.Name)
+		if name == "" || len(name) > 128 {
+			return View{}, validation("name")
+		}
+		if name != item.Name {
+			item.Name = name
+			changed = append(changed, "name")
+		}
+	}
+	if input.Config != nil {
+		candidate := withDefaults(definition.Form, input.Config)
+		public, replacements, splitErr := splitUpdateConfig(definition.Form, candidate)
+		if splitErr != nil {
+			return View{}, splitErr
+		}
+		for key, value := range replacements {
+			if value != "" && secretValues[key] != value {
+				secretValues[key] = value
+				configChanged = true
+			}
+		}
+		if !equalJSON(public, item.Config) {
+			item.Config = public
+			configChanged = true
+		}
+	}
+	secretKeys := secretFieldKeys(definition.Form)
+	for _, key := range input.ClearSecretKeys {
+		if !secretKeys[key] {
+			return View{}, validation("clear_secret_keys")
+		}
+		if _, exists := secretValues[key]; exists {
+			delete(secretValues, key)
+			configChanged = true
+		}
+	}
+	combined, err := provider.DecodeConfig(mustJSON(item.Config), secretValues)
+	if err != nil {
+		return View{}, err
+	}
+	if err := provider.ValidateConfig(ctx, combined); err != nil {
+		return View{}, err
+	}
+	if err := applyDelivery(&item, input, &changed); err != nil {
+		return View{}, err
+	}
+	now := s.clock.Now()
+	if configChanged {
+		item.ConfigVersion++
+		item.Health.Status, item.Health.ConsecutiveFailures = "unknown", 0
+		item.Health.BlockedUntil = nil
+		changed = append(changed, "config")
+		if len(secretValues) == 0 {
+			item.Secret = nil
+		} else {
+			item.Secret, err = s.encrypt(item.ID, item.ProviderType, secretValues, now)
+			if err != nil {
+				return View{}, err
+			}
+		}
+	}
+	item.UpdatedAt = now
+	changed = uniqueSorted(changed)
+	audit, err := s.audit(actor, "channel.update", id, changed, now)
+	if err != nil {
+		return View{}, err
+	}
+	if err := s.store.Update(ctx, item, configChanged, audit); err != nil {
+		return View{}, err
+	}
+	return s.view(item)
+}
+
+func (s *Service) Enable(ctx context.Context, id string, actor Actor) error {
+	return s.setEnabled(ctx, id, true, actor)
+}
+func (s *Service) Disable(ctx context.Context, id string, actor Actor) error {
+	return s.setEnabled(ctx, id, false, actor)
+}
+func (s *Service) setEnabled(ctx context.Context, id string, enabled bool, actor Actor) error {
+	now := s.clock.Now()
+	action := "channel.disable"
+	if enabled {
+		action = "channel.enable"
+	}
+	audit, err := s.audit(actor, action, id, []string{"enabled"}, now)
+	if err != nil {
+		return err
+	}
+	return s.store.SetEnabled(ctx, id, enabled, now, audit)
+}
+
+func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
+	now := s.clock.Now()
+	audit, err := s.audit(actor, "channel.archive", id, []string{"archived_at", "enabled", "routing_rule_targets.enabled"}, now)
+	if err != nil {
+		return err
+	}
+	return s.store.Archive(ctx, id, now, audit)
+}
+
+func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, error) {
+	source, err := s.store.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	if source.ArchivedAt != nil {
+		return View{}, ErrArchived
+	}
+	values, err := s.decrypt(source)
+	if err != nil {
+		return View{}, err
+	}
+	now := s.clock.Now()
+	newID, err := s.ids.New()
+	if err != nil {
+		return View{}, err
+	}
+	item := source
+	item.ID, item.Name, item.Enabled = newID, source.Name+" copy", false
+	item.ConfigVersion, item.Health, item.CreatedAt, item.UpdatedAt, item.ArchivedAt = 1, Health{Status: "unknown"}, now, now, nil
+	if len(values) > 0 {
+		item.Secret, err = s.encrypt(newID, item.ProviderType, values, now)
+		if err != nil {
+			return View{}, err
+		}
+	} else {
+		item.Secret = nil
+	}
+	audit, err := s.audit(actor, "channel.clone", newID, []string{"source_channel_id", "name", "config", "secret_keys"}, now)
+	if err != nil {
+		return View{}, err
+	}
+	audit.Summary["source_channel_id"] = source.ID
+	if err := s.store.Create(ctx, item, audit); err != nil {
+		return View{}, err
+	}
+	return s.view(item)
+}
+
+func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, error) {
+	item, err := s.store.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if item.ArchivedAt != nil {
+		return "", ErrArchived
+	}
+	messageID, err := s.ids.New()
+	if err != nil {
+		return "", err
+	}
+	deliveryID, err := s.ids.New()
+	if err != nil {
+		return "", err
+	}
+	now := s.clock.Now()
+	payload := `{"stage":5,"title":"NotifyRelay test","content":"Channel test delivery"}`
+	hash := sha256.Sum256([]byte(payload))
+	entry := TestEntry{MessageID: messageID, DeliveryID: deliveryID, ChannelID: item.ID, ChannelName: item.Name, ProviderType: item.ProviderType, ConfigVersion: item.ConfigVersion, MaxAttempts: item.MaxAttempts, RequestID: actor.RequestID, PayloadJSON: payload, PayloadHash: hex.EncodeToString(hash[:]), CreatedAt: now}
+	audit, err := s.audit(actor, "channel.test.enqueue", id, []string{"message_id", "delivery_id", "kind", "status"}, now)
+	if err != nil {
+		return "", err
+	}
+	audit.Summary["delivery_id"] = deliveryID
+	if err := s.store.CreateTest(ctx, entry, audit); err != nil {
+		return "", err
+	}
+	return deliveryID, nil
+}
+
+func (s *Service) Health(ctx context.Context, id string) (Health, error) {
+	item, err := s.store.Get(ctx, id)
+	return item.Health, err
+}
+
+func (s *Service) view(item Channel) (View, error) {
+	provider, err := s.providers.Provider(item.ProviderType)
+	if err != nil {
+		return View{}, err
+	}
+	values, err := s.decrypt(item)
+	if err != nil {
+		return View{}, err
+	}
+	states := map[string]SecretState{}
+	for key := range secretFieldKeys(provider.Definition().Form) {
+		_, set := values[key]
+		masked := ""
+		if set {
+			masked = "********"
+		}
+		states[key] = SecretState{IsSet: set, Masked: masked}
+	}
+	return View{ID: item.ID, Name: item.Name, ProviderType: item.ProviderType, ProviderSchemaVersion: item.ProviderSchemaVersion, Enabled: item.Enabled, Config: item.Config, ConfigVersion: item.ConfigVersion, RatePerSecond: item.RatePerSecond, Burst: item.Burst, MaxConcurrency: item.MaxConcurrency, TimeoutMS: item.TimeoutMS, MaxAttempts: item.MaxAttempts, Health: item.Health, Secrets: states, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ArchivedAt: item.ArchivedAt}, nil
+}
+
+func (s *Service) decrypt(item Channel) (map[string]string, error) {
+	if item.Secret == nil {
+		return map[string]string{}, nil
+	}
+	return s.secrets.Decrypt(secrets.Ciphertext{Version: item.Secret.Version, Nonce: item.Secret.Nonce, Ciphertext: item.Secret.Ciphertext}, secrets.ChannelAAD(item.ID, item.ProviderType))
+}
+func (s *Service) encrypt(id, providerType string, values map[string]string, now time.Time) (*EncryptedSecrets, error) {
+	value, err := s.secrets.Encrypt(values, secrets.ChannelAAD(id, providerType))
+	if err != nil {
+		return nil, err
+	}
+	return &EncryptedSecrets{Version: value.Version, Nonce: value.Nonce, Ciphertext: value.Ciphertext, UpdatedAt: now}, nil
+}
+func (s *Service) audit(actor Actor, action, resourceID string, fields []string, now time.Time) (Audit, error) {
+	id, err := s.ids.New()
+	if err != nil {
+		return Audit{}, err
+	}
+	return Audit{ID: id, ActorID: actor.ID, Action: action, ResourceID: resourceID, RequestID: actor.RequestID, IPAddress: actor.IPAddress, Summary: map[string]any{"fields": uniqueSorted(fields)}, CreatedAt: now}, nil
+}
+
+func splitUpdateConfig(schema providers.FormSchema, config map[string]any) (map[string]any, map[string]string, error) {
+	secretFields := secretFieldKeys(schema)
+	validationInput := map[string]any{}
+	for key, value := range config {
+		if secretFields[key] && value == "" {
+			continue
+		}
+		validationInput[key] = value
+	}
+	public := map[string]any{}
+	replacements := map[string]string{}
+	for key, value := range validationInput {
+		if !secretFields[key] {
+			public[key] = value
+			continue
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, nil, err
+		}
+		if text, ok := value.(string); ok {
+			replacements[key] = text
+		} else {
+			replacements[key] = string(encoded)
+		}
+	}
+	for key := range config {
+		if !fieldExists(schema, key) {
+			return nil, nil, providers.ValidationErrors{key: "未知字段"}
+		}
+	}
+	return public, replacements, nil
+}
+func withDefaults(schema providers.FormSchema, input map[string]any) map[string]any {
+	result := map[string]any{}
+	for key, value := range input {
+		result[key] = value
+	}
+	for _, section := range schema.Sections {
+		for _, field := range section.Fields {
+			if _, ok := result[field.Key]; !ok && field.Default != nil {
+				result[field.Key] = field.Default
+			}
+		}
+	}
+	return result
+}
+func secretFieldKeys(schema providers.FormSchema) map[string]bool {
+	result := map[string]bool{}
+	for _, section := range schema.Sections {
+		for _, field := range section.Fields {
+			if field.Secret {
+				result[field.Key] = true
+			}
+		}
+	}
+	return result
+}
+func fieldExists(schema providers.FormSchema, key string) bool {
+	for _, section := range schema.Sections {
+		for _, field := range section.Fields {
+			if field.Key == key {
+				return true
+			}
+		}
+	}
+	return false
+}
+func validateDelivery(rate *float64, burst, concurrency, timeout, attempts *int) error {
+	if rate != nil && *rate <= 0 {
+		return validation("rate_per_second")
+	}
+	if burst != nil && *burst < 1 {
+		return validation("burst")
+	}
+	if concurrency != nil && (*concurrency < 1 || *concurrency > 64) {
+		return validation("max_concurrency")
+	}
+	if timeout != nil && (*timeout < 1000 || *timeout > 120000) {
+		return validation("timeout_ms")
+	}
+	if attempts != nil && (*attempts < 1 || *attempts > 32) {
+		return validation("max_attempts")
+	}
+	return nil
+}
+func applyDelivery(item *Channel, input UpdateInput, changed *[]string) error {
+	if err := validateDelivery(input.RatePerSecond, input.Burst, input.MaxConcurrency, input.TimeoutMS, input.MaxAttempts); err != nil {
+		return err
+	}
+	if input.RatePerSecond != nil && *input.RatePerSecond != item.RatePerSecond {
+		item.RatePerSecond = *input.RatePerSecond
+		*changed = append(*changed, "rate_per_second")
+	}
+	if input.Burst != nil && *input.Burst != item.Burst {
+		item.Burst = *input.Burst
+		*changed = append(*changed, "burst")
+	}
+	if input.MaxConcurrency != nil && *input.MaxConcurrency != item.MaxConcurrency {
+		item.MaxConcurrency = *input.MaxConcurrency
+		*changed = append(*changed, "max_concurrency")
+	}
+	if input.TimeoutMS != nil && *input.TimeoutMS != item.TimeoutMS {
+		item.TimeoutMS = *input.TimeoutMS
+		*changed = append(*changed, "timeout_ms")
+	}
+	if input.MaxAttempts != nil && *input.MaxAttempts != item.MaxAttempts {
+		item.MaxAttempts = *input.MaxAttempts
+		*changed = append(*changed, "max_attempts")
+	}
+	return nil
+}
+func valueOr[T any](value *T, fallback T) T {
+	if value != nil {
+		return *value
+	}
+	return fallback
+}
+func mustJSON(value any) []byte      { encoded, _ := json.Marshal(value); return encoded }
+func equalJSON(left, right any) bool { return bytes.Equal(mustJSON(left), mustJSON(right)) }
+func validation(field string) error  { return fmt.Errorf("%w: %s", ErrInvalid, field) }
+func uniqueSorted(values []string) []string {
+	seen := map[string]bool{}
+	for _, value := range values {
+		seen[value] = true
+	}
+	result := make([]string, 0, len(seen))
+	for value := range seen {
+		result = append(result, value)
+	}
+	sort.Strings(result)
+	return result
+}

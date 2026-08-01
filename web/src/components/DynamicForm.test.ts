@@ -232,4 +232,24 @@ describe("DynamicForm", () => {
       true,
     );
   });
+
+  it("keeps an existing secret without placing it in the input", async () => {
+    const wrapper = mount(DynamicForm, {
+      props: {
+        schema: telegramSchema,
+        modelValue: { chat_id: "chat-1" },
+        setSecrets: { bot_token: true },
+        clearSecretKeys: [],
+        "onUpdate:modelValue": () => undefined,
+      },
+    });
+    await wrapper.vm.$nextTick();
+    expect(
+      (wrapper.get('input[type="password"]').element as HTMLInputElement).value,
+    ).toBe("");
+    expect(wrapper.text()).toContain("已安全保存，留空保持不变");
+    expect(wrapper.vm.validate()).toBe(true);
+    await wrapper.setProps({ clearSecretKeys: ["bot_token"] });
+    expect(wrapper.vm.validate()).toBe(false);
+  });
 });

@@ -245,6 +245,100 @@ small {
   justify-content: space-between;
   margin-bottom: 28px;
 }
+.heading-actions,
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.channel-basics {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 1fr);
+  gap: 24px;
+  margin-bottom: 30px;
+}
+.channel-list {
+  border-top: 1px solid #d3dcd7;
+}
+.channel-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto minmax(300px, auto);
+  gap: 20px;
+  align-items: center;
+  padding: 18px 0;
+  border-bottom: 1px solid #d3dcd7;
+}
+.channel-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.channel-main div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.channel-main strong,
+.channel-main small {
+  overflow-wrap: anywhere;
+}
+.status-dot {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #8b9691;
+}
+.status-dot.healthy {
+  background: #27745e;
+}
+.status-dot.degraded {
+  background: #b08022;
+}
+.status-dot.error {
+  background: #b94336;
+}
+.channel-state {
+  color: #53625b;
+  font-size: 13px;
+}
+.channel-state.archived {
+  color: #92352d;
+}
+.danger-command {
+  min-height: 34px;
+  padding: 5px 12px;
+  border: 1px solid #c98f88;
+  border-radius: 4px;
+  color: #92352d;
+  background: #fff;
+}
+.empty-list {
+  padding: 50px 0;
+  color: #65736d;
+  text-align: center;
+}
+.secret-state {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.clear-secret {
+  display: flex;
+  grid-template-columns: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+.clear-secret input {
+  width: 16px;
+  min-height: 16px;
+}
 .workspace-heading h1 {
   font-size: 28px;
 }
@@ -417,6 +511,13 @@ small {
   }
   .field-grid {
     grid-template-columns: 1fr;
+  }
+  .channel-basics,
+  .channel-row {
+    grid-template-columns: 1fr;
+  }
+  .row-actions {
+    align-items: stretch;
   }
   .dynamic-field:has(textarea),
   .dynamic-field:has(.key-value-editor) {
