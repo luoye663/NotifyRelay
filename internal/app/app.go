@@ -69,7 +69,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestStore := storage.DigestStore{DB: db}
 	application.digest = digest.NewFlusher(digestStore, templateEngine, providerRegistry, timeSource, generator, logger)
 	digestService := digest.NewService(digestStore, timeSource)
-	managementService := management.New(storage.ManagementStore{DB: db, Secrets: secretManager, Defaults: management.Settings{RetentionDays: 30, BacklogWarningThreshold: 10000, Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets}})
+	managementService := management.New(storage.ManagementStore{DB: db, Secrets: secretManager, Defaults: management.Settings{RetentionDays: 30, BacklogWarningThreshold: 10000, Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets}}, timeSource)
 	routeStore := storage.RouteStore{DB: db}
 	routeRegistry := routing.NewRegistry(routeStore)
 	if err := routeRegistry.Reload(context.Background()); err != nil {

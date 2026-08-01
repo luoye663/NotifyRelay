@@ -240,7 +240,7 @@ func (s ManagementStore) AuditLogs(ctx context.Context, opts management.ListOpti
 func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (management.Dashboard, error) {
 	result := management.Dashboard{Ingest: map[string]int64{}, Deliveries: map[string]int64{}}
 	var ingest1H, ingest24H int64
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT coalesce(sum(created_at_ms>=?),0),count(*) FROM messages WHERE created_at_ms>=?`, now.Add(-time.Hour).UnixMilli(), now.Add(-24*time.Hour).UnixMilli()).Scan(&ingest1H, &ingest24H); err != nil {
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT coalesce(sum(created_at_ms>=?),0),count(*) FROM messages WHERE api_token_id IS NOT NULL AND created_at_ms>=?`, now.Add(-time.Hour).UnixMilli(), now.Add(-24*time.Hour).UnixMilli()).Scan(&ingest1H, &ingest24H); err != nil {
 		return result, err
 	}
 	result.Ingest["1h"], result.Ingest["24h"] = ingest1H, ingest24H

@@ -229,11 +229,11 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
-        - { name: status, in: query, schema: { type: string } }
-        - { name: channel, in: query, schema: { type: string } }
-        - { name: provider, in: query, schema: { type: string } }
-        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
-        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, processing, retry, succeeded, dead, cancelled, skipped] } }
+        - { name: channel, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: provider, in: query, schema: { type: string, pattern: "^[a-z0-9_]{1,64}$" } }
+        - { name: from_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: to_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/deliveries/{id}:
@@ -270,10 +270,10 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
-        - { name: channel, in: query, schema: { type: string } }
-        - { name: provider, in: query, schema: { type: string } }
-        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
-        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: channel, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: provider, in: query, schema: { type: string, pattern: "^[a-z0-9_]{1,64}$" } }
+        - { name: from_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: to_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/dead-letters/replay-batch:
@@ -436,12 +436,12 @@ paths:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
         - { name: q, in: query, schema: { type: string, maxLength: 200 } }
-        - { name: status, in: query, schema: { type: string } }
-        - { name: level, in: query, schema: { type: string } }
-        - { name: source, in: query, schema: { type: string } }
-        - { name: route_key, in: query, schema: { type: string } }
-        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
-        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: status, in: query, schema: { type: string, enum: [accepted, routed, aggregated, no_route, completed, partial, failed, cancelled] } }
+        - { name: level, in: query, schema: { type: string, enum: [debug, info, success, warning, error, critical] } }
+        - { name: source, in: query, schema: { type: string, maxLength: 256 } }
+        - { name: route_key, in: query, schema: { type: string, maxLength: 256 } }
+        - { name: from_ms, in: query, description: Inclusive message creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: to_ms, in: query, description: Inclusive message creation time, schema: { type: integer, format: int64, minimum: 0 } }
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "422": { $ref: "#/components/responses/Error" }
@@ -465,11 +465,11 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
-        - { name: actor, in: query, schema: { type: string } }
-        - { name: action, in: query, schema: { type: string } }
-        - { name: resource, in: query, schema: { type: string } }
-        - { name: from_ms, in: query, schema: { type: integer, format: int64 } }
-        - { name: to_ms, in: query, schema: { type: integer, format: int64 } }
+        - { name: actor, in: query, schema: { type: string, enum: [admin, api_token, system] } }
+        - { name: action, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: resource, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: from_ms, in: query, description: Inclusive audit creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: to_ms, in: query, description: Inclusive audit creation time, schema: { type: integer, format: int64, minimum: 0 } }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/settings:
@@ -532,7 +532,8 @@ components:
     Cursor:
       name: cursor
       in: query
-      schema: { type: string }
+      description: Opaque cursor ordered by immutable creation time and ID
+      schema: { type: string, maxLength: 256 }
     Limit:
       name: limit
       in: query

@@ -1100,6 +1100,7 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Opaque cursor ordered by immutable creation time and ID */
         Cursor: string;
         Limit: number;
         ID: string;
@@ -1615,12 +1616,15 @@ export interface operations {
     listDeliveries: {
         parameters: {
             query?: {
+                /** @description Opaque cursor ordered by immutable creation time and ID */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
-                status?: string;
+                status?: "pending" | "processing" | "retry" | "succeeded" | "dead" | "cancelled" | "skipped";
                 channel?: string;
                 provider?: string;
+                /** @description Inclusive delivery creation time */
                 from_ms?: number;
+                /** @description Inclusive delivery creation time */
                 to_ms?: number;
             };
             header?: never;
@@ -1701,11 +1705,14 @@ export interface operations {
     listDeadLetters: {
         parameters: {
             query?: {
+                /** @description Opaque cursor ordered by immutable creation time and ID */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
                 channel?: string;
                 provider?: string;
+                /** @description Inclusive delivery creation time */
                 from_ms?: number;
+                /** @description Inclusive delivery creation time */
                 to_ms?: number;
             };
             header?: never;
@@ -2050,14 +2057,17 @@ export interface operations {
     listMessages: {
         parameters: {
             query?: {
+                /** @description Opaque cursor ordered by immutable creation time and ID */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
                 q?: string;
-                status?: string;
-                level?: string;
+                status?: "accepted" | "routed" | "aggregated" | "no_route" | "completed" | "partial" | "failed" | "cancelled";
+                level?: "debug" | "info" | "success" | "warning" | "error" | "critical";
                 source?: string;
                 route_key?: string;
+                /** @description Inclusive message creation time */
                 from_ms?: number;
+                /** @description Inclusive message creation time */
                 to_ms?: number;
             };
             header?: never;
@@ -2105,12 +2115,15 @@ export interface operations {
     listAuditLogs: {
         parameters: {
             query?: {
+                /** @description Opaque cursor ordered by immutable creation time and ID */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
-                actor?: string;
+                actor?: "admin" | "api_token" | "system";
                 action?: string;
                 resource?: string;
+                /** @description Inclusive audit creation time */
                 from_ms?: number;
+                /** @description Inclusive audit creation time */
                 to_ms?: number;
             };
             header?: never;

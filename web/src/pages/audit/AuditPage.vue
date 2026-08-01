@@ -2,7 +2,11 @@
 import { onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { managementAPI, type AuditItem } from "../../api/management";
-import { formatDate } from "../../utils/date";
+import {
+  datetimeLocalFromMillis,
+  formatDate,
+  millisFromDatetimeLocal,
+} from "../../utils/date";
 const route = useRoute(),
   router = useRouter(),
   items = ref<AuditItem[]>([]),
@@ -14,8 +18,12 @@ const filters = ref({
   actor: String(route.query.actor ?? ""),
   action: String(route.query.action ?? ""),
   resource: String(route.query.resource ?? ""),
+  from_ms: String(route.query.from_ms ?? ""),
+  to_ms: String(route.query.to_ms ?? ""),
   cursor: String(route.query.cursor ?? ""),
 });
+const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
+const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
 async function load() {
   loading.value = true;
   try {
@@ -30,6 +38,16 @@ async function load() {
   }
 }
 async function apply(reset = true) {
+  filters.value.from_ms = millisFromDatetimeLocal(fromLocal.value);
+  filters.value.to_ms = millisFromDatetimeLocal(toLocal.value);
+  if (
+    filters.value.from_ms &&
+    filters.value.to_ms &&
+    Number(filters.value.from_ms) > Number(filters.value.to_ms)
+  ) {
+    error.value = "开始时间不能晚于结束时间";
+    return;
+  }
   if (reset) {
     filters.value.cursor = "";
     previous.value = [];
@@ -61,17 +79,21 @@ onMounted(load);
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
-      <select v-model="filters.actor">
-        <option value="">全部 Actor</option>
-        <option value="admin">admin</option>
-        <option value="api_token">api_token</option>
-        <option value="system">system</option></select
-      ><input v-model="filters.action" placeholder="Action" /><input
-        v-model="filters.resource"
-        placeholder="Resource type"
-      /><button class="primary">筛选</button>
+      <label
+        >Actor<select v-model="filters.actor">
+          <option value="">全部 Actor</option>
+          <option value="admin">admin</option>
+          <option value="api_token">api_token</option>
+          <option value="system">system</option>
+        </select></label
+      ><label>Action<input v-model="filters.action" maxlength="128" /></label
+      ><label
+        >Resource type<input v-model="filters.resource" maxlength="64" /></label
+      ><label>开始时间<input v-model="fromLocal" type="datetime-local" /></label
+      ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
+      ><button class="primary">筛选</button>
     </form>
-    <p v-if="error" class="form-error">{{ error }}</p>
+    <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <div class="data-list">
       <p v-if="!loading && !items.length" class="empty-list">暂无审计记录</p>
       <div v-for="item in items" :key="item.id" class="audit-row">

@@ -3,7 +3,11 @@ import { onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { managementAPI, type MessageItem } from "../../api/management";
 import { useEventInvalidation } from "../../api/events";
-import { formatDate } from "../../utils/date";
+import {
+  datetimeLocalFromMillis,
+  formatDate,
+  millisFromDatetimeLocal,
+} from "../../utils/date";
 const route = useRoute(),
   router = useRouter();
 const items = ref<MessageItem[]>([]),
@@ -18,8 +22,12 @@ const filters = ref({
   level: String(route.query.level ?? ""),
   source: String(route.query.source ?? ""),
   route_key: String(route.query.route_key ?? ""),
+  from_ms: String(route.query.from_ms ?? ""),
+  to_ms: String(route.query.to_ms ?? ""),
   cursor: String(route.query.cursor ?? ""),
 });
+const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
+const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
 async function load() {
   loading.value = true;
   try {
@@ -34,6 +42,16 @@ async function load() {
   }
 }
 async function apply(reset = true) {
+  filters.value.from_ms = millisFromDatetimeLocal(fromLocal.value);
+  filters.value.to_ms = millisFromDatetimeLocal(toLocal.value);
+  if (
+    filters.value.from_ms &&
+    filters.value.to_ms &&
+    Number(filters.value.from_ms) > Number(filters.value.to_ms)
+  ) {
+    error.value = "开始时间不能晚于结束时间";
+    return;
+  }
   if (reset) {
     filters.value.cursor = "";
     previous.value = [];
@@ -128,9 +146,12 @@ useEventInvalidation(load);
         v-model="filters.route_key"
         placeholder="Route Key"
         aria-label="Route Key"
-      /><button class="primary">筛选</button>
+      /><label
+        >开始时间<input v-model="fromLocal" type="datetime-local" /></label
+      ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
+      ><button class="primary">筛选</button>
     </form>
-    <p v-if="error" class="form-error">{{ error }}</p>
+    <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <div class="data-list" :aria-busy="loading">
       <p v-if="!loading && !items.length" class="empty-list">没有匹配消息</p>
       <button

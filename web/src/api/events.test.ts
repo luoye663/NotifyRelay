@@ -4,15 +4,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useEventInvalidation } from "./events";
 
 class FakeEventSource {
-  static latest: FakeEventSource;
+  static instances: FakeEventSource[] = [];
   onopen?: () => void;
   onerror?: () => void;
   closed = false;
   listeners = new Map<string, () => void>();
-  url: string;
+  readonly url: string;
   constructor(url: string) {
     this.url = url;
-    FakeEventSource.latest = this;
+    FakeEventSource.instances.push(this);
   }
   addEventListener(type: string, listener: () => void) {
     this.listeners.set(type, listener);
@@ -22,10 +22,15 @@ class FakeEventSource {
   }
 }
 
-let currentRefresh = () => {};
+let currentRefresh = () => Promise.resolve();
 const EventHost = defineComponent({
   setup() {
-    return { connected: useEventInvalidation(() => currentRefresh()) };
+    return {
+      connected: useEventInvalidation(currentRefresh, {
+        debounceMS: 150,
+        random: () => 0.5,
+      }),
+    };
   },
   template: "<span>{{ connected }}</span>",
 });
@@ -34,39 +39,64 @@ describe("useEventInvalidation", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-  });
-  it("refreshes after open and events, then closes on unmount", async () => {
-    vi.stubGlobal("EventSource", FakeEventSource);
-    const refresh = vi.fn();
-    currentRefresh = refresh;
-    const wrapper = mount(EventHost);
-    expect(FakeEventSource.latest.url).toContain("/events");
-    FakeEventSource.latest.onopen?.();
-    await nextTick();
-    expect(refresh).toHaveBeenCalledTimes(1);
-    expect(wrapper.text()).toBe("true");
-    FakeEventSource.latest.listeners.get("delivery.updated")?.();
-    expect(refresh).toHaveBeenCalledTimes(2);
-    const source = FakeEventSource.latest;
-    wrapper.unmount();
-    expect(source.closed).toBe(true);
+    FakeEventSource.instances = [];
   });
 
-  it("reconnects with backoff and fully refreshes after reopen", async () => {
+  it("coalesces a burst and runs only one dirty follow-up", async () => {
     vi.useFakeTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
     vi.stubGlobal("EventSource", FakeEventSource);
-    const refresh = vi.fn();
+    let finish: (() => void) | undefined;
+    const refresh = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
     currentRefresh = refresh;
     const wrapper = mount(EventHost);
-    const first = FakeEventSource.latest;
+    const source = FakeEventSource.instances[0]!;
+    source.onopen?.();
+    await nextTick();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < 1000; index++)
+      source.listeners.get("delivery.updated")?.();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    finish?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    for (let index = 0; index < 1000; index++)
+      source.listeners.get("queue.stats.updated")?.();
+    finish?.();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(refresh.mock.calls.length).toBeLessThanOrEqual(3);
+    wrapper.unmount();
+  });
+
+  it("reconnects with backoff, refreshes on reopen, and stops after unmount", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const refresh = vi.fn(async () => {});
+    currentRefresh = refresh;
+    const wrapper = mount(EventHost);
+    const first = FakeEventSource.instances[0]!;
     first.onopen?.();
+    await Promise.resolve();
+    expect(refresh).toHaveBeenCalledTimes(1);
     first.onerror?.();
     expect(first.closed).toBe(true);
     await vi.advanceTimersByTimeAsync(500);
-    expect(FakeEventSource.latest).not.toBe(first);
-    FakeEventSource.latest.onopen?.();
+    const second = FakeEventSource.instances[1]!;
+    expect(second).toBeDefined();
+    second.onopen?.();
+    await Promise.resolve();
     expect(refresh).toHaveBeenCalledTimes(2);
+    second.listeners.get("delivery.updated")?.();
     wrapper.unmount();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(second.closed).toBe(true);
   });
 });

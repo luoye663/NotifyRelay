@@ -26,6 +26,17 @@ async function expectMainControlsFit(page: import("@playwright/test").Page) {
   expect(violations).toEqual([]);
 }
 
+async function localDateTime(
+  page: import("@playwright/test").Page,
+  offsetMS: number,
+) {
+  return page.evaluate((offset) => {
+    const date = new Date(Date.now() + offset);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }, offsetMS);
+}
+
 test("live service login, session recovery, token and logout", async ({
   page,
 }, testInfo) => {
@@ -57,6 +68,15 @@ test("live service login, session recovery, token and logout", async ({
   await page.getByLabel("通道名称").fill(`fake-${testInfo.project.name}`);
   await page.getByLabel("Provider").selectOption("fake");
   await page.getByRole("button", { name: "保存通道" }).click();
+  await page.getByLabel("通道 Provider").selectOption("fake");
+  await page.getByLabel("通道状态").selectOption("disabled");
+  await page.getByLabel("通道健康").selectOption("unknown");
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("provider"))
+    .toBe("fake");
+  await page.reload();
+  await expect(page.getByLabel("通道 Provider")).toHaveValue("fake");
   const row = page
     .locator(".channel-row")
     .filter({ hasText: `fake-${testInfo.project.name}` });
@@ -73,13 +93,62 @@ test("live service login, session recovery, token and logout", async ({
   await expect(
     page.getByText("测试任务已进入队列", { exact: false }),
   ).toBeVisible();
+  const burstTests = await page.evaluate(async (name) => {
+    const csrf = decodeURIComponent(
+      document.cookie
+        .split("; ")
+        .find((value) => value.startsWith("notifyrelay_csrf="))
+        ?.split("=")[1] ?? "",
+    );
+    const channels = await fetch("/api/admin/v1/channels", {
+      credentials: "same-origin",
+    }).then((response) => response.json());
+    const channel = channels.data.items.find(
+      (item: { name: string }) => item.name === name,
+    );
+    const statuses = await Promise.all(
+      Array.from({ length: 25 }, () =>
+        fetch(`/api/admin/v1/channels/${channel.id}/test`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: "{}",
+        }).then((response) => response.status),
+      ),
+    );
+    return statuses.every((status) => status === 202);
+  }, `fake-edited-${testInfo.project.name}`);
+  expect(burstTests).toBe(true);
   await navigate(page, "Deliveries");
+  await page.getByLabel("Provider").fill("fake");
+  await page
+    .getByLabel("开始时间")
+    .fill(await localDateTime(page, -60 * 60 * 1000));
+  await page
+    .getByLabel("结束时间")
+    .fill(await localDateTime(page, 60 * 60 * 1000));
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect
+    .poll(() => new URL(page.url()).searchParams.has("from_ms"))
+    .toBe(true);
+  await page.reload();
+  await expect(page.getByLabel("Provider")).toHaveValue("fake");
+  await expect
+    .poll(() =>
+      page
+        .locator(".channel-row")
+        .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+        .count(),
+    )
+    .toBeGreaterThanOrEqual(15);
+  await expectMainControlsFit(page);
   await expect(
     page
       .locator(".channel-row")
       .filter({ hasText: `fake-edited-${testInfo.project.name}` })
       .filter({ hasText: "fake · test" })
-      .filter({ hasText: "succeeded" }),
+      .filter({ hasText: "succeeded" })
+      .first(),
   ).toBeVisible({ timeout: 5_000 });
   await navigate(page, "Channels");
   const digestChannel = page
@@ -238,6 +307,22 @@ test("live service login, session recovery, token and logout", async ({
   await page
     .getByLabel("全文搜索")
     .fill(`Live digest ${testInfo.project.name}`);
+  await page
+    .getByLabel("开始时间")
+    .fill(await localDateTime(page, 60 * 60 * 1000));
+  await page
+    .getByLabel("结束时间")
+    .fill(await localDateTime(page, -60 * 60 * 1000));
+  await page.getByRole("button", { name: "筛选" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "开始时间不能晚于结束时间",
+  );
+  await page
+    .getByLabel("开始时间")
+    .fill(await localDateTime(page, -60 * 60 * 1000));
+  await page
+    .getByLabel("结束时间")
+    .fill(await localDateTime(page, 60 * 60 * 1000));
   await page.getByRole("button", { name: "筛选" }).click();
   const messageRow = page
     .locator(".data-row.selectable")
@@ -247,6 +332,7 @@ test("live service login, session recovery, token and logout", async ({
   await expect(page.getByLabel("全文搜索")).toHaveValue(
     `Live digest ${testInfo.project.name}`,
   );
+  await expect(page.getByLabel("开始时间")).not.toHaveValue("");
   await expect(messageRow).toBeVisible();
   await messageRow.click();
   await expect(page.locator(".detail-panel")).toContainText(
@@ -267,8 +353,18 @@ test("live service login, session recovery, token and logout", async ({
   await expect(page.getByRole("alert")).toContainText("参数不合法");
   await page.getByLabel("默认时区").fill("Asia/Shanghai");
   await page.getByRole("button", { name: "保存设置" }).click();
-  await expect(page.getByText("设置已持久化", { exact: false })).toBeVisible();
+  await expect(page.getByText("设置已保存", { exact: false })).toBeVisible();
   await navigate(page, "Audit");
+  await page.getByLabel("Action").fill("settings.update");
+  await page
+    .getByLabel("开始时间")
+    .fill(await localDateTime(page, -60 * 60 * 1000));
+  await page
+    .getByLabel("结束时间")
+    .fill(await localDateTime(page, 60 * 60 * 1000));
+  await page.getByRole("button", { name: "筛选" }).click();
+  await page.reload();
+  await expect(page.getByLabel("Action")).toHaveValue("settings.update");
   await expect(
     page.locator(".audit-row").filter({ hasText: "settings.update" }).first(),
   ).toBeVisible();
@@ -330,16 +426,26 @@ test("live service login, session recovery, token and logout", async ({
     .filter({ hasText: `fake-edited-${testInfo.project.name}` })
     .filter({ hasText: "dead" });
   await replayDead.getByRole("checkbox").check();
+  const batchResponse = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+        "/api/admin/v1/dead-letters/replay-batch" &&
+      response.request().method() === "POST",
+  );
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "重放所选" }).click();
+  const replayID = (await (await batchResponse).json()).data.delivery_ids[0];
   await page.getByRole("button", { name: "全部" }).click();
-  await expect(
-    page
-      .locator(".channel-row")
-      .filter({ hasText: `fake-edited-${testInfo.project.name}` })
-      .filter({ hasText: "fake · test" })
-      .filter({ hasText: "succeeded" }),
-  ).toHaveCount(2, { timeout: 5_000 });
+  await expect
+    .poll(() =>
+      page.evaluate(async (id) => {
+        const response = await fetch(`/api/admin/v1/deliveries/${id}`, {
+          credentials: "same-origin",
+        });
+        return (await response.json()).data.status;
+      }, replayID),
+    )
+    .toBe("succeeded");
   await navigate(page, "Channels");
   const editedAfterDelivery = page
     .locator(".channel-row")

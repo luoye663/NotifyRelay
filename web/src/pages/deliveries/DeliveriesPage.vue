@@ -3,7 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { deliveryAPI, type Delivery } from "../../deliveries/api";
 import { useEventInvalidation } from "../../api/events";
-import { formatDate } from "../../utils/date";
+import {
+  datetimeLocalFromMillis,
+  formatDate,
+  millisFromDatetimeLocal,
+} from "../../utils/date";
 
 defineEmits<{ close: [] }>();
 const props = withDefaults(defineProps<{ initialMode?: "all" | "dead" }>(), {
@@ -23,8 +27,12 @@ const filters = ref({
   status: String(route.query.status ?? ""),
   channel: String(route.query.channel ?? ""),
   provider: String(route.query.provider ?? ""),
+  from_ms: String(route.query.from_ms ?? ""),
+  to_ms: String(route.query.to_ms ?? ""),
   cursor: String(route.query.cursor ?? ""),
 });
+const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
+const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
 const errorGroups = computed(() =>
   Object.entries(
     items.value.reduce<Record<string, number>>((all, item) => {
@@ -51,6 +59,16 @@ async function switchMode(value: "all" | "dead") {
   await router.push(value === "dead" ? "/dead-letters" : "/deliveries");
 }
 async function apply(reset = true) {
+  filters.value.from_ms = millisFromDatetimeLocal(fromLocal.value);
+  filters.value.to_ms = millisFromDatetimeLocal(toLocal.value);
+  if (
+    filters.value.from_ms &&
+    filters.value.to_ms &&
+    Number(filters.value.from_ms) > Number(filters.value.to_ms)
+  ) {
+    error.value = "开始时间不能晚于结束时间";
+    return;
+  }
   if (reset) {
     filters.value.cursor = "";
     previous.value = [];
@@ -136,8 +154,12 @@ watch(
       status: String(route.query.status ?? ""),
       channel: String(route.query.channel ?? ""),
       provider: String(route.query.provider ?? ""),
+      from_ms: String(route.query.from_ms ?? ""),
+      to_ms: String(route.query.to_ms ?? ""),
       cursor: String(route.query.cursor ?? ""),
     };
+    fromLocal.value = datetimeLocalFromMillis(filters.value.from_ms);
+    toLocal.value = datetimeLocalFromMillis(filters.value.to_ms);
     previous.value = [];
     await load();
   },
@@ -168,26 +190,30 @@ watch(
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
-      <select v-model="filters.status">
-        <option value="">全部状态</option>
-        <option
-          v-for="value in [
-            'pending',
-            'processing',
-            'retry',
-            'succeeded',
-            'dead',
-            'cancelled',
-            'skipped',
-          ]"
-          :key="value"
-        >
-          {{ value }}
-        </option></select
-      ><input v-model="filters.channel" placeholder="Channel ID" /><input
-        v-model="filters.provider"
-        placeholder="Provider"
-      /><button class="primary">筛选</button>
+      <label
+        >状态<select v-model="filters.status">
+          <option value="">全部状态</option>
+          <option
+            v-for="value in [
+              'pending',
+              'processing',
+              'retry',
+              'succeeded',
+              'dead',
+              'cancelled',
+              'skipped',
+            ]"
+            :key="value"
+          >
+            {{ value }}
+          </option>
+        </select></label
+      ><label
+        >Channel ID<input v-model="filters.channel" maxlength="128" /></label
+      ><label>Provider<input v-model="filters.provider" maxlength="64" /></label
+      ><label>开始时间<input v-model="fromLocal" type="datetime-local" /></label
+      ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
+      ><button class="primary">筛选</button>
     </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <div v-if="mode === 'dead' && errorGroups.length" class="error-summary">

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import DynamicForm from "../../components/DynamicForm.vue";
 import {
   channelAction,
@@ -13,6 +14,11 @@ import type { ProviderDefinition } from "../../providers/types";
 
 const providers = ref<ProviderDefinition[]>([]);
 const channels = ref<Channel[]>([]);
+const route = useRoute();
+const router = useRouter();
+const providerFilter = ref(String(route.query.provider ?? ""));
+const stateFilter = ref(String(route.query.state ?? ""));
+const healthFilter = ref(String(route.query.health ?? ""));
 const selectedType = ref("");
 const config = ref<Record<string, unknown>>({});
 const name = ref("");
@@ -35,6 +41,20 @@ const setSecrets = computed(() =>
     ]),
   ),
 );
+const filteredChannels = computed(() =>
+  channels.value.filter((item) => {
+    const state = item.archived_at
+      ? "archived"
+      : item.enabled
+        ? "enabled"
+        : "disabled";
+    return (
+      (!providerFilter.value || item.provider_type === providerFilter.value) &&
+      (!stateFilter.value || state === stateFilter.value) &&
+      (!healthFilter.value || item.health.status === healthFilter.value)
+    );
+  }),
+);
 
 onMounted(load);
 async function load() {
@@ -50,6 +70,17 @@ async function load() {
   } finally {
     loading.value = false;
   }
+}
+async function applyFilters() {
+  await router.replace({
+    query: Object.fromEntries(
+      Object.entries({
+        provider: providerFilter.value,
+        state: stateFilter.value,
+        health: healthFilter.value,
+      }).filter(([, value]) => value),
+    ),
+  });
 }
 function create() {
   editing.value = null;
@@ -153,71 +184,111 @@ async function run(
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <p v-if="notice" class="validation-success" role="status">{{ notice }}</p>
 
-    <div v-if="mode === 'list'" class="channel-list" :aria-busy="loading">
-      <p v-if="!loading && channels.length === 0" class="empty-list">
-        尚未创建通道
-      </p>
-      <article v-for="item in channels" :key="item.id" class="channel-row">
-        <div class="channel-main">
-          <span :class="['status-dot', item.health.status]"></span>
-          <div>
-            <strong>{{ item.name }}</strong
-            ><small
-              >{{ item.provider_type }} · 配置 v{{ item.config_version }}</small
+    <template v-if="mode === 'list'">
+      <form class="filter-bar" @submit.prevent="applyFilters">
+        <label
+          >Provider<select v-model="providerFilter" aria-label="通道 Provider">
+            <option value="">全部 Provider</option>
+            <option
+              v-for="item in providers"
+              :key="item.type"
+              :value="item.type"
             >
+              {{ item.display_name }}
+            </option>
+          </select></label
+        >
+        <label
+          >状态<select v-model="stateFilter" aria-label="通道状态">
+            <option value="">全部状态</option>
+            <option value="enabled">已启用</option>
+            <option value="disabled">已禁用</option>
+            <option value="archived">已归档</option>
+          </select></label
+        >
+        <label
+          >健康<select v-model="healthFilter" aria-label="通道健康">
+            <option value="">全部健康状态</option>
+            <option value="unknown">unknown</option>
+            <option value="healthy">healthy</option>
+            <option value="degraded">degraded</option>
+            <option value="error">error</option>
+          </select></label
+        >
+        <button class="primary">筛选</button>
+      </form>
+      <div class="channel-list" :aria-busy="loading">
+        <p v-if="!loading && filteredChannels.length === 0" class="empty-list">
+          暂无匹配通道
+        </p>
+        <article
+          v-for="item in filteredChannels"
+          :key="item.id"
+          class="channel-row"
+        >
+          <div class="channel-main">
+            <span :class="['status-dot', item.health.status]"></span>
+            <div>
+              <strong>{{ item.name }}</strong
+              ><small
+                >{{ item.provider_type }} · 配置 v{{
+                  item.config_version
+                }}</small
+              >
+            </div>
           </div>
-        </div>
-        <span :class="['channel-state', { archived: item.archived_at }]">{{
-          item.archived_at ? "已归档" : item.enabled ? "已启用" : "已禁用"
-        }}</span>
-        <div class="row-actions">
-          <button
-            class="secondary"
-            :disabled="busy || !!item.archived_at"
-            @click="edit(item)"
-          >
-            编辑
-          </button>
-          <button
-            class="secondary"
-            :disabled="busy || !!item.archived_at"
-            @click="run(item, 'test')"
-          >
-            测试
-          </button>
-          <button
-            class="secondary"
-            :disabled="busy || !!item.archived_at"
-            @click="run(item, 'clone')"
-          >
-            克隆
-          </button>
-          <button
-            v-if="item.enabled"
-            class="secondary"
-            :disabled="busy || !!item.archived_at"
-            @click="run(item, 'disable')"
-          >
-            禁用
-          </button>
-          <button
-            v-else
-            class="secondary"
-            :disabled="busy || !!item.archived_at"
-            @click="run(item, 'enable')"
-          >
-            启用
-          </button>
-          <button
-            class="danger-command"
-            :disabled="busy || !!item.archived_at"
-            @click="run(item, 'archive')"
-          >
-            归档
-          </button>
-        </div>
-      </article>
-    </div>
+          <span :class="['channel-state', { archived: item.archived_at }]">{{
+            item.archived_at ? "已归档" : item.enabled ? "已启用" : "已禁用"
+          }}</span>
+          <div class="row-actions">
+            <button
+              class="secondary"
+              :disabled="busy || !!item.archived_at"
+              @click="edit(item)"
+            >
+              编辑
+            </button>
+            <button
+              class="secondary"
+              :disabled="busy || !!item.archived_at"
+              @click="run(item, 'test')"
+            >
+              测试
+            </button>
+            <button
+              class="secondary"
+              :disabled="busy || !!item.archived_at"
+              @click="run(item, 'clone')"
+            >
+              克隆
+            </button>
+            <button
+              v-if="item.enabled"
+              class="secondary"
+              :disabled="busy || !!item.archived_at"
+              @click="run(item, 'disable')"
+            >
+              禁用
+            </button>
+            <button
+              v-else
+              class="secondary"
+              :disabled="busy || !!item.archived_at"
+              @click="run(item, 'enable')"
+            >
+              启用
+            </button>
+            <button
+              class="danger-command"
+              :disabled="busy || !!item.archived_at"
+              @click="run(item, 'archive')"
+            >
+              归档
+            </button>
+          </div>
+        </article>
+      </div>
+    </template>
 
     <template v-else>
       <div class="channel-basics">

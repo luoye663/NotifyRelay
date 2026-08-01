@@ -6,9 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/yourname/notifyrelay/internal/clock"
 )
 
 var (
@@ -38,7 +43,7 @@ func DecodeCursor(value string) (*Cursor, error) {
 	var cursor Cursor
 	decoder := json.NewDecoder(strings.NewReader(string(decoded)))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&cursor) != nil || cursor.TimeMS <= 0 || cursor.ID == "" || len(cursor.ID) > 128 {
+	if decoder.Decode(&cursor) != nil || decoder.Decode(&struct{}{}) != io.EOF || cursor.TimeMS <= 0 || cursor.ID == "" || len(cursor.ID) > 128 || strings.TrimSpace(cursor.ID) != cursor.ID || strings.IndexFunc(cursor.ID, unicode.IsControl) >= 0 {
 		return nil, ErrInvalid
 	}
 	return &cursor, nil
@@ -130,9 +135,37 @@ type Store interface {
 	UpdateSettings(context.Context, Settings, Actor, time.Time) (Settings, error)
 }
 
-type Service struct{ store Store }
+type Service struct {
+	store Store
+	clock clock.Clock
+}
 
-func New(store Store) *Service { return &Service{store: store} }
+func New(store Store, timeSource clock.Clock) *Service {
+	return &Service{store: store, clock: timeSource}
+}
+
+func validRange(filters ListOptions) bool {
+	return filters.FromMS >= 0 && filters.ToMS >= 0 && (filters.FromMS == 0 || filters.ToMS == 0 || filters.FromMS <= filters.ToMS)
+}
+
+func validOptional(value string, allowed []string, max int) bool {
+	return value == "" || (len(value) <= max && slices.Contains(allowed, value))
+}
+
+func validIdentifier(value string, max int) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > max {
+		return false
+	}
+	for _, r := range value {
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' || r == ':') {
+			return false
+		}
+	}
+	return true
+}
 
 func options(cursor string, limit int) (ListOptions, error) {
 	if limit == 0 {
@@ -150,7 +183,7 @@ func (s *Service) Messages(ctx context.Context, cursor string, limit int, filter
 	if err != nil {
 		return Page[Message]{}, err
 	}
-	if len([]rune(filters.Query)) > 200 {
+	if len([]rune(filters.Query)) > 200 || !validRange(filters) || !validOptional(filters.Status, []string{"accepted", "routed", "aggregated", "no_route", "completed", "partial", "failed", "cancelled"}, 32) || !validOptional(filters.Level, []string{"debug", "info", "success", "warning", "error", "critical"}, 16) || len(filters.Source) > 256 || len(filters.RouteKey) > 256 {
 		return Page[Message]{}, ErrInvalid
 	}
 	opts.Query, opts.Status, opts.Level, opts.Source, opts.RouteKey, opts.FromMS, opts.ToMS = strings.TrimSpace(filters.Query), filters.Status, filters.Level, filters.Source, filters.RouteKey, filters.FromMS, filters.ToMS
@@ -160,18 +193,21 @@ func (s *Service) Message(ctx context.Context, id string) (Message, error) {
 	return s.store.Message(ctx, id)
 }
 func (s *Service) CancelMessage(ctx context.Context, id string, actor Actor) error {
-	return s.store.CancelMessage(ctx, id, actor, time.Now().UTC())
+	return s.store.CancelMessage(ctx, id, actor, s.clock.Now())
 }
 func (s *Service) AuditLogs(ctx context.Context, cursor string, limit int, filters ListOptions) (Page[AuditLog], error) {
 	opts, err := options(cursor, limit)
 	if err != nil {
 		return Page[AuditLog]{}, err
 	}
+	if !validRange(filters) || !validOptional(filters.Actor, []string{"admin", "api_token", "system"}, 16) || !validIdentifier(filters.Action, 128) || !validIdentifier(filters.Resource, 64) {
+		return Page[AuditLog]{}, ErrInvalid
+	}
 	opts.Actor, opts.Action, opts.Resource, opts.FromMS, opts.ToMS = filters.Actor, filters.Action, filters.Resource, filters.FromMS, filters.ToMS
 	return s.store.AuditLogs(ctx, opts)
 }
 func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) {
-	return s.store.Dashboard(ctx, time.Now().UTC())
+	return s.store.Dashboard(ctx, s.clock.Now())
 }
 func (s *Service) Settings(ctx context.Context) (Settings, error) { return s.store.Settings(ctx) }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
@@ -187,5 +223,5 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 			return Settings{}, ErrInvalid
 		}
 	}
-	return s.store.UpdateSettings(ctx, value, actor, time.Now().UTC())
+	return s.store.UpdateSettings(ctx, value, actor, s.clock.Now())
 }

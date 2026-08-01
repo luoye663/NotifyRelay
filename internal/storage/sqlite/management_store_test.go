@@ -77,3 +77,29 @@ func TestManagementSettingsNeverReturnProxyURL(t *testing.T) {
 		t.Fatalf("clear proxy: %#v, %v", cleared, err)
 	}
 }
+
+func TestDashboardCountsOnlyExternalIngest(t *testing.T) {
+	db := openTestDatabase(t)
+	ctx := context.Background()
+	now := time.UnixMilli(1_800_000_000_000)
+	if _, err := db.Write.ExecContext(ctx, `INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('token','test','prefix',x'01',?,?)`, now.UnixMilli(), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	items := []struct {
+		id      string
+		token   any
+		created time.Time
+	}{{"external-recent", "token", now.Add(-30 * time.Minute)}, {"external-day", "token", now.Add(-2 * time.Hour)}, {"channel-test", nil, now.Add(-10 * time.Minute)}, {"system-digest", nil, now.Add(-5 * time.Minute)}}
+	for _, item := range items {
+		if _, err := db.Write.ExecContext(ctx, `INSERT INTO messages(id,api_token_id,request_id,source,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,'test','body','routed',?,?,?)`, item.id, item.token, "request-"+item.id, item.created.UnixMilli(), item.created.UnixMilli(), item.created.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dashboard, err := (ManagementStore{DB: db}).Dashboard(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dashboard.Ingest["1h"] != 1 || dashboard.Ingest["24h"] != 2 {
+		t.Fatalf("ingest = %#v", dashboard.Ingest)
+	}
+}

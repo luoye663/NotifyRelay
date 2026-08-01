@@ -968,7 +968,7 @@ legend {
 }
 .filter-bar {
   display: grid;
-  grid-template-columns: repeat(5, minmax(120px, 1fr)) auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 8px;
   align-items: end;
   margin-bottom: 16px;
@@ -979,6 +979,7 @@ legend {
 }
 .filter-bar .primary {
   min-height: 38px;
+  align-self: end;
 }
 .data-list {
   border-top: 1px solid #d2dbd6;

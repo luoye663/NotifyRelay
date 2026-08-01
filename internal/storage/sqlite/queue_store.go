@@ -192,16 +192,16 @@ func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.
 		}
 	}
 	if options.FromMS > 0 {
-		where, args = append(where, "d.updated_at_ms>=?"), append(args, options.FromMS)
+		where, args = append(where, "d.created_at_ms>=?"), append(args, options.FromMS)
 	}
 	if options.ToMS > 0 {
-		where, args = append(where, "d.updated_at_ms<=?"), append(args, options.ToMS)
+		where, args = append(where, "d.created_at_ms<=?"), append(args, options.ToMS)
 	}
 	if options.Cursor != nil {
-		where, args = append(where, "(d.updated_at_ms<? OR (d.updated_at_ms=? AND d.id<?))"), append(args, options.Cursor.TimeMS, options.Cursor.TimeMS, options.Cursor.ID)
+		where, args = append(where, "(d.created_at_ms<? OR (d.created_at_ms=? AND d.id<?))"), append(args, options.Cursor.TimeMS, options.Cursor.TimeMS, options.Cursor.ID)
 	}
 	args = append(args, options.Limit+1)
-	rows, err := s.DB.Read.QueryContext(ctx, deliverySelect+` WHERE `+strings.Join(where, " AND ")+` ORDER BY d.updated_at_ms DESC,d.id DESC LIMIT ?`, args...)
+	rows, err := s.DB.Read.QueryContext(ctx, deliverySelect+` WHERE `+strings.Join(where, " AND ")+` ORDER BY d.created_at_ms DESC,d.id DESC LIMIT ?`, args...)
 	if err != nil {
 		return queue.Page{}, err
 	}
@@ -221,7 +221,7 @@ func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.
 	if len(items) > options.Limit {
 		last := items[options.Limit-1]
 		page.Items = items[:options.Limit]
-		page.NextCursor = management.EncodeCursor(management.Cursor{TimeMS: last.UpdatedAt.UnixMilli(), ID: last.ID})
+		page.NextCursor = management.EncodeCursor(management.Cursor{TimeMS: last.CreatedAt.UnixMilli(), ID: last.ID})
 	}
 	return page, nil
 }

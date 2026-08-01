@@ -9,8 +9,55 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/queue"
 )
+
+func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "d4", "normal", true, 3, now)
+	for _, id := range []string{"d3", "d2", "d1"} {
+		seedAdditionalDelivery(t, db, "channel", id, "normal", 3, now, nil)
+	}
+	store := QueueStore{DB: db}
+	first, err := store.List(context.Background(), queue.ListOptions{Limit: 2})
+	if err != nil || len(first.Items) != 2 || first.Items[0].ID != "d4" || first.Items[1].ID != "d3" || first.NextCursor == "" {
+		t.Fatalf("first page = %+v, %v", first, err)
+	}
+	if _, err := db.Write.Exec(`UPDATE deliveries SET updated_at_ms=? WHERE id='d3'`, now.Add(24*time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := management.DecodeCursor(first.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.List(context.Background(), queue.ListOptions{Limit: 2, Cursor: cursor})
+	if err != nil || len(second.Items) != 2 || second.Items[0].ID != "d2" || second.Items[1].ID != "d1" {
+		t.Fatalf("second page after update = %+v, %v", second, err)
+	}
+	seen := map[string]bool{}
+	for _, item := range append(first.Items, second.Items...) {
+		if seen[item.ID] {
+			t.Fatalf("duplicate delivery %s", item.ID)
+		}
+		seen[item.ID] = true
+	}
+	if len(seen) != 4 {
+		t.Fatalf("seen = %#v", seen)
+	}
+	filtered, err := store.List(context.Background(), queue.ListOptions{Limit: 10, FromMS: now.UnixMilli(), ToMS: now.UnixMilli()})
+	if err != nil || len(filtered.Items) != 4 {
+		t.Fatalf("created_at filter = %+v, %v", filtered, err)
+	}
+	service := queue.NewService(store, clock.Fixed{Time: now}, nil)
+	for _, options := range []queue.ListOptions{{Status: "unknown"}, {Provider: "Fake!"}, {Channel: string(make([]byte, 129))}, {FromMS: 2, ToMS: 1}} {
+		if _, err := service.List(context.Background(), options); !errors.Is(err, queue.ErrInvalid) {
+			t.Fatalf("List(%+v) error = %v", options, err)
+		}
+	}
+}
 
 func TestClaimDueIsExclusiveAcrossOneHundredWorkersAndStaleCompletionIsIgnored(t *testing.T) {
 	db := openTestDatabase(t)

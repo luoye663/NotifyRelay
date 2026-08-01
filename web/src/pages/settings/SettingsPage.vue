@@ -21,7 +21,9 @@ async function save() {
   error.value = "";
   try {
     model.value = await managementAPI.updateSettings(model.value);
-    notice.value = "设置已持久化，列出的项目需重启后由后续运行时能力消费";
+    notice.value = model.value.restart_required.length
+      ? "设置已保存，需要重启"
+      : "设置已保存";
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "设置校验失败";
   } finally {
@@ -96,7 +98,7 @@ onMounted(load);
           >
         </div>
       </section>
-      <aside class="restart-note">
+      <aside v-if="model.restart_required.length" class="restart-note">
         <strong>需要重启</strong
         ><span v-for="item in model.restart_required" :key="item">{{
           item
