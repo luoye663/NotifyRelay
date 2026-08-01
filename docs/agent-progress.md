@@ -52,3 +52,13 @@
 - 修复内容：删除 `SecurityHeaders` 实现及唯一 Router 接线，共删除 12 行；无专属测试或文档需要同步删除。保留全部阶段 3 Session/CSRF/Origin/Cookie/可信代理/日志脱敏/Auth/Token 功能，未触及阶段 4+。
 - 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node 22.22.3 engine 警告)；`pnpm --dir web test --run` (0，Node 22.22.3 engine 警告)；`make check` (0，包含 race、API 类型检查和前端构建)；`git diff --check` (0)；Security Header 源码检索和 SQLite/Key 运行文件扫描为空。
 - 修复提交哈希：`96a34ac6422220375128f243ebfbe9755b401cde`
+
+### 阶段 3 浏览器主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T13:49:39+08:00
+- 验收问题：默认 4 workers 下 desktop/mobile 的 `live-auth.spec.ts` 共享同一全新数据库并同时尝试一次性 Setup；desktop 成功后 mobile 收到 Setup 已关闭，形成确定可复现的竞态失败。
+- 修复内容：增加 `live-bootstrap` Playwright 项目和真实 Setup 用例，并将其设为 desktop/mobile 的依赖；两个 viewport 在 bootstrap 后并行使用真实 API 完成 Login、刷新恢复 Session/CSRF、创建仅返回一次的 Token、Logout 与再次 Login。Token 名按项目隔离；无数据库重置、后门、假 API 或 LocalStorage 凭证。
+- 命令与退出码：全新临时 data 启动 `127.0.0.1:18084` 后执行 `NOTIFYRELAY_LIVE_E2E=1 NOTIFYRELAY_API_TARGET=http://127.0.0.1:18084 pnpm --dir web e2e` (0，`5 passed`)；数据库/日志明文、Master Key `0600`、WAL/SHM、服务/Vite/临时数据清理检查 (0)；默认 `pnpm --dir web e2e` (0，desktop/mobile mock 2 passed，live 3 skipped)；`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node engine 警告)；`pnpm --dir web test --run` (0，Node engine 警告)；`make check` (0)；`git diff --check` (0)。
+- 边界与风险：仅修改 Playwright 配置和阶段 3 live E2E；没有产品 API、数据库 schema 或阶段 4+ 变更。执行环境 Node.js 22.22.3 仍低于目标 Node 24。
+- 修复提交哈希：`10885c18806c752916a6eddebad6dbd6980d96bc`

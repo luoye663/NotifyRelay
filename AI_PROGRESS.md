@@ -54,3 +54,11 @@
 - 修复提交哈希：`96a34ac6422220375128f243ebfbe9755b401cde`
 - 验收发现与修复：主 Agent 发现阶段 3 提前实现并全局接入了权威文档 13.5 的 HTTP Security Headers。已仅删除 `SecurityHeaders` 函数及 Router 接线，共 12 行；未修改或削弱 Session、CSRF、Origin、Cookie、可信代理、日志脱敏或其他阶段 3 功能，也未实现阶段 4+ 内容。
 - 验证摘要：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`make check` 和 `git diff --check` 均退出 0；源码检索确认不再存在 Security Header 实现或接线，SQLite/Key 运行文件扫描为空。Node.js 仍为 22.22.3，pnpm 命令继续出现目标 Node 24 engine 警告。
+
+### 阶段 3 浏览器主验收修复
+
+- 完成时间：2026-08-01T13:49:39+08:00
+- 状态：成功
+- 修复提交哈希：`10885c18806c752916a6eddebad6dbd6980d96bc`
+- 失败原因与修复：主 Agent 使用单个全新 API 并行运行 desktop/mobile live 项目时，两个用例竞态调用一次性 Setup，先完成的项目关闭 Setup 后导致另一项目失败。现新增真实 `live-bootstrap` Playwright 依赖项目，只在 live 模式对隔离 API 完成一次 Setup；desktop/mobile 等待该项目成功后并行执行各自真实 Login、Session/CSRF 刷新恢复、API Token、Logout 和再次 Login。没有数据库重置接口、生产后门、假 API 或 LocalStorage 凭证。
+- 验证摘要：对全新临时 data 和 `127.0.0.1:18084` 单 API 执行主验收原命令，bootstrap、desktop/mobile live 及 desktop/mobile mock 共 `5 passed`；数据库和日志无测试密码或完整 API Token，Master Key 为 `0600`，服务/Vite/数据及 WAL/SHM 均清理。`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、默认非 live E2E、`make check` 和 `git diff --check` 均退出 0。Node.js 仍为 22.22.3，并出现目标 Node 24 engine 警告。
