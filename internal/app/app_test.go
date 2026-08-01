@@ -23,7 +23,7 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	database := openTestDatabase(t)
-	application, err := New(logger, clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
+	application, err := New(logger, clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), time.UTC, httpapi.Config{BindLoopback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	application, err := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), httpapi.Config{BindLoopback: true})
+	application, err := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), database, testSecretManager(t), time.UTC, httpapi.Config{BindLoopback: true})
 	if err != nil {
 		t.Fatal(err)
 	}

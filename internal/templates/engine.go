@@ -61,11 +61,17 @@ type compiled struct {
 }
 
 type Engine struct {
-	mu    sync.RWMutex
-	cache map[string]*compiled
+	mu       sync.RWMutex
+	cache    map[string]*compiled
+	location *time.Location
 }
 
-func NewEngine() *Engine { return &Engine{cache: map[string]*compiled{}} }
+func NewEngine(location *time.Location) *Engine {
+	if location == nil {
+		location = time.UTC
+	}
+	return &Engine{cache: map[string]*compiled{}, location: location}
+}
 
 func (e *Engine) Compile(id string, version int, draft Draft) (*compiled, error) {
 	raw, _ := json.Marshal(draft)
@@ -78,20 +84,20 @@ func (e *Engine) Compile(id string, version int, draft Draft) (*compiled, error)
 	}
 	item = &compiled{html: draft.Format == "html", extra: map[string]any{}}
 	var err error
-	if item.subject, err = parse("subject", draft.SubjectTemplate, item.html); err != nil {
+	if item.subject, err = e.parse("subject", draft.SubjectTemplate, item.html); err != nil {
 		return nil, sanitize(err)
 	}
-	if item.title, err = parse("title", draft.TitleTemplate, item.html); err != nil {
+	if item.title, err = e.parse("title", draft.TitleTemplate, item.html); err != nil {
 		return nil, sanitize(err)
 	}
-	if item.body, err = parse("body", draft.BodyTemplate, item.html); err != nil {
+	if item.body, err = e.parse("body", draft.BodyTemplate, item.html); err != nil {
 		return nil, sanitize(err)
 	}
 	for key, source := range draft.ExtraTemplateFields {
 		if strings.TrimSpace(key) == "" {
 			return nil, errors.New("template: extra field name is empty")
 		}
-		item.extra[key], err = parse("extra."+key, source, item.html)
+		item.extra[key], err = e.parse("extra."+key, source, item.html)
 		if err != nil {
 			return nil, sanitize(err)
 		}
@@ -112,17 +118,17 @@ func (e *Engine) Render(id string, version int, draft Draft, message TemplateMes
 		return providers.TemplateOutput{}, err
 	}
 	output := providers.TemplateOutput{Format: draft.Format, Extra: map[string]string{}}
-	if output.Subject, err = execute(item.subject, item.html, message, &message); err != nil {
+	if output.Subject, err = e.execute(item.subject, item.html, message, &message); err != nil {
 		return output, sanitize(err)
 	}
-	if output.Title, err = execute(item.title, item.html, message, &message); err != nil {
+	if output.Title, err = e.execute(item.title, item.html, message, &message); err != nil {
 		return output, sanitize(err)
 	}
-	if output.Body, err = execute(item.body, item.html, message, &message); err != nil {
+	if output.Body, err = e.execute(item.body, item.html, message, &message); err != nil {
 		return output, sanitize(err)
 	}
 	for key, tmpl := range item.extra {
-		output.Extra[key], err = execute(tmpl, item.html, message, &message)
+		output.Extra[key], err = e.execute(tmpl, item.html, message, &message)
 		if err != nil {
 			return output, sanitize(err)
 		}
@@ -143,17 +149,17 @@ func (e *Engine) RenderDigest(id string, version int, draft Draft, digest Digest
 		return providers.TemplateOutput{}, err
 	}
 	output := providers.TemplateOutput{Format: draft.Format, Extra: map[string]string{}}
-	if output.Subject, err = execute(item.subject, item.html, digest, nil); err != nil {
+	if output.Subject, err = e.execute(item.subject, item.html, digest, nil); err != nil {
 		return output, sanitize(err)
 	}
-	if output.Title, err = execute(item.title, item.html, digest, nil); err != nil {
+	if output.Title, err = e.execute(item.title, item.html, digest, nil); err != nil {
 		return output, sanitize(err)
 	}
-	if output.Body, err = execute(item.body, item.html, digest, nil); err != nil {
+	if output.Body, err = e.execute(item.body, item.html, digest, nil); err != nil {
 		return output, sanitize(err)
 	}
 	for key, tmpl := range item.extra {
-		output.Extra[key], err = execute(tmpl, item.html, digest, nil)
+		output.Extra[key], err = e.execute(tmpl, item.html, digest, nil)
 		if err != nil {
 			return output, sanitize(err)
 		}
@@ -165,22 +171,22 @@ func (e *Engine) RenderDigest(id string, version int, draft Draft, digest Digest
 	return output, nil
 }
 
-func parse(name, source string, html bool) (any, error) {
+func (e *Engine) parse(name, source string, html bool) (any, error) {
 	if source == "" {
 		return nil, nil
 	}
 	if html {
-		return htmltemplate.New(name).Option("missingkey=error").Funcs(htmltemplate.FuncMap(baseFuncs(nil))).Parse(source)
+		return htmltemplate.New(name).Option("missingkey=error").Funcs(htmltemplate.FuncMap(e.baseFuncs(nil))).Parse(source)
 	}
-	return texttemplate.New(name).Option("missingkey=error").Funcs(texttemplate.FuncMap(baseFuncs(nil))).Parse(source)
+	return texttemplate.New(name).Option("missingkey=error").Funcs(texttemplate.FuncMap(e.baseFuncs(nil))).Parse(source)
 }
 
-func execute(value any, html bool, data any, message *TemplateMessage) (string, error) {
+func (e *Engine) execute(value any, html bool, data any, message *TemplateMessage) (string, error) {
 	if value == nil {
 		return "", nil
 	}
 	var buffer bytes.Buffer
-	funcs := baseFuncs(message)
+	funcs := e.baseFuncs(message)
 	if html {
 		clone, err := value.(*htmltemplate.Template).Clone()
 		if err != nil {
@@ -206,7 +212,7 @@ func execute(value any, html bool, data any, message *TemplateMessage) (string, 
 	return buffer.String(), nil
 }
 
-func baseFuncs(message *TemplateMessage) map[string]any {
+func (e *Engine) baseFuncs(message *TemplateMessage) map[string]any {
 	return map[string]any{
 		"default": func(fallback, value any) any {
 			if value == nil || fmt.Sprint(value) == "" {
@@ -231,7 +237,7 @@ func baseFuncs(message *TemplateMessage) map[string]any {
 			return prefix + strings.ReplaceAll(value, "\n", "\n"+prefix)
 		},
 		"date":      func(layout string, value time.Time) string { return value.Format(layout) },
-		"localTime": func(value time.Time) time.Time { return value.Local() },
+		"localTime": func(value time.Time) time.Time { return value.In(e.location) },
 		"escapeHTML": func(value string) htmltemplate.HTML {
 			return htmltemplate.HTML(htmltemplate.HTMLEscapeString(value))
 		},

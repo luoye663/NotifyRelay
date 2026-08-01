@@ -33,7 +33,7 @@ func testService(t *testing.T) (*templates.Service, *sqlite.Database) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	service := templates.NewService(sqlite.TemplateStore{DB: db}, builtin.MustRegistry(), templates.NewEngine(), clock.Fixed{Time: time.Date(2026, 8, 1, 1, 2, 3, 0, time.UTC)}, &sequence{})
+	service := templates.NewService(sqlite.TemplateStore{DB: db}, builtin.MustRegistry(), templates.NewEngine(time.UTC), clock.Fixed{Time: time.Date(2026, 8, 1, 1, 2, 3, 0, time.UTC)}, &sequence{})
 	return service, db
 }
 

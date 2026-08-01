@@ -31,12 +31,12 @@ type App struct {
 	auth   *auth.Service
 }
 
-func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, config httpapi.Config) (*App, error) {
+func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, config httpapi.Config) (*App, error) {
 	application := &App{logger: logger, db: db}
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
 	providerRegistry := builtin.MustRegistry()
 	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
-	templateService := templates.NewService(storage.TemplateStore{DB: db}, providerRegistry, templates.NewEngine(), timeSource, generator)
+	templateService := templates.NewService(storage.TemplateStore{DB: db}, providerRegistry, templates.NewEngine(templateLocation), timeSource, generator)
 	if err := templateService.Seed(context.Background()); err != nil {
 		return nil, err
 	}

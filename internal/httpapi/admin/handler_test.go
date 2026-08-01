@@ -51,7 +51,7 @@ func testHandler(t *testing.T, config Config) http.Handler {
 	}
 	registry := builtin.MustRegistry()
 	channelService := channels.NewService(sqlite.ChannelStore{DB: database}, registry, manager, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
-	templateService := templates.NewService(sqlite.TemplateStore{DB: database}, registry, templates.NewEngine(), clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	templateService := templates.NewService(sqlite.TemplateStore{DB: database}, registry, templates.NewEngine(time.UTC), clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
 	if err := templateService.Seed(context.Background()); err != nil {
 		t.Fatal(err)
 	}

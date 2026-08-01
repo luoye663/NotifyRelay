@@ -40,3 +40,20 @@ func TestInvalidPortHasFieldError(t *testing.T) {
 		t.Fatalf("error %q does not identify bind port", err)
 	}
 }
+
+func TestTimezoneEnvironmentAndValidation(t *testing.T) {
+	lookup := func(key string) (string, bool) {
+		if key == "APP_TIMEZONE" {
+			return "UTC", true
+		}
+		return "", false
+	}
+	cfg, err := Load(nil, lookup, io.Discard)
+	if err != nil || cfg.Timezone != "UTC" {
+		t.Fatalf("timezone=%q err=%v", cfg.Timezone, err)
+	}
+	_, err = Load([]string{"--timezone", "Not/A_Real_Zone"}, nil, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "configuration error: timezone") {
+		t.Fatalf("invalid timezone error=%v", err)
+	}
+}

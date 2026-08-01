@@ -14,7 +14,7 @@ func DefaultTemplates(now time.Time) []Template {
 		{ID: "builtin.feishu.card", Name: "Feishu Card", ProviderType: "feishu_robot", Draft: Draft{Format: "card", BodyTemplate: `{"header":{"title":{"tag":"plain_text","content":{{ json .Title }}}},"elements":[{"tag":"div","text":{"tag":"plain_text","content":{{ json .Content }}}}]}`}},
 		{ID: "builtin.wecom.markdown", Name: "WeCom Markdown", ProviderType: "wecom_robot", Draft: Draft{Format: "markdown", BodyTemplate: "## {{ .Title }}\n{{ .Content }}"}},
 		{ID: "builtin.generic.json", Name: "Generic JSON", ProviderType: "generic_webhook", Draft: Draft{Format: "json", BodyTemplate: `{"id":{{ json .ID }},"title":{{ json .Title }},"content":{{ json .Content }},"level":{{ json .Level }},"server":{{ json (metadata "server.name") }}}`}},
-		{ID: "builtin.digest.summary", Name: "Digest Summary", ProviderType: "digest", Draft: Draft{Format: "digest", BodyTemplate: `Digest {{ .Key }}: {{ .TotalCount }} messages ({{ .DroppedCount }} dropped){{ range .Items }}\n- {{ .Title }}: {{ .Content }}{{ end }}`}},
+		{ID: "builtin.digest.summary", Name: "Digest Summary", ProviderType: "digest", Draft: Draft{Format: "digest", BodyTemplate: `Digest {{ .Key }} - Total: {{ .TotalCount }}; Samples: {{ .StoredCount }}; Omitted: {{ .DroppedCount }}{{ range .Items }}\n- {{ .Title }}: {{ .Content }}{{ end }}`}},
 	}
 	for index := range items {
 		items[index].Version = 1

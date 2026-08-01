@@ -67,7 +67,7 @@ test("live service login, session recovery, token and logout", async ({
   await page
     .getByLabel("正文模板")
     .fill(
-      '{"project":{{ json .Source }},"server":{{ json (metadata "server.name") }}}',
+      '{"project":{{ json .Source }},"server":{{ json (metadata "server.name") }},"local_time":{{ json (date "15:04 -07:00" (localTime .CreatedAt)) }}}',
     );
   const previewResponse = page.waitForResponse(
     (response) =>
@@ -77,6 +77,7 @@ test("live service login, session recovery, token and logout", async ({
   await page.getByRole("button", { name: "刷新预览" }).click();
   expect((await previewResponse).status()).toBe(200);
   await expect(page.locator(".payload-preview")).toContainText("api-01");
+  await expect(page.locator(".payload-preview")).toContainText("08:00 +08:00");
   await page.getByRole("button", { name: "保存模板" }).click();
   await expect(
     page

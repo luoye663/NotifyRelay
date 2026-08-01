@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/yourname/notifyrelay/internal/app"
 	"github.com/yourname/notifyrelay/internal/buildinfo"
@@ -83,7 +84,11 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return errors.Join(fmt.Errorf("bind: listen on %s: %w", cfg.Bind, err), database.Close())
 	}
-	application, err := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, httpapi.Config{
+	templateLocation, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		return errors.Join(fmt.Errorf("timezone: %w", err), listener.Close(), database.Close())
+	}
+	application, err := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, templateLocation, httpapi.Config{
 		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken, TrustedProxies: cfg.TrustedProxyNetworks(),
 	})
 	if err != nil {
