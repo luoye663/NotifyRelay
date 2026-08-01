@@ -32,17 +32,30 @@ export interface DashboardData {
   wal_bytes: number;
   disk_free_bytes: number;
   warnings: Array<Record<string, unknown>>;
+  effective_settings?: Record<string, number>;
 }
 export interface SettingsData {
-  retention_days: number;
-  backlog_warning_threshold: number;
+  completed_days: number;
+  dead_days: number;
+  audit_days: number;
+  max_pending_deliveries: number;
+  max_open_digest_buckets: number;
+  max_database_bytes: number;
+  min_free_disk_bytes: number;
+  min_free_disk_percent: number;
   timezone: string;
   allow_private_webhook_targets: boolean;
+  allow_generic_webhook_via_proxy: boolean;
   outbound_proxy_configured: boolean;
   outbound_proxy_url?: string;
   clear_outbound_proxy?: boolean;
   effective: string[];
   restart_required: string[];
+}
+export interface BackupItem {
+  name: string;
+  size_bytes: number;
+  created_at: string;
 }
 export interface AuditItem {
   id: string;
@@ -74,5 +87,23 @@ export const managementAPI = {
     apiRequest<SettingsData>("/settings", {
       method: "PUT",
       body: JSON.stringify(value),
+    }),
+  reauth: (password: string) =>
+    apiRequest<{ token: string; expires_in_seconds: number }>("/auth/re-auth", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  maintenance: (action: "checkpoint" | "integrity-check", token: string) =>
+    apiRequest<Record<string, unknown>>(`/maintenance/${action}`, {
+      method: "POST",
+      headers: { "X-Reauth-Token": token },
+      body: "{}",
+    }),
+  backups: () => apiRequest<{ items: BackupItem[] }>("/backups"),
+  createBackup: (token: string) =>
+    apiRequest<BackupItem>("/backups", {
+      method: "POST",
+      headers: { "X-Reauth-Token": token },
+      body: "{}",
     }),
 };

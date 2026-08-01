@@ -162,12 +162,18 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.sseBySession[session.ID]++
+	if h.metrics != nil {
+		h.metrics.SSEConnections.Inc()
+	}
 	h.sseMu.Unlock()
 	defer func() {
 		h.sseMu.Lock()
 		h.sseBySession[session.ID]--
 		if h.sseBySession[session.ID] == 0 {
 			delete(h.sseBySession, session.ID)
+		}
+		if h.metrics != nil {
+			h.metrics.SSEConnections.Dec()
 		}
 		h.sseMu.Unlock()
 	}()

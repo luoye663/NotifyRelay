@@ -18,6 +18,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/config"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/maintenance"
 	"github.com/yourname/notifyrelay/internal/observability"
 	"github.com/yourname/notifyrelay/internal/secrets"
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
@@ -53,10 +54,51 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 	case "migrate":
 		return runMigrate(ctx, args[1:], stdout, stderr)
 	case "backup":
-		return placeholderSubcommand(args, "backup", "create", "verify")
+		return runBackup(ctx, args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || (args[0] != "create" && args[0] != "verify") {
+		return errors.New("usage: notifyd backup <create|verify>")
+	}
+	if args[0] == "verify" {
+		fs := flag.NewFlagSet("backup verify", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New("usage: notifyd backup verify PATH")
+		}
+		if err := maintenance.Verify(ctx, fs.Arg(0)); err != nil {
+			return fmt.Errorf("backup verify: %w", err)
+		}
+		_, err := fmt.Fprintln(stdout, "backup verified: integrity_check=ok\nmaster.key is not included; back it up separately and securely")
+		return err
+	}
+	fs := flag.NewFlagSet("backup create", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", config.DefaultDataDir, "")
+	output := fs.String("output", "", "")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *output == "" {
+		return errors.New("usage: notifyd backup create --output PATH [--data-dir DIR]")
+	}
+	database, err := storage.Open(ctx, *dataDir)
+	if err != nil {
+		return fmt.Errorf("backup create: %w", err)
+	}
+	defer database.Close()
+	if err := maintenance.CreateFile(ctx, database, *output); err != nil {
+		return fmt.Errorf("backup create: %w", err)
+	}
+	_, err = fmt.Fprintf(stdout, "backup created: %s\nintegrity_check=ok\nmaster.key is not included; back it up separately and securely\n", *output)
+	return err
 }
 
 func runServe(ctx context.Context, args []string, stderr io.Writer, lookup config.LookupEnv) error {

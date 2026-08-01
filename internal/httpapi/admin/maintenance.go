@@ -1,0 +1,97 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/yourname/notifyrelay/internal/httpapi/response"
+)
+
+func (h *Handler) reauth(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	token, err := h.auth.Reauthenticate(r.Context(), currentSession(r), request.Password)
+	if errors.Is(err, auth.ErrInvalidCredentials) {
+		apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "管理员密码错误")
+		return
+	}
+	if errors.Is(err, auth.ErrLoginLocked) {
+		apiError(w, r, http.StatusTooManyRequests, "REAUTH_LOCKED", "重新验证暂时锁定")
+		return
+	}
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"token": token, "expires_in_seconds": 300})
+}
+
+func (h *Handler) requireReauth(w http.ResponseWriter, r *http.Request) bool {
+	if !h.auth.ConsumeReauth(currentSession(r), r.Header.Get("X-Reauth-Token")) {
+		apiError(w, r, http.StatusForbidden, "REAUTH_REQUIRED", "该操作需要重新验证管理员密码")
+		return false
+	}
+	return true
+}
+
+func (h *Handler) checkpoint(w http.ResponseWriter, r *http.Request) {
+	if !h.requireReauth(w, r) {
+		return
+	}
+	result, err := h.maintenance.Checkpoint(r.Context())
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	if err := h.auth.RecordAdminAudit(r.Context(), currentSession(r), "maintenance.checkpoint", "database", "main", h.client(r), map[string]any{"busy": result.Busy, "checkpointed_frames": result.Checkpointed}); err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"busy": result.Busy, "log_frames": result.LogFrames, "checkpointed_frames": result.Checkpointed, "duration_ms": result.Duration.Milliseconds()})
+}
+
+func (h *Handler) integrityCheck(w http.ResponseWriter, r *http.Request) {
+	if !h.requireReauth(w, r) {
+		return
+	}
+	result, err := h.maintenance.IntegrityCheck(r.Context())
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	if err := h.auth.RecordAdminAudit(r.Context(), currentSession(r), "maintenance.integrity_check", "database", "main", h.client(r), map[string]any{"result": result}); err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]string{"result": result})
+}
+
+func (h *Handler) createBackup(w http.ResponseWriter, r *http.Request) {
+	if !h.requireReauth(w, r) {
+		return
+	}
+	item, err := h.maintenance.CreateBackup(r.Context(), "")
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	if err := h.auth.RecordAdminAudit(r.Context(), currentSession(r), "backup.create", "backup", item.Name, h.client(r), map[string]any{"size_bytes": item.SizeBytes}); err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusCreated, item)
+}
+
+func (h *Handler) listBackups(w http.ResponseWriter, r *http.Request) {
+	items, err := h.maintenance.ListBackups()
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": items})
+}

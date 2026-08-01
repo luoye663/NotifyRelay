@@ -62,6 +62,35 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	}
 }
 
+func TestCheckReadyFailsWhenWritePoolOrDataDirectoryUnavailable(t *testing.T) {
+	database := openTestDatabase(t)
+	original := database.Path
+	database.Path = filepath.Join(t.TempDir(), "missing", Filename)
+	if err := database.CheckReady(context.Background()); err == nil || !strings.Contains(err.Error(), "data directory") {
+		t.Fatalf("missing directory error=%v", err)
+	}
+	database.Path = original
+	if err := database.Write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CheckReady(context.Background()); err == nil {
+		t.Fatal("closed write pool remained ready")
+	}
+}
+
+func TestCheckReadyRejectsReadOnlyWritePool(t *testing.T) {
+	database := openTestDatabase(t)
+	readOnly, err := sql.Open("sqlite", VerifyDSN(database.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	probe := &Database{Read: database.Read, Write: readOnly, Path: database.Path}
+	if err := probe.CheckReady(context.Background()); err == nil || !strings.Contains(err.Error(), "write probe") {
+		t.Fatalf("read-only readiness error=%v", err)
+	}
+}
+
 func TestForeignKeyConstraint(t *testing.T) {
 	database := openTestDatabase(t)
 	_, err := database.Write.ExecContext(context.Background(), `

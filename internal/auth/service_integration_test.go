@@ -50,6 +50,38 @@ func newService(t *testing.T) (*auth.Service, *sqlite.Database, *mutableClock) {
 	return auth.NewService(sqlite.AuthStore{DB: database}, clock, &sequenceIDs{}), database, clock
 }
 
+func TestReauthIsSessionBoundSingleUseAndExpires(t *testing.T) {
+	service, _, currentClock := newService(t)
+	ctx := context.Background()
+	_, first, err := service.Setup(ctx, "admin", "correct horse battery", auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, second, err := service.Login(ctx, "admin", "correct horse battery", auth.Client{IPAddress: "127.0.0.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := service.Reauthenticate(ctx, first.Session, "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.ConsumeReauth(second.Session, token) {
+		t.Fatal("token crossed sessions")
+	}
+	// A failed cross-session consume also consumes the bearer value.
+	if service.ConsumeReauth(first.Session, token) {
+		t.Fatal("token was reusable")
+	}
+	token, err = service.Reauthenticate(ctx, first.Session, "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentClock.Advance(5*time.Minute + time.Millisecond)
+	if service.ConsumeReauth(first.Session, token) {
+		t.Fatal("expired token accepted")
+	}
+}
+
 func TestSetupOnlyOnceAndDatabaseStoresHashes(t *testing.T) {
 	service, database, _ := newService(t)
 	ctx := context.Background()

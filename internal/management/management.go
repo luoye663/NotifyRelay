@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -100,27 +101,39 @@ type AuditLog struct {
 }
 
 type Dashboard struct {
-	Ingest          map[string]int64 `json:"ingest"`
-	Deliveries      map[string]int64 `json:"deliveries"`
-	Pending         int64            `json:"pending"`
-	OldestPendingAt *time.Time       `json:"oldest_pending_at,omitempty"`
-	Channels        any              `json:"channels"`
-	DatabaseBytes   int64            `json:"database_bytes"`
-	WALBytes        int64            `json:"wal_bytes"`
-	DiskFreeBytes   uint64           `json:"disk_free_bytes"`
-	Warnings        any              `json:"warnings"`
+	Ingest            map[string]int64 `json:"ingest"`
+	Deliveries        map[string]int64 `json:"deliveries"`
+	Pending           int64            `json:"pending"`
+	OldestPendingAt   *time.Time       `json:"oldest_pending_at,omitempty"`
+	Channels          any              `json:"channels"`
+	DatabaseBytes     int64            `json:"database_bytes"`
+	WALBytes          int64            `json:"wal_bytes"`
+	DiskFreeBytes     uint64           `json:"disk_free_bytes"`
+	Warnings          any              `json:"warnings"`
+	EffectiveSettings map[string]any   `json:"effective_settings,omitempty"`
 }
 
 type Settings struct {
-	RetentionDays           int      `json:"retention_days"`
-	BacklogWarningThreshold int      `json:"backlog_warning_threshold"`
-	Timezone                string   `json:"timezone"`
-	AllowPrivateWebhook     bool     `json:"allow_private_webhook_targets"`
-	OutboundProxyConfigured bool     `json:"outbound_proxy_configured"`
-	Effective               []string `json:"effective"`
-	RestartRequired         []string `json:"restart_required"`
-	OutboundProxyURL        string   `json:"outbound_proxy_url,omitempty"`
-	ClearOutboundProxy      bool     `json:"clear_outbound_proxy,omitempty"`
+	// RetentionDays and BacklogWarningThreshold only read stage-11 JSON and
+	// requests. New responses persist the explicit stage-12 fields below.
+	RetentionDays            int      `json:"retention_days,omitempty"`
+	BacklogWarningThreshold  int      `json:"backlog_warning_threshold,omitempty"`
+	CompletedDays            int      `json:"completed_days"`
+	DeadDays                 int      `json:"dead_days"`
+	AuditDays                int      `json:"audit_days"`
+	MaxPendingDeliveries     int      `json:"max_pending_deliveries"`
+	MaxOpenDigestBuckets     int      `json:"max_open_digest_buckets"`
+	MaxDatabaseBytes         int64    `json:"max_database_bytes"`
+	MinFreeDiskBytes         uint64   `json:"min_free_disk_bytes"`
+	MinFreeDiskPercent       float64  `json:"min_free_disk_percent"`
+	Timezone                 string   `json:"timezone"`
+	AllowPrivateWebhook      bool     `json:"allow_private_webhook_targets"`
+	AllowGenericWebhookProxy bool     `json:"allow_generic_webhook_via_proxy"`
+	OutboundProxyConfigured  bool     `json:"outbound_proxy_configured"`
+	Effective                []string `json:"effective"`
+	RestartRequired          []string `json:"restart_required"`
+	OutboundProxyURL         string   `json:"outbound_proxy_url,omitempty"`
+	ClearOutboundProxy       bool     `json:"clear_outbound_proxy,omitempty"`
 }
 
 type Actor struct{ ID, RequestID, IPAddress string }
@@ -136,8 +149,11 @@ type Store interface {
 }
 
 type Service struct {
-	store Store
-	clock clock.Clock
+	store       Store
+	clock       clock.Clock
+	dashboardMu sync.Mutex
+	dashboard   Dashboard
+	dashboardAt time.Time
 }
 
 func New(store Store, timeSource clock.Clock) *Service {
@@ -207,11 +223,53 @@ func (s *Service) AuditLogs(ctx context.Context, cursor string, limit int, filte
 	return s.store.AuditLogs(ctx, opts)
 }
 func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) {
-	return s.store.Dashboard(ctx, s.clock.Now())
+	s.dashboardMu.Lock()
+	defer s.dashboardMu.Unlock()
+	now := s.clock.Now()
+	if !s.dashboardAt.IsZero() && now.Sub(s.dashboardAt) < 5*time.Second {
+		return s.dashboard, nil
+	}
+	value, err := s.store.Dashboard(ctx, now)
+	if err == nil {
+		if settings, settingsErr := s.store.Settings(ctx); settingsErr == nil {
+			value.EffectiveSettings = map[string]any{"max_pending_deliveries": settings.MaxPendingDeliveries, "max_open_digest_buckets": settings.MaxOpenDigestBuckets, "max_database_bytes": settings.MaxDatabaseBytes, "min_free_disk_bytes": settings.MinFreeDiskBytes, "min_free_disk_percent": settings.MinFreeDiskPercent}
+			if value.Pending >= int64(settings.MaxPendingDeliveries) {
+				if warnings, ok := value.Warnings.([]map[string]any); ok {
+					value.Warnings = append(warnings, map[string]any{"action": "queue.backlog.warning", "summary_json": "{\"code\":\"QUEUE_BACKLOG\"}"})
+				}
+			}
+		}
+		s.dashboard, s.dashboardAt = value, now
+	}
+	return value, err
 }
 func (s *Service) Settings(ctx context.Context) (Settings, error) { return s.store.Settings(ctx) }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
-	if value.RetentionDays < 1 || value.RetentionDays > 3650 || value.BacklogWarningThreshold < 100 || value.BacklogWarningThreshold > 10000000 {
+	if value.CompletedDays == 0 {
+		value.CompletedDays = value.RetentionDays
+	}
+	if value.MaxPendingDeliveries == 0 {
+		value.MaxPendingDeliveries = value.BacklogWarningThreshold
+	}
+	if value.DeadDays == 0 {
+		value.DeadDays = 30
+	}
+	if value.AuditDays == 0 {
+		value.AuditDays = 90
+	}
+	if value.MaxOpenDigestBuckets == 0 {
+		value.MaxOpenDigestBuckets = 10000
+	}
+	if value.MaxDatabaseBytes == 0 {
+		value.MaxDatabaseBytes = 5 << 30
+	}
+	if value.MinFreeDiskBytes == 0 {
+		value.MinFreeDiskBytes = 2 << 30
+	}
+	if value.MinFreeDiskPercent == 0 {
+		value.MinFreeDiskPercent = 10
+	}
+	if value.CompletedDays < 1 || value.CompletedDays > 3650 || value.DeadDays < 1 || value.DeadDays > 3650 || value.AuditDays < 1 || value.AuditDays > 3650 || value.MaxPendingDeliveries < 100 || value.MaxPendingDeliveries > 10000000 || value.MaxOpenDigestBuckets < 1 || value.MaxOpenDigestBuckets > 1000000 || value.MaxDatabaseBytes < 1<<20 || value.MinFreeDiskBytes < 1<<20 || value.MinFreeDiskPercent <= 0 || value.MinFreeDiskPercent > 100 {
 		return Settings{}, ErrInvalid
 	}
 	if _, err := time.LoadLocation(value.Timezone); err != nil {
@@ -223,5 +281,12 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 			return Settings{}, ErrInvalid
 		}
 	}
-	return s.store.UpdateSettings(ctx, value, actor, s.clock.Now())
+	value.RetentionDays, value.BacklogWarningThreshold = 0, 0
+	updated, err := s.store.UpdateSettings(ctx, value, actor, s.clock.Now())
+	if err == nil {
+		s.dashboardMu.Lock()
+		s.dashboardAt = time.Time{}
+		s.dashboardMu.Unlock()
+	}
+	return updated, err
 }

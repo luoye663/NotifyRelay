@@ -354,6 +354,70 @@ test("live service login, session recovery, token and logout", async ({
   await page.getByLabel("默认时区").fill("Asia/Shanghai");
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect(page.getByText("设置已保存", { exact: false })).toBeVisible();
+  for (const operation of ["Checkpoint", "Integrity Check", "创建备份"]) {
+    await page.getByLabel("管理员密码").fill("live password 12345");
+    await Promise.all([
+      page.waitForEvent("dialog").then((dialog) => dialog.accept()),
+      page.getByRole("button", { name: operation, exact: true }).click(),
+    ]);
+    const expected =
+      operation === "Checkpoint"
+        ? "Checkpoint 完成"
+        : operation === "Integrity Check"
+          ? "完整性检查"
+          : "备份已创建";
+    await expect(page.locator(".validation-success")).toContainText(expected);
+    await expect(
+      page.getByRole("button", { name: operation, exact: true }),
+    ).toBeEnabled();
+  }
+  await expect(
+    page.locator(".data-row").filter({ hasText: ".db" }).first(),
+  ).toBeVisible();
+  await expect(page.locator("main")).not.toContainText("master.key");
+  const liveBackup = await page.evaluate(async (project) => {
+    const csrf = decodeURIComponent(
+      document.cookie
+        .split("; ")
+        .find((value) => value.startsWith("notifyrelay_csrf="))
+        ?.split("=")[1] ?? "",
+    );
+    const reauth = await fetch("/api/admin/v1/auth/re-auth", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ password: "live password 12345" }),
+    }).then((response) => response.json());
+    const channels = await fetch("/api/admin/v1/channels", {
+      credentials: "same-origin",
+    }).then((response) => response.json());
+    const channel = channels.data.items.find(
+      (item: { name: string }) => item.name === `fake-edited-${project}`,
+    );
+    const backup = fetch("/api/admin/v1/backups", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrf,
+        "X-Reauth-Token": reauth.data.token,
+      },
+      body: "{}",
+    }).then((response) => response.status);
+    const deliveries = Promise.all(
+      Array.from({ length: 20 }, () =>
+        fetch(`/api/admin/v1/channels/${channel.id}/test`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: "{}",
+        }).then((response) => response.status),
+      ),
+    );
+    return { backup: await backup, deliveries: await deliveries };
+  }, testInfo.project.name);
+  expect(liveBackup.backup).toBe(201);
+  expect(liveBackup.deliveries.every((status) => status === 202)).toBe(true);
   await navigate(page, "Audit");
   await page.getByLabel("Action").fill("settings.update");
   await page

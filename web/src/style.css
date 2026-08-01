@@ -1095,6 +1095,16 @@ legend {
 .settings-form .full-field {
   grid-column: 1 / -1;
 }
+.maintenance-panel {
+  margin-top: 34px;
+  padding-top: 26px;
+  border-top: 1px solid #aebdb5;
+}
+.maintenance-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
 .restart-note {
   display: flex;
   flex-wrap: wrap;

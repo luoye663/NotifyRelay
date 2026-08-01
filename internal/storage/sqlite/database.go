@@ -98,6 +98,11 @@ func DSN(path string, readOnly bool) string {
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: values.Encode()}).String()
 }
 
+func VerifyDSN(path string) string {
+	values := url.Values{"mode": {"ro"}, "_query_only": {"1"}, "_foreign_keys": {"1"}, "_dqs": {"0"}}
+	return (&url.URL{Scheme: "file", Path: path, RawQuery: values.Encode()}).String()
+}
+
 func (d *Database) Close() error {
 	return errors.Join(d.Read.Close(), d.Write.Close())
 }

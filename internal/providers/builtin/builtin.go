@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/providers/dingtalk"
@@ -69,19 +70,29 @@ func (p definitionProvider) Send(context.Context, any, providers.RenderedPayload
 }
 
 type RegistryOptions struct {
-	AllowPrivateWebhookTargets bool
+	AllowPrivateWebhookTargets  bool
+	GenericProxyURL             string
+	AllowGenericWebhookViaProxy bool
 }
 
 func NewRegistry() (*providers.Registry, error) { return NewRegistryWithOptions(RegistryOptions{}) }
 
 func NewRegistryWithOptions(options RegistryOptions) (*providers.Registry, error) {
 	registry := providers.NewRegistry()
+	genericPolicy := outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}
+	if options.AllowGenericWebhookViaProxy && options.GenericProxyURL != "" {
+		parsed, err := url.Parse(options.GenericProxyURL)
+		if err != nil || parsed.User != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return nil, errors.New("configured outbound proxy URL is invalid")
+		}
+		genericPolicy.ProxyURL = parsed
+	}
 	items := []providers.Provider{
 		telegram.New(telegramDefinition(), telegram.Options{}), smtp.New(smtpDefinition(), smtp.Options{}),
 		dingtalk.New(dingtalkDefinition(), dingtalk.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
 		feishu.New(feishuDefinition(), feishu.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
 		wecom.New(wecomDefinition(), wecom.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}),
-		genericwebhook.New(webhookDefinition(), genericwebhook.Options{Policy: outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}}), fake.New(),
+		genericwebhook.New(webhookDefinition(), genericwebhook.Options{Policy: genericPolicy}), fake.New(),
 	}
 	for _, item := range items {
 		if err := registry.Register(item); err != nil {

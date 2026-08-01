@@ -127,6 +127,12 @@ type Service struct {
 	sessionWrites   map[string]time.Time
 	tokenActivity   map[string]time.Time
 	tokenWrites     map[string]time.Time
+	reauth          map[[32]byte]reauthGrant
+}
+
+type reauthGrant struct {
+	SessionID string
+	ExpiresAt time.Time
 }
 
 type failureState struct {
@@ -143,7 +149,59 @@ type Credentials struct {
 }
 
 func NewService(store Store, timeSource clock.Clock, generator ids.Generator) *Service {
-	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}}
+	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}, reauth: map[[32]byte]reauthGrant{}}
+}
+
+func (s *Service) Reauthenticate(ctx context.Context, session Session, password string) (string, error) {
+	now := s.clock.Now()
+	key := "reauth:" + session.ID
+	if s.isLocked(key, now) {
+		return "", ErrLoginLocked
+	}
+	user, err := s.store.UserByUsername(ctx, session.Username)
+	if err != nil {
+		return "", ErrUnauthorized
+	}
+	valid, err := VerifyPassword(user.PasswordHash, password)
+	if err != nil || !valid {
+		s.recordFailure(key, now)
+		return "", ErrInvalidCredentials
+	}
+	s.clearFailures(key)
+	value, _, err := randomValue(32)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256([]byte(value))
+	s.mu.Lock()
+	for existing, grant := range s.reauth {
+		if !grant.ExpiresAt.After(now) {
+			delete(s.reauth, existing)
+		}
+	}
+	s.reauth[hash] = reauthGrant{SessionID: session.ID, ExpiresAt: now.Add(5 * time.Minute)}
+	s.mu.Unlock()
+	return value, nil
+}
+
+func (s *Service) ConsumeReauth(session Session, value string) bool {
+	if value == "" {
+		return false
+	}
+	hash := sha256.Sum256([]byte(value))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grant, ok := s.reauth[hash]
+	delete(s.reauth, hash)
+	return ok && grant.SessionID == session.ID && grant.ExpiresAt.After(s.clock.Now())
+}
+
+func (s *Service) RecordAdminAudit(ctx context.Context, session Session, action, resourceType, resourceID string, client Client, summary map[string]any) error {
+	audit, err := s.audit("admin", session.UserID, action, resourceType, resourceID, client, summary, s.clock.Now())
+	if err != nil {
+		return err
+	}
+	return s.store.RecordAudit(ctx, audit)
 }
 
 func (s *Service) SetupStatus(ctx context.Context) (bool, error) {
@@ -286,6 +344,11 @@ func (s *Service) Logout(ctx context.Context, session Session, client Client) er
 	s.mu.Lock()
 	delete(s.sessionActivity, session.ID)
 	delete(s.sessionWrites, session.ID)
+	for hash, grant := range s.reauth {
+		if grant.SessionID == session.ID {
+			delete(s.reauth, hash)
+		}
+	}
 	s.mu.Unlock()
 	return err
 }

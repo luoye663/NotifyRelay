@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.11.0
+  version: 0.12.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -30,6 +30,13 @@ paths:
       parameters: [{ $ref: "#/components/parameters/CSRF" }]
       responses:
         "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/auth/re-auth:
+    post:
+      operationId: reauthenticateAdmin
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Error" }
   /api/admin/v1/auth/me:
     get:
       operationId: currentAdmin
@@ -48,7 +55,8 @@ paths:
               type: object
               required: [current_password, new_password]
               properties:
-                current_password: { type: string, minLength: 12, maxLength: 128 }
+                current_password:
+                  { type: string, minLength: 12, maxLength: 128 }
                 new_password: { type: string, minLength: 12, maxLength: 128 }
       responses:
         "200": { $ref: "#/components/responses/Success" }
@@ -120,7 +128,8 @@ paths:
                     properties:
                       items:
                         type: array
-                        items: { $ref: "#/components/schemas/ProviderDefinition" }
+                        items:
+                          { $ref: "#/components/schemas/ProviderDefinition" }
                   request_id: { type: string }
         "401": { $ref: "#/components/responses/Error" }
   /api/admin/v1/provider-types/{type}:
@@ -229,11 +238,42 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
-        - { name: status, in: query, schema: { type: string, enum: [pending, processing, retry, succeeded, dead, cancelled, skipped] } }
+        - {
+            name: status,
+            in: query,
+            schema:
+              {
+                type: string,
+                enum:
+                  [
+                    pending,
+                    processing,
+                    retry,
+                    succeeded,
+                    dead,
+                    cancelled,
+                    skipped,
+                  ],
+              },
+          }
         - { name: channel, in: query, schema: { type: string, maxLength: 128 } }
-        - { name: provider, in: query, schema: { type: string, pattern: "^[a-z0-9_]{1,64}$" } }
-        - { name: from_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
-        - { name: to_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - {
+            name: provider,
+            in: query,
+            schema: { type: string, pattern: "^[a-z0-9_]{1,64}$" },
+          }
+        - {
+            name: from_ms,
+            in: query,
+            description: Inclusive delivery creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
+        - {
+            name: to_ms,
+            in: query,
+            description: Inclusive delivery creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/deliveries/{id}:
@@ -246,21 +286,33 @@ paths:
   /api/admin/v1/deliveries/{id}/retry-now:
     post:
       operationId: retryDeliveryNow
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/deliveries/{id}/replay:
     post:
       operationId: replayDelivery
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "201": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/deliveries/{id}/cancel:
     post:
       operationId: cancelDelivery
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
@@ -271,9 +323,23 @@ paths:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
         - { name: channel, in: query, schema: { type: string, maxLength: 128 } }
-        - { name: provider, in: query, schema: { type: string, pattern: "^[a-z0-9_]{1,64}$" } }
-        - { name: from_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
-        - { name: to_ms, in: query, description: Inclusive delivery creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - {
+            name: provider,
+            in: query,
+            schema: { type: string, pattern: "^[a-z0-9_]{1,64}$" },
+          }
+        - {
+            name: from_ms,
+            in: query,
+            description: Inclusive delivery creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
+        - {
+            name: to_ms,
+            in: query,
+            description: Inclusive delivery creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/dead-letters/replay-batch:
@@ -315,14 +381,22 @@ paths:
   /api/admin/v1/digest-buckets/{id}/close:
     post:
       operationId: closeDigestBucket
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/digest-buckets/{id}/retry:
     post:
       operationId: retryDigestBucket
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
@@ -364,13 +438,21 @@ paths:
   /api/admin/v1/templates/{id}/clone:
     post:
       operationId: cloneTemplate
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "201": { $ref: "#/components/responses/Success" }
   /api/admin/v1/templates/{id}/archive:
     post:
       operationId: archiveTemplate
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
@@ -403,13 +485,21 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
     put:
       operationId: updateRoute
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       requestBody: { $ref: "#/components/requestBodies/Route" }
       responses:
         "200": { $ref: "#/components/responses/Success" }
     delete:
       operationId: deleteRoute
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/routes/reorder:
@@ -436,12 +526,52 @@ paths:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
         - { name: q, in: query, schema: { type: string, maxLength: 200 } }
-        - { name: status, in: query, schema: { type: string, enum: [accepted, routed, aggregated, no_route, completed, partial, failed, cancelled] } }
-        - { name: level, in: query, schema: { type: string, enum: [debug, info, success, warning, error, critical] } }
+        - {
+            name: status,
+            in: query,
+            schema:
+              {
+                type: string,
+                enum:
+                  [
+                    accepted,
+                    routed,
+                    aggregated,
+                    no_route,
+                    completed,
+                    partial,
+                    failed,
+                    cancelled,
+                  ],
+              },
+          }
+        - {
+            name: level,
+            in: query,
+            schema:
+              {
+                type: string,
+                enum: [debug, info, success, warning, error, critical],
+              },
+          }
         - { name: source, in: query, schema: { type: string, maxLength: 256 } }
-        - { name: route_key, in: query, schema: { type: string, maxLength: 256 } }
-        - { name: from_ms, in: query, description: Inclusive message creation time, schema: { type: integer, format: int64, minimum: 0 } }
-        - { name: to_ms, in: query, description: Inclusive message creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - {
+            name: route_key,
+            in: query,
+            schema: { type: string, maxLength: 256 },
+          }
+        - {
+            name: from_ms,
+            in: query,
+            description: Inclusive message creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
+        - {
+            name: to_ms,
+            in: query,
+            description: Inclusive message creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "422": { $ref: "#/components/responses/Error" }
@@ -455,7 +585,11 @@ paths:
   /api/admin/v1/messages/{id}/cancel:
     post:
       operationId: cancelMessage
-      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      parameters:
+        [
+          { $ref: "#/components/parameters/ID" },
+          { $ref: "#/components/parameters/CSRF" },
+        ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
@@ -465,11 +599,25 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
-        - { name: actor, in: query, schema: { type: string, enum: [admin, api_token, system] } }
+        - {
+            name: actor,
+            in: query,
+            schema: { type: string, enum: [admin, api_token, system] },
+          }
         - { name: action, in: query, schema: { type: string, maxLength: 128 } }
         - { name: resource, in: query, schema: { type: string, maxLength: 64 } }
-        - { name: from_ms, in: query, description: Inclusive audit creation time, schema: { type: integer, format: int64, minimum: 0 } }
-        - { name: to_ms, in: query, description: Inclusive audit creation time, schema: { type: integer, format: int64, minimum: 0 } }
+        - {
+            name: from_ms,
+            in: query,
+            description: Inclusive audit creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
+        - {
+            name: to_ms,
+            in: query,
+            description: Inclusive audit creation time,
+            schema: { type: integer, format: int64, minimum: 0 },
+          }
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/settings:
@@ -498,6 +646,41 @@ paths:
             text/event-stream:
               schema: { type: string }
         "429": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/maintenance/checkpoint:
+    post:
+      operationId: checkpointDatabase
+      parameters:
+        [
+          { $ref: "#/components/parameters/CSRF" },
+          { $ref: "#/components/parameters/Reauth" },
+        ]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/maintenance/integrity-check:
+    post:
+      operationId: integrityCheckDatabase
+      parameters:
+        [
+          { $ref: "#/components/parameters/CSRF" },
+          { $ref: "#/components/parameters/Reauth" },
+        ]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/backups:
+    get:
+      operationId: listBackups
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+    post:
+      operationId: createBackup
+      parameters:
+        [
+          { $ref: "#/components/parameters/CSRF" },
+          { $ref: "#/components/parameters/Reauth" },
+        ]
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
   /api/v1/messages:
     post:
       operationId: ingestMessage
@@ -548,6 +731,11 @@ components:
       in: header
       required: true
       schema: { type: string }
+    Reauth:
+      name: X-Reauth-Token
+      in: header
+      required: true
+      schema: { type: string }
   requestBodies:
     Setup:
       required: true
@@ -585,13 +773,26 @@ components:
                 uniqueItems: true
                 items:
                   type: string
-                  enum: [messages:send, messages:read:self, messages:send:direct, messages:send:routes-and-direct]
+                  enum:
+                    [
+                      messages:send,
+                      messages:read:self,
+                      messages:send:direct,
+                      messages:send:routes-and-direct,
+                    ]
               expires_at: { type: [string, "null"], format: date-time }
               enabled: { type: boolean }
-              allowed_channel_ids: { type: array, uniqueItems: true, maxItems: 500, items: { type: string } }
+              allowed_channel_ids:
+                {
+                  type: array,
+                  uniqueItems: true,
+                  maxItems: 500,
+                  items: { type: string },
+                }
               default_route_key: { type: string, maxLength: 256 }
               reject_if_no_route: { type: boolean }
-              rate_per_second: { type: number, exclusiveMinimum: 0, maximum: 10000 }
+              rate_per_second:
+                { type: number, exclusiveMinimum: 0, maximum: 10000 }
               burst: { type: integer, minimum: 1, maximum: 100000 }
     ChannelCreate:
       required: true
@@ -617,9 +818,11 @@ components:
             type: object
             properties:
               name: { type: string, minLength: 1, maxLength: 128 }
-              provider_type: { type: string, description: Immutable after creation }
+              provider_type:
+                { type: string, description: Immutable after creation }
               config: { type: object, additionalProperties: true }
-              clear_secret_keys: { type: array, uniqueItems: true, items: { type: string } }
+              clear_secret_keys:
+                { type: array, uniqueItems: true, items: { type: string } }
               rate_per_second: { type: number, exclusiveMinimum: 0 }
               burst: { type: integer, minimum: 1 }
               max_concurrency: { type: integer, minimum: 1, maximum: 64 }
@@ -669,12 +872,33 @@ components:
     SystemSettings:
       type: object
       additionalProperties: false
-      required: [retention_days, backlog_warning_threshold, timezone, allow_private_webhook_targets]
+      required:
+        [
+          completed_days,
+          dead_days,
+          audit_days,
+          max_pending_deliveries,
+          max_open_digest_buckets,
+          max_database_bytes,
+          min_free_disk_bytes,
+          min_free_disk_percent,
+          timezone,
+          allow_private_webhook_targets,
+          allow_generic_webhook_via_proxy,
+        ]
       properties:
-        retention_days: { type: integer, minimum: 1, maximum: 3650 }
-        backlog_warning_threshold: { type: integer, minimum: 100, maximum: 10000000 }
+        completed_days: { type: integer, minimum: 1, maximum: 3650 }
+        dead_days: { type: integer, minimum: 1, maximum: 3650 }
+        audit_days: { type: integer, minimum: 1, maximum: 3650 }
+        max_pending_deliveries:
+          { type: integer, minimum: 100, maximum: 10000000 }
+        max_open_digest_buckets: { type: integer, minimum: 1, maximum: 1000000 }
+        max_database_bytes: { type: integer, format: int64, minimum: 1048576 }
+        min_free_disk_bytes: { type: integer, format: int64, minimum: 1048576 }
+        min_free_disk_percent: { type: number, minimum: 1, maximum: 100 }
         timezone: { type: string, maxLength: 128 }
         allow_private_webhook_targets: { type: boolean }
+        allow_generic_webhook_via_proxy: { type: boolean }
         outbound_proxy_url: { type: string, maxLength: 2048 }
         outbound_proxy_configured: { type: boolean }
         clear_outbound_proxy: { type: boolean }
@@ -687,11 +911,16 @@ components:
         title: { type: string, maxLength: 256 }
         content: { type: string, maxLength: 65536 }
         content_format: { type: string, enum: [text, markdown] }
-        level: { type: string, enum: [debug, info, success, warning, error, critical] }
+        level:
+          {
+            type: string,
+            enum: [debug, info, success, warning, error, critical],
+          }
         source: { type: string }
         route_key: { type: string }
         url: { type: string, format: uri, maxLength: 2048 }
-        tags: { type: array, maxItems: 32, items: { type: string, maxLength: 64 } }
+        tags:
+          { type: array, maxItems: 32, items: { type: string, maxLength: 64 } }
         metadata: { type: object, additionalProperties: true }
         idempotency_key: { type: string, maxLength: 256 }
         scheduled_at: { type: string, format: date-time }
@@ -707,7 +936,8 @@ components:
         enabled: { type: boolean }
         stop_on_match: { type: boolean }
         match: { type: object, additionalProperties: true }
-        targets: { type: array, items: { type: object, additionalProperties: true } }
+        targets:
+          { type: array, items: { type: object, additionalProperties: true } }
     SecretState:
       type: object
       required: [is_set, masked]
@@ -728,7 +958,25 @@ components:
         last_error_message: { type: string }
     Channel:
       type: object
-      required: [id, name, provider_type, provider_schema_version, enabled, config, config_version, rate_per_second, burst, max_concurrency, timeout_ms, max_attempts, health, secrets, created_at, updated_at]
+      required:
+        [
+          id,
+          name,
+          provider_type,
+          provider_schema_version,
+          enabled,
+          config,
+          config_version,
+          rate_per_second,
+          burst,
+          max_concurrency,
+          timeout_ms,
+          max_attempts,
+          health,
+          secrets,
+          created_at,
+          updated_at,
+        ]
       properties:
         id: { type: string }
         name: { type: string }
@@ -765,7 +1013,21 @@ components:
         enabled: { type: boolean }
     TemplateMessage:
       type: object
-      required: [id, title, content, content_format, level, source, route_key, url, tags, metadata, created_at, scheduled_at]
+      required:
+        [
+          id,
+          title,
+          content,
+          content_format,
+          level,
+          source,
+          route_key,
+          url,
+          tags,
+          metadata,
+          created_at,
+          scheduled_at,
+        ]
       properties:
         id: { type: string }
         title: { type: string }
@@ -781,7 +1043,19 @@ components:
         scheduled_at: { type: string, format: date-time }
     ProviderDefinition:
       type: object
-      required: [type, display_name, description, schema_version, capabilities, form, default_rate_limit, default_timeout_ms, default_max_attempts, supported_formats]
+      required:
+        [
+          type,
+          display_name,
+          description,
+          schema_version,
+          capabilities,
+          form,
+          default_rate_limit,
+          default_timeout_ms,
+          default_max_attempts,
+          supported_formats,
+        ]
       properties:
         type: { type: string }
         display_name: { type: string }
@@ -833,7 +1107,23 @@ components:
         label: { type: string }
         type:
           type: string
-          enum: [text, secret, url, email, email_list, number, switch, select, multi_select, textarea, tags, key_value, json, template]
+          enum:
+            [
+              text,
+              secret,
+              url,
+              email,
+              email_list,
+              number,
+              switch,
+              select,
+              multi_select,
+              textarea,
+              tags,
+              key_value,
+              json,
+              template,
+            ]
         required: { type: boolean }
         secret: { type: boolean }
         write_only: { type: boolean }
@@ -900,5 +1190,6 @@ components:
                 properties:
                   code: { type: string }
                   message: { type: string }
-                  details: { type: object, additionalProperties: { type: string } }
+                  details:
+                    { type: object, additionalProperties: { type: string } }
               request_id: { type: string }

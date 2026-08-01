@@ -20,6 +20,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/observability"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/secrets"
 )
@@ -149,6 +150,7 @@ type Manager struct {
 	workers     sync.WaitGroup
 	running     atomic.Bool
 	onCompleted func(Completion)
+	metrics     *observability.Metrics
 }
 
 type runtime struct {
@@ -178,7 +180,8 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, owner: owner, runtimes: map[string]*runtime{}}
 }
 
-func (m *Manager) SetOnCompleted(callback func(Completion)) { m.onCompleted = callback }
+func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = callback }
+func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
 
 func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Lock()
@@ -186,7 +189,9 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.mu.Unlock()
 		return nil
 	}
-	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.ctx, m.cancel = context.WithCancel(ctx)
+	// Parent cancellation stops schedulers through m.ctx. Provider calls keep
+	// their own context until Close drains them or reaches its deadline.
 	m.workCtx, m.workCancel = context.WithCancel(context.Background())
 	m.running.Store(true)
 	m.mu.Unlock()
@@ -403,11 +408,33 @@ func (r *runtime) work(item ClaimedDelivery) {
 		r.manager.logger.Warn("stale delivery completion ignored", "component", "queue", "delivery_id", item.ID)
 		return
 	}
+	if r.manager.metrics != nil {
+		r.manager.metrics.Deliveries.WithLabelValues(r.channel.ProviderType, completion.Outcome).Inc()
+		r.manager.metrics.DeliveryDuration.WithLabelValues(r.channel.ProviderType).Observe(now.Sub(item.StartedAt).Seconds())
+		if completion.Outcome == "retry" {
+			r.manager.metrics.DeliveryRetries.WithLabelValues(r.channel.ProviderType, retryReason(result)).Inc()
+		}
+	}
 	r.mu.Lock()
 	r.failures, r.retryableFailures, r.circuitLevel, r.lastSuccessPersist = candidate.failures, candidate.retryableFailures, candidate.circuitLevel, candidate.lastSuccessPersist
 	r.mu.Unlock()
 	if r.manager.onCompleted != nil {
 		r.manager.onCompleted(completion)
+	}
+}
+
+func retryReason(result providers.SendResult) string {
+	switch {
+	case result.HTTPStatus == 429:
+		return "rate_limited"
+	case result.HTTPStatus >= 500:
+		return "provider_5xx"
+	case result.ProviderCode == "TIMEOUT":
+		return "timeout"
+	case result.ProviderCode == "NETWORK_ERROR":
+		return "network"
+	default:
+		return "provider_error"
 	}
 }
 

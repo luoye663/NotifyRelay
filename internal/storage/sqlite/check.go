@@ -2,7 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 )
 
 type Checks struct {
@@ -53,6 +56,48 @@ func (d *Database) CheckReady(ctx context.Context) error {
 	if err := d.MigrationsCurrent(ctx); err != nil {
 		return err
 	}
-	_, err := d.Check(ctx, false)
-	return err
+	var one int
+	if err := d.Read.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+		return fmt.Errorf("select one: %w", err)
+	}
+	var journal string
+	var foreignKeys int
+	if err := d.Read.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil || journal != "wal" {
+		return fmt.Errorf("journal_mode is %q: %w", journal, err)
+	}
+	if err := d.Read.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+		return fmt.Errorf("foreign_keys is %d: %w", foreignKeys, err)
+	}
+	tx, err := d.Write.BeginTx(ctx, &sql.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin write transaction: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('__ready_probe__','{}',0) ON CONFLICT(key) DO UPDATE SET updated_at_ms=excluded.updated_at_ms`); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("write probe: %w", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		return fmt.Errorf("rollback write probe: %w", err)
+	}
+	directory := filepath.Dir(d.Path)
+	probe, err := os.CreateTemp(directory, ".notifyrelay-ready-*")
+	if err != nil {
+		return fmt.Errorf("data directory is not writable: %w", err)
+	}
+	name := probe.Name()
+	closeErr := probe.Close()
+	removeErr := os.Remove(name)
+	if closeErr != nil || removeErr != nil {
+		return fmt.Errorf("data directory write probe cleanup: %w", errorsJoin(closeErr, removeErr))
+	}
+	return nil
+}
+
+func errorsJoin(values ...error) error {
+	for _, value := range values {
+		if value != nil {
+			return value
+		}
+	}
+	return nil
 }

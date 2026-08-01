@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -18,7 +19,10 @@ import (
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/ingest"
+	"github.com/yourname/notifyrelay/internal/maintenance"
 	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/observability"
+	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
 	"github.com/yourname/notifyrelay/internal/queue"
@@ -31,26 +35,49 @@ import (
 const ShutdownTimeout = 30 * time.Second
 
 type App struct {
-	logger    *slog.Logger
-	server    *http.Server
-	ready     atomic.Bool
-	db        *storage.Database
-	auth      *auth.Service
-	ingest    *ingest.Writer
-	queue     *queue.Manager
-	digest    *digest.Flusher
-	providers *providers.Registry
+	logger      *slog.Logger
+	server      *http.Server
+	ready       atomic.Bool
+	db          *storage.Database
+	auth        *auth.Service
+	ingest      *ingest.Writer
+	queue       *queue.Manager
+	digest      *digest.Flusher
+	providers   *providers.Registry
+	maintenance *maintenance.Service
+	metrics     *observability.Metrics
+	disk        *operations.DiskMonitor
 }
 
 func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config) (*App, error) {
 	application := &App{logger: logger, db: db}
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
-	providerRegistry := builtin.MustRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: allowPrivateWebhookTargets})
+	diskMonitor := operations.NewDiskMonitor(db.Path, nil)
+	diskMonitor.Refresh(context.Background())
+	application.disk = diskMonitor
+	settingsStore := storage.ManagementStore{DB: db, Secrets: secretManager, Disk: diskMonitor, Defaults: management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MaxPendingDeliveries: 200000, MaxOpenDigestBuckets: 10000, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10, Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets}}
+	runtimeSettings, err := settingsStore.RuntimeSettings(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	if runtimeSettings.Timezone != "" && runtimeSettings.Timezone != templateLocation.String() {
+		templateLocation, err = time.LoadLocation(runtimeSettings.Timezone)
+		if err != nil {
+			return nil, err
+		}
+	}
+	providerRegistry, err := builtin.NewRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: runtimeSettings.AllowPrivateWebhook, GenericProxyURL: runtimeSettings.OutboundProxyURL, AllowGenericWebhookViaProxy: runtimeSettings.AllowGenericWebhookProxy})
+	if err != nil {
+		return nil, err
+	}
 	application.providers = providerRegistry
 	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
 	queueStore := storage.QueueStore{DB: db}
 	queueManager := queue.NewManager(queueStore, providerRegistry, secretManager, timeSource, generator, logger, nil)
 	eventBus := events.NewBus()
+	metrics := observability.NewMetrics()
+	application.metrics = metrics
+	queueManager.SetMetrics(metrics)
 	queueManager.SetOnCompleted(func(item queue.Completion) {
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
 		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: item.FinishedAt})
@@ -68,8 +95,11 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	application.auth = authService
 	digestStore := storage.DigestStore{DB: db}
 	application.digest = digest.NewFlusher(digestStore, templateEngine, providerRegistry, timeSource, generator, logger)
+	application.digest.SetMetrics(metrics)
 	digestService := digest.NewService(digestStore, timeSource)
-	managementService := management.New(storage.ManagementStore{DB: db, Secrets: secretManager, Defaults: management.Settings{RetentionDays: 30, BacklogWarningThreshold: 10000, Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets}}, timeSource)
+	managementService := management.New(settingsStore, timeSource)
+	maintenanceService := maintenance.New(db, filepath.Dir(db.Path), timeSource, managementService.Settings, diskMonitor, metrics, eventBus, logger)
+	application.maintenance = maintenanceService
 	routeStore := storage.RouteStore{DB: db}
 	routeRegistry := routing.NewRegistry(routeStore)
 	if err := routeRegistry.Reload(context.Background()); err != nil {
@@ -80,9 +110,10 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		return errors.Join(routeRegistry.Reload(ctx), queueManager.Reload(ctx))
 	})
 	templateService.SetOnChange(routeRegistry.Reload)
-	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
+	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
+	application.ingest.SetMetrics(metrics)
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus}),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -93,10 +124,19 @@ func (a *App) Ready(ctx context.Context) bool {
 	if !a.ready.Load() || a.db == nil {
 		return false
 	}
-	return a.queue != nil && a.queue.Ready() && a.digest != nil && a.digest.Ready() && a.db.CheckReady(ctx) == nil
+	if a.ingest == nil || !a.ingest.Ready() || a.queue == nil || !a.queue.Ready() || a.digest == nil || !a.digest.Ready() || a.db.CheckReady(ctx) != nil {
+		return false
+	}
+	settings, err := (storage.ManagementStore{DB: a.db}).Settings(ctx)
+	if err != nil {
+		return false
+	}
+	return a.disk != nil && !operations.DiskCritical(a.disk.Snapshot(), settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
 }
 
 func (a *App) Serve(ctx context.Context, listener net.Listener) error {
+	startedAt := time.Now()
+	a.logger.Info("service startup started", "component", "lifecycle", "phase", "startup")
 	if err := a.queue.Start(ctx); err != nil {
 		return err
 	}
@@ -106,8 +146,9 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		_ = a.queue.Close(closeCtx)
 		return err
 	}
+	a.maintenance.Start(ctx)
 	a.ready.Store(true)
-	a.logger.Info("HTTP server started", "component", "server", "bind", listener.Addr().String())
+	a.logger.Info("service ready", "component", "lifecycle", "phase", "ready", "bind", listener.Addr().String(), "duration_ms", time.Since(startedAt).Milliseconds())
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -131,6 +172,7 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		}
 		return errors.Join(err, writerErr, digestErr, queueErr)
 	case <-ctx.Done():
+		shutdownAt := time.Now()
 		a.ready.Store(false)
 		a.logger.Info("HTTP server shutting down", "component", "server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
@@ -152,9 +194,14 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		queueCtx, queueCancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 		queueErr := a.queue.Close(queueCtx)
 		queueCancel()
+		maintenanceCtx, maintenanceCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		maintenanceErr := a.maintenance.Close(maintenanceCtx)
+		_, checkpointErr := a.maintenance.Checkpoint(maintenanceCtx)
+		maintenanceCancel()
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		a.auth.FlushActivity(flushCtx)
 		flushCancel()
-		return errors.Join(writerErr, digestErr, queueErr)
+		a.logger.Info("service shutdown completed", "component", "lifecycle", "phase", "shutdown", "duration_ms", time.Since(shutdownAt).Milliseconds())
+		return errors.Join(writerErr, digestErr, queueErr, maintenanceErr, checkpointErr)
 	}
 }

@@ -68,6 +68,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/auth/re-auth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reauthenticateAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/auth/me": {
         parameters: {
             query?: never;
@@ -820,6 +836,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/maintenance/checkpoint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["checkpointDatabase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/maintenance/integrity-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["integrityCheckDatabase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listBackups"];
+        put?: never;
+        post: operations["createBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/messages": {
         parameters: {
             query?: never;
@@ -873,10 +937,19 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         SystemSettings: {
-            retention_days: number;
-            backlog_warning_threshold: number;
+            completed_days: number;
+            dead_days: number;
+            audit_days: number;
+            max_pending_deliveries: number;
+            max_open_digest_buckets: number;
+            /** Format: int64 */
+            max_database_bytes: number;
+            /** Format: int64 */
+            min_free_disk_bytes: number;
+            min_free_disk_percent: number;
             timezone: string;
             allow_private_webhook_targets: boolean;
+            allow_generic_webhook_via_proxy: boolean;
             outbound_proxy_url?: string;
             outbound_proxy_configured?: boolean;
             clear_outbound_proxy?: boolean;
@@ -1105,6 +1178,7 @@ export interface components {
         Limit: number;
         ID: string;
         CSRF: string;
+        Reauth: string;
     };
     requestBodies: {
         Setup: {
@@ -1263,6 +1337,21 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["Success"];
+        };
+    };
+    reauthenticateAdmin: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            401: components["responses"]["Error"];
         };
     };
     currentAdmin: {
@@ -2185,6 +2274,64 @@ export interface operations {
                 };
             };
             429: components["responses"]["Error"];
+        };
+    };
+    checkpointDatabase: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+                "X-Reauth-Token": components["parameters"]["Reauth"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            403: components["responses"]["Error"];
+        };
+    };
+    integrityCheckDatabase: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+                "X-Reauth-Token": components["parameters"]["Reauth"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+        };
+    };
+    listBackups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+        };
+    };
+    createBackup: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+                "X-Reauth-Token": components["parameters"]["Reauth"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: components["responses"]["Success"];
         };
     };
     ingestMessage: {

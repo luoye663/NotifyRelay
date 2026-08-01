@@ -14,6 +14,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/observability"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/templates"
@@ -37,7 +38,10 @@ type Writer struct {
 	mu        sync.Mutex
 	accepting bool
 	done      chan struct{}
+	metrics   *observability.Metrics
 }
+
+func (w *Writer) SetMetrics(metrics *observability.Metrics) { w.metrics = metrics }
 
 func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int) *Writer {
 	if capacity <= 0 || capacity > QueueCapacity {
@@ -55,6 +59,9 @@ func (w *Writer) Submit(command Command) error {
 	}
 	select {
 	case w.queue <- command:
+		if w.metrics != nil {
+			w.metrics.IngestDepth.Set(float64(len(w.queue)))
+		}
 		return nil
 	default:
 		return ErrOverloaded
@@ -77,6 +84,14 @@ func (w *Writer) Close(ctx context.Context) error {
 func (w *Writer) Status(ctx context.Context, tokenID, messageID string) (MessageStatus, error) {
 	return w.store.Status(ctx, tokenID, messageID)
 }
+
+func (w *Writer) Ready() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.accepting
+}
+
+func (w *Writer) Depth() int { return len(w.queue) }
 
 func (w *Writer) run() {
 	defer close(w.done)
@@ -137,7 +152,21 @@ func (w *Writer) process(commands []Command) {
 	for index, command := range commands {
 		prepared[index] = w.prepare(command)
 	}
+	started := time.Now()
 	results := w.store.Persist(context.Background(), prepared)
+	if w.metrics != nil {
+		w.metrics.SQLiteWrite.Observe(time.Since(started).Seconds())
+		for index, result := range results {
+			if result.Err != nil && (strings.Contains(result.Err.Error(), "SQLITE_BUSY") || strings.Contains(result.Err.Error(), "database is locked")) {
+				w.metrics.SQLiteBusy.Inc()
+			}
+			if result.Err == nil {
+				w.metrics.IngestMessages.Add(float64(len(commands[index].Inputs)))
+				w.metrics.IngestBatch.Observe(float64(len(commands[index].Inputs)))
+			}
+		}
+		w.metrics.IngestDepth.Set(float64(len(w.queue)))
+	}
 	for index, command := range commands {
 		command.ResultCh <- results[index]
 	}

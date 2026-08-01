@@ -33,6 +33,42 @@ type clockStore struct{ cancelAt, dashboardAt, settingsAt time.Time }
 func (s *clockStore) Messages(context.Context, ListOptions) (Page[Message], error) {
 	return Page[Message]{}, nil
 }
+
+type advancingClock struct{ now time.Time }
+
+func (c *advancingClock) Now() time.Time { return c.now }
+
+func TestDashboardCachesForFiveSeconds(t *testing.T) {
+	store := &countingDashboardStore{clockStore: clockStore{}}
+	c := &advancingClock{now: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
+	service := New(store, c)
+	for i := 0; i < 2; i++ {
+		if _, err := service.Dashboard(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if store.calls != 1 {
+		t.Fatalf("calls=%d want 1", store.calls)
+	}
+	c.now = c.now.Add(5 * time.Second)
+	if _, err := service.Dashboard(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if store.calls != 2 {
+		t.Fatalf("calls=%d want 2", store.calls)
+	}
+}
+
+type countingDashboardStore struct {
+	clockStore
+	calls int
+}
+
+func (s *countingDashboardStore) Dashboard(_ context.Context, at time.Time) (Dashboard, error) {
+	s.calls++
+	s.dashboardAt = at
+	return Dashboard{Pending: int64(s.calls)}, nil
+}
 func (s *clockStore) Message(context.Context, string) (Message, error) { return Message{}, nil }
 func (s *clockStore) CancelMessage(_ context.Context, _ string, _ Actor, at time.Time) error {
 	s.cancelAt = at

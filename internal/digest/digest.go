@@ -17,6 +17,7 @@ import (
 
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/observability"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/templates"
 )
@@ -127,7 +128,10 @@ type Flusher struct {
 	mu        sync.Mutex
 	done      chan struct{}
 	running   atomic.Bool
+	metrics   *observability.Metrics
 }
+
+func (f *Flusher) SetMetrics(metrics *observability.Metrics) { f.metrics = metrics }
 
 func NewFlusher(store Store, engine *templates.Engine, registry *providers.Registry, timeSource clock.Clock, generator ids.Generator, logger *slog.Logger) *Flusher {
 	owner, err := randomToken()
@@ -283,6 +287,9 @@ func (f *Flusher) process(ctx context.Context, claim Claim) error {
 	}
 	if !completed {
 		return nil
+	}
+	if f.metrics != nil {
+		f.metrics.DigestMessages.Add(float64(work.ItemCount))
 	}
 	return nil
 }

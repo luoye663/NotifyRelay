@@ -9,8 +9,10 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/observability"
 )
 
 const (
@@ -23,6 +25,18 @@ type requestIDKey struct{}
 func RequestIDFromContext(ctx context.Context) string {
 	requestID, _ := ctx.Value(requestIDKey{}).(string)
 	return requestID
+}
+
+func Metrics(metrics *observability.Metrics, timeSource clock.Clock) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			started := timeSource.Now()
+			wrapped := &responseWriter{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(wrapped, r)
+			route := chi.RouteContext(r.Context()).RoutePattern()
+			metrics.ObserveHTTP(r.Method, route, wrapped.status, timeSource.Now().Sub(started).Seconds())
+		})
+	}
 }
 
 func RequestID(generator ids.Generator, logger *slog.Logger) func(http.Handler) http.Handler {
@@ -119,6 +133,12 @@ func (w *responseWriter) WriteHeader(status int) {
 
 func (w *responseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+func (w *responseWriter) Flush() {
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err == nil {
+		w.wroteHeader = true
+	}
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {

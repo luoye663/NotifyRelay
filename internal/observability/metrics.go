@@ -1,0 +1,77 @@
+package observability
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+type Metrics struct {
+	Registry         *prometheus.Registry
+	HTTPRequests     *prometheus.CounterVec
+	HTTPDuration     *prometheus.HistogramVec
+	IngestMessages   prometheus.Counter
+	IngestBatch      prometheus.Histogram
+	IngestDepth      prometheus.Gauge
+	Deliveries       *prometheus.CounterVec
+	DeliveryDuration *prometheus.HistogramVec
+	DeliveryRetries  *prometheus.CounterVec
+	QueuePending     *prometheus.GaugeVec
+	QueueOldest      *prometheus.GaugeVec
+	ChannelBlocked   *prometheus.GaugeVec
+	DigestOpen       prometheus.Gauge
+	DigestMessages   prometheus.Counter
+	SQLiteWrite      prometheus.Histogram
+	SQLiteBusy       prometheus.Counter
+	DBBytes          prometheus.Gauge
+	WALBytes         prometheus.Gauge
+	DiskFree         prometheus.Gauge
+	SSEConnections   prometheus.Gauge
+}
+
+func NewMetrics() *Metrics {
+	m := &Metrics{Registry: prometheus.NewRegistry()}
+	m.HTTPRequests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_http_requests_total", Help: "HTTP requests by stable route."}, []string{"method", "status", "route"})
+	m.HTTPDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_http_request_duration_seconds", Help: "HTTP request duration.", Buckets: prometheus.DefBuckets}, []string{"method", "route"})
+	m.IngestMessages = prometheus.NewCounter(prometheus.CounterOpts{Name: "notifyrelay_ingest_messages_total", Help: "Messages accepted by ingest."})
+	m.IngestBatch = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_ingest_batch_size", Help: "Ingest batch sizes.", Buckets: []float64{1, 10, 50, 100, 200, 500}})
+	m.IngestDepth = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_ingest_queue_depth", Help: "Commands waiting in ingest."})
+	m.Deliveries = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_deliveries_total", Help: "Delivery outcomes."}, []string{"provider", "status"})
+	m.DeliveryDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_delivery_duration_seconds", Help: "Provider delivery duration.", Buckets: prometheus.DefBuckets}, []string{"provider"})
+	m.DeliveryRetries = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_delivery_retries_total", Help: "Retry outcomes by controlled reason."}, []string{"provider", "reason"})
+	m.QueuePending = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "notifyrelay_queue_pending", Help: "Pending deliveries by channel."}, []string{"channel_id"})
+	m.QueueOldest = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "notifyrelay_queue_oldest_age_seconds", Help: "Oldest pending delivery age."}, []string{"channel_id"})
+	m.ChannelBlocked = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "notifyrelay_channel_blocked", Help: "Whether a channel is blocked."}, []string{"channel_id"})
+	m.DigestOpen = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_digest_buckets_open", Help: "Open digest buckets."})
+	m.DigestMessages = prometheus.NewCounter(prometheus.CounterOpts{Name: "notifyrelay_digest_messages_total", Help: "Messages assigned to digests."})
+	m.SQLiteWrite = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_sqlite_write_duration_seconds", Help: "SQLite write transaction duration.", Buckets: prometheus.DefBuckets})
+	m.SQLiteBusy = prometheus.NewCounter(prometheus.CounterOpts{Name: "notifyrelay_sqlite_busy_total", Help: "SQLite busy errors."})
+	m.DBBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_db_bytes", Help: "SQLite database bytes."})
+	m.WALBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_wal_bytes", Help: "SQLite WAL bytes."})
+	m.DiskFree = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_disk_free_bytes", Help: "Free bytes on the data filesystem."})
+	m.SSEConnections = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_sse_connections", Help: "Current SSE connections."})
+	m.Registry.MustRegister(m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueuePending, m.QueueOldest, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.SQLiteWrite, m.SQLiteBusy, m.DBBytes, m.WALBytes, m.DiskFree, m.SSEConnections)
+	// Vector families need one bounded zero-valued series to be visible before
+	// the first channel or provider is configured.
+	m.Deliveries.WithLabelValues("none", "none").Add(0)
+	m.DeliveryDuration.WithLabelValues("none")
+	m.DeliveryRetries.WithLabelValues("none", "none").Add(0)
+	m.QueuePending.WithLabelValues("none").Set(0)
+	m.QueueOldest.WithLabelValues("none").Set(0)
+	m.ChannelBlocked.WithLabelValues("none").Set(0)
+	return m
+}
+
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.Registry, promhttp.HandlerOpts{})
+}
+
+func (m *Metrics) ObserveHTTP(method, route string, status int, seconds float64) {
+	if route == "" {
+		route = "unmatched"
+	}
+	m.HTTPRequests.WithLabelValues(method, strconv.Itoa(status), route).Inc()
+	m.HTTPDuration.WithLabelValues(method, route).Observe(seconds)
+}

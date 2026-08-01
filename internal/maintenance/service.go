@@ -1,0 +1,387 @@
+// Package maintenance implements retention, SQLite upkeep, and online backups.
+package maintenance
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/events"
+	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/observability"
+	"github.com/yourname/notifyrelay/internal/operations"
+	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
+	_ "modernc.org/sqlite"
+)
+
+type Backup struct {
+	Name      string    `json:"name"`
+	SizeBytes int64     `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Checkpoint struct {
+	Busy, LogFrames, Checkpointed int
+	Duration                      time.Duration
+}
+
+type Service struct {
+	db       *storage.Database
+	dataDir  string
+	clock    clock.Clock
+	settings func(context.Context) (management.Settings, error)
+	monitor  *operations.DiskMonitor
+	metrics  *observability.Metrics
+	events   *events.Bus
+	logger   *slog.Logger
+	backupMu sync.Mutex
+	stop     chan struct{}
+	done     chan struct{}
+	mu       sync.Mutex
+	running  bool
+	lastWarn time.Time
+}
+
+func New(db *storage.Database, dataDir string, timeSource clock.Clock, settings func(context.Context) (management.Settings, error), monitor *operations.DiskMonitor, metrics *observability.Metrics, bus *events.Bus, logger *slog.Logger) *Service {
+	return &Service{db: db, dataDir: dataDir, clock: timeSource, settings: settings, monitor: monitor, metrics: metrics, events: bus, logger: logger}
+}
+
+func (s *Service) Start(ctx context.Context) {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		return
+	}
+	s.running, s.stop, s.done = true, make(chan struct{}), make(chan struct{})
+	stop, done := s.stop, s.done
+	s.mu.Unlock()
+	go s.loop(ctx, stop, done)
+}
+
+func (s *Service) Close(ctx context.Context) error {
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		return nil
+	}
+	close(s.stop)
+	done := s.done
+	s.running = false
+	s.mu.Unlock()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) loop(ctx context.Context, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	diskTicker := time.NewTicker(30 * time.Second)
+	checkpointTicker := time.NewTicker(5 * time.Minute)
+	cleanTicker := time.NewTicker(time.Hour)
+	optimizeTicker := time.NewTicker(24 * time.Hour)
+	defer diskTicker.Stop()
+	defer checkpointTicker.Stop()
+	defer cleanTicker.Stop()
+	defer optimizeTicker.Stop()
+	s.RefreshDisk(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-stop:
+			return
+		case <-diskTicker.C:
+			s.RefreshDisk(ctx)
+		case <-checkpointTicker.C:
+			if _, err := s.Checkpoint(ctx); err != nil && ctx.Err() == nil {
+				s.logger.Warn("WAL checkpoint failed", "component", "maintenance", "error_code", "CHECKPOINT_FAILED")
+			}
+		case <-cleanTicker.C:
+			if _, err := s.RunRetentionOnce(ctx); err != nil && ctx.Err() == nil {
+				s.logger.Warn("retention cleanup failed", "component", "maintenance", "error_code", "RETENTION_FAILED")
+			}
+		case <-optimizeTicker.C:
+			started := time.Now()
+			_, err := s.db.Write.ExecContext(ctx, "PRAGMA optimize")
+			s.logger.Info("SQLite optimize completed", "component", "maintenance", "duration_ms", time.Since(started).Milliseconds(), "success", err == nil)
+		}
+	}
+}
+
+func (s *Service) RefreshDisk(ctx context.Context) operations.DiskSnapshot {
+	value := s.monitor.Refresh(ctx)
+	if s.metrics != nil {
+		s.metrics.DBBytes.Set(float64(value.DatabaseBytes))
+		s.metrics.WALBytes.Set(float64(value.WALBytes))
+		s.metrics.DiskFree.Set(float64(value.FreeBytes))
+		s.metrics.QueuePending.Reset()
+		s.metrics.QueueOldest.Reset()
+		s.metrics.ChannelBlocked.Reset()
+		rows, err := s.db.Read.QueryContext(ctx, `SELECT c.id,count(d.id),min(d.created_at_ms),c.blocked_until_ms FROM channels c LEFT JOIN deliveries d ON d.channel_id=c.id AND d.status IN ('pending','retry','processing') WHERE c.archived_at_ms IS NULL GROUP BY c.id`)
+		if err == nil {
+			now := s.clock.Now()
+			seen := false
+			for rows.Next() {
+				seen = true
+				var id string
+				var count int
+				var oldest, blocked sql.NullInt64
+				if rows.Scan(&id, &count, &oldest, &blocked) == nil {
+					s.metrics.QueuePending.WithLabelValues(id).Set(float64(count))
+					if oldest.Valid {
+						s.metrics.QueueOldest.WithLabelValues(id).Set(max(0, now.Sub(time.UnixMilli(oldest.Int64)).Seconds()))
+					}
+					if blocked.Valid && blocked.Int64 > now.UnixMilli() {
+						s.metrics.ChannelBlocked.WithLabelValues(id).Set(1)
+					} else {
+						s.metrics.ChannelBlocked.WithLabelValues(id).Set(0)
+					}
+				}
+			}
+			rows.Close()
+			if !seen {
+				s.metrics.QueuePending.WithLabelValues("none").Set(0)
+				s.metrics.QueueOldest.WithLabelValues("none").Set(0)
+				s.metrics.ChannelBlocked.WithLabelValues("none").Set(0)
+			}
+		}
+		var open int
+		if s.db.Read.QueryRowContext(ctx, `SELECT count(*) FROM digest_buckets WHERE status='open'`).Scan(&open) == nil {
+			s.metrics.DigestOpen.Set(float64(open))
+		}
+	}
+	settings, err := s.settings(ctx)
+	if err == nil && operations.DiskCritical(value, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent) {
+		now := s.clock.Now()
+		s.mu.Lock()
+		publish := s.lastWarn.IsZero() || now.Sub(s.lastWarn) >= time.Minute
+		if publish {
+			s.lastWarn = now
+		}
+		s.mu.Unlock()
+		if publish {
+			s.logger.Warn("critical disk protection active", "component", "storage", "error_code", "DISK_CRITICAL", "free_bytes", value.FreeBytes, "free_percent", value.FreePercent())
+			if s.events != nil {
+				s.events.Publish(events.Event{Type: "system.warning", At: now, Data: map[string]any{"code": "DISK_CRITICAL", "free_bytes": value.FreeBytes}})
+			}
+		}
+	}
+	return value
+}
+
+func (s *Service) Checkpoint(ctx context.Context) (Checkpoint, error) {
+	started := time.Now()
+	result := Checkpoint{}
+	err := s.db.Write.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&result.Busy, &result.LogFrames, &result.Checkpointed)
+	result.Duration = time.Since(started)
+	s.logger.Info("WAL checkpoint completed", "component", "maintenance", "duration_ms", result.Duration.Milliseconds(), "busy", result.Busy, "log_frames", result.LogFrames, "checkpointed_frames", result.Checkpointed, "success", err == nil)
+	return result, err
+}
+
+func (s *Service) IntegrityCheck(ctx context.Context) (string, error) {
+	var result string
+	// Serialize this expensive administrator operation with SQLite writes and
+	// checkpoints. Running it on a pooled reader can return SQLITE_LOCKED when
+	// another connection changes the WAL state.
+	err := s.db.Write.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&result)
+	if err == nil && result != "ok" {
+		err = fmt.Errorf("integrity_check returned %q", result)
+	}
+	return result, err
+}
+
+func (s *Service) RunRetentionOnce(ctx context.Context) (int, error) {
+	settings, err := s.settings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	now := s.clock.Now()
+	// Flushed history must be removed first because output_message_id has a
+	// restrictive foreign key. Active and error buckets are never selected.
+	if _, err := s.db.Write.ExecContext(ctx, `DELETE FROM digest_buckets WHERE id IN (SELECT b.id FROM digest_buckets b WHERE b.status IN ('flushed','cancelled') AND b.updated_at_ms<? AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status IN ('pending','retry','processing')) LIMIT 1000)`, now.AddDate(0, 0, -settings.CompletedDays).UnixMilli()); err != nil {
+		return 0, err
+	}
+	total := 0
+	for {
+		deleted := 0
+		err := storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
+			result, execErr := tx.ExecContext(ctx, `DELETE FROM messages WHERE id IN (
+SELECT m.id FROM messages m
+WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status IN ('pending','retry','processing'))
+  AND NOT EXISTS (SELECT 1 FROM message_digest_targets dt JOIN digest_buckets b ON b.id=dt.bucket_id WHERE dt.message_id=m.id AND b.status IN ('open','processing','error'))
+  AND ((m.status IN ('completed','cancelled','no_route') AND m.updated_at_ms<?)
+       OR (m.status IN ('failed','partial') AND m.updated_at_ms<? AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead')))
+ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, now.AddDate(0, 0, -settings.CompletedDays).UnixMilli(), now.AddDate(0, 0, -settings.DeadDays).UnixMilli())
+			if execErr != nil {
+				return execErr
+			}
+			rows, _ := result.RowsAffected()
+			deleted = int(rows)
+			return nil
+		})
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+		if deleted < 1000 {
+			break
+		}
+	}
+	_, err = s.db.Write.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at_ms<?; DELETE FROM admin_sessions WHERE expires_at_ms<=?`, now.AddDate(0, 0, -settings.AuditDays).UnixMilli(), now.UnixMilli())
+	return total, err
+}
+
+var backupName = regexp.MustCompile(`^notifyrelay-[0-9]{8}T[0-9]{6}(?:-[0-9]+)?\.db$`)
+
+func (s *Service) CreateBackup(ctx context.Context, output string) (Backup, error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	path, err := s.safeOutput(output)
+	if err != nil {
+		return Backup{}, err
+	}
+	if err := CreateFile(ctx, s.db, path); err != nil {
+		return Backup{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return Backup{}, err
+	}
+	return Backup{Name: filepath.Base(path), SizeBytes: info.Size(), CreatedAt: info.ModTime().UTC()}, nil
+}
+
+func CreateFile(ctx context.Context, db *storage.Database, output string) error {
+	path, err := filepath.Abs(strings.TrimSpace(output))
+	if err != nil || filepath.Ext(path) != ".db" {
+		return errors.New("backup output must be a .db file")
+	}
+	parent := filepath.Dir(path)
+	if info, err := os.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("backup parent must not be a symlink")
+	}
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(parent)
+	if err != nil || resolved != parent {
+		return errors.New("backup path must not traverse symlinks")
+	}
+	return createFile(ctx, db, path)
+}
+
+func createFile(ctx context.Context, db *storage.Database, path string) error {
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return errors.New("backup output already exists")
+	}
+	failed := true
+	defer func() {
+		if failed {
+			_ = os.Remove(path)
+		}
+	}()
+	if _, err := db.Write.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
+		return fmt.Errorf("online backup: %w", err)
+	}
+	if err := Verify(ctx, path); err != nil {
+		return err
+	}
+	failed = false
+	return nil
+}
+
+func (s *Service) safeOutput(output string) (string, error) {
+	backupDir, err := filepath.Abs(filepath.Join(s.dataDir, "backups"))
+	if err != nil {
+		return "", err
+	}
+	if output == "" {
+		stem := "notifyrelay-" + s.clock.Now().UTC().Format("20060102T150405")
+		output = filepath.Join(backupDir, stem+".db")
+		for suffix := 1; ; suffix++ {
+			if _, statErr := os.Lstat(output); os.IsNotExist(statErr) {
+				break
+			}
+			output = filepath.Join(backupDir, fmt.Sprintf("%s-%d.db", stem, suffix))
+		}
+	}
+	path, err := filepath.Abs(output)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Dir(path) != backupDir || !backupName.MatchString(filepath.Base(path)) {
+		return "", errors.New("backup path must use an application backup name inside data/backups")
+	}
+	if info, err := os.Lstat(backupDir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("backup directory must not be a symlink")
+	}
+	return path, nil
+}
+
+func (s *Service) ListBackups() ([]Backup, error) {
+	directory := filepath.Join(s.dataDir, "backups")
+	entries, err := os.ReadDir(directory)
+	if os.IsNotExist(err) {
+		return []Backup{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := []Backup{}
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 || !backupName.MatchString(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.Mode().IsRegular() {
+			result = append(result, Backup{Name: entry.Name(), SizeBytes: info.Size(), CreatedAt: info.ModTime().UTC()})
+		}
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
+	return result, nil
+}
+
+func Verify(ctx context.Context, path string) error {
+	abs, err := filepath.Abs(strings.TrimSpace(path))
+	if err != nil || abs == "" {
+		return errors.New("invalid backup path")
+	}
+	info, err := os.Lstat(abs)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("backup must be a regular file")
+	}
+	db, err := sql.Open("sqlite", storage.VerifyDSN(abs))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var integrity string
+	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("integrity_check returned %q", integrity)
+	}
+	status, err := storage.Status(ctx, db)
+	if err != nil {
+		return err
+	}
+	for _, item := range status {
+		if !item.Applied {
+			return fmt.Errorf("backup migration %04d is pending", item.Version)
+		}
+	}
+	return nil
+}

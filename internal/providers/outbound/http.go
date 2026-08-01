@@ -33,6 +33,7 @@ type Resolver interface {
 type Policy struct {
 	AllowPrivate bool
 	Resolver     Resolver
+	ProxyURL     *url.URL
 }
 
 func (p Policy) ValidateURL(ctx context.Context, target *url.URL) error {
@@ -53,9 +54,17 @@ func (p Policy) ValidateURL(ctx context.Context, target *url.URL) error {
 
 func (p Policy) Transport() *http.Transport {
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	proxy := (func(*http.Request) (*url.URL, error))(nil)
+	dial := p.dialContext(dialer)
+	if p.ProxyURL != nil {
+		proxy = http.ProxyURL(p.ProxyURL)
+		// The destination remains validated before every request and redirect.
+		// The transport dial here is to the administrator-controlled proxy.
+		dial = dialer.DialContext
+	}
 	return &http.Transport{
-		Proxy:                 nil,
-		DialContext:           p.dialContext(dialer),
+		Proxy:                 proxy,
+		DialContext:           dial,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   10,

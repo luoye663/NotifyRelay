@@ -21,7 +21,9 @@ import (
 	"github.com/yourname/notifyrelay/internal/events"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/maintenance"
 	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/observability"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/queue"
 	"github.com/yourname/notifyrelay/internal/routing"
@@ -42,6 +44,8 @@ type Handler struct {
 	queue        *queue.Service
 	digests      *digest.Service
 	management   *management.Service
+	maintenance  *maintenance.Service
+	metrics      *observability.Metrics
 	events       *events.Bus
 	sseMu        sync.Mutex
 	sseBySession map[string]int
@@ -49,11 +53,13 @@ type Handler struct {
 	config       Config
 }
 type Dependencies struct {
-	Routes     *routing.Service
-	Queue      *queue.Service
-	Digests    *digest.Service
-	Management *management.Service
-	Events     *events.Bus
+	Routes      *routing.Service
+	Queue       *queue.Service
+	Digests     *digest.Service
+	Management  *management.Service
+	Events      *events.Bus
+	Maintenance *maintenance.Service
+	Metrics     *observability.Metrics
 }
 type sessionKey struct{}
 
@@ -65,6 +71,8 @@ func New(service *auth.Service, channelService *channels.Service, providerRegist
 		handler.digests = dependencies[0].Digests
 		handler.management = dependencies[0].Management
 		handler.events = dependencies[0].Events
+		handler.maintenance = dependencies[0].Maintenance
+		handler.metrics = dependencies[0].Metrics
 	}
 	return handler
 }
@@ -119,6 +127,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
 			r.Post("/auth/password", h.password)
+			r.Post("/auth/re-auth", h.reauth)
 			r.Delete("/auth/sessions/{id}", h.deleteSession)
 			r.Post("/api-tokens", h.createToken)
 			r.Put("/api-tokens/{id}", h.updateToken)
@@ -158,7 +167,15 @@ func (h *Handler) Routes() http.Handler {
 				r.Post("/messages/{id}/cancel", h.cancelMessage)
 				r.Put("/settings", h.updateSettings)
 			}
+			if h.maintenance != nil {
+				r.Post("/maintenance/checkpoint", h.checkpoint)
+				r.Post("/maintenance/integrity-check", h.integrityCheck)
+				r.Post("/backups", h.createBackup)
+			}
 		})
+		if h.maintenance != nil {
+			r.Get("/backups", h.listBackups)
+		}
 		r.Get("/api-tokens", h.listTokens)
 	})
 	return r

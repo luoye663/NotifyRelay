@@ -61,3 +61,17 @@ func TestBodyLimit(t *testing.T) {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusRequestEntityTooLarge)
 	}
 }
+
+func TestResponseWriterPreservesStreamingFlush(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	wrapped := &responseWriter{ResponseWriter: recorder, status: http.StatusOK}
+	flusher, ok := any(wrapped).(http.Flusher)
+	if !ok {
+		t.Fatal("response wrapper dropped http.Flusher")
+	}
+	_, _ = io.WriteString(wrapped, "data: ready\n\n")
+	flusher.Flush()
+	if !recorder.Flushed {
+		t.Fatal("flush did not reach underlying writer")
+	}
+}

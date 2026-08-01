@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"syscall"
 
 	"github.com/yourname/notifyrelay/internal/ingest"
+	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/routing"
 )
 
@@ -23,6 +23,8 @@ const DefaultMaxOpenDigestBuckets = 10000
 type IngestStore struct {
 	DB                   *Database
 	MaxOpenDigestBuckets int
+	Settings             func(context.Context) (management.Settings, error)
+	Disk                 *operations.DiskMonitor
 }
 
 func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing.Target, error) {
@@ -59,31 +61,24 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 }
 
 func (s IngestStore) Protected(ctx context.Context, immediate bool) error {
+	settings := management.Settings{MaxPendingDeliveries: maxPendingDeliveries, MaxDatabaseBytes: maxDatabaseBytes, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10}
+	if s.Settings != nil {
+		value, err := s.Settings(ctx)
+		if err != nil {
+			return err
+		}
+		settings = value
+	}
 	var pending int
 	if err := s.DB.Read.QueryRowContext(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`).Scan(&pending); err != nil {
 		return err
 	}
-	if immediate && pending >= maxPendingDeliveries {
+	if immediate && pending >= settings.MaxPendingDeliveries {
 		return ingest.ErrProtected
 	}
-	databaseBytes := int64(0)
-	for _, path := range []string{s.DB.Path, s.DB.Path + "-wal", s.DB.Path + "-shm"} {
-		if info, statErr := os.Stat(path); statErr == nil {
-			databaseBytes += info.Size()
-		}
-	}
-	if databaseBytes >= maxDatabaseBytes {
-		return ingest.ErrProtected
-	}
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(s.DB.Path, &stat); err == nil {
-		free := int64(stat.Bavail) * int64(stat.Bsize)
-		total := int64(stat.Blocks) * int64(stat.Bsize)
-		required := int64(2 << 30)
-		if total/10 > required {
-			required = total / 10
-		}
-		if free < required {
+	if s.Disk != nil {
+		disk := s.Disk.Snapshot()
+		if disk.DatabaseBytes+disk.WALBytes >= settings.MaxDatabaseBytes || operations.DiskCritical(disk, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent) {
 			return ingest.ErrProtected
 		}
 	}
@@ -125,6 +120,11 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 }
 
 func (s IngestStore) openBucketLimit() int {
+	if s.Settings != nil {
+		if value, err := s.Settings(context.Background()); err == nil && value.MaxOpenDigestBuckets > 0 {
+			return value.MaxOpenDigestBuckets
+		}
+	}
 	if s.MaxOpenDigestBuckets > 0 {
 		return s.MaxOpenDigestBuckets
 	}

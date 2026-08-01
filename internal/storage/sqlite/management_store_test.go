@@ -78,6 +78,21 @@ func TestManagementSettingsNeverReturnProxyURL(t *testing.T) {
 	}
 }
 
+func TestManagementSettingsReadsStage11JSON(t *testing.T) {
+	db := openTestDatabase(t)
+	_, err := db.Write.Exec(`INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system','{"retention_days":14,"backlog_warning_threshold":1234,"timezone":"UTC","allow_private_webhook_targets":true}',1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := (ManagementStore{DB: db}).Settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.CompletedDays != 14 || value.MaxPendingDeliveries != 1234 || !value.AllowPrivateWebhook {
+		t.Fatalf("compatibility settings=%+v", value)
+	}
+}
+
 func TestDashboardCountsOnlyExternalIngest(t *testing.T) {
 	db := openTestDatabase(t)
 	ctx := context.Background()

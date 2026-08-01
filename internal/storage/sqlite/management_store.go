@@ -7,13 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/secrets"
 )
 
@@ -21,6 +20,7 @@ type ManagementStore struct {
 	DB       *Database
 	Defaults management.Settings
 	Secrets  *secrets.Manager
+	Disk     *operations.DiskMonitor
 }
 
 func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptions) (management.Page[management.Message], error) {
@@ -273,32 +273,44 @@ func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (manageme
 	if err != nil {
 		return result, err
 	}
-	if info, statErr := os.Stat(s.DB.Path); statErr == nil {
-		result.DatabaseBytes = info.Size()
-	}
-	if info, statErr := os.Stat(s.DB.Path + "-wal"); statErr == nil {
-		result.WALBytes = info.Size()
-	}
-	var stat syscall.Statfs_t
-	if statErr := syscall.Statfs(s.DB.Path, &stat); statErr == nil {
-		result.DiskFreeBytes = stat.Bavail * uint64(stat.Bsize)
+	if s.Disk != nil {
+		disk := s.Disk.Snapshot()
+		result.DatabaseBytes, result.WALBytes, result.DiskFreeBytes = disk.DatabaseBytes, disk.WALBytes, disk.FreeBytes
 	}
 	return result, nil
 }
 
 func (s ManagementStore) defaultSettings() management.Settings {
 	result := s.Defaults
-	if result.RetentionDays == 0 {
-		result.RetentionDays = 30
+	if result.CompletedDays == 0 {
+		result.CompletedDays = 7
 	}
-	if result.BacklogWarningThreshold == 0 {
-		result.BacklogWarningThreshold = 10000
+	if result.DeadDays == 0 {
+		result.DeadDays = 30
+	}
+	if result.AuditDays == 0 {
+		result.AuditDays = 90
+	}
+	if result.MaxPendingDeliveries == 0 {
+		result.MaxPendingDeliveries = 200000
+	}
+	if result.MaxOpenDigestBuckets == 0 {
+		result.MaxOpenDigestBuckets = 10000
+	}
+	if result.MaxDatabaseBytes == 0 {
+		result.MaxDatabaseBytes = 5 << 30
+	}
+	if result.MinFreeDiskBytes == 0 {
+		result.MinFreeDiskBytes = 2 << 30
+	}
+	if result.MinFreeDiskPercent == 0 {
+		result.MinFreeDiskPercent = 10
 	}
 	if result.Timezone == "" {
 		result.Timezone = "UTC"
 	}
-	result.Effective = []string{}
-	result.RestartRequired = []string{"retention_days", "backlog_warning_threshold", "timezone", "allow_private_webhook_targets", "outbound_proxy_url"}
+	result.Effective = []string{"completed_days", "dead_days", "audit_days", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent"}
+	result.RestartRequired = []string{"timezone", "allow_private_webhook_targets", "allow_generic_webhook_via_proxy", "outbound_proxy_url"}
 	return result
 }
 
@@ -324,6 +336,12 @@ func (s ManagementStore) settingsRecord(ctx context.Context) (settingsRecord, er
 	if err := json.Unmarshal([]byte(raw), &record); err != nil {
 		return record, err
 	}
+	if record.RetentionDays > 0 {
+		record.CompletedDays = record.RetentionDays
+	}
+	if record.BacklogWarningThreshold > 0 {
+		record.MaxPendingDeliveries = record.BacklogWarningThreshold
+	}
 	return record, nil
 }
 
@@ -336,8 +354,35 @@ func (s ManagementStore) Settings(ctx context.Context) (management.Settings, err
 	result.OutboundProxyConfigured = record.ProxyCiphertext != ""
 	result.OutboundProxyURL = ""
 	result.ClearOutboundProxy = false
-	result.Effective = []string{}
+	result.RetentionDays, result.BacklogWarningThreshold = 0, 0
+	result.Effective = s.defaultSettings().Effective
 	result.RestartRequired = s.defaultSettings().RestartRequired
+	return result, nil
+}
+
+// RuntimeSettings is used only during process assembly. It is the sole path
+// that decrypts the proxy URL; callers must never log or serialize the result.
+func (s ManagementStore) RuntimeSettings(ctx context.Context) (management.Settings, error) {
+	record, err := s.settingsRecord(ctx)
+	if err != nil {
+		return management.Settings{}, err
+	}
+	result := record.Settings
+	if record.ProxyCiphertext != "" {
+		if s.Secrets == nil {
+			return management.Settings{}, errors.New("settings secret manager unavailable")
+		}
+		nonce, nonceErr := base64.RawStdEncoding.DecodeString(record.ProxyNonce)
+		ciphertext, cipherErr := base64.RawStdEncoding.DecodeString(record.ProxyCiphertext)
+		if nonceErr != nil || cipherErr != nil {
+			return management.Settings{}, errors.New("settings proxy ciphertext invalid")
+		}
+		values, decryptErr := s.Secrets.Decrypt(secrets.Ciphertext{Version: record.ProxyCipherVersion, Nonce: nonce, Ciphertext: ciphertext}, settingsProxyAAD)
+		if decryptErr != nil {
+			return management.Settings{}, errors.New("settings proxy could not be decrypted")
+		}
+		result.OutboundProxyURL = values["url"]
+	}
 	return result, nil
 }
 func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Settings, actor management.Actor, now time.Time) (management.Settings, error) {
@@ -362,7 +407,8 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 	value.OutboundProxyConfigured = record.ProxyCiphertext != ""
 	value.OutboundProxyURL = ""
 	value.ClearOutboundProxy = false
-	value.Effective = []string{}
+	value.RetentionDays, value.BacklogWarningThreshold = 0, 0
+	value.Effective = s.defaultSettings().Effective
 	value.RestartRequired = s.defaultSettings().RestartRequired
 	record.Settings = value
 	raw, err := json.Marshal(record)
@@ -373,7 +419,7 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms`, string(raw), now.UnixMilli()); err != nil {
 			return err
 		}
-		summary := `{"changed":["retention_days","backlog_warning_threshold","timezone","allow_private_webhook_targets","outbound_proxy_configured"]}`
+		summary := `{"changed":["retention","queue","storage","timezone","outbound_policy","outbound_proxy_configured"]}`
 		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'settings.update','settings','system',?,?,?,?)`, actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
 		return err
 	})

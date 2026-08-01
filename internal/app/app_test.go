@@ -7,12 +7,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/secrets"
 	"github.com/yourname/notifyrelay/internal/storage/sqlite"
@@ -45,6 +47,20 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 			t.Fatalf("server did not become available: %v", requestErr)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	metricsResponse, err := client.Get("http://" + listener.Addr().String() + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metricsBody, err := io.ReadAll(metricsResponse.Body)
+	_ = metricsResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"notifyrelay_http_requests_total", "notifyrelay_ingest_messages_total", "notifyrelay_deliveries_total", "notifyrelay_disk_free_bytes", "notifyrelay_sse_connections"} {
+		if !strings.Contains(string(metricsBody), name) {
+			t.Fatalf("metrics omitted %s", name)
+		}
 	}
 
 	cancel()
@@ -100,6 +116,13 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	if !application.Ready(context.Background()) {
 		t.Fatal("application is not ready with a healthy current database")
 	}
+	healthyDisk := application.disk
+	application.disk = operations.NewDiskMonitor(database.Path, fixedDiskProbe{snapshot: operations.DiskSnapshot{FreeBytes: 1, TotalBytes: 100}})
+	application.disk.Refresh(context.Background())
+	if application.Ready(context.Background()) {
+		t.Fatal("application remained ready under critical disk protection")
+	}
+	application.disk = healthyDisk
 	if err := database.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -107,6 +130,10 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 		t.Fatal("application remained ready after database closed")
 	}
 }
+
+type fixedDiskProbe struct{ snapshot operations.DiskSnapshot }
+
+func (p fixedDiskProbe) Probe(context.Context, string) operations.DiskSnapshot { return p.snapshot }
 
 func TestPrivateWebhookOptionChangesWebhookProvidersButNotTelegram(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
