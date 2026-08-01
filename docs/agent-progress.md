@@ -210,3 +210,17 @@
 - 测试结果：Config precedence/非法 bool；Policy 双开关地址表和混合 DNS；App Registry + Generic loopback httptest 默认拒绝/开启成功、Telegram 同目标仍拒绝。阶段五条命令、完整内部 race、定向 race、`make check`、`make build`、diff/迁移/运行文件/进程检查全部通过；Node 22.22.3 保留目标 Node 24 engine 警告。
 - 边界：URL/Secret 不进入日志、错误或 Attempt；迁移零差异；未实现 9B/9C，未启动下一阶段 Agent。
 - 修复提交哈希：`16d90d97c6e185cf4961b628d173041cdf0fb807`
+
+## 阶段 9B：钉钉、飞书和企业微信机器人
+
+- 状态：成功
+- 时间：2026-08-01T18:04:00+08:00 至 2026-08-01T18:25:02+08:00
+- 完成项：钉钉 text/markdown、毫秒 HMAC 签名和三类 at；飞书 text/post/interactive、秒 HMAC 签名、zh_cn/en_us Post 和严格 Card/Post object；企业微信 text/markdown/markdown_v2，Mention 仅进入官方支持的 text。三者均有 HTTP/业务码双层分类、明确 retry/dead、RetryAfter、单次 Send 和安全响应摘要。
+- 变更文件：新增 `internal/providers/dingtalk`、`feishu`、`wecom`、共享 `robotutil` 和协议/安全测试；Registry 替换三个占位 Provider，修正飞书 locale 与三类 SupportedFormats；Channel test 为三类生成入队协议快照；扩展 Queue Provider 集成和 App 私网策略测试。未修改迁移。
+- 官方协议决策：钉钉签名使用 millisecond timestamp、`timestamp + "\n" + secret`、secret 作 HMAC key、Base64 后 query 编码且保留 access_token；飞书使用 second timestamp，`timestamp + "\n" + secret` 作 HMAC key对空消息签名并将 timestamp/sign 放 Body；企微当前官方仍支持 markdown_v2，但不支持该类型 Mention。飞书自定义机器人请求限制 20 KiB，企业微信 text 2048 bytes、两类 markdown 4096 bytes；结构化 Post/Card 超限拒绝，不伪造 JSON 截断。
+- 安全与分类：三类均使用 outbound Policy 的 DNS 全结果和实际 Dial IP 校验，私网开关仅允许 loopback/RFC1918/ULA，Redirect 禁用，响应 64 KiB；摘要脱敏完整 URL、origin、query token、sign secret/sign。HTTP 408/425/429/5xx、network/timeout 与明确平台限流可重试；401/403、签名/token/参数永久；HTTP 200 业务失败不成功，飞书旧 HTTP 400 + 限流业务码仍可重试。
+- 命令与结果：阶段五条通用命令、`go test -race ./internal/...`、`make check`、`make build`、默认 Playwright、`git diff --check` 和迁移零差异均退出 0；隔离真实 API live Playwright `5 passed`，只回归真实管理定义/Fake，不访问平台外网。Node 22.22.3 产生目标 Node 24 engine 警告。
+- 测试结果：httptest 覆盖精确签名、query 保留、payload、locale、Card/Post 非法 JSON/结构、UTF-8 长度/URL 保留、HTTP/业务码、RetryAfter、超时、响应超限及凭证回显脱敏。Queue 对三个 Provider 各覆盖 succeeded/retry/dead，每例 Provider 调用精确 1 次，Secret/URL 不进 Attempt/日志；App 证明私网开关应用于四类 Webhook而 Telegram 不继承。
+- 偏差与清理：权威文档实际无 6.8 标题，仅有 6.4-6.7；按文末最新官方文档优先规则执行。一次 live shell trap 因后台优先级遗留 PID 367429，已显式 SIGTERM；最终无 stage9B 服务/Vite、临时目录、DB/Key/WAL/SHM。未在 Node 24 验证。
+- 边界与下一阶段：没有 SMTP、Digest、完整管理/SSE、Security Headers、迁移或下一阶段 Agent。9C 可复用当前 Provider/Queue/Render 快照契约仅实现 SMTP，不应改 0001/0002 或混入 Digest。
+- 实现提交哈希：`da913e0a7cd29e0578cba82484d858488f99aab9`

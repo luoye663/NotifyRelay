@@ -202,3 +202,17 @@
 - 测试与验证：Config 默认、env/flag 双向覆盖、非法大写 bool 及合法 Flag 覆盖非法 env；Policy 双模式地址表、开启私网后的 metadata 混合 DNS；App 真实 Registry + httptest 证明默认 Generic 拒绝 loopback、显式开启成功发送，同时 Telegram 仍拒绝同一 loopback API Base。阶段五条命令、`go test -race ./internal/...`、修复相关定向 race、`make check`、`make build`、`git diff --check` 和迁移零差异检查均退出 0；Node 22.22.3 仍只有目标 Node 24 engine 警告。
 - 安全与边界：URL 仍只存在于加密 Channel Secret 和请求构造，不进入日志/错误/Attempt；未修改迁移，未实现 9B/9C 或启动下一阶段 Agent。仓库无 DB/Key/WAL/SHM 和 NotifyRelay 进程；发现的 `/root/go-img` Vite 属于其他工作区，未操作。
 - 修复提交哈希：`16d90d97c6e185cf4961b628d173041cdf0fb807`
+
+## 阶段 9B：钉钉、飞书和企业微信机器人
+
+- 状态：成功
+- 时间：2026-08-01T18:04:00+08:00 至 2026-08-01T18:25:02+08:00
+- Git 实现提交哈希：`da913e0a7cd29e0578cba82484d858488f99aab9`
+- 完成项：钉钉 Webhook text/markdown、毫秒 timestamp + HMAC-SHA256/Base64/query sign、原 query 保留、atMobiles/atUserIds/isAtAll；飞书 text/post/interactive、秒 timestamp + 空消息 HMAC、受控 zh_cn/en_us locale、Post 段落与 Card v1/v2/template JSON object 入队前校验；企业微信 text/markdown/markdown_v2、仅 text 发送 mentioned_list/mentioned_mobile_list。三者均实现 HTTP + errcode/code/StatusCode 双层判断、稳定 ProviderCode、限流 RetryAfter、网络/超时/5xx retry 和凭证/参数永久失败，Provider 内不重试。
+- 安全与快照：三类 Webhook 复用 outbound DNS/Dial 双重校验、危险地址拒绝、64 KiB 响应上限和默认禁用 Redirect；`APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` 一致放行 Generic/钉钉/飞书/企微的 loopback/RFC1918/ULA，Telegram 继续严格。响应摘要自动脱敏完整 URL、origin、query credential、签名密钥和生成签名。Render 生成最终协议快照，Send 只校验快照、添加发送时签名并单次请求。
+- 长度与官方能力决策：企业微信按官方 text 2048 bytes、markdown/markdown_v2 4096 bytes UTF-8 安全截断/拒绝，markdown_v2 不发送官方不支持的 Mention；飞书按当前自定义机器人完整请求 20 KiB 限制，text 对最终 JSON 编码精确截断，Post/Card 因任意结构不可安全裁剪而超限拒绝；钉钉内容采用 20000 bytes 保守上限。截断保留首个关键 URL。当前官方确认企微仍支持 markdown_v2，因此未从 Schema 移除；飞书 locale 从任意正则值收敛为官方 zh_cn/en_us，SupportedFormats 修正为 post/card/markdown_v2 实际能力。
+- 测试摘要：全部网络测试使用 `httptest.Server`；协议测试覆盖精确签名、query 编码/保留、全部 payload、非法/尾随/空 Card/Post、UTF-8/URL 截断、HTTP 401/403/429/5xx、HTTP 200 业务失败、旧飞书 HTTP 400 限流、缺失业务码、RetryAfter、超时和响应凭证回显脱敏。真实 Queue Manager + 加密 Secret 对三 Provider 各覆盖 success/retry/dead，pending lifecycle 每例只调用 Provider 一次，Attempt/日志无 URL、token、sign secret。
+- 验证摘要：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/...`、`make check`、`make build`、默认 Playwright 均退出 0；全新隔离真实 API desktop/mobile live Playwright 为 `5 passed`，仅回归管理定义和 Fake 流程，没有平台外网。`0001_initial.sql`、`0002_message_digest_targets.sql` 零差异。
+- 偏差与处置：权威文件实际存在 6.4-6.7，没有 6.8 标题；按文末“以平台最新官方文档为准”要求核对三家当前官方文档并记录上述能力。首次 live 清理因 shell 后台优先级只终止父 shell，遗留 PID 367429；发现后对该明确进程发送 SIGTERM，复查无 stage9B notifyd/Vite、临时目录、DB/Key/WAL/SHM。Node.js 22.22.3 低于目标 Node 24，pnpm 只有既有 engine 警告，未视为 Node 24 验证。
+- 阶段边界：未实现 SMTP、Digest、完整版管理/SSE 或 Security Headers；未修改迁移；未创建或启动下一阶段 Agent。
+- 下一阶段最小上下文：9C 只能实现 SMTP，可复用现有 Provider/Queue/Render 快照和错误分类契约；9B 三类机器人已由 Registry 真实接线，Channel test 会在入队前生成协议快照。不要修改 0001/0002，不要把 Digest 或其他阶段混入 9C。
