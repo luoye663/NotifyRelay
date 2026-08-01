@@ -276,6 +276,12 @@ func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (manageme
 	if s.Disk != nil {
 		disk := s.Disk.Snapshot()
 		result.DatabaseBytes, result.WALBytes, result.DiskFreeBytes = disk.DatabaseBytes, disk.WALBytes, disk.FreeBytes
+		settings, settingsErr := s.Settings(ctx)
+		if settingsErr != nil {
+			return result, settingsErr
+		}
+		protection := operations.EvaluateStorage(disk, settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
+		result.StorageProtected, result.StorageProtectionReason = protection.Critical, protection.Reason
 	}
 	return result, nil
 }

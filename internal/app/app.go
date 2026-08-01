@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,18 +36,21 @@ import (
 const ShutdownTimeout = 30 * time.Second
 
 type App struct {
-	logger      *slog.Logger
-	server      *http.Server
-	ready       atomic.Bool
-	db          *storage.Database
-	auth        *auth.Service
-	ingest      *ingest.Writer
-	queue       *queue.Manager
-	digest      *digest.Flusher
-	providers   *providers.Registry
-	maintenance *maintenance.Service
-	metrics     *observability.Metrics
-	disk        *operations.DiskMonitor
+	logger       *slog.Logger
+	server       *http.Server
+	ready        atomic.Bool
+	db           *storage.Database
+	auth         *auth.Service
+	ingest       *ingest.Writer
+	queue        *queue.Manager
+	digest       *digest.Flusher
+	providers    *providers.Registry
+	maintenance  *maintenance.Service
+	metrics      *observability.Metrics
+	disk         *operations.DiskMonitor
+	settings     func(context.Context) (management.Settings, error)
+	shutdownOnce sync.Once
+	shutdownErr  error
 }
 
 func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config) (*App, error) {
@@ -98,6 +102,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	application.digest.SetMetrics(metrics)
 	digestService := digest.NewService(digestStore, timeSource)
 	managementService := management.New(settingsStore, timeSource)
+	application.settings = managementService.Settings
 	maintenanceService := maintenance.New(db, filepath.Dir(db.Path), timeSource, managementService.Settings, diskMonitor, metrics, eventBus, logger)
 	application.maintenance = maintenanceService
 	routeStore := storage.RouteStore{DB: db}
@@ -127,24 +132,24 @@ func (a *App) Ready(ctx context.Context) bool {
 	if a.ingest == nil || !a.ingest.Ready() || a.queue == nil || !a.queue.Ready() || a.digest == nil || !a.digest.Ready() || a.db.CheckReady(ctx) != nil {
 		return false
 	}
-	settings, err := (storage.ManagementStore{DB: a.db}).Settings(ctx)
+	if a.settings == nil {
+		return false
+	}
+	settings, err := a.settings(ctx)
 	if err != nil {
 		return false
 	}
-	return a.disk != nil && !operations.DiskCritical(a.disk.Snapshot(), settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
+	return a.disk != nil && !operations.EvaluateStorage(a.disk.Snapshot(), settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent).Critical
 }
 
 func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	startedAt := time.Now()
 	a.logger.Info("service startup started", "component", "lifecycle", "phase", "startup")
 	if err := a.queue.Start(ctx); err != nil {
-		return err
+		return errors.Join(err, a.shutdown("queue_start_error"))
 	}
 	if err := a.digest.Start(ctx); err != nil {
-		closeCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
-		defer cancel()
-		_ = a.queue.Close(closeCtx)
-		return err
+		return errors.Join(err, a.shutdown("digest_start_error"))
 	}
 	a.maintenance.Start(ctx)
 	a.ready.Store(true)
@@ -155,36 +160,40 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		serveErr <- a.server.Serve(listener)
 	}()
 
+	trigger := "server_exit"
+	var result error
 	select {
 	case err := <-serveErr:
-		a.ready.Store(false)
-		writerCtx, writerCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		writerErr := a.ingest.Close(writerCtx)
-		writerCancel()
-		digestCtx, digestCancel := context.WithTimeout(context.Background(), ShutdownTimeout)
-		digestErr := a.digest.Close(digestCtx)
-		digestCancel()
-		queueCtx, queueCancel := context.WithTimeout(context.Background(), ShutdownTimeout)
-		queueErr := a.queue.Close(queueCtx)
-		queueCancel()
-		if errors.Is(err, http.ErrServerClosed) {
-			return errors.Join(writerErr, digestErr, queueErr)
+		if !errors.Is(err, http.ErrServerClosed) {
+			result = err
 		}
-		return errors.Join(err, writerErr, digestErr, queueErr)
 	case <-ctx.Done():
-		shutdownAt := time.Now()
+		trigger = "signal"
 		a.ready.Store(false)
 		a.logger.Info("HTTP server shutting down", "component", "server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
-		defer cancel()
-		if err := a.server.Shutdown(shutdownCtx); err != nil {
+		shutdownErr := a.server.Shutdown(shutdownCtx)
+		cancel()
+		if shutdownErr != nil {
 			_ = a.server.Close()
-			return err
 		}
-		if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
+		serverErr := <-serveErr
+		if errors.Is(serverErr, http.ErrServerClosed) {
+			serverErr = nil
 		}
-		a.logger.Info("HTTP server stopped", "component", "server")
+		result = errors.Join(shutdownErr, serverErr)
+		if shutdownErr == nil && serverErr == nil {
+			a.logger.Info("HTTP server stopped", "component", "server")
+		}
+	}
+	return errors.Join(result, a.shutdown(trigger))
+}
+
+func (a *App) shutdown(trigger string) error {
+	a.shutdownOnce.Do(func() {
+		shutdownAt := time.Now()
+		a.ready.Store(false)
+		a.logger.Info("service shutdown started", "component", "lifecycle", "phase", "shutdown", "trigger", trigger)
 		writerCtx, writerCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		writerErr := a.ingest.Close(writerCtx)
 		writerCancel()
@@ -196,12 +205,15 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		queueCancel()
 		maintenanceCtx, maintenanceCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		maintenanceErr := a.maintenance.Close(maintenanceCtx)
-		_, checkpointErr := a.maintenance.Checkpoint(maintenanceCtx)
 		maintenanceCancel()
+		checkpointCtx, checkpointCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, checkpointErr := a.maintenance.Checkpoint(checkpointCtx)
+		checkpointCancel()
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		a.auth.FlushActivity(flushCtx)
 		flushCancel()
-		a.logger.Info("service shutdown completed", "component", "lifecycle", "phase", "shutdown", "duration_ms", time.Since(shutdownAt).Milliseconds())
-		return errors.Join(writerErr, digestErr, queueErr, maintenanceErr, checkpointErr)
-	}
+		a.shutdownErr = errors.Join(writerErr, digestErr, queueErr, maintenanceErr, checkpointErr)
+		a.logger.Info("service shutdown completed", "component", "lifecycle", "phase", "shutdown", "trigger", trigger, "duration_ms", time.Since(shutdownAt).Milliseconds(), "success", a.shutdownErr == nil)
+	})
+	return a.shutdownErr
 }

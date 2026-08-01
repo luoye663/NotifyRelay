@@ -164,7 +164,11 @@ func (s *Service) RefreshDisk(ctx context.Context) operations.DiskSnapshot {
 		}
 	}
 	settings, err := s.settings(ctx)
-	if err == nil && operations.DiskCritical(value, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent) {
+	protection := operations.StorageProtection{}
+	if err == nil {
+		protection = operations.EvaluateStorage(value, settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
+	}
+	if protection.Critical {
 		now := s.clock.Now()
 		s.mu.Lock()
 		publish := s.lastWarn.IsZero() || now.Sub(s.lastWarn) >= time.Minute
@@ -173,9 +177,9 @@ func (s *Service) RefreshDisk(ctx context.Context) operations.DiskSnapshot {
 		}
 		s.mu.Unlock()
 		if publish {
-			s.logger.Warn("critical disk protection active", "component", "storage", "error_code", "DISK_CRITICAL", "free_bytes", value.FreeBytes, "free_percent", value.FreePercent())
+			s.logger.Warn("critical storage protection active", "component", "storage", "error_code", "STORAGE_CRITICAL", "reason", protection.Reason, "database_bytes", value.DatabaseBytes, "wal_bytes", value.WALBytes, "free_bytes", value.FreeBytes, "free_percent", value.FreePercent())
 			if s.events != nil {
-				s.events.Publish(events.Event{Type: "system.warning", At: now, Data: map[string]any{"code": "DISK_CRITICAL", "free_bytes": value.FreeBytes}})
+				s.events.Publish(events.Event{Type: "system.warning", At: now, Data: map[string]any{"code": "STORAGE_CRITICAL", "reason": protection.Reason, "database_bytes": value.DatabaseBytes, "wal_bytes": value.WALBytes, "free_bytes": value.FreeBytes}})
 			}
 		}
 	}
@@ -209,10 +213,25 @@ func (s *Service) RunRetentionOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	now := s.clock.Now()
-	// Flushed history must be removed first because output_message_id has a
-	// restrictive foreign key. Active and error buckets are never selected.
-	if _, err := s.db.Write.ExecContext(ctx, `DELETE FROM digest_buckets WHERE id IN (SELECT b.id FROM digest_buckets b WHERE b.status IN ('flushed','cancelled') AND b.updated_at_ms<? AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status IN ('pending','retry','processing')) LIMIT 1000)`, now.AddDate(0, 0, -settings.CompletedDays).UnixMilli()); err != nil {
-		return 0, err
+	completedBefore := now.AddDate(0, 0, -settings.CompletedDays).UnixMilli()
+	deadBefore := now.AddDate(0, 0, -settings.DeadDays).UnixMilli()
+	// Terminal buckets are removed first so their restrictive output FK and
+	// sampled-item links disappear before source or output Messages are selected.
+	for {
+		result, deleteErr := s.db.Write.ExecContext(ctx, `DELETE FROM digest_buckets WHERE id IN (
+SELECT b.id FROM digest_buckets b
+WHERE b.status IN ('flushed','cancelled')
+  AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status IN ('pending','retry','processing'))
+  AND ((EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status='dead') AND b.updated_at_ms<?)
+       OR (NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status='dead') AND b.updated_at_ms<?))
+ORDER BY b.updated_at_ms,b.id LIMIT 1000)`, deadBefore, completedBefore)
+		if deleteErr != nil {
+			return 0, deleteErr
+		}
+		deleted, _ := result.RowsAffected()
+		if deleted < 1000 {
+			break
+		}
 	}
 	total := 0
 	for {
@@ -221,10 +240,12 @@ func (s *Service) RunRetentionOnce(ctx context.Context) (int, error) {
 			result, execErr := tx.ExecContext(ctx, `DELETE FROM messages WHERE id IN (
 SELECT m.id FROM messages m
 WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status IN ('pending','retry','processing'))
-  AND NOT EXISTS (SELECT 1 FROM message_digest_targets dt JOIN digest_buckets b ON b.id=dt.bucket_id WHERE dt.message_id=m.id AND b.status IN ('open','processing','error'))
-  AND ((m.status IN ('completed','cancelled','no_route') AND m.updated_at_ms<?)
-       OR (m.status IN ('failed','partial') AND m.updated_at_ms<? AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead')))
-ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, now.AddDate(0, 0, -settings.CompletedDays).UnixMilli(), now.AddDate(0, 0, -settings.DeadDays).UnixMilli())
+  AND NOT EXISTS (SELECT 1 FROM message_digest_targets dt WHERE dt.message_id=m.id)
+  AND NOT EXISTS (SELECT 1 FROM digest_bucket_items i WHERE i.message_id=m.id)
+  AND ((m.status IN ('completed','cancelled','no_route','aggregated') AND m.updated_at_ms<?)
+       OR (m.status IN ('failed','partial') AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?)
+       OR (m.status IN ('failed','partial') AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?))
+ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, completedBefore, deadBefore, completedBefore)
 			if execErr != nil {
 				return execErr
 			}
@@ -240,8 +261,27 @@ ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, now.AddDate(0, 0, -settings.Complete
 			break
 		}
 	}
-	_, err = s.db.Write.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at_ms<?; DELETE FROM admin_sessions WHERE expires_at_ms<=?`, now.AddDate(0, 0, -settings.AuditDays).UnixMilli(), now.UnixMilli())
+	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at_ms<?`, now.AddDate(0, 0, -settings.AuditDays).UnixMilli()); err != nil {
+		return total, err
+	}
+	_, err = s.db.Write.ExecContext(ctx, `DELETE FROM admin_sessions WHERE expires_at_ms<=?`, now.UnixMilli())
 	return total, err
+}
+
+func (s *Service) Running() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.running }
+func (s *Service) Stopped() bool {
+	s.mu.Lock()
+	done := s.done
+	s.mu.Unlock()
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 var backupName = regexp.MustCompile(`^notifyrelay-[0-9]{8}T[0-9]{6}(?:-[0-9]+)?\.db$`)

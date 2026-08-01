@@ -101,16 +101,18 @@ type AuditLog struct {
 }
 
 type Dashboard struct {
-	Ingest            map[string]int64 `json:"ingest"`
-	Deliveries        map[string]int64 `json:"deliveries"`
-	Pending           int64            `json:"pending"`
-	OldestPendingAt   *time.Time       `json:"oldest_pending_at,omitempty"`
-	Channels          any              `json:"channels"`
-	DatabaseBytes     int64            `json:"database_bytes"`
-	WALBytes          int64            `json:"wal_bytes"`
-	DiskFreeBytes     uint64           `json:"disk_free_bytes"`
-	Warnings          any              `json:"warnings"`
-	EffectiveSettings map[string]any   `json:"effective_settings,omitempty"`
+	Ingest                  map[string]int64 `json:"ingest"`
+	Deliveries              map[string]int64 `json:"deliveries"`
+	Pending                 int64            `json:"pending"`
+	OldestPendingAt         *time.Time       `json:"oldest_pending_at,omitempty"`
+	Channels                any              `json:"channels"`
+	DatabaseBytes           int64            `json:"database_bytes"`
+	WALBytes                int64            `json:"wal_bytes"`
+	DiskFreeBytes           uint64           `json:"disk_free_bytes"`
+	StorageProtected        bool             `json:"storage_protected"`
+	StorageProtectionReason string           `json:"storage_protection_reason,omitempty"`
+	Warnings                any              `json:"warnings"`
+	EffectiveSettings       map[string]any   `json:"effective_settings,omitempty"`
 }
 
 type Settings struct {

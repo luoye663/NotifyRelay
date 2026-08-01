@@ -9,9 +9,9 @@
 
 ## Health And Metrics
 
-`/healthz` is a pure process liveness check. `/readyz` validates SQLite reads and writes, current migrations, WAL and foreign keys, the writable data directory, active ingest/queue/digest components, and critical disk protection. Provider failures do not fail readiness.
+`/healthz` is a pure process liveness check. `/readyz` validates SQLite reads and writes, current migrations, WAL and foreign keys, the writable data directory, active ingest/queue/digest components, and critical storage protection. Provider failures do not fail readiness.
 
-Prometheus scrapes `/metrics`. Alert on sustained non-2xx request rates, ingest depth, retries/dead deliveries, oldest queue age, blocked channels, SQLite busy events, WAL growth, open digest growth, and disk free space. The critical disk threshold is either configured minimum: both `min_free_disk_bytes` (default 2 GiB) and `min_free_disk_percent` (default 10 percent) must remain available.
+Prometheus scrapes `/metrics`. Alert on sustained non-2xx request rates, ingest depth, retries/dead deliveries, oldest queue age, blocked channels, SQLite busy events, WAL growth, open digest growth, and disk free space. Critical storage protection activates when DB plus WAL reaches `max_database_bytes`, either free-space minimum is crossed, or the filesystem probe fails. Ingest, readiness, Dashboard, logs, and `system.warning` use the same cached snapshot and rule.
 
 ## Maintenance
 
@@ -43,7 +43,7 @@ There is intentionally no online restore API.
 
 ## Retention
 
-Every hour the cleaner removes terminal messages in transactions of at most 1000 messages. Defaults are seven days for succeeded/cancelled data, 30 days for dead data, 90 days for audit logs, and immediate cleanup of expired administrator sessions. Pending, retry, processing, active digest, error digest, and leased records are excluded. Changes to retention and queue/storage protection settings are effective without restart.
+Every hour the cleaner removes terminal messages in transactions of at most 1000 messages. Defaults are seven days for succeeded/cancelled data, 30 days for dead data, 90 days for audit logs, and immediate cleanup of expired administrator sessions. Flushed digest history with any dead output uses 30 days; successful or cancelled digest history uses seven days. Pure digest source messages are removed only after every linked bucket reaches a terminal state and its retention expires. Pending, retry, processing, open/processing/error digest, samples, and active leases are excluded. Normal, channel-test, system-digest output, and idempotency records follow the same terminal outcome policy. Changes to retention and queue/storage protection settings are effective without restart.
 
 ## Disk Full Runbook
 

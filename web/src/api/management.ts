@@ -31,6 +31,8 @@ export interface DashboardData {
   database_bytes: number;
   wal_bytes: number;
   disk_free_bytes: number;
+  storage_protected: boolean;
+  storage_protection_reason?: string;
   warnings: Array<Record<string, unknown>>;
   effective_settings?: Record<string, number>;
 }

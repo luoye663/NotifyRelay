@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/secrets"
 )
 
@@ -47,6 +48,26 @@ func TestManagementMessagesCursorFTSAndCancel(t *testing.T) {
 	var audits int
 	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE action='message.cancel'`).Scan(&audits); err != nil || audits != 1 {
 		t.Fatalf("audits = %d, %v", audits, err)
+	}
+}
+
+type managementDiskProbe struct{ snapshot operations.DiskSnapshot }
+
+func (p managementDiskProbe) Probe(context.Context, string) operations.DiskSnapshot {
+	return p.snapshot
+}
+
+func TestDashboardUsesSharedDatabaseSizeProtection(t *testing.T) {
+	db := openTestDatabase(t)
+	monitor := operations.NewDiskMonitor(db.Path, managementDiskProbe{snapshot: operations.DiskSnapshot{DatabaseBytes: 100, FreeBytes: 1000, TotalBytes: 1000}})
+	monitor.Refresh(context.Background())
+	store := ManagementStore{DB: db, Disk: monitor, Defaults: management.Settings{MaxDatabaseBytes: 100, MinFreeDiskBytes: 1, MinFreeDiskPercent: 1, Timezone: "UTC"}}
+	result, err := store.Dashboard(context.Background(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.StorageProtected || result.StorageProtectionReason != "database_size" {
+		t.Fatalf("dashboard protection=%+v", result)
 	}
 }
 

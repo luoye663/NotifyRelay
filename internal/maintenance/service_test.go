@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,7 +29,7 @@ func testService(t *testing.T) (*Service, *storage.Database) {
 	t.Cleanup(func() { _ = db.Close() })
 	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	settings := func(context.Context) (management.Settings, error) {
-		return management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MinFreeDiskBytes: 1, MinFreeDiskPercent: .1}, nil
+		return management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 1, MinFreeDiskPercent: .1}, nil
 	}
 	monitor := operations.NewDiskMonitor(db.Path, nil)
 	monitor.Refresh(context.Background())
@@ -73,6 +74,159 @@ func TestRetentionDeletesInBatchesAndPreservesActiveDelivery(t *testing.T) {
 	var active int
 	if err := db.Read.QueryRow(`SELECT count(*) FROM messages WHERE id='active'`).Scan(&active); err != nil || active != 1 {
 		t.Fatalf("active=%d err=%v", active, err)
+	}
+}
+
+func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
+	service, db := testService(t)
+	ctx := context.Background()
+	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	old8, old31 := now.AddDate(0, 0, -8).UnixMilli(), now.AddDate(0, 0, -31).UnixMilli()
+	tx, err := db.Write.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	seedRetentionGraph(t, tx, old31)
+
+	// A pure digest source and its system output expire after a successful flush.
+	insertRetentionMessage(t, tx, "src-success", "aggregated", "api", old8)
+	insertRetentionMessage(t, tx, "out-success", "completed", "system:digest", old8)
+	insertRetentionDelivery(t, tx, "delivery-success", "out-success", "system", "succeeded", old8, false)
+	insertRetentionBucket(t, tx, "bucket-success", "flushed", "out-success", old8)
+	linkRetentionDigest(t, tx, "src-success", "bucket-success", old8)
+
+	// Dead output history uses dead retention, not completed retention.
+	for _, item := range []struct {
+		id string
+		at int64
+	}{{"young", old8}, {"old", old31}} {
+		insertRetentionMessage(t, tx, "src-dead-"+item.id, "aggregated", "api", item.at)
+		insertRetentionMessage(t, tx, "out-dead-"+item.id, "failed", "system:digest", item.at)
+		insertRetentionDelivery(t, tx, "delivery-dead-"+item.id, "out-dead-"+item.id, "system", "dead", item.at, false)
+		insertRetentionBucket(t, tx, "bucket-dead-"+item.id, "flushed", "out-dead-"+item.id, item.at)
+		linkRetentionDigest(t, tx, "src-dead-"+item.id, "bucket-dead-"+item.id, item.at)
+	}
+
+	// Active/error buckets retain source samples regardless of age.
+	for _, status := range []string{"open", "processing", "error"} {
+		id := "src-" + status
+		insertRetentionMessage(t, tx, id, "aggregated", "api", old31)
+		insertRetentionBucket(t, tx, "bucket-"+status, status, "", old31)
+		linkRetentionDigest(t, tx, id, "bucket-"+status, old31)
+	}
+	if _, err := tx.Exec(`UPDATE digest_buckets SET lease_owner='owner',lease_token='lease',lease_until_ms=? WHERE id='bucket-processing'`, now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	insertRetentionMessage(t, tx, "src-cancelled-bucket", "aggregated", "api", old8)
+	insertRetentionBucket(t, tx, "bucket-cancelled", "cancelled", "", old8)
+	linkRetentionDigest(t, tx, "src-cancelled-bucket", "bucket-cancelled", old8)
+
+	// Partial without dead is completed retention; active leases are excluded.
+	insertRetentionMessage(t, tx, "partial-terminal", "partial", "api", old8)
+	insertRetentionDelivery(t, tx, "partial-success", "partial-terminal", "normal", "succeeded", old8, false)
+	insertRetentionDelivery(t, tx, "partial-cancel", "partial-terminal", "normal", "cancelled", old8, false)
+	insertRetentionMessage(t, tx, "active-lease", "routed", "api", old31)
+	insertRetentionDelivery(t, tx, "active-delivery", "active-lease", "normal", "processing", old31, true)
+	if _, err := tx.Exec(`UPDATE deliveries SET lease_until_ms=? WHERE id='active-delivery'`, now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal and test outputs follow their terminal Message outcome.
+	insertRetentionMessage(t, tx, "normal-terminal", "completed", "api", old8)
+	insertRetentionDelivery(t, tx, "normal-delivery", "normal-terminal", "normal", "succeeded", old8, false)
+	insertRetentionMessage(t, tx, "test-terminal", "completed", "system:channel_test", old8)
+	insertRetentionDelivery(t, tx, "test-delivery", "test-terminal", "test", "succeeded", old8, false)
+
+	// Old no-route idempotency records expire and release the unique key.
+	_, err = tx.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('token','token','prefix',x'01','[]','[]',1,1,?,?)`, old31, old31)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(`INSERT INTO messages(id,api_token_id,request_id,idempotency_key,idempotency_hash,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('idem-old','token','request','same-key','hash','content','no_route',?,?,?)`, old8, old8, old8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.RunRetentionOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"src-success", "out-success", "src-dead-old", "out-dead-old", "src-cancelled-bucket", "partial-terminal", "normal-terminal", "test-terminal", "idem-old"} {
+		assertRowCount(t, db, "messages", id, 0)
+	}
+	for _, id := range []string{"bucket-success", "bucket-dead-old", "bucket-cancelled"} {
+		assertRowCount(t, db, "digest_buckets", id, 0)
+	}
+	for _, id := range []string{"src-dead-young", "out-dead-young", "src-open", "src-processing", "src-error", "active-lease"} {
+		assertRowCount(t, db, "messages", id, 1)
+	}
+	for _, id := range []string{"bucket-dead-young", "bucket-open", "bucket-processing", "bucket-error"} {
+		assertRowCount(t, db, "digest_buckets", id, 1)
+	}
+	assertRowCount(t, db, "deliveries", "active-delivery", 1)
+	if _, err := db.Write.Exec(`INSERT INTO messages(id,api_token_id,request_id,idempotency_key,idempotency_hash,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('idem-new','token','request','same-key','new-hash','content','no_route',?,?,?)`, now.UnixMilli(), now.UnixMilli(), now.UnixMilli()); err != nil {
+		t.Fatalf("idempotency key was not released: %v", err)
+	}
+}
+
+func seedRetentionGraph(t *testing.T, tx *sql.Tx, at int64) {
+	t.Helper()
+	statements := []string{
+		`INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('retention-channel','channel','fake',1,1,?,?)`,
+		`INSERT INTO message_templates(id,name,provider_type,format,body_template,created_at_ms,updated_at_ms) VALUES('retention-template','template','fake','text','body',?,?)`,
+		`INSERT INTO routing_rules(id,name,match_json,created_at_ms,updated_at_ms) VALUES('retention-rule','rule','{}',?,?)`,
+		`INSERT INTO routing_rule_targets(id,rule_id,channel_id,template_id,delivery_mode,aggregate_window_ms,aggregate_key_template,created_at_ms,updated_at_ms) VALUES('retention-target','retention-rule','retention-channel','retention-template','digest',60000,'key',?,?)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func insertRetentionMessage(t *testing.T, tx *sql.Tx, id, status, source string, at int64) {
+	t.Helper()
+	if _, err := tx.Exec(`INSERT INTO messages(id,request_id,source,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES(?,'request',?,'content',?,?,?,?)`, id, source, status, at, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+func insertRetentionDelivery(t *testing.T, tx *sql.Tx, id, messageID, kind, status string, at int64, leased bool) {
+	t.Helper()
+	leaseOwner, leaseToken, leaseUntil := any(nil), any(nil), any(nil)
+	if leased {
+		leaseOwner, leaseToken, leaseUntil = "owner", "lease", at+int64(time.Hour/time.Millisecond)
+	}
+	if _, err := tx.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,lease_owner,lease_token,lease_until_ms,created_at_ms,updated_at_ms) VALUES(?,?,'retention-channel',?,'channel','fake',1,?,'{}','hash',8,?,?,?,?,?,?)`, id, messageID, kind, status, at, leaseOwner, leaseToken, leaseUntil, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+func insertRetentionBucket(t *testing.T, tx *sql.Tx, id, status, outputID string, at int64) {
+	t.Helper()
+	var output any
+	if outputID != "" {
+		output = outputID
+	}
+	if _, err := tx.Exec(`INSERT INTO digest_buckets(id,route_target_id,channel_id,template_id,aggregation_key,window_start_ms,window_end_ms,status,max_items,output_message_id,created_at_ms,updated_at_ms) VALUES(?,'retention-target','retention-channel','retention-template',?, ?, ?, ?,100,?,?,?)`, id, id, at-60000, at, status, output, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+func linkRetentionDigest(t *testing.T, tx *sql.Tx, messageID, bucketID string, at int64) {
+	t.Helper()
+	if _, err := tx.Exec(`INSERT INTO message_digest_targets(message_id,bucket_id,route_target_id,created_at_ms) VALUES(?,?,'retention-target',?)`, messageID, bucketID, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO digest_bucket_items(bucket_id,message_id,sequence_no,created_at_ms) VALUES(?,?,1,?)`, bucketID, messageID, at); err != nil {
+		t.Fatal(err)
+	}
+}
+func assertRowCount(t *testing.T, db *storage.Database, table, id string, want int) {
+	t.Helper()
+	var got int
+	if err := db.Read.QueryRow(`SELECT count(*) FROM `+table+` WHERE id=?`, id).Scan(&got); err != nil || got != want {
+		t.Fatalf("%s %s count=%d want=%d err=%v", table, id, got, want, err)
 	}
 }
 
@@ -169,7 +323,7 @@ func TestCriticalDiskPublishesSafeWarning(t *testing.T) {
 	service.RefreshDisk(context.Background())
 	select {
 	case event := <-stream:
-		if event.Type != "system.warning" || event.Data["code"] != "DISK_CRITICAL" {
+		if event.Type != "system.warning" || event.Data["code"] != "STORAGE_CRITICAL" {
 			t.Fatalf("event=%+v", event)
 		}
 		if _, exists := event.Data["error"]; exists {
@@ -177,5 +331,34 @@ func TestCriticalDiskPublishesSafeWarning(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("warning was not published")
+	}
+}
+
+type sizeProbe struct{}
+
+func (sizeProbe) Probe(context.Context, string) operations.DiskSnapshot {
+	return operations.DiskSnapshot{DatabaseBytes: 100, FreeBytes: 1000, TotalBytes: 1000}
+}
+
+func TestDatabaseSizeProtectionPublishesRateLimitedWarning(t *testing.T) {
+	service, db := testService(t)
+	service.settings = func(context.Context) (management.Settings, error) {
+		return management.Settings{MaxDatabaseBytes: 100, MinFreeDiskBytes: 1, MinFreeDiskPercent: 1}, nil
+	}
+	service.monitor = operations.NewDiskMonitor(db.Path, sizeProbe{})
+	bus := events.NewBus()
+	stream, unsubscribe := bus.Subscribe()
+	defer unsubscribe()
+	service.events = bus
+	service.RefreshDisk(context.Background())
+	service.RefreshDisk(context.Background())
+	event := <-stream
+	if event.Data["reason"] != "database_size" {
+		t.Fatalf("event=%+v", event)
+	}
+	select {
+	case duplicate := <-stream:
+		t.Fatalf("duplicate warning=%+v", duplicate)
+	default:
 	}
 }

@@ -1,19 +1,24 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/providers"
 	"github.com/yourname/notifyrelay/internal/secrets"
@@ -123,6 +128,21 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 		t.Fatal("application remained ready under critical disk protection")
 	}
 	application.disk = healthyDisk
+	healthySettings := application.settings
+	application.settings = func(context.Context) (management.Settings, error) {
+		return management.Settings{MaxDatabaseBytes: 100, MinFreeDiskBytes: 1, MinFreeDiskPercent: 1}, nil
+	}
+	application.disk = operations.NewDiskMonitor(database.Path, fixedDiskProbe{snapshot: operations.DiskSnapshot{DatabaseBytes: 100, FreeBytes: 1000, TotalBytes: 1000}})
+	application.disk.Refresh(context.Background())
+	if application.Ready(context.Background()) {
+		t.Fatal("application remained ready at database size limit")
+	}
+	recorder := httptest.NewRecorder()
+	application.server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("database size readyz status=%d", recorder.Code)
+	}
+	application.settings, application.disk = healthySettings, healthyDisk
 	if err := database.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -134,6 +154,85 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 type fixedDiskProbe struct{ snapshot operations.DiskSnapshot }
 
 func (p fixedDiskProbe) Probe(context.Context, string) operations.DiskSnapshot { return p.snapshot }
+
+var errAcceptFailed = errors.New("listener accept failed")
+
+type failingListener struct{}
+
+func (failingListener) Accept() (net.Conn, error) { return nil, errAcceptFailed }
+func (failingListener) Close() error              { return nil }
+func (failingListener) Addr() net.Addr            { return testAddr("failing-listener") }
+
+type testAddr string
+
+func (a testAddr) Network() string { return "test" }
+func (a testAddr) String() string  { return string(a) }
+
+func TestServeErrorRunsCompleteIdempotentShutdown(t *testing.T) {
+	var logs bytes.Buffer
+	database := openTestDatabase(t)
+	timeSource := &appMutableClock{now: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
+	application, err := New(slog.New(slog.NewJSONHandler(&logs, nil)), timeSource, ids.Fixed("request-id"), database, testSecretManager(t), time.UTC, false, httpapi.Config{BindLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, credentials, err := application.auth.Setup(context.Background(), "admin", "correct horse battery", auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeSource.Advance(30 * time.Second)
+	if _, err := application.auth.AuthenticateSession(context.Background(), credentials.SessionToken); err != nil {
+		t.Fatal(err)
+	}
+	var before int64
+	if err := database.Read.QueryRow(`SELECT last_seen_at_ms FROM admin_sessions WHERE id=?`, credentials.Session.ID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	err = application.Serve(context.Background(), failingListener{})
+	if !errors.Is(err, errAcceptFailed) {
+		t.Fatalf("Serve error=%v", err)
+	}
+	if application.maintenance.Running() {
+		t.Fatal("maintenance remained running after Serve error")
+	}
+	if !application.maintenance.Stopped() {
+		t.Fatal("maintenance goroutine remained after Serve error")
+	}
+	if application.queue.Ready() || application.digest.Ready() || application.ingest.Ready() {
+		t.Fatal("worker component remained ready after Serve error")
+	}
+	if application.Ready(context.Background()) {
+		t.Fatal("application remained ready after Serve error")
+	}
+	if count := strings.Count(logs.String(), "WAL checkpoint completed"); count != 1 {
+		t.Fatalf("checkpoint log count=%d logs=%s", count, logs.String())
+	}
+	var after int64
+	if err := database.Read.QueryRow(`SELECT last_seen_at_ms FROM admin_sessions WHERE id=?`, credentials.Session.ID).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after <= before || after != timeSource.Now().UnixMilli() {
+		t.Fatalf("session activity before=%d after=%d now=%d", before, after, timeSource.Now().UnixMilli())
+	}
+	if err := application.shutdown("repeat"); err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(logs.String(), "WAL checkpoint completed"); count != 1 {
+		t.Fatalf("idempotent shutdown checkpoint count=%d", count)
+	}
+}
+
+type appMutableClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *appMutableClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *appMutableClock) Advance(value time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(value)
+	c.mu.Unlock()
+}
 
 func TestPrivateWebhookOptionChangesWebhookProvidersButNotTelegram(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {

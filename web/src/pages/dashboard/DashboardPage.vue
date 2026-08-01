@@ -34,6 +34,9 @@ const connected = useEventInvalidation(load);
       }}</span>
     </header>
     <p v-if="error" class="form-error">{{ error }}</p>
+    <p v-if="data?.storage_protected" class="form-error" role="alert">
+      存储保护已启用：{{ data.storage_protection_reason }}
+    </p>
     <div v-if="loading" class="empty-list">正在加载...</div>
     <template v-else-if="data"
       ><div class="metric-band">

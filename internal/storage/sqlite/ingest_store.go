@@ -77,8 +77,8 @@ func (s IngestStore) Protected(ctx context.Context, immediate bool) error {
 		return ingest.ErrProtected
 	}
 	if s.Disk != nil {
-		disk := s.Disk.Snapshot()
-		if disk.DatabaseBytes+disk.WALBytes >= settings.MaxDatabaseBytes || operations.DiskCritical(disk, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent) {
+		protection := operations.EvaluateStorage(s.Disk.Snapshot(), settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
+		if protection.Critical {
 			return ingest.ErrProtected
 		}
 	}

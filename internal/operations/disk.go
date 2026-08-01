@@ -83,9 +83,23 @@ func (m *DiskMonitor) Snapshot() DiskSnapshot {
 	return m.snapshot
 }
 
-func DiskCritical(snapshot DiskSnapshot, minBytes uint64, minPercent float64) bool {
-	if snapshot.Err != nil || snapshot.TotalBytes == 0 {
-		return snapshot.Err != nil
+type StorageProtection struct {
+	Critical bool
+	Reason   string
+}
+
+func EvaluateStorage(snapshot DiskSnapshot, maxDatabaseBytes int64, minFreeBytes uint64, minFreePercent float64) StorageProtection {
+	if snapshot.Err != nil {
+		return StorageProtection{Critical: true, Reason: "probe_error"}
 	}
-	return snapshot.FreeBytes < minBytes || snapshot.FreePercent() < minPercent
+	if maxDatabaseBytes > 0 && snapshot.DatabaseBytes+snapshot.WALBytes >= maxDatabaseBytes {
+		return StorageProtection{Critical: true, Reason: "database_size"}
+	}
+	if snapshot.TotalBytes > 0 && snapshot.FreeBytes < minFreeBytes {
+		return StorageProtection{Critical: true, Reason: "free_bytes"}
+	}
+	if snapshot.TotalBytes > 0 && snapshot.FreePercent() < minFreePercent {
+		return StorageProtection{Critical: true, Reason: "free_percent"}
+	}
+	return StorageProtection{}
 }
