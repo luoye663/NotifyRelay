@@ -15,7 +15,9 @@ body {
   min-height: 100vh;
 }
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
   letter-spacing: 0;
 }
@@ -129,6 +131,27 @@ input {
   background: #fff;
   outline: none;
 }
+select,
+textarea {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid #bdc9c3;
+  border-radius: 5px;
+  padding: 9px 11px;
+  color: #18201d;
+  background: #fff;
+  outline: none;
+}
+textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: #276c59;
+  box-shadow: 0 0 0 3px rgba(39, 108, 89, 0.13);
+}
 input:focus {
   border-color: #276c59;
   box-shadow: 0 0 0 3px rgba(39, 108, 89, 0.13);
@@ -199,6 +222,161 @@ small {
   justify-content: center;
   text-align: center;
 }
+.primary {
+  min-height: 40px;
+  border: 1px solid #173f35;
+  border-radius: 5px;
+  padding: 8px 16px;
+  color: #fff;
+  background: #173f35;
+  font-weight: 650;
+}
+.workspace-command {
+  margin: 24px auto 0;
+}
+.channel-workspace {
+  width: min(920px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 42px 0 72px;
+}
+.workspace-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  margin-bottom: 28px;
+}
+.workspace-heading h1 {
+  font-size: 28px;
+}
+.schema-version {
+  color: #66756e;
+  font-size: 13px;
+}
+.provider-picker {
+  max-width: 480px;
+  margin-bottom: 30px;
+}
+.dynamic-form {
+  border-top: 1px solid #d3dcd7;
+}
+.form-section {
+  display: grid;
+  grid-template-columns: minmax(160px, 0.32fr) minmax(0, 1fr);
+  gap: 32px;
+  padding: 28px 0;
+  border-bottom: 1px solid #d3dcd7;
+}
+.form-section h2 {
+  margin: 0;
+  font-size: 17px;
+}
+.form-section header p {
+  color: #68766f;
+  font-size: 13px;
+}
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+.dynamic-field:has(textarea),
+.dynamic-field:has(.key-value-editor) {
+  grid-column: 1 / -1;
+}
+.dynamic-field b {
+  color: #a6372b;
+}
+.dynamic-field.advanced > span::after {
+  content: "高级";
+  margin-left: 8px;
+  color: #7a6851;
+  font-size: 11px;
+  font-weight: 500;
+}
+.secret-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.secret-input input {
+  border-radius: 5px 0 0 5px;
+}
+.secret-input button {
+  min-width: 58px;
+  border: 1px solid #bdc9c3;
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  color: #33423c;
+  background: #edf1ef;
+}
+.switch-control {
+  width: 42px;
+  height: 24px;
+  display: block;
+  position: relative;
+}
+.switch-control input {
+  position: absolute;
+  opacity: 0;
+}
+.switch-control span {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  background: #aebbb5;
+}
+.switch-control span::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 120ms ease;
+}
+.switch-control input:checked + span {
+  background: #276c59;
+}
+.switch-control input:checked + span::after {
+  transform: translateX(18px);
+}
+.key-value-editor,
+.key-value-row {
+  display: grid;
+  gap: 8px;
+}
+.key-value-row {
+  grid-template-columns: minmax(130px, 0.8fr) minmax(160px, 1.2fr) 40px;
+}
+.key-value-row button {
+  border: 1px solid #bdc9c3;
+  border-radius: 4px;
+  color: #92352d;
+  background: #fff;
+  font-size: 20px;
+}
+.add-row {
+  justify-self: start;
+}
+.code-input {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-size: 13px;
+}
+.form-actions {
+  min-height: 70px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 18px;
+}
+.form-actions p {
+  margin: 0;
+}
+.validation-success {
+  color: #276c59;
+  font-size: 14px;
+}
 
 @media (max-width: 760px) {
   .auth-shell {
@@ -228,5 +406,20 @@ small {
   }
   .console-bar {
     padding: 0 14px;
+  }
+  .channel-workspace {
+    width: min(100% - 28px, 920px);
+    padding-top: 28px;
+  }
+  .form-section {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .field-grid {
+    grid-template-columns: 1fr;
+  }
+  .dynamic-field:has(textarea),
+  .dynamic-field:has(.key-value-editor) {
+    grid-column: auto;
   }
 }

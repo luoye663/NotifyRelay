@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.3.0
+  version: 0.4.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -102,6 +102,48 @@ paths:
         - $ref: "#/components/parameters/CSRF"
       responses:
         "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/provider-types:
+    get:
+      operationId: listProviderTypes
+      responses:
+        "200":
+          description: Provider definitions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, request_id]
+                properties:
+                  data:
+                    type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: "#/components/schemas/ProviderDefinition" }
+                  request_id: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/provider-types/{type}:
+    get:
+      operationId: getProviderType
+      parameters:
+        - name: type
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Provider definition
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, request_id]
+                properties:
+                  data: { $ref: "#/components/schemas/ProviderDefinition" }
+                  request_id: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 components:
   parameters:
     ID:
@@ -154,6 +196,99 @@ components:
                   enum: [messages:send, messages:read:self, messages:send:direct, messages:send:routes-and-direct]
               expires_at: { type: [string, "null"], format: date-time }
               enabled: { type: boolean }
+  schemas:
+    ProviderDefinition:
+      type: object
+      required: [type, display_name, description, schema_version, capabilities, form, default_rate_limit, default_timeout_ms, default_max_attempts, supported_formats]
+      properties:
+        type: { type: string }
+        display_name: { type: string }
+        description: { type: string }
+        schema_version: { type: integer, minimum: 1 }
+        capabilities: { $ref: "#/components/schemas/Capabilities" }
+        form: { $ref: "#/components/schemas/FormSchema" }
+        default_rate_limit: { $ref: "#/components/schemas/RateLimitConfig" }
+        default_timeout_ms: { type: integer }
+        default_max_attempts: { type: integer }
+        supported_formats: { type: array, items: { type: string } }
+    Capabilities:
+      type: object
+      required: [supports_title, supports_html, supports_markdown]
+      properties:
+        supports_title: { type: boolean }
+        supports_html: { type: boolean }
+        supports_markdown: { type: boolean }
+    RateLimitConfig:
+      type: object
+      required: [rate_per_second, burst, max_concurrency]
+      properties:
+        rate_per_second: { type: number, exclusiveMinimum: 0 }
+        burst: { type: integer, minimum: 1 }
+        max_concurrency: { type: integer, minimum: 1 }
+    FormSchema:
+      type: object
+      required: [version, sections]
+      properties:
+        version: { type: integer, minimum: 1 }
+        sections:
+          type: array
+          items: { $ref: "#/components/schemas/FormSection" }
+    FormSection:
+      type: object
+      required: [key, title, fields]
+      properties:
+        key: { type: string }
+        title: { type: string }
+        description: { type: string }
+        fields:
+          type: array
+          items: { $ref: "#/components/schemas/FormField" }
+    FormField:
+      type: object
+      required: [key, label, type, required, secret, write_only]
+      properties:
+        key: { type: string }
+        label: { type: string }
+        type:
+          type: string
+          enum: [text, secret, url, email, email_list, number, switch, select, multi_select, textarea, tags, key_value, json, template]
+        required: { type: boolean }
+        secret: { type: boolean }
+        write_only: { type: boolean }
+        default: {}
+        placeholder: { type: string }
+        help: { type: string }
+        options:
+          type: array
+          items: { $ref: "#/components/schemas/FormOption" }
+        validation: { $ref: "#/components/schemas/FieldValidation" }
+        visible_when: { $ref: "#/components/schemas/VisibilityRule" }
+        advanced: { type: boolean }
+    FormOption:
+      type: object
+      required: [label, value]
+      properties:
+        label: { type: string }
+        value: {}
+    FieldValidation:
+      type: object
+      properties:
+        min_length: { type: integer }
+        max_length: { type: integer }
+        min: { type: number }
+        max: { type: number }
+        pattern: { type: string }
+        allowed_schemes: { type: array, items: { type: string } }
+        items_min: { type: integer }
+        items_max: { type: integer }
+        enum: { type: array, items: {} }
+    VisibilityRule:
+      type: object
+      required: [field, op, value]
+      properties:
+        field: { type: string }
+        op: { type: string, enum: [equals, not_equals, in] }
+        value: {}
   responses:
     Success:
       description: Successful response

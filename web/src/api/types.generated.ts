@@ -196,10 +196,112 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/provider-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listProviderTypes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/provider-types/{type}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getProviderType"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
-    schemas: never;
+    schemas: {
+        ProviderDefinition: {
+            type: string;
+            display_name: string;
+            description: string;
+            schema_version: number;
+            capabilities: components["schemas"]["Capabilities"];
+            form: components["schemas"]["FormSchema"];
+            default_rate_limit: components["schemas"]["RateLimitConfig"];
+            default_timeout_ms: number;
+            default_max_attempts: number;
+            supported_formats: string[];
+        };
+        Capabilities: {
+            supports_title: boolean;
+            supports_html: boolean;
+            supports_markdown: boolean;
+        };
+        RateLimitConfig: {
+            rate_per_second: number;
+            burst: number;
+            max_concurrency: number;
+        };
+        FormSchema: {
+            version: number;
+            sections: components["schemas"]["FormSection"][];
+        };
+        FormSection: {
+            key: string;
+            title: string;
+            description?: string;
+            fields: components["schemas"]["FormField"][];
+        };
+        FormField: {
+            key: string;
+            label: string;
+            /** @enum {string} */
+            type: "text" | "secret" | "url" | "email" | "email_list" | "number" | "switch" | "select" | "multi_select" | "textarea" | "tags" | "key_value" | "json" | "template";
+            required: boolean;
+            secret: boolean;
+            write_only: boolean;
+            default?: unknown;
+            placeholder?: string;
+            help?: string;
+            options?: components["schemas"]["FormOption"][];
+            validation?: components["schemas"]["FieldValidation"];
+            visible_when?: components["schemas"]["VisibilityRule"];
+            advanced?: boolean;
+        };
+        FormOption: {
+            label: string;
+            value: unknown;
+        };
+        FieldValidation: {
+            min_length?: number;
+            max_length?: number;
+            min?: number;
+            max?: number;
+            pattern?: string;
+            allowed_schemes?: string[];
+            items_min?: number;
+            items_max?: number;
+            enum?: unknown[];
+        };
+        VisibilityRule: {
+            field: string;
+            /** @enum {string} */
+            op: "equals" | "not_equals" | "in";
+            value: unknown;
+        };
+    };
     responses: {
         /** @description Successful response */
         Success: {
@@ -464,6 +566,59 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["Success"];
+        };
+    };
+    listProviderTypes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider definitions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            items: components["schemas"]["ProviderDefinition"][];
+                        };
+                        request_id: string;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+        };
+    };
+    getProviderType: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Provider definition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ProviderDefinition"];
+                        request_id: string;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            404: components["responses"]["Error"];
         };
     };
 }

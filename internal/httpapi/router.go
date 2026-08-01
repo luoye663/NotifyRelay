@@ -14,6 +14,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/httpapi/admin"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/providers"
 )
 
 type Readiness interface {
@@ -26,7 +27,7 @@ type Config struct {
 	TrustedProxies []*net.IPNet
 }
 
-func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, readiness Readiness, authService *auth.Service, config Config) http.Handler {
+func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, readiness Readiness, authService *auth.Service, providerRegistry *providers.Registry, config Config) http.Handler {
 	router := chi.NewRouter()
 	router.Use(appmiddleware.RequestID(generator, logger))
 	router.Use(appmiddleware.Recoverer(logger))
@@ -43,7 +44,7 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 		}
 		writeStatus(w, http.StatusOK, "ready")
 	})
-	router.Mount("/api/admin/v1", admin.New(authService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken, TrustedProxies: config.TrustedProxies}).Routes())
+	router.Mount("/api/admin/v1", admin.New(authService, providerRegistry, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken, TrustedProxies: config.TrustedProxies}).Routes())
 
 	return router
 }

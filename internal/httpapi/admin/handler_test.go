@@ -18,6 +18,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/clock"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
+	"github.com/yourname/notifyrelay/internal/providers/builtin"
 	"github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
@@ -42,7 +43,7 @@ func testHandler(t *testing.T, config Config) http.Handler {
 	generator := &sequenceGenerator{}
 	service := auth.NewService(sqlite.AuthStore{DB: database}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return appmiddleware.RequestID(generator, logger)(New(service, config).Routes())
+	return appmiddleware.RequestID(generator, logger)(New(service, builtin.MustRegistry(), config).Routes())
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -125,5 +126,27 @@ func TestSecureCookieOnlyTrustsConfiguredProxy(t *testing.T) {
 		if !cookie.Secure {
 			t.Fatalf("cookie %s is not Secure behind trusted HTTPS proxy", cookie.Name)
 		}
+	}
+}
+
+func TestProviderTypesRequireSession(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	unauthorized := request(handler, http.MethodGet, "/provider-types", "", "127.0.0.1:1234", nil)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d", unauthorized.Code)
+	}
+	created := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	cookie := created.Result().Cookies()[0]
+	listed := request(handler, http.MethodGet, "/provider-types", "", "127.0.0.1:1234", map[string]string{"Cookie": cookie.String()})
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"telegram"`) || !strings.Contains(listed.Body.String(), `"schema_version":1`) {
+		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	detail := request(handler, http.MethodGet, "/provider-types/telegram", "", "127.0.0.1:1234", map[string]string{"Cookie": cookie.String()})
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"bot_token"`) {
+		t.Fatalf("detail status=%d body=%s", detail.Code, detail.Body.String())
+	}
+	missing := request(handler, http.MethodGet, "/provider-types/missing", "", "127.0.0.1:1234", map[string]string{"Cookie": cookie.String()})
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing status = %d", missing.Code)
 	}
 }

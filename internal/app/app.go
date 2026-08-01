@@ -14,6 +14,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/providers/builtin"
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
@@ -30,9 +31,10 @@ type App struct {
 func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, config httpapi.Config) *App {
 	application := &App{logger: logger, db: db}
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
+	providerRegistry := builtin.MustRegistry()
 	application.auth = authService
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, config),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, providerRegistry, config),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

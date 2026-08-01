@@ -17,6 +17,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/auth"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/providers"
 )
 
 type Config struct {
@@ -25,13 +26,14 @@ type Config struct {
 	TrustedProxies []*net.IPNet
 }
 type Handler struct {
-	auth   *auth.Service
-	config Config
+	auth      *auth.Service
+	providers *providers.Registry
+	config    Config
 }
 type sessionKey struct{}
 
-func New(service *auth.Service, config Config) *Handler {
-	return &Handler{auth: service, config: config}
+func New(service *auth.Service, providerRegistry *providers.Registry, config Config) *Handler {
+	return &Handler{auth: service, providers: providerRegistry, config: config}
 }
 
 func (h *Handler) Routes() http.Handler {
@@ -49,6 +51,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Use(h.requireSession)
 		r.Get("/auth/me", h.me)
 		r.Get("/auth/sessions", h.sessions)
+		r.Get("/provider-types", h.providerTypes)
+		r.Get("/provider-types/{type}", h.providerType)
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
@@ -62,6 +66,23 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/api-tokens", h.listTokens)
 	})
 	return r
+}
+
+func (h *Handler) providerTypes(w http.ResponseWriter, r *http.Request) {
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": h.providers.Definitions()})
+}
+
+func (h *Handler) providerType(w http.ResponseWriter, r *http.Request) {
+	provider, err := h.providers.Provider(chi.URLParam(r, "type"))
+	if errors.Is(err, providers.ErrProviderNotFound) {
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "Provider 类型不存在")
+		return
+	}
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, provider.Definition())
 }
 
 func (h *Handler) setupStatus(w http.ResponseWriter, r *http.Request) {
