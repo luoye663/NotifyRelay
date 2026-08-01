@@ -62,3 +62,16 @@
 - 命令与退出码：全新临时 data 启动 `127.0.0.1:18084` 后执行 `NOTIFYRELAY_LIVE_E2E=1 NOTIFYRELAY_API_TARGET=http://127.0.0.1:18084 pnpm --dir web e2e` (0，`5 passed`)；数据库/日志明文、Master Key `0600`、WAL/SHM、服务/Vite/临时数据清理检查 (0)；默认 `pnpm --dir web e2e` (0，desktop/mobile mock 2 passed，live 3 skipped)；`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node engine 警告)；`pnpm --dir web test --run` (0，Node engine 警告)；`make check` (0)；`git diff --check` (0)。
 - 边界与风险：仅修改 Playwright 配置和阶段 3 live E2E；没有产品 API、数据库 schema 或阶段 4+ 变更。执行环境 Node.js 22.22.3 仍低于目标 Node 24。
 - 修复提交哈希：`10885c18806c752916a6eddebad6dbd6980d96bc`
+
+## 阶段 4：Provider Registry 和动态表单框架
+
+- 状态：成功
+- 时间：2026-08-01T13:53:15+08:00 至 2026-08-01T14:10:30+08:00
+- 完成项：完整 Provider/SendResult/Definition/Capabilities/Form Schema/Visibility/Validation/Render 契约；并发安全 Registry、确定性 Definition 排序和重复 Type/Field/Section 检查；V1 全字段类型及 required、长度、数字范围、pattern、URL scheme、列表范围、enum、equals/not_equals/in 条件校验；公开 Config/Secret 拆分；Schema Version 迁移入口；Fake 成功、Context/超时、429、5xx、永久失败；Telegram、SMTP、钉钉、飞书、企业微信和 Generic Webhook 完整 Definition 与默认限流/并发/超时/尝试；Session 保护的 Provider Type 列表/详情 API 和 OpenAPI；通用 DynamicForm、SecretInput、KeyValueEditor、JSON 校验和不保存数据的新建通道页。
+- 变更文件：新增 `internal/providers` 契约、Registry、校验器、built-in/Fake Provider 及测试；修改应用与管理 Router 接线、Admin Handler/API 测试；修改 `api/openapi.yaml` 和生成类型；新增 Vue Provider 类型/API、三个动态组件、组件测试及新建通道页；修改 App、样式和 desktop/mobile/live E2E。未修改 `migrations/0001_initial.sql`。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (首轮 1，修正字段构造后最终 0)；`go vet ./...` (0)；`pnpm --dir web lint` (首轮 1，修正 Vue 模板类型处理后最终 0，Node engine 警告)；`pnpm --dir web test --run` (首轮 1，测试等待响应式刷新后最终 0，2 files/5 tests)；`pnpm --dir web run api:generate` (首轮 1，修正 YAML 缩进后 0)；`pnpm --dir web run api:check` (0)；`pnpm --dir web run build` (0)；`pnpm --dir web run e2e` (0，desktop/mobile mock 2 passed，live 3 skipped)；隔离 `127.0.0.1:18085` Go API + `NOTIFYRELAY_LIVE_E2E=1 pnpm --dir web run e2e` (0，5 passed)；`make check` (0，含 `go test -race ./...`)；`git diff --check` (0)；迁移、运行文件、Secret 和阶段边界扫描 (0)。
+- 测试结果：重复 Provider Type/Field Key；六个真实 Definition 字段、Secret 标记和默认投递参数；Secret 不进入公开 Config；required、URL/协议、数字/长度/数量范围、pattern、enum 和三种条件可见性；隐藏字段规则；Fake 五类结果和 Context；Provider API 未登录 401、登录列表/详情和 404；Telegram Schema、全部 14 种前端字段类型、条件显示、错误映射、required/JSON 校验均通过。真实 desktop/mobile 浏览器登录后选择 Telegram 并看到 Bot Token/Chat ID，未调用 Channel 写 API，LocalStorage 为空，关闭后 WAL/SHM 无残留。
+- 技术决策：`default_rate_limit` 同时承载 rate、burst 和 max concurrency，真实 Provider 默认最大尝试为 8；Registry 注册即校验不可变 Definition，Secret 必须 write-only 且不得有默认值；Webhook URL 同时标记 `type=url` 与 Secret，兼顾后端协议校验和公开 DTO 隔离；结构化 Secret（Generic Headers）规范 JSON 编码到 Secret Map；真实 Provider Render/Send 返回明确未实现错误，只有 Fake 返回模拟结果；Provider Type API 返回 Schema 元数据而不返回任何配置实例或 Secret 值。
+- 偏差与风险：执行环境 Node.js 22.22.3 低于目标 Node.js 24，所有 pnpm 命令有 engine 警告，未视为 Node 24 验证；实际远程地址和占位 Go Module 未知。实现过程中四个首轮验证失败均已修正并完整重跑；没有 Channel Store/CRUD、Secret 持久化、启停归档、测试任务、模板、路由、队列或真实网络发送。
+- 下一阶段最小上下文：阶段 5 可直接使用 `providers.Registry`、`ValidateConfig`、`SplitConfig`、Schema Version、既有 `secrets.Manager`、SQLite 显式事务和 Admin Session/CSRF 边界实现 Channel CRUD 与 Secret 更新语义；Provider Type 不可修改，公开 DTO 不得回显 Secret，写操作必须审计。阶段 4 的新建通道页当前只有 Provider 选择、动态表单和本地校验，不含保存命令或假数据。
+- 实现提交哈希：`c4b6ce01273b99359f230a9a855d11c357ededb6`
