@@ -296,3 +296,14 @@
 - 环境、清理与边界：Node.js 22.22.3 低于目标 Node 24，所有 pnpm 命令保留 engine 警告，未在 Node 24 验证。一次 shell 后台优先级遗留本阶段 PID 514864，发现后明确 SIGTERM；最终使用 `(exec ...) &` 精确 PID，Key `0600`，优雅停止后无 WAL/SHM、NotifyRelay/Vite、临时 DB/Key。0001/0002 未修改，schema 无缺口故无 0003。未实现阶段 12 Retention Cleaner、Backup/Restore、完整 Metrics/5 秒缓存或阶段 13安全头，未创建阶段 12 Agent。
 - 阶段 12 交接：在现有真实 Dashboard 查询上增加 5 秒缓存、完整 Metrics/ready/disk protection；安全消费可动态生效 Settings，其他继续返回 restart_required；实现 Cleaner、在线 Backup/Verify、WAL/维护和运维文档。SSE 保持提示通道，不得升级为可靠业务总线或泄露代理/Secret/Token。
 - 实现提交哈希：`0fcebf04bf9c9f5c35b9cd684f346ff6f9211c21`
+
+### 阶段 11 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T21:21:36+08:00
+- 主验收失败：Delivery/Dead 以可变 `updated_at_ms` 排序、过滤和编码 cursor，retry/complete 会跨页重复或遗漏；cursor 未检查第二个 JSON 值；Management Service 绕过 Clock；Dashboard 混入内部 Message；查询枚举/区间、SSE 高频刷新和时间/Channel UI筛选未完整收口。
+- 修复内容：Delivery 全部改为 `created_at_ms DESC,id DESC`，cursor 编码 CreatedAt，from/to 同样按 created；cursor 只接受一个 JSON 值并严格校验 Time/ID。Management Service 构造注入现有 Clock，Cancel/Dashboard/Settings 使用固定时间源。Dashboard 只统计有 API Token 的外部 Message。Messages/Delivery/Audit 的枚举、标识符长度和 from/to 由 Service 拒绝非法值。SSE 以 150ms debounce + running/dirty 合并，刷新中只补一次，连接/timer 隔离并在 unmount 停止。Messages/Deliveries/Audit datetime-local 转 Unix ms写 URL，客户端和服务端校验区间；Channels Provider/state/health 和 Templates Provider 均刷新保持。Settings 文案只反映 API restart_required。
+- 测试与结果：同 created_at 的 d4/d3/d2/d1 首屏 d4/d3，随后修改 d3.updated_at 后第二页仍为 d2/d1，无漏重；created_at 时间过滤通过。cursor 尾随 JSON/文本、空/空白/控制字符 ID拒绝；固定 Clock 三用例；Dashboard 外部 recent/day 与内部 test/digest 精确为 1h=1、24h=2；FTS 特殊字符继续通过。Vitest `6 files/13 tests`，1000 SSE 事件产生有界 refresh，reopen 全量刷新，unmount 零后续动作。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)、`go test ./...` (0)、`go vet ./...` (0)、`pnpm --dir web lint` (0)、`pnpm --dir web test --run` (0)、`go test -race ./internal/...` (0)、`make check` (0)、`make build` (0)、`make e2e` (0，`2 passed/3 skipped`)、OpenAPI generate/check (0)、最终 live E2E (0，`5 passed`)、`git diff --check` 和迁移零差异 (0)。live 每端 25 个高频 Fake test Delivery，desktop/mobile 验证 Channels及三页时间筛选刷新保持、反向时间拒绝、cursor、Dead batch 和无控件溢出。两轮早期 live 因 label 模糊定位和旧固定数量断言失败，测试收紧后全新环境通过。
+- 环境与边界：Node.js 22.22.3 低于目标 Node 24，pnpm engine 警告如实保留。最终 Key `0600`，优雅关闭无 WAL/SHM、NotifyRelay/Vite、临时 DB/Key；0001/0002 零差异且无 0003。未实现阶段 12 cleaner/backup/metrics cache，未创建阶段 12 Agent。
+- 修复提交哈希：`7bd54e5c7124a359a2fb5522a0d465c72f68e421`
