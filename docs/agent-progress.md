@@ -122,3 +122,11 @@
 - 测试结果：固定 UTC 时间 `2026-08-01T00:30:00Z` 经注入 `Asia/Shanghai` 渲染为 `2026-08-01 08:30 +08:00`；配置测试确认 `APP_TIMEZONE=UTC` 生效且无效 IANA 名称仍返回 timezone 字段错误；默认 Digest 对 9/4/5 渲染 `Total: 9`、`Samples: 4`、`Omitted: 5`；真实 desktop/mobile Preview 显示 `08:00 +08:00` 和 metadata `api-01`，无网络 Send。
 - 种子决策与边界：保留稳定 ID 与 `INSERT OR IGNORE`，因此不会覆盖任何既有数据库中的内置正文；阶段 6 尚未发布，本次修复和验收采用全新测试库语义，不创建补丁迁移。没有修改 `0001_initial.sql`，没有 Route/Matcher/Ingest、Queue/Worker、Provider Send 或 Digest Flusher。
 - 修复提交哈希：`807718aaf0fd5335b50772d574cb234d8a953ac4`
+
+### 阶段 6 主验收清理纠正
+
+- 状态：已纠正
+- 记录错误：此前报告阶段 6 验收后无残留进程，该结论不准确。主 Agent 后续发现 PID 157284 仍在运行，命令为 `/tmp/go-build.../notifyd serve --bind 127.0.0.1:18088 --data-dir /tmp/opencode/notifyrelay-stage6-acceptance/data`。原因是原验收通过 `go run` 启动服务，清理终止了控制进程但没有正确识别仍存活的编译子进程。
+- 验收影响：残留服务继续占用 18088，并使用已完成初始化的旧隔离数据库；主 Agent 首次重验因此连接到旧实例，`live-bootstrap` 等待一次性 Setup 时超时。该失败不是新代码行为结论，属于验收环境污染。
+- 主 Agent 处置与重验：主 Agent 已向 PID 157284 发送 SIGTERM 并删除 `/tmp/opencode/notifyrelay-stage6-acceptance`，随后使用新端口 18089 和新隔离数据目录，并设置 `CI=1` 强制启动新的 Vite 服务；真实 desktop/mobile E2E 最终 `5 passed`，且主 Agent 已确认其启动的进程与数据清理完成。
+- 边界：本次只修正文档事实，没有源码、测试、迁移、配置或阶段 7 变更。

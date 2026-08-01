@@ -116,3 +116,10 @@
 - 验收问题与修复：主 Agent 发现模板 `localTime` 错误依赖进程全局 `time.Local`，且 Digest 默认模板没有显示 `StoredCount`。现由 CLI 将已通过配置校验的 `APP_TIMEZONE` IANA Location 显式传入 App/Engine，`localTime` 使用该固定 Location；Digest 默认正文明确显示 Total、Samples、Omitted，对应 `TotalCount`、`StoredCount`、`DroppedCount`，稳定 ID 保持 `builtin.digest.summary`。
 - 验证摘要：阶段五条通用命令、`go test -race ./...`、`make check`、迁移零差异和 `git diff --check` 均退出 0；新增测试证明 UTC 时间在 `Asia/Shanghai` 下渲染为 `+08:00`，`APP_TIMEZONE` 覆盖及无效 IANA 时区拒绝有效，Digest 三类计数均出现。全新隔离 API 使用 `APP_TIMEZONE=Asia/Shanghai` 的 desktop/mobile live E2E 为 `5 passed`，真实 Preview 同时显示 `api-01` 和 `08:00 +08:00`。
 - 种子语义与边界：`INSERT OR IGNORE` 仍不覆盖既有数据库中的内置模板；阶段 6 尚未发布，本次验收使用全新测试库取得修正后的 Digest 默认正文，不增加后续迁移。未修改 `0001_initial.sql`，未实现阶段 7 Route/Ingest 或任何 Worker/Send/Flusher。
+
+### 阶段 6 主验收清理纠正
+
+- 状态：已纠正
+- 事实纠正：此前“验收后无残留进程”的报告不准确。主 Agent 发现 PID 157284 仍运行 `/tmp/go-build.../notifyd serve --bind 127.0.0.1:18088 --data-dir /tmp/opencode/notifyrelay-stage6-acceptance/data`；原流程终止了 `go run` 控制进程，但未正确识别其仍存活的编译子进程。
+- 影响与处置：残留进程占用 18088 并持有已初始化数据库，导致主 Agent 首次 E2E 连接旧实例后 bootstrap 超时。主 Agent 已对 PID 157284 执行 SIGTERM 并删除该隔离目录，随后改用新端口 18089，设置 `CI=1` 强制启动新 Vite，在新隔离环境中真实 E2E `5 passed`，并确认自身进程和数据清理完成。
+- 边界：本项仅纠正验收与清理记录，不涉及源码、迁移或阶段 7 实现。
