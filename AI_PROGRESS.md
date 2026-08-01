@@ -179,3 +179,16 @@
 - 验证摘要：阶段五条命令、`go test -race ./internal/...`、`make check`、`make build`、默认 Playwright、全新隔离 live desktop/mobile E2E 和 `git diff --check` 均退出 0；live 为 `5 passed`，日志无 ERROR、SQLite lock/BUSY 或凭证，停止后无 WAL/SHM 和进程。
 - 边界：仅修改 Queue Scheduler/token bucket 和 Manager 集成测试；未修改 Store/API/迁移、真实 Provider 网络协议、Digest Flusher 或其他阶段 9+ 内容。
 - 修复提交哈希：`984fe07f57e79dcc41cfbfc39cf5af7ff61e5275`
+
+## 阶段 9A：Generic Webhook 和 Telegram
+
+- 状态：成功
+- 时间：2026-08-01T17:26:00+08:00 至 2026-08-01T17:52:44+08:00
+- Git 实现提交哈希：`13180c1219bd05326e018f5779a2412307999240`
+- 完成项：Generic Webhook POST/PUT/PATCH、Secret Header/Auth、入队前 Body Template、HMAC-SHA256、受控成功状态/simple JSON path、429/4xx/5xx 分类、Retry-After 秒数/HTTP date；默认不跟 Redirect、启用最多 3 次、跨 origin 清除认证与全部 Secret Header；公网 SSRF 策略、DNS 全结果与实际 Dial IP 双重校验、共享连接池和显式超时/64 KiB 响应上限。Telegram 入队前 HTML/MarkdownV2/text Render、UTF-8 安全 4096 字符 truncate/reject、URL 保留、thread/silent/protect、Bot Token 安全 path 构造、`ok=false`/message_id/业务码、JSON 优先的 429 Retry-After、稳定错误码及安全响应片段。Provider Registry 已替换两个占位实现，其他真实 Provider 保持未实现。
+- 测试摘要：阶段五条通用命令、`go test -race ./internal/...`、最终 `make check`、`make build`、默认 Playwright 和全新隔离 live Playwright 均退出 0；live 为 `5 passed`，只验证真实管理定义和 Fake 回归。httptest 覆盖 HMAC、Body/Header/Auth、成功条件、429 秒数/日期、408/425/4xx/5xx、跨 origin 泄密、重定向循环/上限、SSRF 多 IP/loopback/metadata、timeout、malformed JSON、64 KiB、Telegram Token path、`ok=false`、业务 429 和长度策略。真实 Queue Manager + 加密 Secret 对 Generic/Telegram 各自覆盖 pending 到 succeeded/retry/dead，Attempt/日志无 URL/Token/测试 Secret。
+- 关键决策：`RenderInput` 仅增加公开 Channel Config，路由快照不持有 Secret；Generic 最终 Body 和 Telegram text/parse_mode/oversize 在入队前形成 Payload snapshot，`Send` 不重渲染，连接与认证仍使用 Worker 领取时当前配置。出站 Transport 不使用环境 Proxy，生产 Registry 严格拒绝私网；测试构造器显式允许 httptest loopback。网络错误全部转换为不含 URL 的稳定错误，ResponseExcerpt 脱敏后再次执行 2048 字节 UTF-8 安全截断。
+- 验收环境：隔离 live 库为 `channels=2 deliveries=6 attempts=10 generic_or_telegram=0`，符合真实 Provider 不走外网的边界；Master Key `0600`，日志无 ERROR，服务完整优雅关闭，无 WAL/SHM、DB/Key 或进程残留。`0001_initial.sql`、`0002_message_digest_targets.sql` 零差异。
+- 偏差与限制：Node.js 22.22.3 低于目标 Node 24，pnpm 仅产生已知 engine 警告，未视为 Node 24 验证；实际远程地址和占位 Go Module 仍未知。私网 Webhook 的底层策略开关已具备，但当前没有系统设置管理面，生产 Registry 保持严格拒绝；Generic 不经代理。Telegram `getMe` 没有独立直连入口，既有 Channel 测试语义仍是入队后 `sendMessage`。
+- 阶段边界：未实现 DingTalk、Feishu、WeCom、SMTP、Digest、管理端完整版或阶段 13 Security Headers；未新增或修改迁移；未创建或启动下一阶段 Agent。
+- 下一阶段最小上下文：9B 可复用 `internal/providers/outbound` 的 SSRF/Dial/Redirect/Retry-After/截断脱敏基础和现有 Registry/Queue 契约实现 DingTalk、Feishu、WeCom；不得在 Provider 内重试，不得让 Webhook URL/签名 Secret 进入错误、日志或 Attempt。Telegram/Generic Payload 已在入队前完成协议 Render，Queue 继续只使用快照发送。

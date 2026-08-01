@@ -186,3 +186,17 @@
 - 测试与结果：固定 Clock 下 `.25/s, burst=1` 空轮询 3 次后任务 500ms 内成功；`burst=3` 部分 Claim 1 后下一次 Claim 2；首次 Claim error 后 token 立即复用。定向 race `-count=10`、阶段五条命令、内部 race、`make check`、构建、默认 E2E、全新 live E2E `5 passed` 均通过，日志和进程清理通过。
 - 边界：仅 Queue Scheduler 和测试，无迁移/API/阶段 9/10 修改。
 - 修复提交哈希：`984fe07f57e79dcc41cfbfc39cf5af7ff61e5275`
+
+## 阶段 9A：Generic Webhook 和 Telegram
+
+- 状态：成功
+- 时间：2026-08-01T17:26:00+08:00 至 2026-08-01T17:52:44+08:00
+- 完成项：安全出站 HTTP/SSRF helper；Generic Webhook Method/Header/Auth/Body Template/HMAC、Redirect、状态/simple JSON path、429/4xx/5xx、响应上限与脱敏；Telegram HTML/MarkdownV2/text 入队 Render、4096 字符策略、thread/silent/protect、Token path、`ok=false`/message_id/429；Registry/Channel test/路由公开配置快照接线；两个 Provider 的 httptest 与真实 Queue 加密 Secret 集成测试。
+- 变更文件：新增 `internal/providers/outbound`、`genericwebhook`、`telegram` 及 `internal/queue/provider_integration_test.go`；修改 Provider 契约/Registry、Channel 测试 Payload、Ingest Render、Routing Channel Snapshot/SQLite 查询和 MarkdownV2 反斜杠转义。未修改 `0001_initial.sql`、`0002_message_digest_targets.sql`，未新增迁移。
+- 命令与结果：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`go test -race ./internal/...`、最终 `make check`、`make build`、默认 Playwright 均退出 0；全新隔离 API live Playwright 为 `5 passed`。隔离库 `channels=2 deliveries=6 attempts=10 generic_or_telegram=0`，Key `0600`，日志无 ERROR，关闭后无 WAL/SHM/进程；Node 22.22.3 有目标 Node 24 engine 警告。
+- 测试结果：httptest 覆盖 Generic HMAC/Auth/Header/Body、成功条件、429 秒数/日期、408/425/4xx/5xx、跨 origin Secret 清除、重定向循环/上限、SSRF 多结果/私网/metadata、timeout/64 KiB；Telegram 覆盖 Token URL encode、请求字段、HTML/MarkdownV2、truncate/reject、`ok=false`、401/403/429/5xx、JSON/header Retry-After、malformed/oversize/timeout。真实 Queue 对两个 Provider 各自覆盖 succeeded/retry/dead，Attempt/错误/日志 Secret 扫描通过。
+- 技术决策：路由快照只增加公开 `config_json`，不持有解密 Secret；最终协议 Payload 在入队前形成，Worker 仍以当前 Config/Secret 单次 Send。生产出站策略不使用 Proxy 并严格拒绝私网，DNS 全结果预检后在自定义 Dialer 对实际 IP 再检查；Redirect 最多 3 次且跨 origin 移除所有 Secret Header；共享 Transport 显式配置 connect/TLS/header/overall timeout 和池；ResponseExcerpt 脱敏后 UTF-8 安全限制 2048 字节。
+- 偏差与限制：未在 Node 24 验证；远程地址/Go Module 未知。私网策略有底层显式开关但尚无系统设置管理面，生产严格拒绝；Telegram 无独立 `getMe` 入口，既有 Channel 测试继续排队执行 `sendMessage`。
+- 阶段边界：没有 DingTalk/Feishu/WeCom/SMTP/Digest/完整版管理端/Security Headers，没有外网或用户凭证测试，没有下一阶段 Agent。
+- 下一阶段最小上下文：9B 只需基于现有 outbound helper、Registry 和 Queue SendResult 契约实现 DingTalk/Feishu/WeCom 协议与 httptest；Provider 不自重试，机器人 URL/签名 Secret 不得进入日志、错误、DTO 或 Attempt。
+- 实现提交哈希：`13180c1219bd05326e018f5779a2412307999240`
