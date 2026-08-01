@@ -13,6 +13,10 @@ import (
 )
 
 func Normalize(input MessageInput, now time.Time) (Normalized, error) {
+	return NormalizeRequest(input, Options{}, now)
+}
+
+func NormalizeRequest(input MessageInput, options Options, now time.Time) (Normalized, error) {
 	if !utf8.ValidString(input.Title) || utf8.RuneCountInString(input.Title) > 256 {
 		return Normalized{}, validation("title")
 	}
@@ -99,7 +103,7 @@ func Normalize(input MessageInput, now time.Time) (Normalized, error) {
 		input.ScheduledAt = &scheduled
 	}
 	normalized := Normalized{MessageInput: input, Scheduled: scheduled, Created: now}
-	raw, err := canonical(normalized)
+	raw, err := canonical(normalized, options)
 	if err != nil {
 		return Normalized{}, err
 	}
@@ -108,7 +112,7 @@ func Normalize(input MessageInput, now time.Time) (Normalized, error) {
 	return normalized, nil
 }
 
-func canonical(value Normalized) ([]byte, error) {
+func canonical(value Normalized, options Options) ([]byte, error) {
 	copy := struct {
 		Title, Content, ContentFormat, Level, Source, RouteKey, URL string
 		Tags                                                        []string
@@ -116,7 +120,8 @@ func canonical(value Normalized) ([]byte, error) {
 		ScheduledAt                                                 *int64
 		ExpiresAt                                                   *int64
 		ChannelIDs                                                  []string
-	}{value.Title, value.Content, value.ContentFormat, value.Level, value.Source, value.RouteKey, value.URL, value.Tags, value.Metadata, nil, nil, value.ChannelIDs}
+		AlsoApplyRoutes                                             bool `json:",omitempty"`
+	}{value.Title, value.Content, value.ContentFormat, value.Level, value.Source, value.RouteKey, value.URL, value.Tags, value.Metadata, nil, nil, value.ChannelIDs, options.AlsoApplyRoutes}
 	if value.MessageInput.ScheduledAt != nil {
 		v := value.MessageInput.ScheduledAt.UnixMilli()
 		copy.ScheduledAt = &v

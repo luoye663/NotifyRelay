@@ -235,10 +235,10 @@ func acceptance(client *http.Client, cfg config, channelID string) error {
 		return fmt.Errorf("idempotency reuse was not deduplicated")
 	}
 	changed := map[string]any{"title": "changed", "content": "durable", "route_key": "load"}
-	if err := expectStatus(client, cfg, changed, "notifyload-acceptance", http.StatusConflict); err != nil {
+	if err := expectStatus(client, cfg, "/api/v1/messages", changed, "notifyload-acceptance", http.StatusConflict); err != nil {
 		return err
 	}
-	inputs := []map[string]any{{"title": "acceptance digest", "content": "durable", "route_key": "load-digest"}, {"title": "acceptance direct", "content": "durable", "channel_ids": []string{channelID}}}
+	inputs := []map[string]any{{"title": "acceptance digest", "content": "durable", "route_key": "load-digest"}}
 	ids := []string{first.MessageID}
 	for _, input := range inputs {
 		var result struct {
@@ -249,6 +249,27 @@ func acceptance(client *http.Client, cfg config, channelID string) error {
 		}
 		ids = append(ids, result.MessageID)
 	}
+	directBody := map[string]any{"title": "acceptance direct", "content": "durable", "route_key": "load", "channel_ids": []string{channelID}}
+	var directFirst struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := requestWithHeaders(context.Background(), client, http.MethodPost, cfg.baseURL+"/api/v1/messages", cfg.token, "", directBody, map[string]string{"Idempotency-Key": "notifyload-direct-options"}, &directFirst); err != nil {
+		return err
+	}
+	var directRetry struct {
+		MessageID    string `json:"message_id"`
+		Deduplicated bool   `json:"deduplicated"`
+	}
+	if err := requestWithHeaders(context.Background(), client, http.MethodPost, cfg.baseURL+"/api/v1/messages", cfg.token, "", directBody, map[string]string{"Idempotency-Key": "notifyload-direct-options"}, &directRetry); err != nil {
+		return err
+	}
+	if directRetry.MessageID != directFirst.MessageID || !directRetry.Deduplicated {
+		return fmt.Errorf("direct option retry was not deduplicated")
+	}
+	if err := expectStatus(client, cfg, "/api/v1/messages?also_apply_routes=true", directBody, "notifyload-direct-options", http.StatusConflict); err != nil {
+		return err
+	}
+	ids = append(ids, directFirst.MessageID)
 	messages := make([]map[string]any, 500)
 	for index := range messages {
 		messages[index] = map[string]any{"title": fmt.Sprintf("acceptance-batch-%d", index), "content": "durable", "route_key": "load"}
@@ -275,9 +296,9 @@ func acceptance(client *http.Client, cfg config, channelID string) error {
 	return nil
 }
 
-func expectStatus(client *http.Client, cfg config, body any, key string, want int) error {
+func expectStatus(client *http.Client, cfg config, path string, body any, key string, want int) error {
 	raw, _ := json.Marshal(body)
-	req, _ := http.NewRequest(http.MethodPost, cfg.baseURL+"/api/v1/messages", bytes.NewReader(raw))
+	req, _ := http.NewRequest(http.MethodPost, cfg.baseURL+path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+cfg.token)
 	req.Header.Set("Idempotency-Key", key)

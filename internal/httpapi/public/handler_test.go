@@ -1,8 +1,11 @@
 package public
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +22,137 @@ import (
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 	"github.com/yourname/notifyrelay/internal/templates"
 )
+
+func TestDirectIdempotencyIncludesAlsoApplyRoutes(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+	body := []byte(`{"title":"direct","content":"body","route_key":"immediate","channel_ids":["channel"]}`)
+	first := performPublicRequest(handler, token, "/messages", body, "direct-options")
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first status=%d body=%s", first.Code, first.Body.String())
+	}
+	var firstEnvelope struct {
+		Data struct {
+			MessageID    string `json:"message_id"`
+			Deduplicated bool   `json:"deduplicated"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &firstEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	retry := performPublicRequest(handler, token, "/messages", body, "direct-options")
+	if retry.Code != http.StatusAccepted {
+		t.Fatalf("retry status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	var retryEnvelope struct {
+		Data struct {
+			MessageID    string `json:"message_id"`
+			Deduplicated bool   `json:"deduplicated"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(retry.Body.Bytes(), &retryEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	if retryEnvelope.Data.MessageID != firstEnvelope.Data.MessageID || !retryEnvelope.Data.Deduplicated {
+		t.Fatalf("retry response=%s", retry.Body.String())
+	}
+	changed := performPublicRequest(handler, token, "/messages?also_apply_routes=true", body, "direct-options")
+	if changed.Code != http.StatusConflict {
+		t.Fatalf("changed option status=%d body=%s", changed.Code, changed.Body.String())
+	}
+	var messages, deliveries, digests int
+	if err := db.Read.QueryRow(`SELECT (SELECT count(*) FROM messages),(SELECT count(*) FROM deliveries),(SELECT count(*) FROM message_digest_targets)`).Scan(&messages, &deliveries, &digests); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 1 || deliveries != 1 || digests != 0 {
+		t.Fatalf("persisted messages=%d deliveries=%d digests=%d", messages, deliveries, digests)
+	}
+}
+
+func TestAtomicBatch500ThroughPublicHandler(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+	messages := make([]map[string]any, 500)
+	for index := range messages {
+		messages[index] = map[string]any{"title": fmt.Sprintf("http-batch-%d", index), "content": "body", "route_key": "immediate"}
+	}
+	body, err := json.Marshal(map[string]any{"atomic": true, "messages": messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := performPublicRequest(handler, token, "/messages/batch", body, "")
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("batch status=%d body=%s", response.Code, response.Body.String())
+	}
+	var envelope struct {
+		Data struct {
+			Items []ingest.MessageResult `json:"items"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Data.Items) != 500 {
+		t.Fatalf("batch items=%d", len(envelope.Data.Items))
+	}
+	var count int
+	if err = db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&count); err != nil || count != 500 {
+		t.Fatalf("message count=%d err=%v", count, err)
+	}
+}
+
+func newHTTPIngestHarness(t *testing.T, burst int) (http.Handler, *storage.Database, string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	token := "nr_live_public-handler-test"
+	hash := sha256.Sum256([]byte(token))
+	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	stamp := now.UnixMilli()
+	statements := []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('token','public','prefix',?,'["messages:send","messages:read:self","messages:send:direct","messages:send:routes-and-direct"]','["channel"]',10000,?,?,?)`, []any{hash[:], burst, stamp, stamp}},
+		{`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES('channel','Fake','fake',1,'{"mode":"success","delay_ms":0}',100,100,1,15000,3,?,?)`, []any{stamp, stamp}},
+		{`INSERT INTO message_templates(id,name,provider_type,format,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms) VALUES('template','Fake text','fake','text','{{ .Title }}: {{ .Content }}','{}',1,1,0,?,?)`, []any{stamp, stamp}},
+		{`INSERT INTO routing_rules(id,name,priority,enabled,stop_on_match,match_json,created_at_ms,updated_at_ms) VALUES('immediate','Immediate',10,1,1,'{"all":[{"field":"route_key","op":"eq","value":"immediate"}]}',?,?)`, []any{stamp, stamp}},
+		{`INSERT INTO routing_rule_targets(id,rule_id,channel_id,template_id,enabled,delivery_mode,delivery_priority,aggregate_max_items,aggregate_overflow,created_at_ms,updated_at_ms) VALUES('target-immediate','immediate','channel','template',1,'immediate',0,100,'count_only',?,?)`, []any{stamp, stamp}}}
+	for _, statement := range statements {
+		if _, err = db.Write.Exec(statement.query, statement.args...); err != nil {
+			t.Fatalf("seed public handler: %v", err)
+		}
+	}
+	routeStore := storage.RouteStore{DB: db}
+	registry := routing.NewRegistry(routeStore)
+	if err = registry.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), ingest.QueueCapacity)
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := writer.Close(closeCtx); err != nil {
+			t.Errorf("close writer: %v", err)
+		}
+	})
+	authService := auth.NewService(storage.AuthStore{DB: db}, clock.Fixed{Time: now}, ids.NewULIDGenerator())
+	return New(authService, writer, clock.Fixed{Time: now}).Routes(), db, token
+}
+
+func performPublicRequest(handler http.Handler, token, path string, body []byte, idempotencyKey string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	if idempotencyKey != "" {
+		request.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
 
 func TestFullWriterQueueReturns503WithoutFalse202(t *testing.T) {
 	ctx := context.Background()

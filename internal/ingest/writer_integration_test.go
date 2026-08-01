@@ -49,6 +49,20 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	if denied := submitResult(writer, deniedToken, []ingest.MessageInput{{Content: "body", ChannelIDs: []string{"channel"}}}); !errors.Is(denied.Err, ingest.ErrPermission) {
 		t.Fatalf("direct permission = %v", denied.Err)
 	}
+	directIdempotentInput := []ingest.MessageInput{{Title: "direct idempotency", Content: "body", RouteKey: "immediate", ChannelIDs: []string{"channel"}, IdempotencyKey: "direct-options"}}
+	directOnly := submitOptions(t, writer, token, directIdempotentInput, ingest.Options{})
+	directRetry := submitOptions(t, writer, token, directIdempotentInput, ingest.Options{})
+	if directRetry.Messages[0].MessageID != directOnly.Messages[0].MessageID || !directRetry.Messages[0].Deduplicated {
+		t.Fatalf("same direct options were not deduplicated: %#v %#v", directOnly, directRetry)
+	}
+	changedOptions := submitResultOptions(writer, token, directIdempotentInput, ingest.Options{AlsoApplyRoutes: true})
+	if !errors.Is(changedOptions.Err, ingest.ErrIdempotencyConflict) {
+		t.Fatalf("changed direct options error=%v", changedOptions.Err)
+	}
+	var directDeliveries, directDigests int
+	if err = db.Read.QueryRow(`SELECT (SELECT count(*) FROM deliveries WHERE message_id=?),(SELECT count(*) FROM message_digest_targets WHERE message_id=?)`, directOnly.Messages[0].MessageID, directOnly.Messages[0].MessageID).Scan(&directDeliveries, &directDigests); err != nil || directDeliveries != 1 || directDigests != 0 {
+		t.Fatalf("direct option retry changed targets: deliveries=%d digests=%d err=%v", directDeliveries, directDigests, err)
+	}
 	conflict := submitResult(writer, token, []ingest.MessageInput{{Title: "changed", Content: "body", RouteKey: "immediate", IdempotencyKey: "same"}})
 	if !errors.Is(conflict.Err, ingest.ErrIdempotencyConflict) {
 		t.Fatalf("conflict = %v", conflict.Err)
@@ -132,9 +146,20 @@ func submit(t *testing.T, writer *ingest.Writer, token auth.APIToken, inputs []i
 	}
 	return result
 }
+func submitOptions(t *testing.T, writer *ingest.Writer, token auth.APIToken, inputs []ingest.MessageInput, options ingest.Options) ingest.Result {
+	t.Helper()
+	result := submitResultOptions(writer, token, inputs, options)
+	if result.Err != nil {
+		t.Fatalf("submit options error=%v", result.Err)
+	}
+	return result
+}
 func submitResult(writer *ingest.Writer, token auth.APIToken, inputs []ingest.MessageInput) ingest.Result {
+	return submitResultOptions(writer, token, inputs, ingest.Options{})
+}
+func submitResultOptions(writer *ingest.Writer, token auth.APIToken, inputs []ingest.MessageInput, options ingest.Options) ingest.Result {
 	ch := make(chan ingest.Result, 1)
-	if err := writer.Submit(ingest.Command{Auth: token, Inputs: inputs, Atomic: true, RequestID: "request", ResultCh: ch}); err != nil {
+	if err := writer.Submit(ingest.Command{Auth: token, Inputs: inputs, Atomic: true, Options: options, RequestID: "request", ResultCh: ch}); err != nil {
 		return ingest.Result{Err: err}
 	}
 	return <-ch

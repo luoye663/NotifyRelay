@@ -153,7 +153,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		if index == 0 && command.HeaderIdempotencyKey != "" {
 			input.IdempotencyKey = command.HeaderIdempotencyKey
 		}
-		normalized, err := Normalize(input, now)
+		normalized, err := NormalizeRequest(input, command.Options, now)
 		if err != nil {
 			result.Err = err
 			return result

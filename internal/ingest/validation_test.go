@@ -17,6 +17,10 @@ func TestNormalizeStrictLimitsAndStableHash(t *testing.T) {
 	if err != nil || first.IdempotencyHash != second.IdempotencyHash {
 		t.Fatalf("omitted scheduled_at hash changed: %v", err)
 	}
+	withRoutes, err := NormalizeRequest(MessageInput{Title: strings.Repeat("界", 256), Content: "body", Tags: []string{"a"}, Metadata: map[string]any{"a": map[string]any{"b": "c"}}}, Options{AlsoApplyRoutes: true}, now)
+	if err != nil || withRoutes.IdempotencyHash == first.IdempotencyHash {
+		t.Fatalf("also_apply_routes did not change hash: err=%v", err)
+	}
 	if _, err = Normalize(MessageInput{Title: strings.Repeat("界", 257), Content: "body"}, now); !errors.Is(err, ErrValidation) {
 		t.Fatalf("title error = %v", err)
 	}
