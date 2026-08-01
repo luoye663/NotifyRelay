@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/yourname/notifyrelay/internal/buildinfo"
@@ -29,6 +31,8 @@ func TestVersion(t *testing.T) {
 }
 
 func TestBackupCreateAndVerifyCLI(t *testing.T) {
+	previousUmask := syscall.Umask(0o022)
+	defer syscall.Umask(previousUmask)
 	dataDir := t.TempDir()
 	db, err := storage.Open(context.Background(), dataDir)
 	if err != nil {
@@ -37,13 +41,23 @@ func TestBackupCreateAndVerifyCLI(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	output := filepath.Join(t.TempDir(), "notifyrelay-20260801T120000.db")
+	parent := filepath.Join(t.TempDir(), "existing-output")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(parent, "notifyrelay-20260801T120000.db")
 	var stdout bytes.Buffer
 	if err := execute(context.Background(), []string{"backup", "create", "--data-dir", dataDir, "--output", output}, &stdout, &bytes.Buffer{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stdout.String(), "master.key is not included") {
 		t.Fatal("create omitted master key warning")
+	}
+	if info, err := os.Stat(output); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("CLI backup mode=%v err=%v", infoMode(info), err)
+	}
+	if info, err := os.Stat(parent); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("CLI parent mode=%v err=%v", infoMode(info), err)
 	}
 	stdout.Reset()
 	if err := execute(context.Background(), []string{"backup", "verify", output}, &stdout, &bytes.Buffer{}, nil); err != nil {
@@ -52,6 +66,13 @@ func TestBackupCreateAndVerifyCLI(t *testing.T) {
 	if !strings.Contains(stdout.String(), "integrity_check=ok") {
 		t.Fatal("verify omitted integrity result")
 	}
+}
+
+func infoMode(info os.FileInfo) os.FileMode {
+	if info == nil {
+		return 0
+	}
+	return info.Mode().Perm()
 }
 
 func TestBackupCommandsRequireArguments(t *testing.T) {

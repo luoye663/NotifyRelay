@@ -289,6 +289,9 @@ var backupName = regexp.MustCompile(`^notifyrelay-[0-9]{8}T[0-9]{6}(?:-[0-9]+)?\
 func (s *Service) CreateBackup(ctx context.Context, output string) (Backup, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
+	if err := s.secureBackupDirectory(); err != nil {
+		return Backup{}, err
+	}
 	path, err := s.safeOutput(output)
 	if err != nil {
 		return Backup{}, err
@@ -335,10 +338,75 @@ func createFile(ctx context.Context, db *storage.Database, path string) error {
 	if _, err := db.Write.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
 		return fmt.Errorf("online backup: %w", err)
 	}
+	if err := setPrivateFileMode(path); err != nil {
+		return fmt.Errorf("secure backup permissions: %w", err)
+	}
 	if err := Verify(ctx, path); err != nil {
 		return err
 	}
 	failed = false
+	return nil
+}
+
+func setPrivateFileMode(path string) error {
+	pathInfo, err := os.Lstat(path)
+	if err != nil || !pathInfo.Mode().IsRegular() || pathInfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("backup output is not a regular file")
+	}
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	openedInfo, err := file.Stat()
+	if err != nil || !os.SameFile(pathInfo, openedInfo) {
+		return errors.New("backup output changed during creation")
+	}
+	if err := file.Chmod(0o600); err != nil {
+		return err
+	}
+	currentInfo, err := os.Lstat(path)
+	if err != nil || currentInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(openedInfo, currentInfo) {
+		return errors.New("backup output changed while securing permissions")
+	}
+	if currentInfo.Mode().Perm() != 0o600 {
+		return fmt.Errorf("backup mode is %04o, want 0600", currentInfo.Mode().Perm())
+	}
+	return nil
+}
+
+func (s *Service) secureBackupDirectory() error {
+	directory, err := filepath.Abs(filepath.Join(s.dataDir, "backups"))
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(directory)
+	if os.IsNotExist(err) {
+		if err := os.Mkdir(directory, 0o700); err != nil && !os.IsExist(err) {
+			return err
+		}
+		info, err = os.Lstat(directory)
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errors.New("backup directory must be a real directory")
+	}
+	dir, err := os.Open(directory)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	openedInfo, err := dir.Stat()
+	currentInfo, currentErr := os.Lstat(directory)
+	if err != nil || currentErr != nil || currentInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(openedInfo, currentInfo) {
+		return errors.New("backup directory changed while securing permissions")
+	}
+	if err := dir.Chmod(0o700); err != nil {
+		return err
+	}
+	secured, err := dir.Stat()
+	if err != nil || secured.Mode().Perm() != 0o700 {
+		return errors.New("backup directory permissions could not be secured")
+	}
 	return nil
 }
 
@@ -372,10 +440,10 @@ func (s *Service) safeOutput(output string) (string, error) {
 
 func (s *Service) ListBackups() ([]Backup, error) {
 	directory := filepath.Join(s.dataDir, "backups")
-	entries, err := os.ReadDir(directory)
-	if os.IsNotExist(err) {
-		return []Backup{}, nil
+	if err := s.secureBackupDirectory(); err != nil {
+		return nil, err
 	}
+	entries, err := os.ReadDir(directory)
 	if err != nil {
 		return nil, err
 	}
@@ -384,8 +452,8 @@ func (s *Service) ListBackups() ([]Backup, error) {
 		if entry.Type()&os.ModeSymlink != 0 || !backupName.MatchString(entry.Name()) {
 			continue
 		}
-		info, err := entry.Info()
-		if err == nil && info.Mode().IsRegular() {
+		info, err := os.Lstat(filepath.Join(directory, entry.Name()))
+		if err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
 			result = append(result, Backup{Name: entry.Name(), SizeBytes: info.Size(), CreatedAt: info.ModTime().UTC()})
 		}
 	}

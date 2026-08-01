@@ -28,7 +28,7 @@ notifyd backup create --data-dir /data --output /secure/notifyrelay-20260801T120
 notifyd backup verify /secure/notifyrelay-20260801T120000.db
 ```
 
-The create command uses SQLite's online `VACUUM INTO` path, refuses overwrite and symlink outputs, removes partial files, and verifies integrity and migrations. The API generates names only under `/data/backups`. Backups contain encrypted channel and proxy values but never `/data/master.key`; store a separate protected copy of that key.
+The create command uses SQLite's online `VACUUM INTO` path, refuses overwrite and symlink outputs, removes partial files, forces every backup file to mode `0600`, and verifies integrity and migrations. The API generates names only under `/data/backups` and secures that directory to mode `0700`; CLI output files are `0600` without changing an existing user-selected parent directory. Backups contain message bodies, audit data, encrypted configuration, and authentication hashes, but never `/data/master.key`; store the backup and a separate protected copy of the master key as independent sensitive assets.
 
 ## Restore
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -233,7 +234,13 @@ func assertRowCount(t *testing.T, db *storage.Database, table, id string, want i
 func TestOnlineBackupVerifyOverwriteAndSymlinkProtection(t *testing.T) {
 	service, db := testService(t)
 	ctx := context.Background()
-	output := filepath.Join(t.TempDir(), "notifyrelay-20260801T120000.db")
+	previousUmask := syscall.Umask(0o022)
+	defer syscall.Umask(previousUmask)
+	cliParent := filepath.Join(t.TempDir(), "cli-output")
+	if err := os.Mkdir(cliParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(cliParent, "notifyrelay-20260801T120000.db")
 	stop := make(chan struct{})
 	var writes sync.WaitGroup
 	writes.Add(1)
@@ -258,6 +265,8 @@ func TestOnlineBackupVerifyOverwriteAndSymlinkProtection(t *testing.T) {
 	if err := Verify(ctx, output); err != nil {
 		t.Fatal(err)
 	}
+	assertMode(t, output, 0o600)
+	assertMode(t, cliParent, 0o755)
 	for _, sidecar := range []string{output + "-wal", output + "-shm"} {
 		if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
 			t.Fatalf("verify left sidecar %s", sidecar)
@@ -274,12 +283,55 @@ func TestOnlineBackupVerifyOverwriteAndSymlinkProtection(t *testing.T) {
 	if err := CreateFile(ctx, db, filepath.Join(link, "backup.db")); err == nil {
 		t.Fatal("symlink parent accepted")
 	}
+	apiDirectory := filepath.Join(service.dataDir, "backups")
+	if err := os.Mkdir(apiDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	item, err := service.CreateBackup(ctx, "")
 	if err != nil {
 		t.Fatalf("generated API backup: %v", err)
 	}
 	if !backupName.MatchString(item.Name) {
 		t.Fatalf("unsafe generated name %q", item.Name)
+	}
+	assertMode(t, apiDirectory, 0o700)
+	assertMode(t, filepath.Join(apiDirectory, item.Name), 0o600)
+	symlinkName := "notifyrelay-20260801T120000-99.db"
+	if err := os.Symlink(output, filepath.Join(apiDirectory, symlinkName)); err != nil {
+		t.Fatal(err)
+	}
+	items, err := service.ListBackups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, listed := range items {
+		if listed.Name == symlinkName {
+			t.Fatal("backup list followed symlink entry")
+		}
+	}
+}
+
+func TestAPIBackupDirectoryRejectsSymlink(t *testing.T) {
+	service, _ := testService(t)
+	if err := os.Symlink(t.TempDir(), filepath.Join(service.dataDir, "backups")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateBackup(context.Background(), ""); err == nil {
+		t.Fatal("API backup accepted symlink directory")
+	}
+	if _, err := service.ListBackups(); err == nil {
+		t.Fatal("backup list accepted symlink directory")
+	}
+}
+
+func assertMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("%s mode=%04o want=%04o", path, got, want)
 	}
 }
 
