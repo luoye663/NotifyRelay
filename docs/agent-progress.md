@@ -224,3 +224,13 @@
 - 偏差与清理：权威文档实际无 6.8 标题，仅有 6.4-6.7；按文末最新官方文档优先规则执行。一次 live shell trap 因后台优先级遗留 PID 367429，已显式 SIGTERM；最终无 stage9B 服务/Vite、临时目录、DB/Key/WAL/SHM。未在 Node 24 验证。
 - 边界与下一阶段：没有 SMTP、Digest、完整管理/SSE、Security Headers、迁移或下一阶段 Agent。9C 可复用当前 Provider/Queue/Render 快照契约仅实现 SMTP，不应改 0001/0002 或混入 Digest。
 - 实现提交哈希：`da913e0a7cd29e0578cba82484d858488f99aab9`
+
+### 阶段 9B 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T18:36:02+08:00
+- 验收失败：三个机器人在非 2xx 时先强制解析业务 JSON，空/HTML/malformed Body 会把 429/401/403/5xx 错误覆盖为 MALFORMED_RESPONSE；飞书 unsigned Render 可占满 20 KiB，加签后的 Send 反转为永久 PAYLOAD_TOO_LARGE。
+- 修复内容：非 2xx 先独立按 HTTP 分类，并仅把可解析的平台限流业务码作为补充；429 保留 RetryAfter/reset，401/403 永久，408/425/429/5xx 可重试。2xx malformed/缺业务码明确为可重试 MALFORMED_RESPONSE，HTTP 200 业务失败仍失败。飞书 Render 固定预留 int64 timestamp、44-byte Base64 sign 和 JSON 字段共 88 bytes，text 对安全有效上限精确截断，post/card 入队前拒绝越界，Send 防御检查保留。
+- 测试结果：DingTalk/Feishu/WeCom 表驱动 httptest 均覆盖 429 malformed、401 malformed、503 空 Body及 200 业务失败；飞书临界 text 实际加签请求 `> MaxUnsignedRequestBytes` 且 `<= 20 KiB` 并成功，临界合法 Post 在 Render 拒绝。完整 Go/App/Queue 测试确认私网开关语义和 Telegram 严格策略不变。
+- 命令与边界：阶段五条命令、内部 race、`make check`、`make build`、diff/迁移检查全部通过；Node 22.22.3 只有目标 Node 24 engine 警告。只修改三个 Provider 及测试，无迁移、SMTP、Digest、签名协议或 outbound Policy 变化，无运行进程/文件残留。
+- 修复提交哈希：`ef4e3a8dad660a9226e31908ca775b1f1ae3da11`

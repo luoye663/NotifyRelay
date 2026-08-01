@@ -216,3 +216,14 @@
 - 偏差与处置：权威文件实际存在 6.4-6.7，没有 6.8 标题；按文末“以平台最新官方文档为准”要求核对三家当前官方文档并记录上述能力。首次 live 清理因 shell 后台优先级只终止父 shell，遗留 PID 367429；发现后对该明确进程发送 SIGTERM，复查无 stage9B notifyd/Vite、临时目录、DB/Key/WAL/SHM。Node.js 22.22.3 低于目标 Node 24，pnpm 只有既有 engine 警告，未视为 Node 24 验证。
 - 阶段边界：未实现 SMTP、Digest、完整版管理/SSE 或 Security Headers；未修改迁移；未创建或启动下一阶段 Agent。
 - 下一阶段最小上下文：9C 只能实现 SMTP，可复用现有 Provider/Queue/Render 快照和错误分类契约；9B 三类机器人已由 Registry 真实接线，Channel test 会在入队前生成协议快照。不要修改 0001/0002，不要把 Digest 或其他阶段混入 9C。
+
+### 阶段 9B 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T18:36:02+08:00
+- 主验收问题：钉钉、飞书和企业微信在 HTTP 分类前强制解析业务 JSON，导致非 2xx 的空/HTML/malformed Body 遮蔽 429/401/403/5xx，丢失稳定 HTTP ProviderCode 和 RetryAfter；飞书 Render 允许 unsigned Payload 占满 20 KiB，Send 添加 timestamp/sign 后会永久失败为 PAYLOAD_TOO_LARGE。
+- 修复内容：三 Provider 对非 2xx 先以 HTTP 状态独立分类，同时尽力解析可识别的平台限流业务码作为补充；malformed/缺业务字段不再遮蔽 408/425/429/5xx retry、401/403 permanent，429 继续读取各平台 Retry-After/x-ogw-ratelimit-reset。只有 2xx 强制要求业务 JSON，malformed/缺业务码统一为可重试 MALFORMED_RESPONSE，HTTP 200 业务失败仍不成功。非 2xx 响应超限也保持 HTTP 分类，安全 ResponseExcerpt 不变。
+- 飞书边界：Render 无条件为可选签名预留最坏 88 bytes，即 int64 秒 timestamp 19 bytes、HMAC-SHA256 Base64 sign 44 bytes及两个 JSON 字段固定开销；text 按 `20480-88` 的最终 JSON 编码精确截断，post/card 在入队前按同一有效上限拒绝，Send 保留最终 20 KiB 防御检查。签名算法和字段位置未改。
+- 测试与验证：三家表驱动 httptest 新增 429 malformed + RetryAfter/reset、401 malformed、503 空 Body，并保留 HTTP 200 业务失败/缺业务码断言；飞书临界 text 证明 unsigned 快照不超过安全上限、加签后请求大于安全上限但不超过 20 KiB且真实成功，合法 structured Payload 落在 88-byte 预留区时 Render 拒绝。阶段五条命令、`go test -race ./internal/...`、`make check`、`make build`、`git diff --check` 和迁移零差异均退出 0；App/Queue 全量测试继续证明私网开关应用三机器人而 Telegram 严格、Provider 单次调用与 Secret 安全。
+- 边界与环境：仅修改三个机器人 Provider 及测试；未修改协议签名、outbound 私网策略、迁移，未实现 SMTP/Digest。Node.js 22.22.3 仍低于目标 Node 24，pnpm 只有既有 engine 警告。无验收服务或运行文件产生。
+- 修复提交哈希：`ef4e3a8dad660a9226e31908ca775b1f1ae3da11`
