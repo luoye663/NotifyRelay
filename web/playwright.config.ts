@@ -8,11 +8,20 @@ export default defineConfig({
   },
   projects: [
     {
+      name: "live-bootstrap",
+      testMatch: /live-bootstrap\.spec\.ts/,
+      use: { ...devices["Desktop Chrome"] },
+    },
+    {
       name: "desktop-chromium",
+      testIgnore: /live-bootstrap\.spec\.ts/,
+      dependencies: ["live-bootstrap"],
       use: { ...devices["Desktop Chrome"] },
     },
     {
       name: "mobile-chromium",
+      testIgnore: /live-bootstrap\.spec\.ts/,
+      dependencies: ["live-bootstrap"],
       use: { ...devices["Pixel 7"] },
     },
   ],
