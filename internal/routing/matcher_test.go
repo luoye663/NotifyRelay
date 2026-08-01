@@ -1,6 +1,9 @@
 package routing
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMatcherAllAnyNoneRegexGlobAndMetadata(t *testing.T) {
 	rule, err := Compile(Rule{ID: "one", Name: "production errors", Enabled: true, Match: MatchSpec{
@@ -45,5 +48,28 @@ func TestCompilerLimitsAndInvalidRegex(t *testing.T) {
 	}
 	if _, err := Compile(Rule{Name: "deep", Match: MatchSpec{All: []Condition{{Field: "metadata.a.b.c.d.e.f.g.h.i", Op: "exists"}}}}); err == nil {
 		t.Fatal("deep metadata accepted")
+	}
+}
+
+func TestAggregationKeyControlledPlaceholdersDefaultsAndUnicode(t *testing.T) {
+	message := Message{RouteKey: "ops", Level: "critical", Metadata: map[string]any{"service": "支付", "object": map[string]any{"unsafe": true}}}
+	if got := RenderAggregationKey("", message); got != "ops|critical|支付" {
+		t.Fatalf("default key=%q", got)
+	}
+	if got := RenderAggregationKey(`{{ metadata "missing" }}`, message); got != "_default" {
+		t.Fatalf("empty key=%q", got)
+	}
+	if got := RenderAggregationKey(`{{ metadata "object" }}`, message); got != "_default" {
+		t.Fatalf("non-scalar key=%q", got)
+	}
+	message.RouteKey = strings.Repeat("界", 300)
+	got := RenderAggregationKey(`{{ .RouteKey }}`, message)
+	if len([]rune(got)) != 256 || !strings.HasSuffix(got, "界") {
+		t.Fatalf("unicode key runes=%d", len([]rune(got)))
+	}
+	for _, source := range []string{`{{ .Content }}`, `{{ metadata "a..b" }}`, `{{ metadata "a.b.c.d.e.f.g.h.i" }}`, `{{ env "SECRET" }}`} {
+		if _, err := CompileAggregationKey(source); err == nil {
+			t.Errorf("unsafe key template accepted: %s", source)
+		}
 	}
 }

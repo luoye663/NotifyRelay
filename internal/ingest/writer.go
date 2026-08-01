@@ -215,7 +215,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 					return result
 				}
 				key := routing.RenderAggregationKey(target.AggregateKeyTemplate, routeMessage)
-				start := time.UnixMilli((normalized.Scheduled.UnixMilli() / int64(target.AggregateWindowMS)) * int64(target.AggregateWindowMS))
+				start := time.UnixMilli(FloorWindow(normalized.Scheduled.UnixMilli(), int64(target.AggregateWindowMS)))
 				message.Digests = append(message.Digests, Digest{ID: id, Target: target, AggregationKey: key, WindowStart: start, WindowEnd: start.Add(time.Duration(target.AggregateWindowMS) * time.Millisecond)})
 				continue
 			}
@@ -247,6 +247,15 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		result.Err = err
 	}
 	return result
+}
+
+// FloorWindow uses mathematical floor rather than Go's truncation toward zero.
+func FloorWindow(value, window int64) int64 {
+	quotient := value / window
+	if value%window < 0 {
+		quotient--
+	}
+	return quotient * window
 }
 func (w *Writer) render(ctx context.Context, messageID string, input Normalized, target routing.Target) (Delivery, error) {
 	message := templates.TemplateMessage{ID: messageID, Title: input.Title, Content: input.Content, ContentFormat: input.ContentFormat, Level: input.Level, Source: input.Source, RouteKey: input.RouteKey, URL: input.URL, Tags: input.Tags, Metadata: input.Metadata, CreatedAt: input.Created, ScheduledAt: input.Scheduled}

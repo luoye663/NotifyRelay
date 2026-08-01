@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.8.0
+  version: 0.10.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -277,6 +277,45 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/digest-buckets:
+    get:
+      operationId: listDigestBuckets
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [open, processing, error, flushed] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/digest-buckets/{id}:
+    get:
+      operationId: getDigestBucket
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/digest-buckets/{id}/close:
+    post:
+      operationId: closeDigestBucket
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/digest-buckets/{id}/retry:
+    post:
+      operationId: retryDigestBucket
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/dashboard/digests:
+    get:
+      operationId: getDigestDashboard
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/templates:
     get:
       operationId: listTemplates

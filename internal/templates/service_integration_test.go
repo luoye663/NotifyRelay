@@ -43,12 +43,20 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 	if err := service.Seed(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Write.ExecContext(ctx, `UPDATE message_templates SET version=1,body_template='legacy digest' WHERE id='builtin.digest.summary'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := service.Seed(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var count int
 	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 11 {
 		t.Fatalf("built-ins=%d err=%v", count, err)
+	}
+	var digestVersion int
+	var digestBody string
+	if err := db.Read.QueryRowContext(ctx, `SELECT version,body_template FROM message_templates WHERE id='builtin.digest.summary'`).Scan(&digestVersion, &digestBody); err != nil || digestVersion != 2 || !strings.Contains(digestBody, "Window:") {
+		t.Fatalf("digest default version=%d body=%q err=%v", digestVersion, digestBody, err)
 	}
 	clone, err := service.Clone(ctx, "builtin.generic.json", templates.Actor{ID: "admin"})
 	if err != nil {

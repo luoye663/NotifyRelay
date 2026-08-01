@@ -13,6 +13,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/channels"
 	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/digest"
 	"github.com/yourname/notifyrelay/internal/httpapi"
 	"github.com/yourname/notifyrelay/internal/ids"
 	"github.com/yourname/notifyrelay/internal/ingest"
@@ -35,6 +36,7 @@ type App struct {
 	auth      *auth.Service
 	ingest    *ingest.Writer
 	queue     *queue.Manager
+	digest    *digest.Flusher
 	providers *providers.Registry
 }
 
@@ -54,6 +56,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		return nil, err
 	}
 	application.auth = authService
+	digestStore := storage.DigestStore{DB: db}
+	application.digest = digest.NewFlusher(digestStore, templateEngine, providerRegistry, timeSource, generator, logger)
+	digestService := digest.NewService(digestStore, timeSource)
 	routeStore := storage.RouteStore{DB: db}
 	routeRegistry := routing.NewRegistry(routeStore)
 	if err := routeRegistry.Reload(context.Background()); err != nil {
@@ -66,7 +71,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	templateService.SetOnChange(routeRegistry.Reload)
 	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService}),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -77,11 +82,17 @@ func (a *App) Ready(ctx context.Context) bool {
 	if !a.ready.Load() || a.db == nil {
 		return false
 	}
-	return a.queue != nil && a.queue.Ready() && a.db.CheckReady(ctx) == nil
+	return a.queue != nil && a.queue.Ready() && a.digest != nil && a.digest.Ready() && a.db.CheckReady(ctx) == nil
 }
 
 func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	if err := a.queue.Start(ctx); err != nil {
+		return err
+	}
+	if err := a.digest.Start(ctx); err != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
+		defer cancel()
+		_ = a.queue.Close(closeCtx)
 		return err
 	}
 	a.ready.Store(true)
@@ -98,13 +109,16 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		writerCtx, writerCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		writerErr := a.ingest.Close(writerCtx)
 		writerCancel()
+		digestCtx, digestCancel := context.WithTimeout(context.Background(), ShutdownTimeout)
+		digestErr := a.digest.Close(digestCtx)
+		digestCancel()
 		queueCtx, queueCancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 		queueErr := a.queue.Close(queueCtx)
 		queueCancel()
 		if errors.Is(err, http.ErrServerClosed) {
-			return errors.Join(writerErr, queueErr)
+			return errors.Join(writerErr, digestErr, queueErr)
 		}
-		return errors.Join(err, writerErr, queueErr)
+		return errors.Join(err, writerErr, digestErr, queueErr)
 	case <-ctx.Done():
 		a.ready.Store(false)
 		a.logger.Info("HTTP server shutting down", "component", "server")
@@ -121,12 +135,15 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		writerCtx, writerCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		writerErr := a.ingest.Close(writerCtx)
 		writerCancel()
+		digestCtx, digestCancel := context.WithTimeout(context.Background(), ShutdownTimeout)
+		digestErr := a.digest.Close(digestCtx)
+		digestCancel()
 		queueCtx, queueCancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 		queueErr := a.queue.Close(queueCtx)
 		queueCancel()
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		a.auth.FlushActivity(flushCtx)
 		flushCancel()
-		return errors.Join(writerErr, queueErr)
+		return errors.Join(writerErr, digestErr, queueErr)
 	}
 }

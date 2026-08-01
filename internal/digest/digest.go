@@ -1,0 +1,336 @@
+// Package digest closes aggregation buckets into durable system deliveries.
+package digest
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/templates"
+)
+
+var (
+	ErrNotFound = errors.New("digest bucket not found")
+	ErrConflict = errors.New("digest bucket state conflict")
+	ErrInvalid  = errors.New("invalid digest operation")
+)
+
+const (
+	ClaimLimit       = 50
+	DefaultLease     = 30 * time.Second
+	DefaultInterval  = 250 * time.Millisecond
+	RecoveryInterval = 10 * time.Second
+)
+
+type Claim struct {
+	ID, LeaseToken string
+}
+
+type TemplateSnapshot struct {
+	ID      string
+	Version int
+	Draft   templates.Draft
+}
+
+type ChannelSnapshot struct {
+	ID, Name, ProviderType, ConfigJSON string
+	ConfigVersion, MaxAttempts         int
+}
+
+type Work struct {
+	ID, LeaseToken, RouteTargetID, RuleID, AggregationKey string
+	WindowStart, WindowEnd                                time.Time
+	ItemCount, StoredCount, DroppedCount, Priority        int
+	MaxAttemptsOverride                                   *int
+	Channel                                               ChannelSnapshot
+	Template, DigestTemplate                              TemplateSnapshot
+	Items                                                 []templates.TemplateMessage
+}
+
+type Output struct {
+	MessageID, DeliveryID, RequestID, RouteKey, Title, Content, Level string
+	TagsJSON, MetadataJSON, MatchedRulesJSON                          string
+	ScheduledAt, CreatedAt                                            time.Time
+	ChannelID, TemplateID, ChannelName, ProviderType                  string
+	ChannelConfigVersion, TemplateVersion, Priority                   int
+	PayloadJSON, PayloadHash                                          string
+	MaxAttempts                                                       int
+}
+
+type Bucket struct {
+	ID               string                      `json:"id"`
+	RouteTargetID    string                      `json:"route_target_id"`
+	ChannelID        string                      `json:"channel_id"`
+	ChannelName      string                      `json:"channel_name"`
+	TemplateID       string                      `json:"template_id"`
+	AggregationKey   string                      `json:"aggregation_key"`
+	Status           string                      `json:"status"`
+	LastError        string                      `json:"last_error,omitempty"`
+	OutputMessageID  string                      `json:"output_message_id,omitempty"`
+	OutputDeliveryID string                      `json:"output_delivery_id,omitempty"`
+	WindowStart      time.Time                   `json:"window_start"`
+	WindowEnd        time.Time                   `json:"window_end"`
+	CreatedAt        time.Time                   `json:"created_at"`
+	UpdatedAt        time.Time                   `json:"updated_at"`
+	ItemCount        int                         `json:"item_count"`
+	StoredCount      int                         `json:"stored_count"`
+	DroppedCount     int                         `json:"dropped_count"`
+	MaxItems         int                         `json:"max_items"`
+	Items            []templates.TemplateMessage `json:"items,omitempty"`
+}
+
+type Dashboard struct {
+	RawItemCount     int     `json:"raw_item_count"`
+	OutputDeliveries int     `json:"output_deliveries"`
+	CompressionRatio float64 `json:"compression_ratio"`
+}
+
+type Actor struct{ ID, RequestID, IPAddress string }
+
+type Store interface {
+	ClaimDue(context.Context, string, int, time.Time, time.Time) ([]Claim, error)
+	LoadClaim(context.Context, Claim) (Work, error)
+	Complete(context.Context, Claim, Output) (bool, error)
+	MarkError(context.Context, Claim, string, time.Time) (bool, error)
+	RecoverExpired(context.Context, time.Time, int) (int, error)
+	List(context.Context, string, int) ([]Bucket, error)
+	Get(context.Context, string) (Bucket, error)
+	Close(context.Context, string, Actor, time.Time) error
+	Retry(context.Context, string, Actor, time.Time) error
+	Dashboard(context.Context) (Dashboard, error)
+}
+
+type Flusher struct {
+	store     Store
+	engine    *templates.Engine
+	providers *providers.Registry
+	clock     clock.Clock
+	ids       ids.Generator
+	logger    *slog.Logger
+	owner     string
+	interval  time.Duration
+	lease     time.Duration
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	running   atomic.Bool
+}
+
+func NewFlusher(store Store, engine *templates.Engine, registry *providers.Registry, timeSource clock.Clock, generator ids.Generator, logger *slog.Logger) *Flusher {
+	owner, err := randomToken()
+	if err != nil {
+		owner = fmt.Sprintf("digest-%d", time.Now().UnixNano())
+	}
+	return &Flusher{store: store, engine: engine, providers: registry, clock: timeSource, ids: generator, logger: logger, owner: owner, interval: DefaultInterval, lease: DefaultLease}
+}
+
+func (f *Flusher) Start(ctx context.Context) error {
+	if f.running.Swap(true) {
+		return nil
+	}
+	if _, err := f.store.RecoverExpired(ctx, f.clock.Now(), 1000); err != nil {
+		f.running.Store(false)
+		return err
+	}
+	f.ctx, f.cancel = context.WithCancel(context.Background())
+	f.wg.Add(1)
+	go f.run()
+	return nil
+}
+
+func (f *Flusher) Ready() bool { return f.running.Load() }
+
+func (f *Flusher) Close(ctx context.Context) error {
+	if !f.running.Swap(false) {
+		return nil
+	}
+	f.cancel()
+	done := make(chan struct{})
+	go func() { f.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *Flusher) run() {
+	defer f.wg.Done()
+	flushTicker := time.NewTicker(f.interval)
+	recoveryTicker := time.NewTicker(RecoveryInterval)
+	defer flushTicker.Stop()
+	defer recoveryTicker.Stop()
+	for {
+		select {
+		case <-f.ctx.Done():
+			return
+		case <-flushTicker.C:
+			if _, err := f.FlushOnce(f.ctx); err != nil && !errors.Is(err, context.Canceled) {
+				f.logger.Error("digest flush failed", "component", "digest", "error", err)
+			}
+		case <-recoveryTicker.C:
+			if _, err := f.store.RecoverExpired(f.ctx, f.clock.Now(), 1000); err != nil && !errors.Is(err, context.Canceled) {
+				f.logger.Error("digest lease recovery failed", "component", "digest", "error", err)
+			}
+		}
+	}
+}
+
+func (f *Flusher) FlushOnce(ctx context.Context) (int, error) {
+	now := f.clock.Now()
+	claims, err := f.store.ClaimDue(ctx, f.owner, ClaimLimit, now, now.Add(f.lease))
+	if err != nil {
+		return 0, err
+	}
+	for _, claim := range claims {
+		if err := f.process(ctx, claim); err != nil && !errors.Is(err, context.Canceled) {
+			f.logger.Warn("digest bucket moved to error", "component", "digest", "bucket_id", claim.ID, "error", err)
+		}
+	}
+	return len(claims), nil
+}
+
+func (f *Flusher) process(ctx context.Context, claim Claim) error {
+	work, err := f.store.LoadClaim(ctx, claim)
+	if err != nil {
+		return f.fail(ctx, claim, err)
+	}
+	digestContext := templates.DigestContext{Key: work.AggregationKey, WindowStart: work.WindowStart, WindowEnd: work.WindowEnd, TotalCount: work.ItemCount, StoredCount: work.StoredCount, DroppedCount: work.DroppedCount, Items: work.Items}
+	summary, err := f.engine.RenderDigest(work.DigestTemplate.ID, work.DigestTemplate.Version, work.DigestTemplate.Draft, digestContext)
+	if err != nil {
+		return f.fail(ctx, claim, err)
+	}
+	now := f.clock.Now()
+	messageID, err := f.ids.New()
+	if err != nil {
+		return f.fail(ctx, claim, err)
+	}
+	deliveryID, err := f.ids.New()
+	if err != nil {
+		return f.fail(ctx, claim, err)
+	}
+	level := highestLevel(work.Items)
+	title := fmt.Sprintf("Digest %s", work.AggregationKey)
+	message := templates.TemplateMessage{ID: messageID, Title: title, Content: summary.Body, ContentFormat: "text", Level: level, Source: "system:digest", RouteKey: work.AggregationKey, Metadata: map[string]any{"digest_bucket_id": work.ID, "total_count": work.ItemCount, "stored_count": work.StoredCount, "dropped_count": work.DroppedCount}, CreatedAt: now, ScheduledAt: work.WindowEnd}
+	output, err := f.engine.Render(work.Template.ID, work.Template.Version, work.Template.Draft, message)
+	if err != nil {
+		return f.fail(ctx, claim, err)
+	}
+	provider, err := f.providers.Provider(work.Channel.ProviderType)
+	if err != nil {
+		return f.fail(ctx, claim, err)
+	}
+	config := map[string]any{}
+	decoder := json.NewDecoder(strings.NewReader(work.Channel.ConfigJSON))
+	decoder.UseNumber()
+	if err := decoder.Decode(&config); err != nil {
+		return f.fail(ctx, claim, errors.New("channel public configuration is invalid"))
+	}
+	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: config}, providers.CompiledTemplate{Value: output})
+	if err != nil {
+		return f.fail(ctx, claim, err)
+	}
+	raw, err := json.Marshal(payload.Value)
+	if err != nil || len(raw) > templates.HardOutputBytes {
+		if err == nil {
+			err = errors.New("rendered payload exceeds limit")
+		}
+		return f.fail(ctx, claim, err)
+	}
+	hash := sha256.Sum256(raw)
+	tags, _ := json.Marshal([]string{"system:digest"})
+	metadata, _ := json.Marshal(message.Metadata)
+	matched, _ := json.Marshal([]string{work.RuleID})
+	maxAttempts := work.Channel.MaxAttempts
+	if work.MaxAttemptsOverride != nil {
+		maxAttempts = *work.MaxAttemptsOverride
+	}
+	completed, err := f.store.Complete(ctx, claim, Output{MessageID: messageID, DeliveryID: deliveryID, RequestID: "digest:" + work.ID, RouteKey: work.AggregationKey, Title: title, Content: summary.Body, Level: level, TagsJSON: string(tags), MetadataJSON: string(metadata), MatchedRulesJSON: string(matched), ScheduledAt: work.WindowEnd, CreatedAt: now, ChannelID: work.Channel.ID, TemplateID: work.Template.ID, ChannelName: work.Channel.Name, ProviderType: work.Channel.ProviderType, ChannelConfigVersion: work.Channel.ConfigVersion, TemplateVersion: work.Template.Version, Priority: work.Priority, PayloadJSON: string(raw), PayloadHash: hex.EncodeToString(hash[:]), MaxAttempts: maxAttempts})
+	if err != nil {
+		return err
+	}
+	if !completed {
+		return nil
+	}
+	return nil
+}
+
+func (f *Flusher) fail(ctx context.Context, claim Claim, cause error) error {
+	now := f.clock.Now()
+	failCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, markErr := f.store.MarkError(failCtx, claim, safeError(cause), now)
+	if markErr != nil {
+		return errors.Join(cause, markErr)
+	}
+	return cause
+}
+
+func safeError(err error) string {
+	if err == nil {
+		return "digest rendering failed"
+	}
+	value := err.Error()
+	if len(value) > 1000 {
+		value = value[:1000]
+	}
+	return value
+}
+
+func highestLevel(items []templates.TemplateMessage) string {
+	rank := map[string]int{"debug": 0, "info": 1, "success": 2, "warning": 3, "error": 4, "critical": 5}
+	result := "info"
+	for _, item := range items {
+		if rank[item.Level] > rank[result] {
+			result = item.Level
+		}
+	}
+	return result
+}
+
+func randomToken() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(value[:]), nil
+}
+
+type Service struct {
+	store Store
+	clock clock.Clock
+}
+
+func NewService(store Store, timeSource clock.Clock) *Service {
+	return &Service{store: store, clock: timeSource}
+}
+func (s *Service) List(ctx context.Context, status string, limit int) ([]Bucket, error) {
+	if status != "" && status != "open" && status != "processing" && status != "error" && status != "flushed" {
+		return nil, ErrInvalid
+	}
+	if limit < 1 || limit > 200 {
+		limit = 50
+	}
+	return s.store.List(ctx, status, limit)
+}
+func (s *Service) Get(ctx context.Context, id string) (Bucket, error) { return s.store.Get(ctx, id) }
+func (s *Service) Close(ctx context.Context, id string, actor Actor) error {
+	return s.store.Close(ctx, id, actor, s.clock.Now())
+}
+func (s *Service) Retry(ctx context.Context, id string, actor Actor) error {
+	return s.store.Retry(ctx, id, actor, s.clock.Now())
+}
+func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) { return s.store.Dashboard(ctx) }

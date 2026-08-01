@@ -24,7 +24,7 @@ type envelope struct {
 	RequestID string                          `json:"request_id"`
 }
 type config struct {
-	baseURL, token           string
+	baseURL, token, routeKey string
 	rate, batch, concurrency int
 	duration                 time.Duration
 }
@@ -40,6 +40,7 @@ func run() error {
 	var cfg config
 	flag.StringVar(&cfg.baseURL, "url", "http://127.0.0.1:8080", "NotifyRelay base URL")
 	flag.StringVar(&cfg.token, "token", "", "existing API token")
+	flag.StringVar(&cfg.routeKey, "route-key", "load", "route key for generated load messages")
 	flag.IntVar(&cfg.rate, "rate", 300, "messages per second")
 	flag.DurationVar(&cfg.duration, "duration", 60*time.Second, "load duration")
 	flag.IntVar(&cfg.batch, "batch-size", 1, "messages per request")
@@ -50,7 +51,7 @@ func run() error {
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	if cfg.token == "" {
-		info, err := bootstrap(client, cfg.baseURL)
+		info, err := bootstrap(client, cfg.baseURL, cfg.routeKey)
 		if err != nil {
 			return fmt.Errorf("bootstrap: %w", err)
 		}
@@ -109,7 +110,7 @@ loop:
 func sendBatch(ctx context.Context, client *http.Client, cfg config, end int64) ([]string, error) {
 	messages := make([]map[string]any, cfg.batch)
 	for index := range messages {
-		messages[index] = map[string]any{"title": fmt.Sprintf("load-%d", end-int64(cfg.batch)+int64(index)+1), "content": "notifyload durable ingestion check", "route_key": "load", "level": "info", "metadata": map[string]any{"tool": "notifyload"}}
+		messages[index] = map[string]any{"title": fmt.Sprintf("load-%d", end-int64(cfg.batch)+int64(index)+1), "content": "notifyload durable ingestion check", "route_key": cfg.routeKey, "level": "info", "metadata": map[string]any{"tool": "notifyload"}}
 	}
 	path := "/api/v1/messages"
 	body := any(messages[0])
@@ -170,7 +171,7 @@ func verifyMessages(client *http.Client, cfg config, ids []string) (int64, int64
 	return verified.Load(), failed.Load()
 }
 
-func bootstrap(client *http.Client, baseURL string) (bootstrapInfo, error) {
+func bootstrap(client *http.Client, baseURL, loadRouteKey string) (bootstrapInfo, error) {
 	jar, _ := cookiejar.New(nil)
 	client.Jar = jar
 	passwordBytes := make([]byte, 24)
@@ -203,6 +204,15 @@ func bootstrap(client *http.Client, baseURL string) (bootstrapInfo, error) {
 	}
 	digestRoute := map[string]any{"name": "notifyload digest", "priority": 20, "enabled": true, "stop_on_match": true, "match": map[string]any{"all": []any{map[string]any{"field": "route_key", "op": "eq", "value": "load-digest"}}, "any": []any{}, "none": []any{}}, "targets": []any{map[string]any{"channel_id": channel.ID, "template_id": template.ID, "enabled": true, "delivery_mode": "digest", "delivery_priority": 0, "aggregate_window_ms": 5000, "aggregate_key_template": "{{ .RouteKey }}", "aggregate_max_items": 100, "aggregate_overflow": "count_only"}}}
 	if err := request(context.Background(), client, http.MethodPost, baseURL+"/api/admin/v1/routes", "", csrf, digestRoute, &struct{}{}); err != nil {
+		return bootstrapInfo{}, err
+	}
+	if loadRouteKey != "load" && loadRouteKey != "load-digest" {
+		loadDigestRoute := map[string]any{"name": "notifyload custom digest", "priority": 15, "enabled": true, "stop_on_match": true, "match": map[string]any{"all": []any{map[string]any{"field": "route_key", "op": "eq", "value": loadRouteKey}}, "any": []any{}, "none": []any{}}, "targets": []any{map[string]any{"channel_id": channel.ID, "template_id": template.ID, "enabled": true, "delivery_mode": "digest", "delivery_priority": 0, "aggregate_window_ms": 5000, "aggregate_key_template": "{{ .RouteKey }}", "aggregate_max_items": 100, "aggregate_overflow": "count_only"}}}
+		if err := request(context.Background(), client, http.MethodPost, baseURL+"/api/admin/v1/routes", "", csrf, loadDigestRoute, &struct{}{}); err != nil {
+			return bootstrapInfo{}, err
+		}
+	}
+	if err := request(context.Background(), client, http.MethodPost, baseURL+"/api/admin/v1/channels/"+channel.ID+"/enable", "", csrf, map[string]any{}, &struct{}{}); err != nil {
 		return bootstrapInfo{}, err
 	}
 	var token struct {

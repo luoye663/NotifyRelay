@@ -230,6 +230,9 @@ func validateTarget(target Target) error {
 	if target.DeliveryMode == "digest" && (target.AggregateWindowMS < 1000 || target.AggregateWindowMS > 3600000 || target.AggregateMaxItems < 1 || target.AggregateMaxItems > 1000) {
 		return invalid("digest target")
 	}
+	if target.DeliveryMode == "digest" && !slices.Contains([]string{"count_only", "drop_oldest_sample"}, target.AggregateOverflow) {
+		return invalid("digest overflow")
+	}
 	if target.AggregateKeyTemplate != "" {
 		if len([]rune(target.AggregateKeyTemplate)) > 256 {
 			return invalid("aggregation key template")
@@ -244,6 +247,20 @@ func validateTarget(target Target) error {
 func CompileAggregationKey(source string) (*regexp.Regexp, error) {
 	// Aggregation keys intentionally support only documented scalar placeholders.
 	allowed := regexp.MustCompile(`\{\{\s*(\.RouteKey|\.Level|metadata\s+"[A-Za-z0-9_.]+")\s*\}\}`)
+	for _, match := range allowed.FindAllStringSubmatch(source, -1) {
+		if strings.HasPrefix(match[1], "metadata") {
+			key := strings.Trim(strings.TrimSpace(strings.TrimPrefix(match[1], "metadata")), `"`)
+			parts := strings.Split(key, ".")
+			if len(parts) > 8 {
+				return nil, invalid("aggregation key metadata path")
+			}
+			for _, part := range parts {
+				if part == "" {
+					return nil, invalid("aggregation key metadata path")
+				}
+			}
+		}
+	}
 	remainder := allowed.ReplaceAllString(source, "")
 	if strings.Contains(remainder, "{{") || strings.Contains(remainder, "}}") {
 		return nil, invalid("aggregation key template")

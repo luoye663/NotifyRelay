@@ -24,6 +24,12 @@ func (s TemplateStore) Seed(ctx context.Context, items []templates.Template) err
 			if err != nil {
 				return err
 			}
+			if item.ID == "builtin.digest.summary" {
+				_, err = tx.ExecContext(ctx, `UPDATE message_templates SET name=?,provider_type=?,format=?,subject_template=?,title_template=?,body_template=?,extra_template_json=?,version=?,enabled=1,updated_at_ms=? WHERE id=? AND is_builtin=1 AND version<?`, item.Name, item.ProviderType, item.Draft.Format, nullString(item.Draft.SubjectTemplate), nullString(item.Draft.TitleTemplate), item.Draft.BodyTemplate, string(extra), item.Version, millis(item.UpdatedAt), item.ID, item.Version)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})

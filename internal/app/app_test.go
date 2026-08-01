@@ -88,9 +88,13 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 	if err := application.queue.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if err := application.digest.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
+		_ = application.digest.Close(ctx)
 		_ = application.queue.Close(ctx)
 	})
 	if !application.Ready(context.Background()) {

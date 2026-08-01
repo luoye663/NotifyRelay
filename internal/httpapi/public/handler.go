@@ -135,6 +135,8 @@ func writeIngestError(w http.ResponseWriter, r *http.Request, err error) {
 		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_KEY_CONFLICT", "幂等键已用于不同请求", nil)
 	case errors.Is(err, ingest.ErrNoRoute):
 		response.Error(w, r, http.StatusUnprocessableEntity, "NO_ROUTE_MATCHED", "没有匹配路由", nil)
+	case errors.Is(err, ingest.ErrDigestWindowClosed):
+		response.Error(w, r, http.StatusConflict, "DIGEST_WINDOW_CLOSED", "摘要窗口已关闭", nil)
 	case errors.Is(err, ingest.ErrProtected), errors.Is(err, ingest.ErrOverloaded), errors.Is(err, ingest.ErrClosed):
 		w.Header().Set("Retry-After", "1")
 		response.Error(w, r, http.StatusServiceUnavailable, "INGEST_PROTECTED", "接入暂不可用", nil)

@@ -15,11 +15,15 @@ import (
 
 const (
 	maxPendingDeliveries       = 200000
-	maxOpenDigestBuckets       = 10000
 	maxDatabaseBytes     int64 = 5 << 30
 )
 
-type IngestStore struct{ DB *Database }
+const DefaultMaxOpenDigestBuckets = 10000
+
+type IngestStore struct {
+	DB                   *Database
+	MaxOpenDigestBuckets int
+}
 
 func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing.Target, error) {
 	result := make([]routing.Target, 0, len(ids))
@@ -55,11 +59,11 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 }
 
 func (s IngestStore) Protected(ctx context.Context, immediate bool) error {
-	var pending, open int
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')),(SELECT count(*) FROM digest_buckets WHERE status='open')`).Scan(&pending, &open); err != nil {
+	var pending int
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT count(*) FROM deliveries WHERE status IN ('pending','retry')`).Scan(&pending); err != nil {
 		return err
 	}
-	if (immediate && pending >= maxPendingDeliveries) || open >= maxOpenDigestBuckets {
+	if immediate && pending >= maxPendingDeliveries {
 		return ingest.ErrProtected
 	}
 	databaseBytes := int64(0)
@@ -98,7 +102,7 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 			if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
 				return err
 			}
-			result, err := persistCommand(ctx, tx, command)
+			result, err := persistCommand(ctx, tx, command, s.openBucketLimit())
 			if err != nil {
 				_, _ = tx.ExecContext(ctx, "ROLLBACK TO "+savepoint)
 				_, _ = tx.ExecContext(ctx, "RELEASE "+savepoint)
@@ -120,7 +124,14 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 	return results
 }
 
-func persistCommand(ctx context.Context, tx *sql.Tx, command ingest.PreparedCommand) (ingest.Result, error) {
+func (s IngestStore) openBucketLimit() int {
+	if s.MaxOpenDigestBuckets > 0 {
+		return s.MaxOpenDigestBuckets
+	}
+	return DefaultMaxOpenDigestBuckets
+}
+
+func persistCommand(ctx context.Context, tx *sql.Tx, command ingest.PreparedCommand, openBucketLimit int) (ingest.Result, error) {
 	result := ingest.Result{Messages: make([]ingest.MessageResult, 0, len(command.Messages))}
 	for _, message := range command.Messages {
 		if message.Input.IdempotencyKey != "" {
@@ -156,26 +167,49 @@ func persistCommand(ctx context.Context, tx *sql.Tx, command ingest.PreparedComm
 		}
 		for _, digest := range message.Digests {
 			target := digest.Target
-			_, err = tx.ExecContext(ctx, `INSERT INTO digest_buckets(id,route_target_id,channel_id,template_id,aggregation_key,window_start_ms,window_end_ms,status,item_count,stored_count,dropped_count,max_items,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,'open',1,0,0,?,?,?) ON CONFLICT(route_target_id,aggregation_key,window_start_ms) DO UPDATE SET item_count=item_count+1,updated_at_ms=excluded.updated_at_ms`, digest.ID, target.ID, target.ChannelID, target.TemplateID, digest.AggregationKey, millis(digest.WindowStart), millis(digest.WindowEnd), target.AggregateMaxItems, millis(message.Input.Created), millis(message.Input.Created))
+			var bucketID string
+			var status string
+			var itemCount, stored, maxItems int
+			err = tx.QueryRowContext(ctx, `SELECT id,status,item_count,stored_count,max_items FROM digest_buckets WHERE route_target_id=? AND aggregation_key=? AND window_start_ms=?`, target.ID, digest.AggregationKey, millis(digest.WindowStart)).Scan(&bucketID, &status, &itemCount, &stored, &maxItems)
+			if errors.Is(err, sql.ErrNoRows) {
+				var open int
+				if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM digest_buckets WHERE status='open'`).Scan(&open); err != nil {
+					return ingest.Result{}, err
+				}
+				if open >= openBucketLimit {
+					return ingest.Result{}, ingest.ErrProtected
+				}
+				bucketID, status, itemCount, stored, maxItems = digest.ID, "open", 0, 0, target.AggregateMaxItems
+				_, err = tx.ExecContext(ctx, `INSERT INTO digest_buckets(id,route_target_id,channel_id,template_id,aggregation_key,window_start_ms,window_end_ms,status,item_count,stored_count,dropped_count,max_items,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,'open',0,0,0,?,?,?)`, bucketID, target.ID, target.ChannelID, target.TemplateID, digest.AggregationKey, millis(digest.WindowStart), millis(digest.WindowEnd), maxItems, millis(message.Input.Created), millis(message.Input.Created))
+			} else if err != nil {
+				return ingest.Result{}, err
+			}
 			if err != nil {
 				return ingest.Result{}, err
 			}
-			var bucketID string
-			var stored, maxItems int
-			if err = tx.QueryRowContext(ctx, `SELECT id,stored_count,max_items FROM digest_buckets WHERE route_target_id=? AND aggregation_key=? AND window_start_ms=?`, target.ID, digest.AggregationKey, millis(digest.WindowStart)).Scan(&bucketID, &stored, &maxItems); err != nil {
-				return ingest.Result{}, err
+			if status != "open" {
+				return ingest.Result{}, ingest.ErrDigestWindowClosed
 			}
+			itemCount++
 			if _, err = tx.ExecContext(ctx, `INSERT INTO message_digest_targets(message_id,bucket_id,route_target_id,created_at_ms) VALUES(?,?,?,?)`, message.ID, bucketID, target.ID, millis(message.Input.Created)); err != nil {
 				return ingest.Result{}, err
 			}
 			if stored < maxItems {
-				_, err = tx.ExecContext(ctx, `INSERT INTO digest_bucket_items(bucket_id,message_id,sequence_no,created_at_ms) VALUES(?,?,?,?)`, bucketID, message.ID, stored+1, millis(message.Input.Created))
+				_, err = tx.ExecContext(ctx, `INSERT INTO digest_bucket_items(bucket_id,message_id,sequence_no,created_at_ms) VALUES(?,?,?,?)`, bucketID, message.ID, itemCount, millis(message.Input.Created))
 				if err != nil {
 					return ingest.Result{}, err
 				}
-				_, err = tx.ExecContext(ctx, `UPDATE digest_buckets SET stored_count=stored_count+1 WHERE id=?`, bucketID)
+				_, err = tx.ExecContext(ctx, `UPDATE digest_buckets SET item_count=?,stored_count=stored_count+1,updated_at_ms=? WHERE id=? AND status='open'`, itemCount, millis(message.Input.Created), bucketID)
+			} else if target.AggregateOverflow == "drop_oldest_sample" {
+				_, err = tx.ExecContext(ctx, `DELETE FROM digest_bucket_items WHERE bucket_id=? AND sequence_no=(SELECT min(sequence_no) FROM digest_bucket_items WHERE bucket_id=?)`, bucketID, bucketID)
+				if err == nil {
+					_, err = tx.ExecContext(ctx, `INSERT INTO digest_bucket_items(bucket_id,message_id,sequence_no,created_at_ms) VALUES(?,?,?,?)`, bucketID, message.ID, itemCount, millis(message.Input.Created))
+				}
+				if err == nil {
+					_, err = tx.ExecContext(ctx, `UPDATE digest_buckets SET item_count=?,dropped_count=dropped_count+1,updated_at_ms=? WHERE id=? AND status='open'`, itemCount, millis(message.Input.Created), bucketID)
+				}
 			} else {
-				_, err = tx.ExecContext(ctx, `UPDATE digest_buckets SET dropped_count=dropped_count+1 WHERE id=?`, bucketID)
+				_, err = tx.ExecContext(ctx, `UPDATE digest_buckets SET item_count=?,dropped_count=dropped_count+1,updated_at_ms=? WHERE id=? AND status='open'`, itemCount, millis(message.Input.Created), bucketID)
 			}
 			if err != nil {
 				return ingest.Result{}, err

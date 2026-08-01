@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -184,7 +185,10 @@ func RenderAggregationKey(source string, message Message) string {
 		}
 		key := strings.Trim(strings.TrimSpace(strings.TrimPrefix(expression, "metadata")), `"`)
 		if value, ok := fieldValue("metadata."+key, message); ok {
-			return fmt.Sprint(value)
+			switch value.(type) {
+			case string, bool, json.Number, float64, float32, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+				return fmt.Sprint(value)
+			}
 		}
 		return ""
 	})

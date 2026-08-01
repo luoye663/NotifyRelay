@@ -52,10 +52,133 @@ test("live service login, session recovery, token and logout", async ({
     page
       .locator(".channel-row")
       .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+      .filter({ hasText: "fake · test" })
       .filter({ hasText: "succeeded" }),
   ).toBeVisible({ timeout: 5_000 });
   await page.getByRole("button", { name: "返回" }).click();
   await page.getByRole("button", { name: "管理通道" }).click();
+  const digestChannel = page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` });
+  await digestChannel.getByRole("button", { name: "启用" }).click();
+  const digestSetup = await page.evaluate(async (project) => {
+    const csrf = decodeURIComponent(
+      document.cookie
+        .split("; ")
+        .find((value) => value.startsWith("notifyrelay_csrf="))
+        ?.split("=")[1] ?? "",
+    );
+    const admin = async (path: string, body?: unknown) => {
+      const response = await fetch(`/api/admin/v1${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(body === undefined ? {} : { "X-CSRF-Token": csrf }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const channels = await admin("/channels");
+    const channel = channels.body.data.items.find(
+      (item: { name: string }) => item.name === `fake-edited-${project}`,
+    );
+    const template = await admin("/templates", {
+      name: `digest-target-${project}`,
+      provider_type: "fake",
+      format: "text",
+      subject_template: "",
+      title_template: "{{ .Title }}",
+      body_template: "{{ .Content }}",
+      extra_template_fields: {},
+      enabled: true,
+    });
+    const route = await admin("/routes", {
+      name: `digest-route-${project}`,
+      priority: 5,
+      enabled: true,
+      stop_on_match: true,
+      match: {
+        all: [{ field: "route_key", op: "eq", value: `digest-${project}` }],
+      },
+      targets: [
+        {
+          channel_id: channel.id,
+          template_id: template.body.data.id,
+          enabled: true,
+          delivery_mode: "digest",
+          delivery_priority: 9,
+          aggregate_window_ms: 5000,
+          aggregate_key_template: '{{ metadata "service" }}',
+          aggregate_max_items: 3,
+          aggregate_overflow: "count_only",
+          max_attempts_override: 2,
+        },
+      ],
+    });
+    const token = await admin("/api-tokens", {
+      name: `digest-token-${project}`,
+      scopes: ["messages:send"],
+      rate_per_second: 100,
+      burst: 100,
+    });
+    const submitted = await fetch("/api/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token.body.data.token}`,
+      },
+      body: JSON.stringify({
+        title: "Live digest event",
+        content: "CPU threshold exceeded",
+        route_key: `digest-${project}`,
+        level: "critical",
+        metadata: { service: `live-${project}` },
+      }),
+    });
+    return {
+      channelStatus: channels.status,
+      templateStatus: template.status,
+      routeStatus: route.status,
+      tokenStatus: token.status,
+      submitStatus: submitted.status,
+    };
+  }, testInfo.project.name);
+  expect(digestSetup).toEqual({
+    channelStatus: 200,
+    templateStatus: 201,
+    routeStatus: 201,
+    tokenStatus: 201,
+    submitStatus: 202,
+  });
+  await page.getByRole("button", { name: "返回控制台" }).click();
+  await page.getByRole("button", { name: "摘要桶" }).click();
+  const digestRow = page
+    .locator(".digest-row")
+    .filter({ hasText: `live-${testInfo.project.name}` });
+  await expect(digestRow).toContainText("1 / 1 / 0");
+  page.once("dialog", (dialog) => dialog.accept());
+  await digestRow.getByRole("button", { name: "立即关闭" }).click();
+  await expect(digestRow).toContainText("flushed", { timeout: 5_000 });
+  await digestRow.getByRole("button", { name: "详情" }).click();
+  await expect(page.getByText("输出投递：", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "返回控制台" }).click();
+  await page.getByRole("button", { name: "投递任务" }).click();
+  await expect(
+    page
+      .locator(".channel-row")
+      .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+      .filter({ hasText: "system" })
+      .filter({ hasText: "succeeded" }),
+  ).toBeVisible({ timeout: 5_000 });
+  await page.getByRole("button", { name: "返回" }).click();
+  await page.getByRole("button", { name: "管理通道" }).click();
+  await page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+    .getByRole("button", { name: "禁用" })
+    .click();
   const retryChannel = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` });
@@ -108,6 +231,7 @@ test("live service login, session recovery, token and logout", async ({
     page
       .locator(".channel-row")
       .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+      .filter({ hasText: "fake · test" })
       .filter({ hasText: "succeeded" }),
   ).toHaveCount(2, { timeout: 5_000 });
   await page.getByRole("button", { name: "返回" }).click();

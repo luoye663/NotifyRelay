@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/yourname/notifyrelay/internal/auth"
 	"github.com/yourname/notifyrelay/internal/channels"
+	"github.com/yourname/notifyrelay/internal/digest"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
 	"github.com/yourname/notifyrelay/internal/providers"
@@ -36,11 +37,13 @@ type Handler struct {
 	templates *templates.Service
 	routes    *routing.Service
 	queue     *queue.Service
+	digests   *digest.Service
 	config    Config
 }
 type Dependencies struct {
-	Routes *routing.Service
-	Queue  *queue.Service
+	Routes  *routing.Service
+	Queue   *queue.Service
+	Digests *digest.Service
 }
 type sessionKey struct{}
 
@@ -49,6 +52,7 @@ func New(service *auth.Service, channelService *channels.Service, providerRegist
 	if len(dependencies) > 0 {
 		handler.routes = dependencies[0].Routes
 		handler.queue = dependencies[0].Queue
+		handler.digests = dependencies[0].Digests
 	}
 	return handler
 }
@@ -84,6 +88,11 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/deliveries/{id}", h.getDelivery)
 			r.Get("/dead-letters", h.listDeadLetters)
 		}
+		if h.digests != nil {
+			r.Get("/digest-buckets", h.listDigestBuckets)
+			r.Get("/digest-buckets/{id}", h.getDigestBucket)
+			r.Get("/dashboard/digests", h.digestDashboard)
+		}
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
@@ -118,6 +127,10 @@ func (h *Handler) Routes() http.Handler {
 				r.Post("/deliveries/{id}/cancel", h.cancelDelivery)
 				r.Post("/dead-letters/replay-batch", h.replayDeadBatch)
 				r.Post("/dead-letters/cancel-batch", h.cancelDeadBatch)
+			}
+			if h.digests != nil {
+				r.Post("/digest-buckets/{id}/close", h.closeDigestBucket)
+				r.Post("/digest-buckets/{id}/retry", h.retryDigestBucket)
 			}
 		})
 		r.Get("/api-tokens", h.listTokens)
