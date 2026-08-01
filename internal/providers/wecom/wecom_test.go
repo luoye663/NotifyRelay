@@ -59,8 +59,9 @@ func TestHTTPAndErrcodeClassification(t *testing.T) {
 		{"success", 200, "", `{"errcode":0,"errmsg":"ok"}`, "OK", false, 0},
 		{"bad key", 200, "", `{"errcode":93000,"errmsg":"invalid webhook key"}`, "WECOM_API_ERROR", false, 0},
 		{"business limited", 200, "", `{"errcode":45009,"errmsg":"limited"}`, "RATE_LIMITED", true, 0},
-		{"HTTP limited", 429, "5", `{"errcode":0}`, "RATE_LIMITED", true, 5 * time.Second},
-		{"HTTP server", 503, "", `{"errcode":0}`, "HTTP_SERVER_ERROR", true, 0},
+		{"HTTP 429 malformed", 429, "5", `<html>limited</html>`, "RATE_LIMITED", true, 5 * time.Second},
+		{"HTTP 401 malformed", 401, "", `{`, "UNAUTHORIZED", false, 0},
+		{"HTTP 503 malformed", 503, "", ``, "HTTP_SERVER_ERROR", true, 0},
 		{"missing code", 200, "", `{}`, "MALFORMED_RESPONSE", true, 0},
 	}
 	for _, test := range tests {

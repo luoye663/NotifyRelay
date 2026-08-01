@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,8 +81,42 @@ func TestLimitsAndStatusCodeClassification(t *testing.T) {
 	if len(raw) > feishu.MaxRequestBytes || !utf8.ValidString(text) || !strings.Contains(text, "https://example.com/incident/1") {
 		t.Fatalf("request=%d", len(raw))
 	}
-	if _, err := p.Render(context.Background(), providers.RenderInput{Config: map[string]any{"message_type": "post"}}, providers.CompiledTemplate{Value: providers.TemplateOutput{Body: `{"content":"` + strings.Repeat("x", feishu.MaxRequestBytes) + `"}`}}); err == nil {
-		t.Fatal("oversized post accepted")
+	if len(raw) > feishu.MaxUnsignedRequestBytes {
+		t.Fatalf("unsigned request=%d exceeds signed-safe limit", len(raw))
+	}
+	var sentBytes int
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		sent, readErr := io.ReadAll(request.Body)
+		if readErr != nil {
+			t.Error(readErr)
+		}
+		sentBytes = len(sent)
+		_, _ = writer.Write([]byte(`{"code":0,"msg":"success"}`))
+	}))
+	result := p.Send(context.Background(), map[string]any{"webhook_url": server.URL, "sign_secret": "critical-sign-secret"}, payload)
+	server.Close()
+	if !result.Success || sentBytes <= feishu.MaxUnsignedRequestBytes || sentBytes > feishu.MaxRequestBytes {
+		t.Fatalf("signed result=%+v request=%d", result, sentBytes)
+	}
+
+	criticalPost := ""
+	for size := feishu.MaxUnsignedRequestBytes; size > 0; size-- {
+		candidate := `{"content":[[{"tag":"text","text":"` + strings.Repeat("x", size) + `"}]]}`
+		var object map[string]any
+		if json.Unmarshal([]byte(candidate), &object) != nil {
+			t.Fatal("critical post fixture is invalid")
+		}
+		encoded, _ := json.Marshal(map[string]any{"msg_type": "post", "content": map[string]any{"post": map[string]any{"zh_cn": object}}})
+		if len(encoded) > feishu.MaxUnsignedRequestBytes && len(encoded) <= feishu.MaxRequestBytes {
+			criticalPost = candidate
+			break
+		}
+	}
+	if criticalPost == "" {
+		t.Fatal("could not construct critical structured payload")
+	}
+	if _, err := p.Render(context.Background(), providers.RenderInput{Config: map[string]any{"message_type": "post", "locale": "zh_cn"}}, providers.CompiledTemplate{Value: providers.TemplateOutput{Body: criticalPost}}); err == nil {
+		t.Fatal("structured payload without signature reserve was accepted")
 	}
 
 	tests := []struct {
@@ -96,8 +131,9 @@ func TestLimitsAndStatusCodeClassification(t *testing.T) {
 		{"signature", 200, "", `{"code":19021,"msg":"sign fail"}`, "FEISHU_API_ERROR", false, 0},
 		{"business limited", 200, "7", `{"code":11232,"msg":"limited"}`, "RATE_LIMITED", true, 7 * time.Second},
 		{"legacy HTTP 400 limited", 400, "9", `{"code":11232,"msg":"limited"}`, "RATE_LIMITED", true, 9 * time.Second},
-		{"HTTP limited", 429, "11", `{"code":0,"msg":"ok"}`, "RATE_LIMITED", true, 11 * time.Second},
-		{"HTTP forbidden", 403, "", `{"code":0}`, "FORBIDDEN", false, 0},
+		{"HTTP 429 malformed", 429, "11", `<html>limited</html>`, "RATE_LIMITED", true, 11 * time.Second},
+		{"HTTP 401 malformed", 401, "", `{`, "UNAUTHORIZED", false, 0},
+		{"HTTP 503 malformed", 503, "", ``, "HTTP_SERVER_ERROR", true, 0},
 		{"missing code", 200, "", `{}`, "MALFORMED_RESPONSE", true, 0},
 	}
 	for _, test := range tests {

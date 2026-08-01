@@ -70,21 +70,24 @@ func TestRenderUTF8LimitAndBusinessClassification(t *testing.T) {
 	}
 
 	tests := []struct {
-		name       string
-		status     int
-		body, code string
-		retry      bool
-		wait       time.Duration
+		name               string
+		status             int
+		header, body, code string
+		retry              bool
+		wait               time.Duration
 	}{
-		{"business failure", 200, `{"errcode":310000,"errmsg":"sign not match"}`, "DINGTALK_API_ERROR", false, 0},
-		{"business limited", 200, `{"errcode":410100,"errmsg":"limited"}`, "RATE_LIMITED", true, 10 * time.Minute},
-		{"system busy", 200, `{"errcode":-1,"errmsg":"busy"}`, "DINGTALK_API_ERROR", true, 0},
-		{"HTTP server", 503, `{"errcode":0,"errmsg":"ok"}`, "HTTP_SERVER_ERROR", true, 0},
-		{"missing code", 200, `{}`, "MALFORMED_RESPONSE", true, 0},
+		{"business failure", 200, "", `{"errcode":310000,"errmsg":"sign not match"}`, "DINGTALK_API_ERROR", false, 0},
+		{"business limited", 200, "", `{"errcode":410100,"errmsg":"limited"}`, "RATE_LIMITED", true, 10 * time.Minute},
+		{"system busy", 200, "", `{"errcode":-1,"errmsg":"busy"}`, "DINGTALK_API_ERROR", true, 0},
+		{"HTTP 429 malformed", 429, "13", `<html>limited</html>`, "RATE_LIMITED", true, 13 * time.Second},
+		{"HTTP 401 malformed", 401, "", `{`, "UNAUTHORIZED", false, 0},
+		{"HTTP 503 malformed", 503, "", ``, "HTTP_SERVER_ERROR", true, 0},
+		{"missing code", 200, "", `{}`, "MALFORMED_RESPONSE", true, 0},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", test.header)
 				w.WriteHeader(test.status)
 				_, _ = w.Write([]byte(test.body))
 			}))

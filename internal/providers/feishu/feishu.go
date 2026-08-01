@@ -21,7 +21,14 @@ import (
 	"github.com/yourname/notifyrelay/internal/providers/robotutil"
 )
 
-const MaxRequestBytes = 20 << 10
+const (
+	MaxRequestBytes           = 20 << 10
+	MaxUnsignedRequestBytes   = MaxRequestBytes - maxSignatureOverheadBytes
+	maxTimestampBytes         = 19
+	maxSignatureBytes         = 44
+	maxSignatureOverheadBytes = len(`,"timestamp":""`) + maxTimestampBytes +
+		len(`,"sign":""`) + maxSignatureBytes
+)
 
 type Provider struct {
 	definition providers.ProviderDefinition
@@ -81,11 +88,11 @@ func (p Provider) Render(_ context.Context, input providers.RenderInput, compile
 	switch messageType {
 	case "text":
 		payload = map[string]any{"msg_type": "text", "content": map[string]any{"text": output.Body}}
-		if raw, _ := json.Marshal(payload); len(raw) > MaxRequestBytes {
+		if raw, _ := json.Marshal(payload); len(raw) > MaxUnsignedRequestBytes {
 			if text(input.Config, "oversize_policy") == "reject" {
-				return providers.RenderedPayload{}, errors.New("PAYLOAD_TOO_LARGE: Feishu request exceeds 20 KiB")
+				return providers.RenderedPayload{}, errors.New("PAYLOAD_TOO_LARGE: Feishu request exceeds safe signed limit")
 			}
-			payload["content"].(map[string]any)["text"] = fitText(output.Body, len(raw))
+			payload["content"].(map[string]any)["text"] = fitText(output.Body, len(raw), MaxUnsignedRequestBytes)
 		}
 	case "post":
 		object, err := jsonObject(output.Body)
@@ -106,8 +113,8 @@ func (p Provider) Render(_ context.Context, input providers.RenderInput, compile
 	default:
 		return providers.RenderedPayload{}, errors.New("Feishu message type is invalid")
 	}
-	if raw, _ := json.Marshal(payload); len(raw) > MaxRequestBytes {
-		return providers.RenderedPayload{}, errors.New("PAYLOAD_TOO_LARGE: Feishu structured request exceeds 20 KiB")
+	if raw, _ := json.Marshal(payload); len(raw) > MaxUnsignedRequestBytes {
+		return providers.RenderedPayload{}, errors.New("PAYLOAD_TOO_LARGE: Feishu structured request exceeds safe signed limit")
 	}
 	return providers.RenderedPayload{Value: payload}, nil
 }
@@ -140,31 +147,15 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 	if early != nil {
 		return *early
 	}
-	if response.Oversized {
-		return providers.SendResult{Retryable: response.Status >= 500, HTTPStatus: response.Status, ProviderCode: "RESPONSE_TOO_LARGE", ResponseExcerpt: response.Excerpt, Err: errors.New("Feishu response exceeds 64 KiB")}
-	}
 	var envelope struct {
 		Code          *int   `json:"code"`
 		StatusCode    *int   `json:"StatusCode"`
 		Msg           string `json:"msg"`
 		StatusMessage string `json:"StatusMessage"`
 	}
-	if json.Unmarshal(response.Body, &envelope) != nil {
-		return providers.SendResult{Retryable: response.Status >= 500 || response.Status/100 == 2, HTTPStatus: response.Status, ProviderCode: "MALFORMED_RESPONSE", ResponseExcerpt: response.Excerpt, Err: errors.New("Feishu returned malformed JSON")}
-	}
-	businessCode := 0
-	if envelope.Code != nil {
-		businessCode = *envelope.Code
-	} else if envelope.StatusCode != nil {
-		businessCode = *envelope.StatusCode
-	} else {
-		return providers.SendResult{Retryable: response.Status >= 500 || response.Status/100 == 2, HTTPStatus: response.Status, ProviderCode: "MALFORMED_RESPONSE", ResponseExcerpt: response.Excerpt, Err: errors.New("Feishu response omitted its business status")}
-	}
-	if response.Status/100 == 2 && businessCode == 0 {
-		return providers.SendResult{Success: true, HTTPStatus: response.Status, ProviderCode: "OK", ResponseExcerpt: response.Excerpt}
-	}
 	if response.Status/100 != 2 {
-		if response.Status != http.StatusUnauthorized && response.Status != http.StatusForbidden && (businessCode == 11232 || businessCode == 11233 || businessCode == 99991400) {
+		businessCode, parsed := feishuBusinessCode(response.Body, &envelope)
+		if parsed && response.Status != http.StatusUnauthorized && response.Status != http.StatusForbidden && (businessCode == 11232 || businessCode == 11233 || businessCode == 99991400) {
 			result := failure("RATE_LIMITED", response.Status, true)
 			result.ResponseExcerpt = response.Excerpt
 			result.RetryAfter = retryAfter(response.Header, p.now())
@@ -176,6 +167,16 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 			result.RetryAfter = retryAfter(response.Header, p.now())
 		}
 		return result
+	}
+	if response.Oversized {
+		return providers.SendResult{HTTPStatus: response.Status, ProviderCode: "RESPONSE_TOO_LARGE", ResponseExcerpt: response.Excerpt, Err: errors.New("Feishu response exceeds 64 KiB")}
+	}
+	businessCode, parsed := feishuBusinessCode(response.Body, &envelope)
+	if !parsed {
+		return providers.SendResult{Retryable: true, HTTPStatus: response.Status, ProviderCode: "MALFORMED_RESPONSE", ResponseExcerpt: response.Excerpt, Err: errors.New("Feishu response omitted or malformed its business status")}
+	}
+	if businessCode == 0 {
+		return providers.SendResult{Success: true, HTTPStatus: response.Status, ProviderCode: "OK", ResponseExcerpt: response.Excerpt}
 	}
 	retryable := businessCode == 11232 || businessCode == 11233 || businessCode == 99991400
 	code := "FEISHU_API_ERROR"
@@ -200,15 +201,15 @@ func jsonObject(raw string) (map[string]any, error) {
 	}
 	return value, nil
 }
-func fitText(value string, initialRequestBytes int) string {
+func fitText(value string, initialRequestBytes, limit int) string {
 	encoded, _ := json.Marshal(value)
 	fixedBytes := initialRequestBytes - len(encoded)
-	low, high, best := 0, min(len(value), MaxRequestBytes), ""
+	low, high, best := 0, min(len(value), limit), ""
 	for low <= high {
 		middle := low + (high-low)/2
 		candidate := robotutil.TruncateUTF8(value, middle)
 		raw, _ := json.Marshal(candidate)
-		if fixedBytes+len(raw) <= MaxRequestBytes {
+		if fixedBytes+len(raw) <= limit {
 			best = candidate
 			low = middle + 1
 		} else {
@@ -216,6 +217,23 @@ func fitText(value string, initialRequestBytes int) string {
 		}
 	}
 	return best
+}
+func feishuBusinessCode(raw []byte, envelope *struct {
+	Code          *int   `json:"code"`
+	StatusCode    *int   `json:"StatusCode"`
+	Msg           string `json:"msg"`
+	StatusMessage string `json:"StatusMessage"`
+}) (int, bool) {
+	if json.Unmarshal(raw, envelope) != nil {
+		return 0, false
+	}
+	if envelope.Code != nil {
+		return *envelope.Code, true
+	}
+	if envelope.StatusCode != nil {
+		return *envelope.StatusCode, true
+	}
+	return 0, false
 }
 func retryAfter(header http.Header, now time.Time) time.Duration {
 	if value := header.Get("x-ogw-ratelimit-reset"); value != "" {

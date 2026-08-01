@@ -104,21 +104,13 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 	if early != nil {
 		return *early
 	}
-	if response.Oversized {
-		return providers.SendResult{Retryable: response.Status >= 500, HTTPStatus: response.Status, ProviderCode: "RESPONSE_TOO_LARGE", ResponseExcerpt: response.Excerpt, Err: errors.New("WeCom response exceeds 64 KiB")}
-	}
 	var envelope struct {
 		ErrCode *int   `json:"errcode"`
 		ErrMsg  string `json:"errmsg"`
 	}
-	if json.Unmarshal(response.Body, &envelope) != nil || envelope.ErrCode == nil {
-		return providers.SendResult{Retryable: response.Status >= 500 || response.Status/100 == 2, HTTPStatus: response.Status, ProviderCode: "MALFORMED_RESPONSE", ResponseExcerpt: response.Excerpt, Err: errors.New("WeCom returned malformed JSON")}
-	}
-	if response.Status/100 == 2 && *envelope.ErrCode == 0 {
-		return providers.SendResult{Success: true, HTTPStatus: response.Status, ProviderCode: "OK", ResponseExcerpt: response.Excerpt}
-	}
 	if response.Status/100 != 2 {
-		if response.Status != http.StatusUnauthorized && response.Status != http.StatusForbidden && (*envelope.ErrCode == -1 || *envelope.ErrCode == 45009) {
+		parsed := json.Unmarshal(response.Body, &envelope) == nil && envelope.ErrCode != nil
+		if parsed && response.Status != http.StatusUnauthorized && response.Status != http.StatusForbidden && (*envelope.ErrCode == -1 || *envelope.ErrCode == 45009) {
 			code := "WECOM_API_ERROR"
 			if *envelope.ErrCode == 45009 {
 				code = "RATE_LIMITED"
@@ -136,6 +128,15 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 			result.RetryAfter = outbound.ParseRetryAfter(response.Header.Get("Retry-After"), p.now())
 		}
 		return result
+	}
+	if response.Oversized {
+		return providers.SendResult{HTTPStatus: response.Status, ProviderCode: "RESPONSE_TOO_LARGE", ResponseExcerpt: response.Excerpt, Err: errors.New("WeCom response exceeds 64 KiB")}
+	}
+	if json.Unmarshal(response.Body, &envelope) != nil || envelope.ErrCode == nil {
+		return providers.SendResult{Retryable: true, HTTPStatus: response.Status, ProviderCode: "MALFORMED_RESPONSE", ResponseExcerpt: response.Excerpt, Err: errors.New("WeCom returned malformed JSON")}
+	}
+	if *envelope.ErrCode == 0 {
+		return providers.SendResult{Success: true, HTTPStatus: response.Status, ProviderCode: "OK", ResponseExcerpt: response.Excerpt}
 	}
 	retryable := *envelope.ErrCode == -1 || *envelope.ErrCode == 45009
 	code := "WECOM_API_ERROR"
