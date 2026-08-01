@@ -45,3 +45,11 @@
 - 偏差：一次前端聚合验证因误在仓库根目录执行而以 `ERR_PNPM_NO_PKG_MANIFEST` 退出 1，随后在 `web/` 正确重跑通过；真实浏览器首轮因 Vite 代理保留浏览器 Origin 但后端看到目标 Host 而被 Origin 校验拒绝，修正开发代理 Origin 后重跑通过；首轮明文扫描尝试使用环境中不存在的 `rg`，随后改用可用的 `grep` 严格重跑通过。当前 Node.js 22.22.3 低于目标 Node.js 24，所有 pnpm 命令均出现 engine 警告，未视为 Node 24 验证。
 - 未解决问题：实际远程仓库地址及占位 Go Module 替换值仍未知；Node.js 24 LTS 环境验证尚未执行；生产单二进制静态资源嵌入尚未到计划阶段，当前浏览器开发验收使用 Vite 同源代理。未实现任何 Provider Registry、动态表单、Channel、消息接入、队列或其他阶段 4+ 功能。
 - 下一阶段最小上下文：阶段 3 提供 `auth.Service`、SQLite `AuthStore`、标准管理 API 响应、Session/CSRF 中间件、API Token scope 中间件、Master Key/Secret Manager、统一日志脱敏及 Setup/Login/Auth Store。阶段 4 只能在这些认证边界后实现 Provider Definition/Registry 和动态表单，不应修改已发布 `0001_initial.sql`，也不应让 Provider 配置或 Secret 进入日志、LocalStorage 或公开 DTO。
+
+### 阶段 3 主验收修复
+
+- 完成时间：2026-08-01T13:39:22+08:00
+- 状态：成功
+- 修复提交哈希：`96a34ac6422220375128f243ebfbe9755b401cde`
+- 验收发现与修复：主 Agent 发现阶段 3 提前实现并全局接入了权威文档 13.5 的 HTTP Security Headers。已仅删除 `SecurityHeaders` 函数及 Router 接线，共 12 行；未修改或削弱 Session、CSRF、Origin、Cookie、可信代理、日志脱敏或其他阶段 3 功能，也未实现阶段 4+ 内容。
+- 验证摘要：`gofmt -w ./cmd ./internal`、`go test ./...`、`go vet ./...`、`pnpm --dir web lint`、`pnpm --dir web test --run`、`make check` 和 `git diff --check` 均退出 0；源码检索确认不再存在 Security Header 实现或接线，SQLite/Key 运行文件扫描为空。Node.js 仍为 22.22.3，pnpm 命令继续出现目标 Node 24 engine 警告。

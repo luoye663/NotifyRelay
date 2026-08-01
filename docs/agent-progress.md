@@ -43,3 +43,12 @@
 - 偏差与风险：执行环境 Node.js 22.22.3 低于目标 Node.js 24，未进行 Node 24 验证；实际远程地址和占位 Go Module 仍未知；生产静态资源嵌入未到计划阶段；不包含阶段 4 Provider Registry/DynamicForm 或任何后续业务。
 - 下一阶段最小上下文：可复用 `auth.Service.RequireAPIToken`、管理 Session/CSRF 边界、SQLite 显式事务 Store、`secrets.Manager` 和统一响应/脱敏。阶段 4 仅实现 Provider 契约、Registry、Schema 校验、Definition API 与动态表单，不修改 `0001_initial.sql`，不提前实现 Channel CRUD。
 - 实现提交哈希：`9dc39c0163575b9d6a94ad1702cd95c6d9bf684c`
+
+### 阶段 3 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T13:39:22+08:00
+- 验收问题：`internal/httpapi/middleware` 的完整 Security Headers 和 Router 全局接线属于权威文档 13.5 的后续安全加固，超出阶段 3 范围。
+- 修复内容：删除 `SecurityHeaders` 实现及唯一 Router 接线，共删除 12 行；无专属测试或文档需要同步删除。保留全部阶段 3 Session/CSRF/Origin/Cookie/可信代理/日志脱敏/Auth/Token 功能，未触及阶段 4+。
+- 命令与退出码：`gofmt -w ./cmd ./internal` (0)；`go test ./...` (0)；`go vet ./...` (0)；`pnpm --dir web lint` (0，Node 22.22.3 engine 警告)；`pnpm --dir web test --run` (0，Node 22.22.3 engine 警告)；`make check` (0，包含 race、API 类型检查和前端构建)；`git diff --check` (0)；Security Header 源码检索和 SQLite/Key 运行文件扫描为空。
+- 修复提交哈希：`96a34ac6422220375128f243ebfbe9755b401cde`
