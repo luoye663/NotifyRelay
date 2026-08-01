@@ -35,6 +35,7 @@ type serverOptions struct {
 	username      string
 	password      string
 	authCode      int
+	authStage     string
 	failCommand   string
 	failCode      int
 	stallGreeting bool
@@ -175,6 +176,60 @@ func TestDirectTLSPlainAndAuthenticationMechanisms(t *testing.T) {
 	}
 }
 
+func TestAuthenticationReplyClassificationAtEveryChallenge(t *testing.T) {
+	tests := []struct {
+		mechanism string
+		stage     string
+		code      int
+	}{
+		{mechanism: "PLAIN", stage: "initial", code: 454},
+		{mechanism: "PLAIN", stage: "initial", code: 535},
+		{mechanism: "LOGIN", stage: "initial", code: 454},
+		{mechanism: "LOGIN", stage: "initial", code: 535},
+		{mechanism: "LOGIN", stage: "username", code: 454},
+		{mechanism: "LOGIN", stage: "username", code: 535},
+		{mechanism: "LOGIN", stage: "password", code: 454},
+		{mechanism: "LOGIN", stage: "password", code: 535},
+	}
+	for _, test := range tests {
+		name := strings.ToLower(test.mechanism) + " " + test.stage + " " + strconv.Itoa(test.code)
+		t.Run(name, func(t *testing.T) {
+			username, password := "relay-user", "smtp-password-credential"
+			server := newSMTPServer(t, serverOptions{startTLS: true, auth: []string{test.mechanism}, username: username, password: password, authCode: test.code, authStage: test.stage})
+			provider := testProvider(t, Options{RootCAs: server.tls.roots, Random: sequence("id")})
+			cfg := smtpConfig(server, "starttls")
+			cfg["username"], cfg["password"] = username, password
+			result := sendText(t, provider, cfg)
+			wantCode, wantRetry := "AUTH_FAILED", false
+			if test.code == 454 {
+				wantCode, wantRetry = "AUTH_TEMPORARY", true
+			}
+			if result.ProviderCode != wantCode || result.HTTPStatus != test.code || result.Retryable != wantRetry {
+				t.Fatalf("result = %+v", result)
+			}
+			combined := fmt.Sprint(result.Err) + result.ResponseExcerpt + result.ProviderCode
+			for _, credential := range []string{username, password, base64.StdEncoding.EncodeToString([]byte(username)), base64.StdEncoding.EncodeToString([]byte(password))} {
+				if strings.Contains(combined, credential) {
+					t.Fatalf("credential leaked in result: %q", combined)
+				}
+			}
+		})
+	}
+}
+
+func TestAuthenticationContextTakesPriorityOverSMTPReply(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if result := authFailure(canceled, &textproto.Error{Code: 454, Msg: "temporary"}); result.ProviderCode != "CONTEXT_CANCELED" || !result.Retryable {
+		t.Fatalf("canceled result = %+v", result)
+	}
+	timedOut, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	if result := authFailure(timedOut, &textproto.Error{Code: 454, Msg: "temporary"}); result.ProviderCode != "TIMEOUT" || !result.Retryable {
+		t.Fatalf("timeout result = %+v", result)
+	}
+}
+
 func TestTLSVerificationSTARTTLSAdvertisementAndSMTPClassification(t *testing.T) {
 	t.Run("untrusted certificate", func(t *testing.T) {
 		server := newSMTPServer(t, serverOptions{directTLS: true})
@@ -245,6 +300,36 @@ func TestValidationRejectsInjectionDisplayNamesDuplicatesAndPlainCredentials(t *
 	}
 	if _, err := provider.Render(context.Background(), providers.RenderInput{Config: map[string]any{"host": "localhost", "subject_prefix": "bad\r\n"}}, providers.CompiledTemplate{Value: providers.TemplateOutput{Subject: "subject", Body: "body"}}); err == nil {
 		t.Fatal("render accepted injected subject")
+	}
+}
+
+func TestRenderRejectsExpandedFinalPartsAndPayload(t *testing.T) {
+	provider := testProvider(t, Options{Random: sequence("id", "boundary")})
+	tests := []struct {
+		name     string
+		format   string
+		body     string
+		sendHTML bool
+	}{
+		{name: "escaped html part", format: "text", body: strings.Repeat("&", MaxBodyBytes/2), sendHTML: true},
+		{name: "normalized text part", format: "text", body: strings.Repeat("\n", MaxBodyBytes/2+1)},
+		{name: "combined snapshot", format: "html", body: strings.Repeat("x", MaxPayloadBytes/2), sendHTML: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := provider.Render(context.Background(), providers.RenderInput{Config: map[string]any{"host": "localhost", "send_html": test.sendHTML}}, providers.CompiledTemplate{Value: providers.TemplateOutput{Format: test.format, Subject: "Ready", Body: test.body}})
+			if err == nil || !strings.Contains(err.Error(), "PAYLOAD_TOO_LARGE") {
+				t.Fatalf("render error = %v", err)
+			}
+		})
+	}
+
+	server := newSMTPServer(t, serverOptions{})
+	cfg := smtpConfig(server, "plain")
+	oversized := providers.RenderedPayload{Value: map[string]any{"subject": "Ready", "text": "body", "html": strings.Repeat("&", MaxBodyBytes+1), "message_id": "<fixed@localhost>", "date": "Sat, 01 Aug 2026 12:34:56 +0000", "boundary": "notifyrelay-fixed"}}
+	result := provider.Send(context.Background(), cfg, oversized)
+	if result.ProviderCode != "PAYLOAD_INVALID" || result.Retryable || server.capture.calls.Load() != 0 {
+		t.Fatalf("defensive send result=%+v calls=%d", result, server.capture.calls.Load())
 	}
 }
 
@@ -389,8 +474,8 @@ func (s *smtpServer) handle(raw net.Conn) {
 			s.capture.mu.Lock()
 			s.capture.auth = mechanism
 			s.capture.mu.Unlock()
-			if s.options.authCode != 0 {
-				writeSMTP(writer, fmt.Sprintf("%d authentication failed", s.options.authCode))
+			if s.options.authCode != 0 && (s.options.authStage == "" || s.options.authStage == "initial") {
+				writeSMTP(writer, fmt.Sprintf("%d authentication failed %s", s.options.authCode, argument))
 				continue
 			}
 			if mechanism == "PLAIN" {
@@ -408,8 +493,16 @@ func (s *smtpServer) handle(raw net.Conn) {
 			} else {
 				writeSMTP(writer, "334 VXNlcm5hbWU6")
 				encodedUser, _ := reader.ReadLine()
+				if s.options.authCode != 0 && s.options.authStage == "username" {
+					writeSMTP(writer, fmt.Sprintf("%d authentication failed %s", s.options.authCode, encodedUser))
+					continue
+				}
 				writeSMTP(writer, "334 UGFzc3dvcmQ6")
 				encodedPassword, _ := reader.ReadLine()
+				if s.options.authCode != 0 && s.options.authStage == "password" {
+					writeSMTP(writer, fmt.Sprintf("%d authentication failed %s", s.options.authCode, encodedPassword))
+					continue
+				}
 				user, _ := base64.StdEncoding.DecodeString(encodedUser)
 				password, _ := base64.StdEncoding.DecodeString(encodedPassword)
 				if string(user) != s.options.username || string(password) != s.options.password {

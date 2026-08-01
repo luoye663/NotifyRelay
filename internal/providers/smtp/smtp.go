@@ -32,6 +32,7 @@ import (
 const (
 	MaxSubjectBytes = 512
 	MaxBodyBytes    = 1 << 20
+	MaxPayloadBytes = 1 << 20
 )
 
 type Options struct {
@@ -181,19 +182,14 @@ func (p Provider) Render(_ context.Context, input providers.RenderInput, compile
 	if invalidHeaderValue(subject) || invalidHeaderControl(subject) || len(subject) > MaxSubjectBytes {
 		return providers.RenderedPayload{}, errors.New("SMTP subject is invalid or exceeds 512 bytes")
 	}
-	if len(output.Body) > MaxBodyBytes {
-		return providers.RenderedPayload{}, errors.New("SMTP body exceeds 1 MiB")
-	}
-	messageIDToken, err := p.options.Random()
-	if err != nil || !validToken(messageIDToken) {
-		return providers.RenderedPayload{}, errors.New("SMTP Message-ID could not be generated")
-	}
 	host := text(input.Config, "host")
 	if !validHost(host) {
 		return providers.RenderedPayload{}, errors.New("SMTP host is invalid")
 	}
-	messageID := "<" + messageIDToken + "@" + host + ">"
-	item := payload{Subject: subject, Text: normalizeCRLF(output.Body), MessageID: messageID, Date: p.options.Now().Format(time.RFC1123Z)}
+	if len(output.Body) > MaxBodyBytes {
+		return providers.RenderedPayload{}, errors.New("PAYLOAD_TOO_LARGE: SMTP body exceeds 1 MiB")
+	}
+	item := payload{Subject: subject, Text: normalizeCRLF(output.Body)}
 	if boolean(input.Config, "send_html") {
 		if output.Format == "html" {
 			item.HTML = normalizeCRLF(output.Body)
@@ -204,6 +200,17 @@ func (p Provider) Render(_ context.Context, input providers.RenderInput, compile
 		} else {
 			item.HTML = "<pre>" + html.EscapeString(output.Body) + "</pre>"
 		}
+	}
+	if len(item.Text) > MaxBodyBytes || len(item.HTML) > MaxBodyBytes {
+		return providers.RenderedPayload{}, errors.New("PAYLOAD_TOO_LARGE: SMTP MIME part exceeds 1 MiB")
+	}
+	messageIDToken, err := p.options.Random()
+	if err != nil || !validToken(messageIDToken) {
+		return providers.RenderedPayload{}, errors.New("SMTP Message-ID could not be generated")
+	}
+	item.MessageID = "<" + messageIDToken + "@" + host + ">"
+	item.Date = p.options.Now().Format(time.RFC1123Z)
+	if item.HTML != "" {
 		boundary, boundaryErr := p.options.Random()
 		if boundaryErr != nil || !validToken(boundary) || len("notifyrelay-")+len(boundary) > 70 {
 			return providers.RenderedPayload{}, errors.New("SMTP MIME boundary could not be generated")
@@ -213,6 +220,10 @@ func (p Provider) Render(_ context.Context, input providers.RenderInput, compile
 	result := map[string]any{"subject": item.Subject, "text": item.Text, "message_id": item.MessageID, "date": item.Date}
 	if item.HTML != "" {
 		result["html"], result["boundary"] = item.HTML, item.Boundary
+	}
+	raw, err := json.Marshal(result)
+	if err != nil || len(raw) > MaxPayloadBytes {
+		return providers.RenderedPayload{}, errors.New("PAYLOAD_TOO_LARGE: SMTP payload exceeds 1 MiB")
 	}
 	return providers.RenderedPayload{Value: result}, nil
 }
@@ -403,11 +414,7 @@ func (s *session) authenticate(username, password string) *providers.SendResult 
 		return &result
 	}
 	if err != nil {
-		result := protocolFailure(s.ctx, "AUTH", err, false)
-		if s.ctx.Err() == nil {
-			result.ProviderCode = "AUTH_FAILED"
-			result.Retryable = false
-		}
+		result := authFailure(s.ctx, err)
 		return &result
 	}
 	return nil
@@ -587,6 +594,10 @@ func validatePayload(item payload) error {
 	if item.HTML != "" && (!validToken(strings.TrimPrefix(item.Boundary, "notifyrelay-")) || !strings.HasPrefix(item.Boundary, "notifyrelay-") || len(item.Boundary) > 70) {
 		return errors.New("invalid boundary")
 	}
+	raw, err := json.Marshal(item)
+	if err != nil || len(raw) > MaxPayloadBytes {
+		return errors.New("payload exceeds limit")
+	}
 	return nil
 }
 
@@ -633,6 +644,21 @@ func protocolFailure(ctx context.Context, phase string, err error, retry4xx bool
 		return providers.SendResult{Retryable: retryable, HTTPStatus: smtpErr.Code, ProviderCode: "SMTP_" + phase + "_" + class, Err: errors.New("SMTP server rejected the " + strings.ToLower(phase) + " stage")}
 	}
 	return providers.SendResult{Retryable: true, ProviderCode: "SMTP_" + phase + "_IO_ERROR", Err: errors.New("SMTP session ended during the " + strings.ToLower(phase) + " stage")}
+}
+
+func authFailure(ctx context.Context, err error) providers.SendResult {
+	result := protocolFailure(ctx, "AUTH", err, true)
+	if ctx.Err() != nil {
+		return result
+	}
+	if result.HTTPStatus >= 400 && result.HTTPStatus < 500 {
+		result.ProviderCode = "AUTH_TEMPORARY"
+		result.Retryable = true
+	} else if result.HTTPStatus >= 500 && result.HTTPStatus < 600 {
+		result.ProviderCode = "AUTH_FAILED"
+		result.Retryable = false
+	}
+	return result
 }
 
 func networkFailure(ctx context.Context, err error, tlsPhase bool) providers.SendResult {
