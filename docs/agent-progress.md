@@ -272,3 +272,15 @@
 - 清理与边界：live/load 日志无 ERROR、SQLite lock/BUSY/panic，Master Key `0600`，优雅停止后无 WAL/SHM、notifyd/Vite 或临时 DB/Key；未修改 0001/0002，未实现阶段 11 完整管理端/SSE、阶段 12 运维全集或阶段 13安全头，未创建阶段 11 Agent。
 - 阶段 11 最小交接：摘要管理 API/UI 已具备列表、状态过滤、详情、人工关闭/错误重试和压缩比，可纳入完整管理导航与统一 API Client；阶段 11 只需按既有 Delivery/Route/Token 模式补全其他页面、Cursor/FTS/Timeline/Dead 批量/SSE，不应重写 Digest Store/Flusher、改变晚到与租约语义或新增迁移。
 - 实现提交哈希：`8b221eb5e4899105c5f3b0d875082218d21ae1e8`
+
+### 阶段 10 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T20:03:04+08:00
+- 主验收失败：Flusher 运行 context 从 background 派生，`Start` 父 context 取消不生效；shutdown 导致的 canceled/deadline 会走 `MarkError`，把正常关闭时已领取桶误标 error，并可能逐桶执行 background 写。人工 Close 只缩短 `window_end_ms` 但状态仍 open，Ingest 未读取实际窗口结束时间，因此 Close 返回后到 Claim 前仍可追加，过期未 Claim 桶也会受 ticker 时机影响。
+- 修复内容：Flusher 运行 context 改为派生自 `Start(ctx)`；以 lifecycle mutex、每次运行独立 `done` 和原子 Ready 发布实现无额外等待 goroutine 的 Close。父取消/截止后立即停止处理剩余 claims；仅当 cause 是 context canceled/deadline 且运行 context 已结束时跳过 `MarkError`，processing 桶保留原 lease，由启动/周期恢复重新打开。真正模板/配置/归档错误仍进入 error。Ingest 在同一写事务读取真实 `window_end_ms`，严格执行 `message.Created >= window_end` 返回 `ErrDigestWindowClosed`；新桶也在 max-open 计数及插入前检查计算窗口。人工 Close 写入 end=now 后立即封口，无迁移。
+- V1 决策：摘要窗口零迟到容忍。未来且 open 的桶允许合并；人工关闭、自然过期或边界恰好等于 end 均拒绝。已存在的相同幂等请求仍优先复用且不增计数；新迟到请求以公共 `409 DIGEST_WINDOW_CLOSED` 整体回滚。SQLite 单写事务继续决定 Ingest/Close/Claim 的原子先后。
+- 确定性测试：4 桶 Claim 后在首个 `LoadClaim` 协调点取消父 context，Close 在 1 秒预算内返回，`processing=4 error=0 digest.error audits=0` 且 Ready=false；lease 到期恢复 4 桶并精确生成 4 Message/Delivery，重复 Flush 无重复输出。覆盖 future open 合并、manual Close 后立即拒绝且 count/message 不变、expired open 未 Claim 拒绝、新建旧 scheduled 窗口拒绝、`Created==end` 拒绝、正常当前窗口、含一条有效消息的 atomic batch 整体回滚；既有 max-open、幂等、两种 overflow、1500 并发及 Fake success 全部回归。
+- 验证与 live：阶段五条、定向 race `-count=10`、Digest lifecycle race `-count=20`、`go test -race ./...`、`make check`、`make build`、默认 Playwright、最终全新 desktop/mobile live E2E、diff/0001/0002 零差异均退出 0。live 两端在人工关闭响应后立即重投均得到 `409 DIGEST_WINDOW_CLOSED`，最终 DB 为 `buckets=2 items=2 links=2 late_messages=0 outputs=2 succeeded=2 error=0 processing=0`。Node.js 22.22.3 保留目标 Node 24 engine 警告。
+- 清理与边界：服务优雅关闭日志无 ERROR、context canceled/deadline、lock/BUSY/panic；Key `0600`，无 WAL/SHM、notifyd/Vite、临时 DB/Key。只修复阶段 10，不改迁移，不进入阶段 11，也未创建阶段 11 Agent。
+- 修复提交哈希：`f41c0bb4ae774c7183ebe4c4fb3c1ee4d0e400da`

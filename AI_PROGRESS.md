@@ -263,3 +263,12 @@
 - 验证摘要：阶段五条、定向及全量 race、`make check`、`make build`、默认/最终 live Playwright、API 类型一致性、diff 与迁移零差异均退出 0。首轮 live 暴露状态仅颜色不可读，第二轮暴露旧成功总数断言未区分新增 system Delivery，分别修复后第三个全新库通过；前端首轮 lint 的浏览器全局规则和负载前缺少 `--route-key` 也均修正并完整重跑。日志无 ERROR/lock/BUSY/panic，Key `0600`，无 WAL/SHM/进程/临时数据残留。
 - 偏差与边界：Node.js 22.22.3 低于目标 Node 24，pnpm engine 警告如实保留；未在 Node 24 验证。未修改 0001/0002，未实现阶段 11 完整管理端或 SSE、阶段 12 retention/backup/metrics 全集、阶段 13安全头，也未创建阶段 11 Agent。
 - 阶段 11 最小交接：直接复用 Digest API/UI 并纳入完整导航和统一 API Client；补全其他管理页面、Cursor、FTS、Delivery Timeline、Dead 批量与 SSE 即可。不要重写 Flusher/Store、放宽 frozen bucket 晚到写入、改变 token 条件完成或新增摘要迁移。
+
+### 阶段 10 主验收修复
+
+- 状态：成功
+- 完成时间：2026-08-01T20:03:04+08:00
+- 修复提交哈希：`f41c0bb4ae774c7183ebe4c4fb3c1ee4d0e400da`
+- 验收问题与修复：Flusher 不再从 background 创建运行 context，而是从 `Start` 父 context 派生；lifecycle mutex + 独立 done 保证父取消传播、Ready 先变 false、Close 无额外等待 goroutine并在 DB 关闭前收敛。shutdown canceled/deadline 不再 `MarkError`，剩余 processing lease 等待恢复；真实 render/config/archive 错误仍为 error。Ingest 事务读取桶实际 `window_end_ms`，新旧桶统一执行 `Created >= end` 的 V1 零迟到拒绝，因此人工 Close 返回后、自然过期未 Claim、新建旧 scheduled 窗口及 end 边界都稳定返回 `409 DIGEST_WINDOW_CLOSED` 并原子回滚；future open 正常合并。
+- 验证证据：协调测试在 4 桶已 Claim、首个 Load 阻塞时取消，得到 processing 4/error 0/error audit 0，lease 恢复后精确 4 个输出且重复 flush 不重复。补齐 manual/expired/new-old/equal-boundary/current/atomic rollback 测试，并回归 1500 并发、max-open、幂等、drop-oldest/count-only和 Fake Queue。定向 race 10/20 轮、全量 race、阶段五条、`make check`、`make build`、默认及全新 desktop/mobile live 均退出 0；live 立即迟到均 409，DB `buckets=2 items=2 links=2 late_messages=0 outputs=2 succeeded=2 error=0 processing=0`。
+- 环境与边界：Node 22.22.3 仍有目标 Node 24 engine 警告。日志无 ERROR/context canceled/deadline/SQLite lock/BUSY/panic，Key `0600`，无 WAL/SHM、进程或临时运行文件。只修复阶段 10，0001/0002 零差异，未进入或创建阶段 11 Agent。
