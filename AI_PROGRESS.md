@@ -303,3 +303,10 @@
 - 验收：1001 清理边界、并发写 Backup、CLI、re-auth、metrics race/标签、Dashboard Clock、只读 DB/data dir/disk ready、SSE warning/Flusher 均有测试。最终阶段五条、race、maintenance `-count=5`、`make check/build/e2e`、OpenAPI、diff、迁移零差异全 0；默认 `2 passed/3 skipped`，最终全新 live `5 passed`。desktop/mobile 均执行维护/备份且 backup 期间各继续 20 个 Fake 接入，SSE 200，CLI verify=ok，无 ERROR/500/BUSY/lock/panic。
 - 修复、环境与边界：修复 live dialog/notice、首次 backup 目录、reader integrity 锁、HTTP Flusher；一次 `make check` 因 warning 注入未越阈值失败，修正后 race 5 次和完整检查通过。Node 22.22.3 低于目标 24，pnpm 11.5.1 警告保留；Go 1.26.5。Key `0600`，优雅 checkpoint busy=0/shutdown 35ms，无临时数据/process；无 0003，未进入 13/14/15，未创建 13 Agent。
 - 阶段 13 交接：继续 Header/Trusted Proxy、脱敏、Generic SSRF 绕过、注入、Session/CSRF/Origin、mutation 审计和 govuln/audit；保持 Metrics/re-auth/proxy Secret 边界，不提前做 restore、长稳或容器发布。
+
+### 阶段 12 主验收修复
+
+- 状态与提交：成功；完成时间 2026-08-01T22:40:58+08:00；修复提交 `2d2bdfcb1417ef42efaea11b3decd417f6b417f4`。失败为 pure digest `aggregated` 永不清、dead digest错误按7天、partial无dead遗留；DB size保护未进入ready/warning；Serve异常漏Maintenance/checkpoint/auth flush。
+- Retention：terminal bucket按 output any dead 使用30天，否则7天，先分批删除 bucket/target/sample，再选择无任何 digest引用且无活动Delivery的Message，每事务<=1000。aggregated和completed类按7天；failed/partial含dead按30天，否则7天。固定Clock覆盖success/dead/cancelled、open/processing/error、lease、partial、normal/test/system output、idempotency释放及1001边界。
+- Storage/lifecycle：单一 `EvaluateStorage` 统一 DB+WAL max、free bytes/percent和probe error，供Ingest/ready/warning/Dashboard；App复用同一动态Settings，DB limit `/readyz` 503，warning限频。signal、Serve异常及worker startup error进入幂等共同shutdown，完整停止组件、checkpoint和flush activity；失败listener验证无Maintenance/worker goroutine、checkpoint一次、Session activity落库和原错误保留。
+- 验收：阶段五条、完整race、App/Maintenance race `-count=5`、`make check/build/e2e`、OpenAPI/diff/迁移均0；默认 `2 passed/3 skipped`。Live两次并行先后因既有Digest关闭立即重投和Dead等待时序失败，mobile均通过；全新库单worker顺序desktop/mobile最终 `5 passed`。ready/metrics 200、CLI backup verify=ok、无ERROR/500/BUSY/lock/panic，Key0600，checkpoint busy0、shutdown37ms。Node22.22.3警告保留；临时数据/process清理，无迁移/0003，不进入13。
