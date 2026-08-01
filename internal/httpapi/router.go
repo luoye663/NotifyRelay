@@ -32,7 +32,6 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	router.Use(appmiddleware.Recoverer(logger))
 	router.Use(appmiddleware.AccessLog(logger, timeSource))
 	router.Use(appmiddleware.BodyLimit(appmiddleware.MaxBodyBytes))
-	router.Use(appmiddleware.SecurityHeaders)
 
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusOK, "ok")
