@@ -283,6 +283,13 @@ func (r *runtime) run(ctx context.Context) {
 			lease = 180 * time.Second
 		}
 		items, err := r.manager.store.ClaimDue(ctx, r.channel.ID, r.manager.owner, allowed, now, now.Add(lease))
+		unused := allowed
+		if err == nil {
+			unused -= len(items)
+		}
+		r.mu.Lock()
+		r.limiter.refund(unused)
+		r.mu.Unlock()
 		if err != nil {
 			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 				return
@@ -464,6 +471,12 @@ func (b *tokenBucket) take(now time.Time, max int) int {
 	n := min(max, int(b.tokens))
 	b.tokens -= float64(n)
 	return n
+}
+
+func (b *tokenBucket) refund(count int) {
+	if count > 0 {
+		b.tokens = math.Min(b.burst, b.tokens+float64(count))
+	}
 }
 
 type Service struct {

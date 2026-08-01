@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -194,6 +195,156 @@ func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
 	})
 }
 
+func TestIdleSchedulerPreservesLowRateBurst(t *testing.T) {
+	db := openQueueDB(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
+	if _, err := db.Write.Exec(`UPDATE channels SET rate_per_second=.25,burst=1,max_concurrency=1 WHERE id='channel'`); err != nil {
+		t.Fatal(err)
+	}
+	store := newClaimObservedStore(sqlite.QueueStore{DB: db}, 3)
+	manager := newManagerWithStoreClock(t, store, successProvider(), clock.Fixed{Time: now})
+	startManager(t, manager)
+	waitSignal(t, store.emptyDone, "three empty scheduler polls")
+	started := time.Now()
+	seedRuntimeDelivery(t, db, "channel", "after-idle", "normal", now)
+	waitStatusWithin(t, db, "after-idle", "succeeded", 500*time.Millisecond)
+	if elapsed := time.Since(started); elapsed >= 500*time.Millisecond {
+		t.Fatalf("idle burst delivery took %v", elapsed)
+	}
+}
+
+func TestPartialClaimReturnsUnusedBurst(t *testing.T) {
+	db := openQueueDB(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
+	if _, err := db.Write.Exec(`UPDATE channels SET rate_per_second=.25,burst=3,max_concurrency=3 WHERE id='channel'`); err != nil {
+		t.Fatal(err)
+	}
+	seedRuntimeDelivery(t, db, "channel", "first", "normal", now)
+	store := newClaimObservedStore(sqlite.QueueStore{DB: db}, 0)
+	releaseFirstClaim := store.blockFirstClaim()
+	manager := newManagerWithStoreClock(t, store, successProvider(), clock.Fixed{Time: now})
+	startManager(t, manager)
+	if count := waitClaim(t, store.claimed, "first partial claim"); count != 1 {
+		t.Fatalf("first claim count = %d, want 1", count)
+	}
+	seedRuntimeDelivery(t, db, "channel", "second", "normal", now)
+	seedRuntimeDelivery(t, db, "channel", "third", "normal", now)
+	close(releaseFirstClaim)
+	if count := waitClaim(t, store.claimed, "remaining burst claim"); count != 2 {
+		t.Fatalf("second claim count = %d, want 2", count)
+	}
+	waitStatusWithin(t, db, "second", "succeeded", 500*time.Millisecond)
+	waitStatusWithin(t, db, "third", "succeeded", 500*time.Millisecond)
+}
+
+func TestClaimErrorReturnsReservedBurst(t *testing.T) {
+	db := openQueueDB(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
+	if _, err := db.Write.Exec(`UPDATE channels SET rate_per_second=.25,burst=1,max_concurrency=1 WHERE id='channel'`); err != nil {
+		t.Fatal(err)
+	}
+	seedRuntimeDelivery(t, db, "channel", "after-error", "normal", now)
+	store := &firstClaimErrorStore{Store: sqlite.QueueStore{DB: db}, failed: make(chan struct{})}
+	manager := newManagerWithStoreClock(t, store, successProvider(), clock.Fixed{Time: now})
+	startManager(t, manager)
+	waitSignal(t, store.failed, "injected ClaimDue error")
+	waitStatusWithin(t, db, "after-error", "succeeded", 500*time.Millisecond)
+}
+
+type firstClaimErrorStore struct {
+	queue.Store
+	mu     sync.Mutex
+	failed chan struct{}
+	done   bool
+}
+
+func (s *firstClaimErrorStore) ClaimDue(ctx context.Context, channelID, owner string, limit int, now, leaseUntil time.Time) ([]queue.ClaimedDelivery, error) {
+	s.mu.Lock()
+	if !s.done {
+		s.done = true
+		close(s.failed)
+		s.mu.Unlock()
+		return nil, errors.New("injected claim failure")
+	}
+	s.mu.Unlock()
+	return s.Store.ClaimDue(ctx, channelID, owner, limit, now, leaseUntil)
+}
+
+type claimObservedStore struct {
+	queue.Store
+	mu                sync.Mutex
+	emptyTarget       int
+	emptyCount        int
+	emptyDone         chan struct{}
+	emptyOnce         sync.Once
+	claimed           chan int
+	firstClaimRelease <-chan struct{}
+	firstClaimBlocked bool
+}
+
+func newClaimObservedStore(store queue.Store, emptyTarget int) *claimObservedStore {
+	return &claimObservedStore{Store: store, emptyTarget: emptyTarget, emptyDone: make(chan struct{}), claimed: make(chan int, 8)}
+}
+
+func (s *claimObservedStore) blockFirstClaim() chan struct{} {
+	release := make(chan struct{})
+	s.firstClaimRelease = release
+	return release
+}
+
+func (s *claimObservedStore) ClaimDue(ctx context.Context, channelID, owner string, limit int, now, leaseUntil time.Time) ([]queue.ClaimedDelivery, error) {
+	items, err := s.Store.ClaimDue(ctx, channelID, owner, limit, now, leaseUntil)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) > 0 {
+		s.claimed <- len(items)
+		s.mu.Lock()
+		release := s.firstClaimRelease
+		shouldBlock := release != nil && !s.firstClaimBlocked
+		if shouldBlock {
+			s.firstClaimBlocked = true
+		}
+		s.mu.Unlock()
+		if shouldBlock {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return items, nil
+	}
+	s.mu.Lock()
+	s.emptyCount++
+	reached := s.emptyTarget > 0 && s.emptyCount >= s.emptyTarget
+	s.mu.Unlock()
+	if reached {
+		s.emptyOnce.Do(func() { close(s.emptyDone) })
+	}
+	return items, nil
+}
+
+func successProvider() providerWithResult {
+	return providerWithResult{send: func(context.Context, any, providers.RenderedPayload) providers.SendResult {
+		return providers.SendResult{Success: true, HTTPStatus: 200, ProviderCode: "OK"}
+	}}
+}
+
+func waitClaim(t *testing.T, claims <-chan int, name string) int {
+	t.Helper()
+	select {
+	case count := <-claims:
+		return count
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("timed out waiting for %s", name)
+		return 0
+	}
+}
+
 type observedStore struct {
 	queue.Store
 	staleID   string
@@ -290,6 +441,10 @@ func newManager(t *testing.T, db *sqlite.Database, p providers.Provider) *queue.
 }
 func newManagerWithStore(t *testing.T, store queue.Store, p providers.Provider) *queue.Manager {
 	t.Helper()
+	return newManagerWithStoreClock(t, store, p, clock.System{})
+}
+func newManagerWithStoreClock(t *testing.T, store queue.Store, p providers.Provider, timeSource clock.Clock) *queue.Manager {
+	t.Helper()
 	registry := providers.NewRegistry()
 	if err := registry.Register(p); err != nil {
 		t.Fatal(err)
@@ -298,7 +453,7 @@ func newManagerWithStore(t *testing.T, store queue.Store, p providers.Provider) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return queue.NewManager(store, registry, managerKey, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(io.Discard, nil)), func(d time.Duration) time.Duration { return d })
+	return queue.NewManager(store, registry, managerKey, timeSource, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(io.Discard, nil)), func(d time.Duration) time.Duration { return d })
 }
 func startManager(t *testing.T, m *queue.Manager) {
 	t.Helper()
@@ -338,7 +493,11 @@ func seedRuntimeDelivery(t *testing.T, db *sqlite.Database, channel, id, kind st
 }
 func waitStatus(t *testing.T, db *sqlite.Database, id, want string) {
 	t.Helper()
-	deadline := time.NewTimer(2 * time.Second)
+	waitStatusWithin(t, db, id, want, 2*time.Second)
+}
+func waitStatusWithin(t *testing.T, db *sqlite.Database, id, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
