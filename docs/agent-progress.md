@@ -29,4 +29,4 @@
 - 测试结果：空目录建库、重复启动幂等、连接池限制、WAL/FULL/foreign_keys/query-only、外键约束、失败迁移回滚、FTS 插入更新删除同步、4 并发读不阻塞短写、doctor full integrity_check、数据库 readiness 降级均通过；验收 DB/WAL/SHM、临时二进制和服务进程均已清理。
 - 偏差与风险：当前 Node.js 22.22.3 低于目标 Node.js 24，未进行 Node 24 验证；实际远程仓库地址和占位 Go Module 仍未知；真实 backup 与阶段 3 及后续功能未实现。
 - 下一阶段最小上下文：SQLite 双池和完整 schema 已就绪；迁移资产位于根 `migrations/`；所有事务组合应显式传递 `*sql.Tx`，所有动态值继续参数绑定；Storage 不进行网络访问。
-- 实现提交哈希：待回写
+- 实现提交哈希：`7ceacf738be04a52384f9f8f97d9b317469bcf7a`

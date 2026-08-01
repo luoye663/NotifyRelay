@@ -27,7 +27,7 @@
 
 - 状态：成功
 - 完成时间：2026-08-01T13:00:52+08:00
-- Git 实现提交哈希：待回写
+- Git 实现提交哈希：`7ceacf738be04a52384f9f8f97d9b317469bcf7a`
 - 验证摘要：Go 格式化、完整测试、vet、SQLite/app race 测试、前端 lint 与 Vitest 均通过；`migrate status` 在空目录报告 `0001_initial: pending`，`doctor` 自动建库迁移并报告 SQLite 3.53.3、WAL、foreign_keys=1、synchronous=2、quick_check=ok；服务 ready/health 与安全关闭验收通过，DB/WAL/SHM 和进程均已清理。
 - 关键决策：用 `net/url` 构造独立读写 DSN；写池 1 连接且 immediate transaction，读池 4 连接且 query-only；根 `migrations/*.sql` 通过 go:embed 内置，每个迁移独立事务；readiness 同时检查进程状态、迁移版本和数据库 PRAGMA/quick_check；事务组合仅接受显式 `*sql.Tx`。
 - 偏差：执行环境 Node.js 22.22.3 低于目标 Node.js 24，前端命令出现 engine 警告，未在 Node 24 验证；首次总测试因 readiness 接口补丁未完整落地而失败，修正后所有最终验证通过。
