@@ -83,6 +83,14 @@ func TestReadinessIncludesDatabaseHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	application.ready.Store(true)
+	if err := application.queue.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = application.queue.Close(ctx)
+	})
 	if !application.Ready(context.Background()) {
 		t.Fatal("application is not ready with a healthy current database")
 	}

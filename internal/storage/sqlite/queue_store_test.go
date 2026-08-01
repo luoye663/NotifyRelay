@@ -1,0 +1,231 @@
+package sqlite
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/queue"
+)
+
+func TestClaimDueIsExclusiveAcrossOneHundredWorkersAndStaleCompletionIsIgnored(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "delivery", "normal", true, 8, now)
+	store := QueueStore{DB: db}
+	var claimed atomic.Int32
+	var winner queue.ClaimedDelivery
+	var winnerMu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			items, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
+			if err != nil {
+				t.Errorf("ClaimDue: %v", err)
+				return
+			}
+			if len(items) == 1 {
+				claimed.Add(1)
+				winnerMu.Lock()
+				winner = items[0]
+				winnerMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if claimed.Load() != 1 {
+		t.Fatalf("claims = %d, want 1", claimed.Load())
+	}
+	updated, err := store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: "stale", Outcome: "success", FinishedAt: now, PersistHealth: true})
+	if err != nil || updated {
+		t.Fatalf("stale Complete = %v, %v", updated, err)
+	}
+	updated, err = store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: winner.LeaseToken, Outcome: "success", FinishedAt: now.Add(time.Second), PersistHealth: true})
+	if err != nil || !updated {
+		t.Fatalf("winner Complete = %v, %v", updated, err)
+	}
+	item, err := store.Get(context.Background(), "delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Status != "succeeded" || len(item.Attempts) != 1 || item.Attempts[0].Outcome != "success" {
+		t.Fatalf("delivery = %+v", item)
+	}
+}
+
+func TestRecoverExpiredMarksAttemptAbandonedAndEventuallyDead(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "delivery", "normal", true, 2, now)
+	store := QueueStore{DB: db}
+	claimed, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim: %v %+v", err, claimed)
+	}
+	count, err := store.RecoverExpired(context.Background(), now.Add(2*time.Minute), 10, func(int) time.Duration { return time.Second })
+	if err != nil || count != 1 {
+		t.Fatalf("recover = %d, %v", count, err)
+	}
+	item, err := store.Get(context.Background(), "delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Status != "retry" || item.LastErrorCode != "LEASE_EXPIRED" || item.Attempts[0].Outcome != "abandoned" {
+		t.Fatalf("after recovery = %+v", item)
+	}
+	claimed, err = store.ClaimDue(context.Background(), "channel", "owner", 1, now.Add(3*time.Minute), now.Add(4*time.Minute))
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("reclaim: %v %+v", err, claimed)
+	}
+	count, err = store.RecoverExpired(context.Background(), now.Add(5*time.Minute), 10, func(int) time.Duration { return time.Second })
+	if err != nil || count != 1 {
+		t.Fatalf("second recover = %d, %v", count, err)
+	}
+	item, err = store.Get(context.Background(), "delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Status != "dead" || len(item.Attempts) != 2 {
+		t.Fatalf("dead delivery = %+v", item)
+	}
+}
+
+func TestDisabledChannelClaimsOnlyTestAndExpiredDeliveryIsCancelled(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "normal", "normal", false, 3, now)
+	seedAdditionalDelivery(t, db, "channel", "test", "test", 3, now, nil)
+	expired := now.Add(-time.Second)
+	seedAdditionalDelivery(t, db, "channel", "expired", "normal", 3, now, &expired)
+	store := QueueStore{DB: db}
+	items, err := store.ClaimDue(context.Background(), "channel", "owner", 10, now, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "test" {
+		t.Fatalf("claimed %+v", items)
+	}
+	item, err := store.Get(context.Background(), "normal")
+	if err != nil || item.Status != "pending" {
+		t.Fatalf("normal = %+v %v", item, err)
+	}
+	item, err = store.Get(context.Background(), "expired")
+	if err != nil || item.Status != "cancelled" {
+		t.Fatalf("expired = %+v %v", item, err)
+	}
+}
+
+func TestRetryCancelReplayAndMessageReconciliationPreserveHistory(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "delivery", "normal", true, 3, now)
+	store := QueueStore{DB: db}
+	items, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("claim: %v %+v", err, items)
+	}
+	updated, err := store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: items[0].LeaseToken, Outcome: "retry", Retryable: true, AvailableAt: now.Add(time.Hour), RetryAfter: now.Add(time.Hour), FinishedAt: now.Add(time.Second), HealthStatus: "degraded", ConsecutiveFailures: 1})
+	if err != nil || !updated {
+		t.Fatalf("retry completion: %v %v", updated, err)
+	}
+	actor := queue.Actor{ID: "admin", RequestID: "request"}
+	if err := store.RetryNow(context.Background(), "delivery", actor, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	items, err = store.ClaimDue(context.Background(), "channel", "owner", 1, now.Add(3*time.Second), now.Add(time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("retry claim: %v %+v", err, items)
+	}
+	updated, err = store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: items[0].LeaseToken, Outcome: "permanent_failure", FinishedAt: now.Add(4 * time.Second), HealthStatus: "degraded", ConsecutiveFailures: 2})
+	if err != nil || !updated {
+		t.Fatalf("dead completion: %v %v", updated, err)
+	}
+	var messageStatus string
+	if err := db.Read.QueryRow(`SELECT status FROM messages WHERE id='message-delivery'`).Scan(&messageStatus); err != nil {
+		t.Fatal(err)
+	}
+	if messageStatus != "failed" {
+		t.Fatalf("message status=%q", messageStatus)
+	}
+	newID, err := store.Replay(context.Background(), "delivery", actor, now.Add(5*time.Second), "replay")
+	if err != nil || newID != "replay" {
+		t.Fatalf("replay=%q %v", newID, err)
+	}
+	items, err = store.ClaimDue(context.Background(), "channel", "owner", 1, now.Add(6*time.Second), now.Add(time.Minute))
+	if err != nil || len(items) != 1 || items[0].ID != "replay" {
+		t.Fatalf("replay claim: %v %+v", err, items)
+	}
+	updated, err = store.Complete(context.Background(), queue.Completion{DeliveryID: "replay", ChannelID: "channel", LeaseToken: items[0].LeaseToken, Outcome: "success", FinishedAt: now.Add(7 * time.Second), PersistHealth: true})
+	if err != nil || !updated {
+		t.Fatalf("replay complete: %v %v", updated, err)
+	}
+	original, err := store.Get(context.Background(), "delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := store.Get(context.Background(), "replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.Status != "dead" || replay.Status != "succeeded" || replay.ReplayOfDeliveryID != "delivery" {
+		t.Fatalf("history: original=%+v replay=%+v", original, replay)
+	}
+	if err := db.Read.QueryRow(`SELECT status FROM messages WHERE id='message-delivery'`).Scan(&messageStatus); err != nil {
+		t.Fatal(err)
+	}
+	if messageStatus != "partial" {
+		t.Fatalf("replayed message status=%q", messageStatus)
+	}
+}
+
+func TestRecoverExpiredCancelsMessageThatExpiredWhileProcessing(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	expires := now.Add(30 * time.Second)
+	seedQueueDelivery(t, db, "channel", "delivery", "normal", true, 3, now)
+	_, err := db.Write.Exec(`UPDATE messages SET expires_at_ms=? WHERE id='message-delivery'`, expires.UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	items, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("claim: %v %+v", err, items)
+	}
+	count, err := store.RecoverExpired(context.Background(), now.Add(2*time.Minute), 10, func(int) time.Duration { return time.Second })
+	if err != nil || count != 1 {
+		t.Fatalf("recover: %d %v", count, err)
+	}
+	item, err := store.Get(context.Background(), "delivery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Status != "cancelled" || item.LastErrorCode != "MESSAGE_EXPIRED" || item.Attempts[0].Outcome != "abandoned" {
+		t.Fatalf("delivery=%+v", item)
+	}
+}
+
+func seedQueueDelivery(t *testing.T, db *Database, channelID, deliveryID, kind string, enabled bool, max int, now time.Time) {
+	t.Helper()
+	_, err := db.Write.Exec(`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES(?,?,'fake',?,'{"mode":"success","delay_ms":0}',100,100,8,1000,?,?,?)`, channelID, channelID, boolInt(enabled), max, millis(now), millis(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAdditionalDelivery(t, db, channelID, deliveryID, kind, max, now, nil)
+}
+func seedAdditionalDelivery(t *testing.T, db *Database, channelID, deliveryID, kind string, max int, now time.Time, expires *time.Time) {
+	t.Helper()
+	messageID := "message-" + deliveryID
+	_, err := db.Write.Exec(`INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,'body','routed',?,?,?,?)`, messageID, messageID, millis(now), nullableMillis(expires), millis(now), millis(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'fake',1,'pending','{}','hash',?,?,?,?)`, deliveryID, messageID, channelID, kind, channelID, max, millis(now), millis(now), millis(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/httpapi/response"
 	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/queue"
 	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/templates"
 )
@@ -34,14 +35,20 @@ type Handler struct {
 	providers *providers.Registry
 	templates *templates.Service
 	routes    *routing.Service
+	queue     *queue.Service
 	config    Config
+}
+type Dependencies struct {
+	Routes *routing.Service
+	Queue  *queue.Service
 }
 type sessionKey struct{}
 
-func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, routeServices ...*routing.Service) *Handler {
+func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) *Handler {
 	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config}
-	if len(routeServices) > 0 {
-		handler.routes = routeServices[0]
+	if len(dependencies) > 0 {
+		handler.routes = dependencies[0].Routes
+		handler.queue = dependencies[0].Queue
 	}
 	return handler
 }
@@ -72,6 +79,11 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/routes", h.listRoutes)
 			r.Get("/routes/{id}", h.getRoute)
 		}
+		if h.queue != nil {
+			r.Get("/deliveries", h.listDeliveries)
+			r.Get("/deliveries/{id}", h.getDelivery)
+			r.Get("/dead-letters", h.listDeadLetters)
+		}
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			r.Post("/auth/logout", h.logout)
@@ -99,6 +111,13 @@ func (h *Handler) Routes() http.Handler {
 				r.Delete("/routes/{id}", h.deleteRoute)
 				r.Post("/routes/reorder", h.reorderRoutes)
 				r.Post("/routes/test-match", h.testRouteMatch)
+			}
+			if h.queue != nil {
+				r.Post("/deliveries/{id}/retry-now", h.retryDelivery)
+				r.Post("/deliveries/{id}/replay", h.replayDelivery)
+				r.Post("/deliveries/{id}/cancel", h.cancelDelivery)
+				r.Post("/dead-letters/replay-batch", h.replayDeadBatch)
+				r.Post("/dead-letters/cancel-batch", h.cancelDeadBatch)
 			}
 		})
 		r.Get("/api-tokens", h.listTokens)

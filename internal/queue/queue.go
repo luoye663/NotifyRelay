@@ -1,0 +1,495 @@
+// Package queue implements durable delivery scheduling and worker lifecycle.
+package queue
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/yourname/notifyrelay/internal/secrets"
+)
+
+var (
+	ErrNotFound   = errors.New("delivery not found")
+	ErrConflict   = errors.New("delivery state conflict")
+	ErrInvalid    = errors.New("invalid delivery operation")
+	ErrStaleLease = errors.New("stale delivery lease")
+)
+
+type Channel struct {
+	ID, ProviderType, ConfigJSON string
+	Enabled                      bool
+	RatePerSecond                float64
+	Burst, MaxConcurrency        int
+	TimeoutMS                    int
+	CipherVersion                int
+	Nonce, Ciphertext            []byte
+	ConsecutiveFailures          int
+}
+
+type ClaimedDelivery struct {
+	ID, MessageID, ChannelID, Kind, ProviderType, PayloadJSON, LeaseToken string
+	AttemptNo, MaxAttempts                                                int
+	LeaseUntil, StartedAt                                                 time.Time
+}
+
+type Completion struct {
+	DeliveryID, ChannelID, LeaseToken, Outcome, ErrorCode, ErrorMessage string
+	ProviderMessageID, ResponseExcerpt                                  string
+	HTTPStatus                                                          int
+	Retryable                                                           bool
+	RetryAfter, AvailableAt, FinishedAt, BlockedUntil                   time.Time
+	HealthStatus                                                        string
+	ConsecutiveFailures                                                 int
+	PersistHealth                                                       bool
+}
+
+type Attempt struct {
+	ID                string     `json:"id"`
+	AttemptNo         int        `json:"attempt_no"`
+	StartedAt         time.Time  `json:"started_at"`
+	FinishedAt        *time.Time `json:"finished_at,omitempty"`
+	DurationMS        *int64     `json:"duration_ms,omitempty"`
+	Outcome           string     `json:"outcome"`
+	Retryable         *bool      `json:"retryable,omitempty"`
+	RetryAfterMS      *int64     `json:"retry_after_ms,omitempty"`
+	HTTPStatus        *int       `json:"http_status,omitempty"`
+	ProviderCode      string     `json:"provider_code,omitempty"`
+	ProviderMessageID string     `json:"provider_message_id,omitempty"`
+	ErrorMessage      string     `json:"error_message,omitempty"`
+	ResponseExcerpt   string     `json:"response_excerpt,omitempty"`
+}
+
+type Delivery struct {
+	ID                 string     `json:"id"`
+	MessageID          string     `json:"message_id"`
+	ChannelID          string     `json:"channel_id"`
+	ChannelName        string     `json:"channel_name"`
+	ProviderType       string     `json:"provider_type"`
+	Kind               string     `json:"kind"`
+	Status             string     `json:"status"`
+	ReplayOfDeliveryID string     `json:"replay_of_delivery_id,omitempty"`
+	Priority           int        `json:"priority"`
+	AttemptCount       int        `json:"attempt_count"`
+	MaxAttempts        int        `json:"max_attempts"`
+	AvailableAt        time.Time  `json:"available_at"`
+	LeaseUntil         *time.Time `json:"lease_until,omitempty"`
+	FirstAttemptAt     *time.Time `json:"first_attempt_at,omitempty"`
+	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+	ProviderMessageID  string     `json:"provider_message_id,omitempty"`
+	LastErrorCode      string     `json:"last_error_code,omitempty"`
+	LastErrorMessage   string     `json:"last_error_message,omitempty"`
+	LastHTTPStatus     *int       `json:"last_http_status,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+	Attempts           []Attempt  `json:"attempts,omitempty"`
+}
+
+type Actor struct{ ID, RequestID, IPAddress string }
+
+type Store interface {
+	ListChannels(context.Context) ([]Channel, error)
+	ClaimDue(context.Context, string, string, int, time.Time, time.Time) ([]ClaimedDelivery, error)
+	Complete(context.Context, Completion) (bool, error)
+	RecoverExpired(context.Context, time.Time, int, func(int) time.Duration) (int, error)
+	List(context.Context, bool, int) ([]Delivery, error)
+	Get(context.Context, string) (Delivery, error)
+	Cancel(context.Context, string, Actor, time.Time) error
+	RetryNow(context.Context, string, Actor, time.Time) error
+	Replay(context.Context, string, Actor, time.Time, string) (string, error)
+	Batch(context.Context, []string, bool, Actor, time.Time, func() (string, error)) ([]string, error)
+}
+
+type Jitter func(time.Duration) time.Duration
+
+type Manager struct {
+	store      Store
+	providers  *providers.Registry
+	secrets    *secrets.Manager
+	clock      clock.Clock
+	ids        ids.Generator
+	logger     *slog.Logger
+	jitter     Jitter
+	owner      string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	workCtx    context.Context
+	workCancel context.CancelFunc
+	mu         sync.Mutex
+	runtimes   map[string]*runtime
+	schedulers sync.WaitGroup
+	workers    sync.WaitGroup
+	running    atomic.Bool
+}
+
+type runtime struct {
+	channel                                             Channel
+	cancel                                              context.CancelFunc
+	manager                                             *Manager
+	limiter                                             *tokenBucket
+	mu                                                  sync.Mutex
+	completionMu                                        sync.Mutex
+	inflight, failures, retryableFailures, circuitLevel int
+	lastSuccessPersist                                  time.Time
+}
+
+func NewManager(store Store, registry *providers.Registry, manager *secrets.Manager, timeSource clock.Clock, generator ids.Generator, logger *slog.Logger, jitter Jitter) *Manager {
+	if jitter == nil {
+		jitter = randomJitter
+	}
+	owner, err := randomToken()
+	if err != nil {
+		owner = fmt.Sprintf("worker-%d", time.Now().UnixNano())
+	}
+	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, owner: owner, runtimes: map[string]*runtime{}}
+}
+
+func (m *Manager) Start(ctx context.Context) error {
+	m.mu.Lock()
+	if m.running.Load() {
+		m.mu.Unlock()
+		return nil
+	}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.workCtx, m.workCancel = context.WithCancel(context.Background())
+	m.running.Store(true)
+	m.mu.Unlock()
+	if _, err := m.store.RecoverExpired(ctx, m.clock.Now(), 1000, m.backoff); err != nil {
+		m.running.Store(false)
+		m.cancel()
+		m.workCancel()
+		return err
+	}
+	if err := m.Reload(ctx); err != nil {
+		m.running.Store(false)
+		m.cancel()
+		m.workCancel()
+		return err
+	}
+	go m.recoveryLoop()
+	return nil
+}
+
+func (m *Manager) Ready() bool { return m.running.Load() }
+
+func (m *Manager) Reload(ctx context.Context) error {
+	channels, err := m.store.ListChannels(ctx)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.running.Load() {
+		return nil
+	}
+	for _, old := range m.runtimes {
+		old.cancel()
+	}
+	m.schedulers.Wait()
+	m.runtimes = make(map[string]*runtime, len(channels))
+	for _, channel := range channels {
+		rctx, cancel := context.WithCancel(m.ctx)
+		r := &runtime{channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), failures: channel.ConsecutiveFailures}
+		m.runtimes[channel.ID] = r
+		m.schedulers.Add(1)
+		go func() { defer m.schedulers.Done(); r.run(rctx) }()
+	}
+	return nil
+}
+
+func (m *Manager) Close(ctx context.Context) error {
+	m.mu.Lock()
+	if !m.running.Swap(false) {
+		m.mu.Unlock()
+		return nil
+	}
+	for _, r := range m.runtimes {
+		r.cancel()
+	}
+	m.runtimes = map[string]*runtime{}
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.mu.Unlock()
+	m.schedulers.Wait()
+	done := make(chan struct{})
+	go func() { m.workers.Wait(); close(done) }()
+	select {
+	case <-done:
+		m.workCancel()
+		return nil
+	case <-ctx.Done():
+		m.workCancel()
+		<-done
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) recoveryLoop() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-ticker.C:
+			if count, err := m.store.RecoverExpired(m.ctx, m.clock.Now(), 1000, m.backoff); err != nil {
+				m.logger.Error("delivery lease recovery failed", "component", "queue", "error", err)
+			} else if count > 0 {
+				m.logger.Warn("expired delivery leases recovered", "component", "queue", "count", count)
+			}
+		}
+	}
+}
+
+func (r *runtime) run(ctx context.Context) {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		r.mu.Lock()
+		capacity := r.channel.MaxConcurrency - r.inflight
+		now := r.manager.clock.Now()
+		allowed := r.limiter.take(now, capacity)
+		r.mu.Unlock()
+		if allowed <= 0 {
+			continue
+		}
+		lease := time.Duration(r.channel.TimeoutMS)*time.Millisecond + 30*time.Second
+		if lease < 60*time.Second {
+			lease = 60 * time.Second
+		}
+		if lease > 180*time.Second {
+			lease = 180 * time.Second
+		}
+		items, err := r.manager.store.ClaimDue(ctx, r.channel.ID, r.manager.owner, allowed, now, now.Add(lease))
+		if err != nil {
+			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+				return
+			}
+			r.manager.logger.Error("delivery claim failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
+			continue
+		}
+		for _, item := range items {
+			r.mu.Lock()
+			r.inflight++
+			r.mu.Unlock()
+			r.manager.workers.Add(1)
+			go r.work(item)
+		}
+	}
+}
+
+func (r *runtime) work(item ClaimedDelivery) {
+	defer r.manager.workers.Done()
+	defer func() { r.mu.Lock(); r.inflight--; r.mu.Unlock() }()
+	result := r.send(item)
+	r.completionMu.Lock()
+	defer r.completionMu.Unlock()
+	now := r.manager.clock.Now()
+	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: result.Retryable}
+	if result.Err != nil {
+		completion.ErrorMessage = result.Err.Error()
+	}
+	if result.Success {
+		completion.Outcome, completion.HealthStatus = "success", "healthy"
+		r.mu.Lock()
+		completion.PersistHealth = r.failures > 0 || r.lastSuccessPersist.IsZero() || !now.Before(r.lastSuccessPersist.Add(30*time.Second))
+		if completion.PersistHealth {
+			r.lastSuccessPersist = now
+		}
+		r.failures, r.retryableFailures, r.circuitLevel = 0, 0, 0
+		r.mu.Unlock()
+	} else if !result.Retryable || item.AttemptNo >= item.MaxAttempts {
+		completion.Outcome = "permanent_failure"
+		if result.HTTPStatus == 401 || result.HTTPStatus == 403 {
+			completion.HealthStatus = "error"
+		} else {
+			completion.HealthStatus = "degraded"
+		}
+		r.mu.Lock()
+		r.failures++
+		completion.ConsecutiveFailures = r.failures
+		if result.Retryable {
+			r.retryableFailures++
+		} else {
+			r.retryableFailures = 0
+		}
+		if result.HTTPStatus == 401 || result.HTTPStatus == 403 {
+			completion.BlockedUntil = now.Add(30 * time.Second)
+		}
+		if result.HTTPStatus == 429 && result.RetryAfter > 0 {
+			completion.BlockedUntil = now.Add(result.RetryAfter)
+		}
+		if r.retryableFailures >= 5 {
+			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(r.nextCircuitBlock()))
+		}
+		r.mu.Unlock()
+	} else {
+		completion.Outcome, completion.HealthStatus = "retry", "degraded"
+		delay := r.manager.backoff(item.AttemptNo)
+		if result.HTTPStatus == 429 && result.RetryAfter > 0 {
+			delay = result.RetryAfter
+		}
+		completion.RetryAfter, completion.AvailableAt = now.Add(delay), now.Add(delay)
+		r.mu.Lock()
+		r.failures++
+		r.retryableFailures++
+		completion.ConsecutiveFailures = r.failures
+		if result.HTTPStatus == 429 {
+			completion.BlockedUntil = now.Add(delay)
+		}
+		if r.retryableFailures >= 5 {
+			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(r.nextCircuitBlock()))
+		}
+		r.mu.Unlock()
+	}
+	completeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	updated, err := r.manager.store.Complete(completeCtx, completion)
+	if err != nil {
+		r.manager.logger.Error("delivery completion failed", "component", "queue", "delivery_id", item.ID, "error", err)
+		return
+	}
+	if !updated {
+		r.manager.logger.Warn("stale delivery completion ignored", "component", "queue", "delivery_id", item.ID)
+	}
+}
+
+func (r *runtime) nextCircuitBlock() time.Duration {
+	blocks := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+	level := min(r.circuitLevel, len(blocks)-1)
+	r.circuitLevel++
+	return blocks[level]
+}
+
+func later(left, right time.Time) time.Time {
+	if left.Before(right) {
+		return right
+	}
+	return left
+}
+
+func (r *runtime) send(item ClaimedDelivery) providers.SendResult {
+	provider, err := r.manager.providers.Provider(r.channel.ProviderType)
+	if err != nil {
+		return providers.SendResult{ProviderCode: "PROVIDER_NOT_FOUND", Err: err}
+	}
+	values := map[string]string{}
+	if r.channel.CipherVersion != 0 {
+		values, err = r.manager.secrets.Decrypt(secrets.Ciphertext{Version: r.channel.CipherVersion, Nonce: r.channel.Nonce, Ciphertext: r.channel.Ciphertext}, secrets.ChannelAAD(r.channel.ID, r.channel.ProviderType))
+		if err != nil {
+			return providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: errors.New("channel secret could not be decrypted")}
+		}
+	}
+	config, err := provider.DecodeConfig([]byte(r.channel.ConfigJSON), values)
+	if err != nil {
+		return providers.SendResult{ProviderCode: "CONFIG_DECODE_FAILED", Err: err}
+	}
+	ctx, cancel := context.WithTimeout(r.manager.workCtx, time.Duration(r.channel.TimeoutMS)*time.Millisecond)
+	defer cancel()
+	if err := provider.ValidateConfig(ctx, config); err != nil {
+		return providers.SendResult{ProviderCode: "CONFIG_INVALID", Err: err}
+	}
+	var payload any
+	if err := json.Unmarshal([]byte(item.PayloadJSON), &payload); err != nil {
+		return providers.SendResult{ProviderCode: "PAYLOAD_INVALID", Err: err}
+	}
+	return provider.Send(ctx, config, providers.RenderedPayload{Value: payload})
+}
+
+func (m *Manager) backoff(attempt int) time.Duration {
+	values := []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour, time.Hour}
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt > len(values) {
+		attempt = len(values)
+	}
+	return m.jitter(values[attempt-1])
+}
+
+func randomJitter(base time.Duration) time.Duration {
+	var value [2]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return base
+	}
+	fraction := float64(uint16(value[0])<<8|uint16(value[1])) / float64(math.MaxUint16)
+	return base + time.Duration(float64(base)*0.3*fraction)
+}
+
+func randomToken() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(value[:]), nil
+}
+
+type tokenBucket struct {
+	rate, tokens float64
+	burst        float64
+	at           time.Time
+}
+
+func newTokenBucket(rate float64, burst int, now time.Time) *tokenBucket {
+	return &tokenBucket{rate: rate, tokens: float64(burst), burst: float64(burst), at: now}
+}
+func (b *tokenBucket) take(now time.Time, max int) int {
+	b.tokens = math.Min(b.burst, b.tokens+now.Sub(b.at).Seconds()*b.rate)
+	b.at = now
+	n := min(max, int(b.tokens))
+	b.tokens -= float64(n)
+	return n
+}
+
+type Service struct {
+	store Store
+	clock clock.Clock
+	ids   ids.Generator
+}
+
+func NewService(store Store, timeSource clock.Clock, generator ids.Generator) *Service {
+	return &Service{store: store, clock: timeSource, ids: generator}
+}
+func (s *Service) List(ctx context.Context, dead bool, limit int) ([]Delivery, error) {
+	if limit < 1 || limit > 200 {
+		limit = 100
+	}
+	return s.store.List(ctx, dead, limit)
+}
+func (s *Service) Get(ctx context.Context, id string) (Delivery, error) { return s.store.Get(ctx, id) }
+func (s *Service) Cancel(ctx context.Context, id string, actor Actor) error {
+	return s.store.Cancel(ctx, id, actor, s.clock.Now())
+}
+func (s *Service) RetryNow(ctx context.Context, id string, actor Actor) error {
+	return s.store.RetryNow(ctx, id, actor, s.clock.Now())
+}
+func (s *Service) Replay(ctx context.Context, id string, actor Actor) (string, error) {
+	newID, err := s.ids.New()
+	if err != nil {
+		return "", err
+	}
+	return s.store.Replay(ctx, id, actor, s.clock.Now(), newID)
+}
+func (s *Service) Batch(ctx context.Context, ids []string, replay bool, actor Actor) ([]string, error) {
+	if len(ids) < 1 || len(ids) > 100 {
+		return nil, ErrInvalid
+	}
+	return s.store.Batch(ctx, ids, replay, actor, s.clock.Now(), s.ids.New)
+}

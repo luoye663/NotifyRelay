@@ -7,13 +7,14 @@ import NewChannelPage from "./pages/channels/NewChannelPage.vue";
 import TemplatesPage from "./pages/templates/TemplatesPage.vue";
 import TokensPage from "./pages/tokens/TokensPage.vue";
 import RoutesPage from "./pages/routes/RoutesPage.vue";
+import DeliveriesPage from "./pages/deliveries/DeliveriesPage.vue";
 
 const auth = useAuthStore();
 const busy = ref(false);
 const error = ref("");
-const view = ref<"home" | "new-channel" | "templates" | "routes" | "tokens">(
-  "home",
-);
+const view = ref<
+  "home" | "new-channel" | "templates" | "routes" | "tokens" | "deliveries"
+>("home");
 
 onMounted(() => auth.initialize());
 
@@ -88,11 +89,13 @@ async function run(action: () => Promise<void>) {
         ><button class="secondary" @click="view = 'templates'">管理模板</button
         ><button class="secondary" @click="view = 'routes'">管理路由</button
         ><button class="secondary" @click="view = 'tokens'">API Token</button>
+        <button class="secondary" @click="view = 'deliveries'">投递任务</button>
       </div>
     </section>
     <NewChannelPage v-else-if="view === 'new-channel'" @close="view = 'home'" />
     <TemplatesPage v-else-if="view === 'templates'" @close="view = 'home'" />
     <RoutesPage v-else-if="view === 'routes'" @close="view = 'home'" />
-    <TokensPage v-else @close="view = 'home'" />
+    <TokensPage v-else-if="view === 'tokens'" @close="view = 'home'" />
+    <DeliveriesPage v-else @close="view = 'home'" />
   </main>
 </template>

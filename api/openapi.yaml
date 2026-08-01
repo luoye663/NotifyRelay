@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: NotifyRelay API
-  version: 0.7.0
+  version: 0.8.0
 paths:
   /api/admin/v1/setup/status:
     get:
@@ -223,6 +223,60 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/deliveries:
+    get:
+      operationId: listDeliveries
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/deliveries/{id}:
+    get:
+      operationId: getDelivery
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/deliveries/{id}/retry-now:
+    post:
+      operationId: retryDeliveryNow
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/deliveries/{id}/replay:
+    post:
+      operationId: replayDelivery
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/deliveries/{id}/cancel:
+    post:
+      operationId: cancelDelivery
+      parameters: [{ $ref: "#/components/parameters/ID" }, { $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/dead-letters:
+    get:
+      operationId: listDeadLetters
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/dead-letters/replay-batch:
+    post:
+      operationId: replayDeadLetters
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/DeliveryBatch" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/dead-letters/cancel-batch:
+    post:
+      operationId: cancelDeadLetters
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/DeliveryBatch" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/templates:
     get:
       operationId: listTemplates
@@ -455,6 +509,20 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Route" }
+    DeliveryBatch:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids:
+                type: array
+                minItems: 1
+                maxItems: 100
+                uniqueItems: true
+                items: { type: string }
     Message:
       required: true
       content:

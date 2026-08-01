@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 test("live service login, session recovery, token and logout", async ({
   page,
 }, testInfo) => {
+  test.setTimeout(60_000);
   test.skip(!process.env.NOTIFYRELAY_LIVE_E2E, "requires an isolated Go API");
 
   await page.goto("/");
@@ -45,13 +46,82 @@ test("live service login, session recovery, token and logout", async ({
   await expect(
     page.getByText("测试任务已进入队列", { exact: false }),
   ).toBeVisible();
-  await edited.getByRole("button", { name: "启用" }).click();
-  await expect(edited).toContainText("已启用");
-  await edited.getByRole("button", { name: "禁用" }).click();
-  await expect(edited).toContainText("已禁用");
+  await page.getByRole("button", { name: "返回控制台" }).click();
+  await page.getByRole("button", { name: "投递任务" }).click();
+  await expect(
+    page
+      .locator(".channel-row")
+      .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+      .filter({ hasText: "succeeded" }),
+  ).toBeVisible({ timeout: 5_000 });
+  await page.getByRole("button", { name: "返回" }).click();
+  await page.getByRole("button", { name: "管理通道" }).click();
+  const retryChannel = page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` });
+  await retryChannel.getByRole("button", { name: "编辑" }).click();
+  await page
+    .locator("label")
+    .filter({ hasText: /^结果/ })
+    .locator("select")
+    .selectOption("server_error");
+  await page.getByRole("button", { name: "保存通道" }).click();
+  await retryChannel.getByRole("button", { name: "测试" }).click();
+  await page.getByRole("button", { name: "返回控制台" }).click();
+  await page.getByRole("button", { name: "投递任务" }).click();
+  const retryDelivery = page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+    .filter({ hasText: "retry" });
+  await expect(retryDelivery).toBeVisible({ timeout: 5_000 });
+  await page.getByRole("button", { name: "死信" }).click();
+  const deadDelivery = page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+    .filter({ hasText: "dead" });
+  await expect(deadDelivery).toBeVisible({ timeout: 12_000 });
+  await deadDelivery.getByRole("button", { name: "详情" }).click();
+  await expect(page.getByText("Attempt 3 · permanent_failure")).toBeVisible();
+  await page.getByRole("button", { name: "返回" }).click();
+  await page.getByRole("button", { name: "管理通道" }).click();
+  const repairChannel = page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` });
+  await repairChannel.getByRole("button", { name: "编辑" }).click();
+  await page
+    .locator("label")
+    .filter({ hasText: /^结果/ })
+    .locator("select")
+    .selectOption("success");
+  await page.getByRole("button", { name: "保存通道" }).click();
+  await page.getByRole("button", { name: "返回控制台" }).click();
+  await page.getByRole("button", { name: "投递任务" }).click();
+  await page.getByRole("button", { name: "死信" }).click();
+  await page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+    .filter({ hasText: "dead" })
+    .getByRole("button", { name: "重放" })
+    .click();
+  await page.getByRole("button", { name: "全部" }).click();
+  await expect(
+    page
+      .locator(".channel-row")
+      .filter({ hasText: `fake-edited-${testInfo.project.name}` })
+      .filter({ hasText: "succeeded" }),
+  ).toHaveCount(2, { timeout: 5_000 });
+  await page.getByRole("button", { name: "返回" }).click();
+  await page.getByRole("button", { name: "管理通道" }).click();
+  const editedAfterDelivery = page
+    .locator(".channel-row")
+    .filter({ hasText: `fake-edited-${testInfo.project.name}` });
+  await editedAfterDelivery.getByRole("button", { name: "启用" }).click();
+  await expect(editedAfterDelivery).toContainText("已启用");
+  await editedAfterDelivery.getByRole("button", { name: "禁用" }).click();
+  await expect(editedAfterDelivery).toContainText("已禁用");
   page.once("dialog", (dialog) => dialog.accept());
-  await edited.getByRole("button", { name: "归档" }).click();
-  await expect(edited).toContainText("已归档");
+  await editedAfterDelivery.getByRole("button", { name: "归档" }).click();
+  await expect(editedAfterDelivery).toContainText("已归档");
   await page.getByRole("button", { name: "返回控制台" }).click();
   await page.getByRole("button", { name: "管理模板" }).click();
   const generic = page

@@ -1,6 +1,6 @@
 # NotifyRelay
 
-NotifyRelay currently provides durable SQLite storage, administrator and API Token authentication, encrypted Channel configuration, safe templates, routing rules, and bearer-authenticated message ingestion. Ingestion creates pending Delivery payload snapshots or open digest buckets; queue workers and provider network sending are intentionally not available yet.
+NotifyRelay currently provides durable SQLite storage, administrator and API Token authentication, encrypted Channel configuration, safe templates, routing rules, bearer-authenticated message ingestion, and asynchronous delivery workers with leases, retries, channel circuit breaking, and dead-letter management. Fake Provider delivery runs end to end; real provider network protocols and digest bucket flushing remain deferred.
 
 ## Toolchain
 

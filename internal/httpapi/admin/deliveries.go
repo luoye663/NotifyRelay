@@ -1,0 +1,86 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/yourname/notifyrelay/internal/queue"
+)
+
+func (h *Handler) listDeliveries(w http.ResponseWriter, r *http.Request)  { h.deliveryList(w, r, false) }
+func (h *Handler) listDeadLetters(w http.ResponseWriter, r *http.Request) { h.deliveryList(w, r, true) }
+func (h *Handler) deliveryList(w http.ResponseWriter, r *http.Request, dead bool) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := h.queue.List(r.Context(), dead, limit)
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": items})
+}
+func (h *Handler) getDelivery(w http.ResponseWriter, r *http.Request) {
+	item, err := h.queue.Get(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		deliveryError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+func (h *Handler) retryDelivery(w http.ResponseWriter, r *http.Request) {
+	if err := h.queue.RetryNow(r.Context(), chi.URLParam(r, "id"), h.queueActor(r)); err != nil {
+		deliveryError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"queued": true})
+}
+func (h *Handler) replayDelivery(w http.ResponseWriter, r *http.Request) {
+	id, err := h.queue.Replay(r.Context(), chi.URLParam(r, "id"), h.queueActor(r))
+	if err != nil {
+		deliveryError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusCreated, map[string]string{"delivery_id": id})
+}
+func (h *Handler) cancelDelivery(w http.ResponseWriter, r *http.Request) {
+	if err := h.queue.Cancel(r.Context(), chi.URLParam(r, "id"), h.queueActor(r)); err != nil {
+		deliveryError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"cancelled": true})
+}
+func (h *Handler) replayDeadBatch(w http.ResponseWriter, r *http.Request) { h.deadBatch(w, r, true) }
+func (h *Handler) cancelDeadBatch(w http.ResponseWriter, r *http.Request) { h.deadBatch(w, r, false) }
+func (h *Handler) deadBatch(w http.ResponseWriter, r *http.Request, replay bool) {
+	var request struct {
+		IDs []string `json:"ids"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	ids, err := h.queue.Batch(r.Context(), request.IDs, replay, h.queueActor(r))
+	if err != nil {
+		deliveryError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"delivery_ids": ids, "count": len(request.IDs)})
+}
+func (h *Handler) queueActor(r *http.Request) queue.Actor {
+	session := currentSession(r)
+	client := h.client(r)
+	return queue.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress}
+}
+func deliveryError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, queue.ErrNotFound):
+		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "投递任务不存在")
+	case errors.Is(err, queue.ErrConflict):
+		apiError(w, r, http.StatusConflict, "DELIVERY_STATE_CONFLICT", "当前投递状态不允许此操作")
+	case errors.Is(err, queue.ErrInvalid):
+		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "投递操作参数不合法")
+	default:
+		internalError(w, r)
+	}
+}
