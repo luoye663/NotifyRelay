@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { Eye, EyeOff } from "lucide-vue-next";
 
 defineProps<{ modelValue?: string; placeholder?: string }>();
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
@@ -19,11 +20,13 @@ const visible = ref(false);
     />
     <button
       type="button"
+      class="secret-toggle"
       :aria-label="visible ? '隐藏密钥' : '显示密钥'"
       :title="visible ? '隐藏密钥' : '显示密钥'"
       @click="visible = !visible"
     >
-      {{ visible ? "隐藏" : "显示" }}
+      <EyeOff v-if="visible" />
+      <Eye v-else />
     </button>
   </div>
 </template>

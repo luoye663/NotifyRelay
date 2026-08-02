@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
+import { Plus, Trash2 } from "lucide-vue-next";
 
 interface Row {
   id: number;
@@ -73,11 +74,17 @@ function remove(id: number) {
         title="删除键值对"
         @click="remove(row.id)"
       >
-        ×
+        <Trash2 />
       </button>
     </div>
-    <button type="button" class="secondary add-row" @click="add">
-      添加键值对
+    <button
+      type="button"
+      class="secondary add-row icon-command"
+      aria-label="添加键值对"
+      title="添加键值对"
+      @click="add"
+    >
+      <Plus />添加键值对
     </button>
   </div>
 </template>

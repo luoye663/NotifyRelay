@@ -137,6 +137,33 @@ describe("DynamicForm", () => {
     expect(wrapper.find("select[multiple]").exists()).toBe(true);
     expect(wrapper.findAll("textarea")).toHaveLength(3);
     expect(wrapper.find(".key-value-editor").exists()).toBe(true);
+    expect(wrapper.findAll(".dynamic-field-wide")).toHaveLength(5);
+  });
+
+  it("does not duplicate secret fields with a specialized input type", () => {
+    const schema: FormSchema = {
+      version: 1,
+      sections: [
+        {
+          key: "request",
+          title: "Request",
+          fields: [
+            {
+              key: "webhook_url",
+              label: "Webhook URL",
+              type: "url",
+              required: true,
+              secret: true,
+              write_only: true,
+            },
+          ],
+        },
+      ],
+    };
+    const wrapper = host(schema);
+    expect(wrapper.findAll("input")).toHaveLength(1);
+    expect(wrapper.find('input[type="password"]').exists()).toBe(true);
+    expect(wrapper.find('input[type="url"]').exists()).toBe(false);
   });
 
   it("handles conditional visibility and maps external errors", async () => {

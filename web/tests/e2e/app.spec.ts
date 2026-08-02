@@ -1,5 +1,25 @@
 import { expect, test } from "@playwright/test";
 
+async function expectMainControlsFit(page: import("@playwright/test").Page) {
+  const violations = await page.locator("main").evaluate((main) =>
+    [...main.querySelectorAll<HTMLElement>("button,input,select,textarea,a")]
+      .filter((item) => {
+        const rect = item.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      })
+      .filter((item) => {
+        const rect = item.getBoundingClientRect();
+        return (
+          rect.left < -1 ||
+          rect.right > innerWidth + 1 ||
+          item.scrollWidth > item.clientWidth + 2
+        );
+      })
+      .map((item) => item.outerHTML.slice(0, 120)),
+  );
+  expect(violations).toEqual([]);
+}
+
 test("completes setup and reaches the authenticated console", async ({
   page,
 }) => {
@@ -13,10 +33,13 @@ test("completes setup and reaches the authenticated console", async ({
     title_template: "",
     body_template: '{"title":{{ json .Title }}}',
     extra_template_fields: {},
+    variable_definitions: [],
     version: 1,
     enabled: true,
     is_builtin: true,
     reference_count: 0,
+    deletion_reference_count: 0,
+    can_delete: false,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     archived_at: null,
@@ -65,6 +88,87 @@ test("completes setup and reaches the authenticated console", async ({
                           write_only: false,
                           default: "success",
                           options: [{ label: "成功", value: "success" }],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+              {
+                type: "generic_webhook",
+                display_name: "通用 HTTP Webhook",
+                description: "向可配置 HTTP 端点投递消息",
+                schema_version: 1,
+                form: {
+                  version: 1,
+                  sections: [
+                    {
+                      key: "request",
+                      title: "请求",
+                      description: "HTTP 请求参数",
+                      fields: [
+                        {
+                          key: "url",
+                          label: "Webhook URL",
+                          type: "url",
+                          required: true,
+                          secret: true,
+                          write_only: true,
+                        },
+                        {
+                          key: "headers",
+                          label: "请求 Headers",
+                          type: "key_value",
+                          required: false,
+                          secret: true,
+                          write_only: true,
+                        },
+                      ],
+                    },
+                    {
+                      key: "authentication",
+                      title: "认证",
+                      fields: [
+                        {
+                          key: "auth_type",
+                          label: "认证方式",
+                          type: "select",
+                          required: true,
+                          secret: false,
+                          write_only: false,
+                          default: "none",
+                          options: [
+                            { label: "无", value: "none" },
+                            { label: "Bearer", value: "bearer" },
+                          ],
+                        },
+                        {
+                          key: "bearer_token",
+                          label: "Bearer Token",
+                          type: "secret",
+                          required: true,
+                          secret: true,
+                          write_only: true,
+                          visible_when: {
+                            field: "auth_type",
+                            op: "equals",
+                            value: "bearer",
+                          },
+                        },
+                      ],
+                    },
+                    {
+                      key: "payload",
+                      title: "Payload",
+                      fields: [
+                        {
+                          key: "body_template",
+                          label: "Body 模板",
+                          type: "template",
+                          required: true,
+                          secret: false,
+                          write_only: false,
+                          default: "{{ .Body }}",
                         },
                       ],
                     },
@@ -130,6 +234,12 @@ test("completes setup and reaches the authenticated console", async ({
           },
           request_id: "e2e-clone",
         },
+      });
+      return;
+    }
+    if (path.endsWith("/templates/analyze")) {
+      await route.fulfill({
+        json: { data: { variables: [] }, request_id: "e2e-analyze" },
       });
       return;
     }
@@ -199,9 +309,59 @@ test("completes setup and reaches the authenticated console", async ({
   if (await menu.isVisible()) await menu.click();
   await page.getByRole("link", { name: "通知通道" }).click();
   await page.getByRole("button", { name: "新建通道" }).click();
+  const channelNameInput = page.getByLabel("通道名称");
+  const providerSelect = page.getByLabel("服务提供方");
+  const initialInputHeight = await channelNameInput.evaluate(
+    (element) => element.getBoundingClientRect().height,
+  );
+  await page.getByLabel("服务提供方").selectOption("generic_webhook");
+  await expect
+    .poll(() =>
+      channelNameInput.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      ),
+    )
+    .toBe(initialInputHeight);
+  await expect
+    .poll(async () => {
+      const [nameHeight, providerHeight] = await Promise.all([
+        channelNameInput.evaluate(
+          (element) => element.getBoundingClientRect().height,
+        ),
+        providerSelect.evaluate(
+          (element) => element.getBoundingClientRect().height,
+        ),
+      ]);
+      return Math.abs(nameHeight - providerHeight);
+    })
+    .toBeLessThanOrEqual(1);
+  await expect(page.locator(".form-section")).toHaveCount(4);
+  await page.getByRole("button", { name: "添加键值对" }).click();
+  await page.getByLabel("认证方式").selectOption("bearer");
+  await expect(page.getByLabel("Bearer Token")).toBeVisible();
+  await expectMainControlsFit(page);
+  const fieldColumnCount = await page
+    .locator(".dynamic-form .field-grid")
+    .first()
+    .evaluate(
+      (element) =>
+        getComputedStyle(element).gridTemplateColumns.split(" ").length,
+    );
+  expect(fieldColumnCount).toBe(
+    (page.viewportSize()?.width ?? 0) <= 760 ? 1 : 2,
+  );
   await page.getByLabel("通道名称").fill("fake channel");
   await page.getByLabel("服务提供方").selectOption("fake");
   await page.getByRole("button", { name: "保存通道" }).click();
+  await expect(page.locator(".channel-row")).toContainText("fake channel");
+  await page
+    .locator(".channel-row")
+    .getByRole("button", { name: "编辑" })
+    .click();
+  await expect(page.getByRole("heading", { name: "编辑通道" })).toBeVisible();
+  await expect(page.getByLabel("服务提供方")).toBeDisabled();
+  await expectMainControlsFit(page);
+  await page.getByRole("button", { name: "取消" }).click();
   await expect(page.locator(".channel-row")).toContainText("fake channel");
   if (await menu.isVisible()) await menu.click();
   await page.getByRole("link", { name: "消息模板" }).click();

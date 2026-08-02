@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { ArrowLeft, Plus, Save } from "lucide-vue-next";
 import DynamicForm from "../../components/DynamicForm.vue";
 import {
   channelAction,
@@ -162,8 +163,13 @@ async function run(
 </script>
 
 <template>
-  <section class="channel-workspace">
-    <header class="workspace-heading">
+  <section
+    :class="[
+      'channel-workspace',
+      { 'channel-editor-workspace': mode === 'form' },
+    ]"
+  >
+    <header class="workspace-heading channel-page-heading">
       <div>
         <p class="eyebrow">通知通道</p>
         <h1>
@@ -171,14 +177,23 @@ async function run(
         </h1>
       </div>
       <div class="heading-actions">
-        <button v-if="mode === 'form'" class="secondary" @click="mode = 'list'">
-          返回列表
+        <button
+          v-if="mode === 'form'"
+          class="secondary icon-command"
+          type="button"
+          @click="mode = 'list'"
+        >
+          <ArrowLeft />返回列表
         </button>
         <button v-else class="secondary" @click="$router.push('/')">
           返回控制台
         </button>
-        <button v-if="mode === 'list'" class="primary" @click="create">
-          新建通道
+        <button
+          v-if="mode === 'list'"
+          class="primary icon-command"
+          @click="create"
+        >
+          <Plus />新建通道
         </button>
       </div>
     </header>
@@ -295,32 +310,37 @@ async function run(
       </div>
     </template>
 
-    <template v-else>
-      <div class="channel-basics">
-        <label>通道名称<input v-model="name" maxlength="128" /></label>
-        <label class="provider-picker"
-          >服务提供方
-          <select
-            v-model="selectedType"
-            :disabled="loading || !!editing"
-            @change="selectProvider"
-          >
-            <option value="">选择服务提供方</option>
-            <option
-              v-for="item in providers"
-              :key="item.type"
-              :value="item.type"
+    <form v-else class="channel-editor-form" novalidate @submit.prevent="save">
+      <section class="form-section channel-identity-section">
+        <header>
+          <h2>基础信息</h2>
+        </header>
+        <div class="field-grid channel-basics">
+          <label>通道名称<input v-model="name" maxlength="128" /></label>
+          <label class="provider-picker"
+            >服务提供方
+            <select
+              v-model="selectedType"
+              :disabled="loading || !!editing"
+              @change="selectProvider"
             >
-              {{ item.display_name }}
-            </option>
-          </select>
-          <small v-if="selected"
-            >{{ selected.description }} · 配置版本 v{{
-              selected.schema_version
-            }}</small
-          >
-        </label>
-      </div>
+              <option value="">选择服务提供方</option>
+              <option
+                v-for="item in providers"
+                :key="item.type"
+                :value="item.type"
+              >
+                {{ item.display_name }}
+              </option>
+            </select>
+            <small v-if="selected" class="provider-description"
+              >{{ selected.description }} · 配置版本 v{{
+                selected.schema_version
+              }}</small
+            >
+          </label>
+        </div>
+      </section>
       <DynamicForm
         v-if="selected"
         ref="form"
@@ -330,11 +350,19 @@ async function run(
         :clear-secret-keys="clearSecretKeys"
         @toggle-secret-clear="toggleClear"
       />
-      <footer class="form-actions">
-        <button class="primary" :disabled="busy || !selected" @click="save">
-          {{ busy ? "保存中..." : "保存通道" }}
+      <footer class="form-actions channel-form-actions">
+        <button
+          class="secondary"
+          type="button"
+          :disabled="busy"
+          @click="mode = 'list'"
+        >
+          取消
+        </button>
+        <button class="primary icon-command" :disabled="busy || !selected">
+          <Save />{{ busy ? "保存中..." : "保存通道" }}
         </button>
       </footer>
-    </template>
+    </form>
   </section>
 </template>

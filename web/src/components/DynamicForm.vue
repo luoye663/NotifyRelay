@@ -87,6 +87,11 @@ function visible(field: FormField) {
 function fieldError(field: FormField) {
   return props.errors[field.key] || localErrors[field.key] || "";
 }
+function isWideField(field: FormField) {
+  return ["textarea", "template", "json", "key_value", "multi_select"].includes(
+    field.type,
+  );
+}
 function validate() {
   for (const key of Object.keys(localErrors)) delete localErrors[key];
   for (const section of props.schema.sections) {
@@ -162,7 +167,13 @@ defineExpose({ validate });
           v-for="field in section.fields"
           v-show="visible(field)"
           :key="field.key"
-          :class="['dynamic-field', { advanced: field.advanced }]"
+          :class="[
+            'dynamic-field',
+            {
+              advanced: field.advanced,
+              'dynamic-field-wide': isWideField(field),
+            },
+          ]"
         >
           <span
             >{{ field.label }}
@@ -174,26 +185,6 @@ defineExpose({ validate });
             :placeholder="field.placeholder"
             @update:model-value="setValue(field.key, $event)"
           />
-          <span
-            v-if="field.secret && setSecrets[field.key]"
-            class="secret-state"
-          >
-            <small>{{
-              clearSecretKeys.includes(field.key)
-                ? "保存后清除"
-                : "已安全保存，留空保持不变"
-            }}</small>
-            <label class="clear-secret">
-              <input
-                type="checkbox"
-                :checked="clearSecretKeys.includes(field.key)"
-                @change="
-                  emit('toggle-secret-clear', field.key, checked($event))
-                "
-              />
-              清除
-            </label>
-          </span>
           <input
             v-else-if="['text', 'url', 'email'].includes(field.type)"
             :type="field.type === 'text' ? 'text' : field.type"
@@ -269,6 +260,26 @@ defineExpose({ validate });
             :model-value="keyValues(field.key)"
             @update:model-value="setValue(field.key, $event)"
           />
+          <span
+            v-if="field.secret && setSecrets[field.key]"
+            class="secret-state"
+          >
+            <small>{{
+              clearSecretKeys.includes(field.key)
+                ? "保存后清除"
+                : "已安全保存，留空保持不变"
+            }}</small>
+            <label class="clear-secret">
+              <input
+                type="checkbox"
+                :checked="clearSecretKeys.includes(field.key)"
+                @change="
+                  emit('toggle-secret-clear', field.key, checked($event))
+                "
+              />
+              清除
+            </label>
+          </span>
           <small v-if="field.help">{{ field.help }}</small>
           <small v-if="fieldError(field)" class="field-error" role="alert">{{
             fieldError(field)
