@@ -18,6 +18,7 @@ import {
   type RouteTarget,
 } from "../../routes/api";
 import { useAuthStore } from "../../stores/auth";
+import { confirmAction } from "../../utils/confirm";
 
 type MatchGroup = "all" | "any" | "none";
 
@@ -417,7 +418,15 @@ async function save() {
 }
 
 async function remove(item: Route) {
-  if (!item.id || !globalThis.confirm(`删除 ${item.name}？`)) return;
+  if (!item.id) return;
+  if (
+    !(await confirmAction(`删除 ${item.name}？`, {
+      title: "删除路由规则",
+      confirmButtonText: "删除",
+      type: "error",
+    }))
+  )
+    return;
   busy.value = true;
   error.value = "";
   try {

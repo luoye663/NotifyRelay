@@ -9,6 +9,7 @@ import {
   millisFromDatetimeLocal,
 } from "../../utils/date";
 import { displayStatus } from "../../utils/display";
+import { confirmAction } from "../../utils/confirm";
 const route = useRoute(),
   router = useRouter();
 const items = ref<MessageItem[]>([]),
@@ -77,9 +78,16 @@ async function inspect(item: MessageItem) {
   selected.value = await managementAPI.message(item.id);
 }
 async function cancel() {
+  if (!selected.value) return;
   if (
-    !selected.value ||
-    !globalThis.confirm("确认取消此消息及尚未处理的投递？已发送内容不会撤回。")
+    !(await confirmAction(
+      "确认取消此消息及尚未处理的投递？已发送内容不会撤回。",
+      {
+        title: "取消消息",
+        confirmButtonText: "取消消息",
+        type: "error",
+      },
+    ))
   )
     return;
   try {

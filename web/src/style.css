@@ -2,6 +2,15 @@
   font-family: Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   color: #18201d;
   background: #f3f5f2;
+  --el-color-primary: #276c59;
+  --el-color-primary-light-3: #6d9f90;
+  --el-color-primary-light-5: #93b9ad;
+  --el-color-primary-light-7: #c1d8d0;
+  --el-color-primary-light-8: #d6e7e1;
+  --el-color-primary-light-9: #eff7f4;
+  --el-color-danger: #a6372b;
+  --el-border-radius-base: 5px;
+  --el-font-family: Inter, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   font-synthesis: none;
   letter-spacing: 0;
 }
@@ -1995,15 +2004,6 @@ legend {
   padding: 42px 12px;
   text-align: center;
 }
-.dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 30;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(16, 25, 21, 0.58);
-}
 .token-form-dialog {
   width: min(780px, 100%);
   max-height: calc(100vh - 48px);
@@ -2012,6 +2012,14 @@ legend {
   border-radius: 6px;
   background: #f8faf8;
   box-shadow: 0 22px 70px rgba(16, 25, 21, 0.24);
+}
+.token-form-dialog .el-dialog__header {
+  padding: 0;
+  margin-right: 0;
+}
+.token-form-dialog .el-dialog__body {
+  padding: 0;
+  color: inherit;
 }
 .dialog-heading {
   position: sticky;
@@ -2134,12 +2142,18 @@ legend {
 }
 .token-secret-dialog {
   width: min(620px, 100%);
-  display: grid;
-  gap: 18px;
-  padding: 26px;
   border-radius: 6px;
   background: #fff;
   box-shadow: 0 22px 70px rgba(16, 25, 21, 0.24);
+}
+.token-secret-dialog .el-dialog__header {
+  display: none;
+}
+.token-secret-dialog .el-dialog__body {
+  display: grid;
+  gap: 18px;
+  padding: 26px;
+  color: inherit;
 }
 .secret-icon {
   width: 42px;
@@ -2179,7 +2193,7 @@ legend {
 .secret-confirmation {
   padding-top: 2px;
 }
-.token-secret-dialog > .primary {
+.token-secret-dialog .el-dialog__body > .primary {
   justify-self: end;
 }
 .api-intro-band {
@@ -2448,15 +2462,10 @@ legend {
   .token-toolbar select {
     flex: 1;
   }
-  .dialog-backdrop {
-    align-items: end;
-    padding: 0;
-  }
   .token-form-dialog,
   .token-secret-dialog {
-    width: 100%;
+    width: calc(100% - 24px) !important;
     max-height: calc(100vh - 24px);
-    border-radius: 6px 6px 0 0;
   }
   .token-field-grid,
   .scope-options,
@@ -2491,7 +2500,7 @@ legend {
   }
   .token-form,
   .dialog-heading,
-  .token-secret-dialog {
+  .token-secret-dialog .el-dialog__body {
     padding-inline: 16px;
   }
   .secret-value {

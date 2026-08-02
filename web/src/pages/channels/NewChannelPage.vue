@@ -13,6 +13,7 @@ import {
 import { listProviderTypes } from "../../providers/api";
 import type { ProviderDefinition } from "../../providers/types";
 import { displayStatus } from "../../utils/display";
+import { confirmAction } from "../../utils/confirm";
 
 const providers = ref<ProviderDefinition[]>([]);
 const channels = ref<Channel[]>([]);
@@ -142,7 +143,11 @@ async function run(
 ) {
   if (
     action === "archive" &&
-    !globalThis.confirm(`归档“${item.name}”？引用该通道的目标将被禁用。`)
+    !(await confirmAction(`归档“${item.name}”？引用该通道的目标将被禁用。`, {
+      title: "归档通道",
+      confirmButtonText: "归档",
+      type: "warning",
+    }))
   )
     return;
   busy.value = true;

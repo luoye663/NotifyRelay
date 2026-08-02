@@ -254,8 +254,11 @@ test("live service login, session recovery, token and logout", async ({
     .locator(".digest-row")
     .filter({ hasText: `live-${testInfo.project.name}` });
   await expect(digestRow).toContainText("1 / 1 / 0");
-  page.once("dialog", (dialog) => dialog.accept());
   await digestRow.getByRole("button", { name: "立即关闭" }).click();
+  await page
+    .getByRole("dialog", { name: "关闭摘要桶" })
+    .getByRole("button", { name: "立即关闭" })
+    .click();
   const lateDigest = await page.evaluate(
     async ({ project, token }) => {
       const response = await fetch("/api/v1/messages", {
@@ -356,10 +359,11 @@ test("live service login, session recovery, token and logout", async ({
   await expect(page.getByText("设置已保存", { exact: false })).toBeVisible();
   for (const operation of ["Checkpoint", "Integrity Check", "创建备份"]) {
     await page.getByLabel("管理员密码").fill("live password 12345");
-    await Promise.all([
-      page.waitForEvent("dialog").then((dialog) => dialog.accept()),
-      page.getByRole("button", { name: operation, exact: true }).click(),
-    ]);
+    await page.getByRole("button", { name: operation, exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "执行维护操作" })
+      .getByRole("button", { name: "执行" })
+      .click();
     const expected =
       operation === "Checkpoint"
         ? "Checkpoint 完成"
@@ -496,8 +500,11 @@ test("live service login, session recovery, token and logout", async ({
         "/api/admin/v1/dead-letters/replay-batch" &&
       response.request().method() === "POST",
   );
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "重放所选" }).click();
+  await page
+    .getByRole("dialog", { name: "批量重放死信" })
+    .getByRole("button", { name: "重放所选" })
+    .click();
   const replayID = (await (await batchResponse).json()).data.delivery_ids[0];
   await page.getByRole("button", { name: "全部" }).click();
   await expect
@@ -518,8 +525,11 @@ test("live service login, session recovery, token and logout", async ({
   await expect(editedAfterDelivery).toContainText("已启用");
   await editedAfterDelivery.getByRole("button", { name: "禁用" }).click();
   await expect(editedAfterDelivery).toContainText("已禁用");
-  page.once("dialog", (dialog) => dialog.accept());
   await editedAfterDelivery.getByRole("button", { name: "归档" }).click();
+  await page
+    .getByRole("dialog", { name: "归档通道" })
+    .getByRole("button", { name: "归档" })
+    .click();
   await expect(editedAfterDelivery).toContainText("已归档");
   await navigate(page, "Templates");
   const generic = page

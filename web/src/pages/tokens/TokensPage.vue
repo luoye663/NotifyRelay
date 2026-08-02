@@ -13,6 +13,7 @@ import { listChannels, type Channel } from "../../channels/api";
 import { tokenAPI, type APIToken, type TokenInput } from "../../tokens/api";
 import { scopeName } from "../../tokens/scopes";
 import { formatDate } from "../../utils/date";
+import { confirmAction } from "../../utils/confirm";
 import ApiGuide from "./ApiGuide.vue";
 import TokenFormDialog from "./TokenFormDialog.vue";
 import TokenSecretDialog from "./TokenSecretDialog.vue";
@@ -128,7 +129,14 @@ async function save(input: TokenInput) {
 }
 
 async function rotate(item: APIToken) {
-  if (!globalThis.confirm(`轮换“${item.name}”？旧令牌将立即失效。`)) return;
+  if (
+    !(await confirmAction(`轮换“${item.name}”？旧令牌将立即失效。`, {
+      title: "轮换访问令牌",
+      confirmButtonText: "轮换令牌",
+      type: "warning",
+    }))
+  )
+    return;
   operationBusy.value = true;
   loadError.value = "";
   notice.value = "";
@@ -144,7 +152,14 @@ async function rotate(item: APIToken) {
 }
 
 async function revoke(item: APIToken) {
-  if (!globalThis.confirm(`撤销“${item.name}”？此操作不可恢复。`)) return;
+  if (
+    !(await confirmAction(`撤销“${item.name}”？此操作不可恢复。`, {
+      title: "撤销访问令牌",
+      confirmButtonText: "撤销令牌",
+      type: "error",
+    }))
+  )
+    return;
   operationBusy.value = true;
   loadError.value = "";
   notice.value = "";

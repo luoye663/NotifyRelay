@@ -9,6 +9,7 @@ import {
   millisFromDatetimeLocal,
 } from "../../utils/date";
 import { displayStatus } from "../../utils/display";
+import { confirmAction } from "../../utils/confirm";
 
 defineEmits<{ close: [] }>();
 const props = withDefaults(defineProps<{ initialMode?: "all" | "dead" }>(), {
@@ -96,11 +97,16 @@ async function inspect(item: Delivery) {
 async function act(item: Delivery, action: "retry-now" | "replay" | "cancel") {
   if (
     (action === "cancel" || action === "replay") &&
-    !globalThis.confirm(
+    !(await confirmAction(
       action === "cancel"
         ? "确认取消此投递？处理中任务的旧 Worker 结果将被忽略。"
         : "确认创建一个新的重放投递？",
-    )
+      {
+        title: action === "cancel" ? "取消投递" : "重放投递",
+        confirmButtonText: action === "cancel" ? "取消投递" : "创建重放",
+        type: action === "cancel" ? "error" : "warning",
+      },
+    ))
   )
     return;
   busy.value = true;
@@ -118,9 +124,14 @@ async function act(item: Delivery, action: "retry-now" | "replay" | "cancel") {
 async function batch(action: "replay" | "cancel") {
   if (!checked.value.length) return;
   if (
-    !globalThis.confirm(
+    !(await confirmAction(
       `确认${action === "replay" ? "重放" : "取消"}所选 ${checked.value.length} 条死信？`,
-    )
+      {
+        title: action === "replay" ? "批量重放死信" : "批量取消死信",
+        confirmButtonText: action === "replay" ? "重放所选" : "取消所选",
+        type: action === "cancel" ? "error" : "warning",
+      },
+    ))
   )
     return;
   busy.value = true;

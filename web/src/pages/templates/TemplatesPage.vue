@@ -26,6 +26,7 @@ import {
   type TemplateDraft,
   type VariableDefinition,
 } from "../../templates/api";
+import { confirmAction } from "../../utils/confirm";
 
 type SampleMessage = {
   id: string;
@@ -280,7 +281,14 @@ async function save() {
 async function action(item: MessageTemplate, name: "clone" | "archive") {
   if (
     name === "archive" &&
-    !globalThis.confirm(`归档“${item.name}”？该模板将停止参与新的消息投递。`)
+    !(await confirmAction(
+      `归档“${item.name}”？该模板将停止参与新的消息投递。`,
+      {
+        title: "归档模板",
+        confirmButtonText: "归档",
+        type: "warning",
+      },
+    ))
   )
     return;
   busy.value = true;
@@ -300,9 +308,14 @@ async function action(item: MessageTemplate, name: "clone" | "archive") {
 async function remove(item: MessageTemplate) {
   if (!item.can_delete) return;
   if (
-    !globalThis.confirm(
+    !(await confirmAction(
       `永久删除“${item.name}”？此操作不可恢复，审计记录仍会保留。`,
-    )
+      {
+        title: "永久删除模板",
+        confirmButtonText: "永久删除",
+        type: "error",
+      },
+    ))
   )
     return;
   busy.value = true;

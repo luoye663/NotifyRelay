@@ -7,6 +7,7 @@ import {
   type SettingsData,
 } from "../../api/management";
 import { formatBytes, formatDate } from "../../utils/date";
+import { confirmAction } from "../../utils/confirm";
 
 const model = ref<SettingsData>();
 const backups = ref<BackupItem[]>([]);
@@ -49,7 +50,14 @@ async function operate(action: "checkpoint" | "integrity-check" | "backup") {
     error.value = "请输入管理员密码";
     return;
   }
-  if (!globalThis.confirm("确认执行此维护操作？")) return;
+  if (
+    !(await confirmAction("确认执行此维护操作？", {
+      title: "执行维护操作",
+      confirmButtonText: "执行",
+      type: "warning",
+    }))
+  )
+    return;
   operationBusy.value = action;
   error.value = "";
   try {

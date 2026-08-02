@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { digestAPI, type DigestBucket } from "../../digests/api";
 import { displayStatus } from "../../utils/display";
+import { confirmAction } from "../../utils/confirm";
 
 defineEmits<{ close: [] }>();
 const statuses = ["", "open", "processing", "error", "flushed"];
@@ -44,7 +45,14 @@ async function inspect(item: DigestBucket) {
 }
 
 async function act(item: DigestBucket, action: "close" | "retry") {
-  if (action === "close" && !globalThis.confirm("确认立即关闭此摘要桶？"))
+  if (
+    action === "close" &&
+    !(await confirmAction("确认立即关闭此摘要桶？", {
+      title: "关闭摘要桶",
+      confirmButtonText: "立即关闭",
+      type: "warning",
+    }))
+  )
     return;
   busy.value = true;
   error.value = "";

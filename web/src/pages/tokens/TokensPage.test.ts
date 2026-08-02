@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { APIToken } from "../../tokens/api";
 import TokensPage from "./TokensPage.vue";
 
+const confirmAction = vi.hoisted(() => vi.fn());
+
+vi.mock("../../utils/confirm", () => ({ confirmAction }));
+
 function response(data: unknown) {
   return { ok: true, json: async () => ({ data, request_id: "test" }) };
 }
@@ -35,7 +39,10 @@ function mountPage() {
 }
 
 describe("TokensPage", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it("shows token status and switches to the API guide", async () => {
     vi.stubGlobal(
@@ -152,5 +159,26 @@ describe("TokensPage", () => {
 
     expect(writeText).toHaveBeenCalledOnce();
     expect(writeText.mock.calls[0]![0]).toContain("/api/v1/messages");
+  });
+
+  it("does not revoke a token when confirmation is cancelled", async () => {
+    let revokeRequests = 0;
+    confirmAction.mockResolvedValue(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/channels")) return response({ items: [] });
+        if (init?.method === "DELETE") revokeRequests += 1;
+        return response({ items: [token()] });
+      }),
+    );
+
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.get('[aria-label="撤销 生产环境部署"]').trigger("click");
+    await flushPromises();
+
+    expect(confirmAction).toHaveBeenCalledOnce();
+    expect(revokeRequests).toBe(0);
   });
 });
