@@ -377,3 +377,13 @@
 - 子 Agent 验证：阶段五条、内部race、`make check`、`make clean && make build`、checksum、`make e2e`、隔离嵌入二进制、Compose config及真实 Docker build/run 均通过；Docker 验证 health/ready、SPA/API404、bind/named volume持久化、UID/GID65532和镜像checksum，测试资源已清理。
 - 主 Agent 独立验收：审查提交边界、embed/router、Makefile、Docker/Compose、版本与四份文档；重跑 `make clean && make build`、checksum、`make check`、`make e2e` 和 `docker compose config --quiet` 全部0，E2E 2 passed/3 skipped。重新构建 `notifyrelay:stage15-acceptance`，实际容器 PID 为65532:65532，health/ready成功、`/channels/new`与根index一致、`/api/unknown`为404 application/json，DB/Key由nonroot写入；trap确认容器和隔离目录清理。
 - 偏差/风险：宿主前端命令使用Node22.22.3并保留目标Node24 engine警告；Docker production build真实使用Node24。镜像/模块首次下载受外部网络可用性影响，GOPROXY fallback仍由go.sum验证。远程地址和占位Go Module未知；不提前执行阶段16。
+
+## 阶段 16：最终验收和清理
+
+- 状态：成功；完成时间：2026-08-02T13:54:49+08:00；发布准备提交：`b27db4c291f23c3ed866c5bddfe4e3f439735dad`。未打tag、push或amend。
+- 最终变更：核心路径TODO/FIXME/not implemented检索后删除已不可达的阶段占位CLI helper和definitionProvider；README load示例增加loopback bind；新增`RELEASE_NOTES.md`，明确V1能力、升级/部署边界、30m证据、24h豁免、at-least-once和占位Module。未改0001/0002/0003，迁移blob与各自发布提交一致。
+- 全新安装/live：全新隔离目录使用最终embedded binary，以`--workers=1`真实desktop/mobile Playwright `5 passed/40.9s`。流程覆盖Setup/Login、Channel、Template、Route、Token、Ingest、Queue retry/dead/replay、Digest、Dashboard/Settings/Audit、Maintenance和Backup；最终200 messages、98 deliveries、102 attempts，pending actual/counter均0。两个重复关联来自显式Replay历史，不是重复领取。
+- Backup/Restore/Kill-9：CLI及UI在线backup均成功且0600；恢复到另一全新目录后ready、SPA、full doctor、全部业务计数、WAL/FULL/FK和integrity_check一致，匹配master.key单独恢复。Kill-9 Claim共449个已返回202全部verified并succeeded，恢复2 abandoned，pending actual/counter0、logical duplicate0。
+- Provider/安全：Telegram/SMTP/DingTalk/Feishu/WeCom/Generic/Fake全量测试只用Fake、httptest和本地SMTP fixture。日志无完整Token/password/Secret、panic/ERROR/BUSY；DB和backup仅允许Token prefix，无完整Token格式；desktop/mobile LocalStorage空，Key/backup0600。govulncheck可达漏洞0（5 package/17 module不可达提示），pnpm production audit无已知漏洞。
+- 构建/Docker/Git：阶段16 Agent执行完整gofmt/Go/vet/race、前端lint/Vitest、`make check/e2e/build`、checksum、真实live、Docker与Git历史/fsck。Docker当前代码实际build/run，UID/GID65532、health/ready、SPA/API JSON404、version/full doctor/镜像checksum通过。主Agent复核提交和Release Notes后重跑`make check`、govulncheck、pnpm audit、`make build`+checksum、默认E2E均通过；Git fsck通过且tag列表空。
+- 清理与残余：无本阶段DB/WAL/SHM/Key/backup/log/process/container/volume/image残留，工作树在进度回写前干净。**24h soak按用户明确要求未执行且不得称为通过**；真实30m 8999/8999仅证明FD/goroutine短稳，长期RSS风险保留。remote-send/local-complete仍at-least-once；Go Module占位；宿主Node22.22.3有engine警告，Docker Node24构建已验证。

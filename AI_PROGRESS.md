@@ -349,3 +349,12 @@
 - 容器与部署：Dockerfile 使用 Node 24、Go 1.26 和 distroless nonroot 多阶段构建，最终 UID/GID 65532，内置二进制 checksum；Compose 持久化 `/data`、doctor healthcheck、固定内部代理网段和可选 Caddy。新增安全 `.env.example`，并补齐 configuration/providers/api/operations 与 README 部署说明；未修改 0001/0002/0003。
 - 主验收：`make clean && make build`、`sha256sum -c dist/SHA256SUMS`、`make check`、`make e2e`、`docker compose config --quiet` 和独立 `docker build -t notifyrelay:stage15-acceptance .` 全部通过；默认 E2E 为 2 passed/3 live skipped。主 Agent 实际运行隔离容器，确认 ready/health、SPA 深链、API JSON 404、nonroot 进程及 `/data` DB/Key 写入，随后清理容器和临时目录。宿主 Node 22.22.3 仍有目标 Node 24 engine 警告，但 Docker production web build 已真实运行于 Node 24。
 - 残余与边界：Docker 构建依赖外部镜像和 Go module proxy 可用性，GOPROXY 按官方源、受 go.sum 校验的镜像源、direct 顺序回退。实际远程仓库地址与占位 Go Module 仍未知；阶段 16 最终验收尚未开始。
+
+## 阶段 16：最终验收和清理
+
+- 状态与提交：成功；完成时间 2026-08-02T13:54:49+08:00；发布准备提交 `b27db4c291f23c3ed866c5bddfe4e3f439735dad`。未创建 `v0.1.0` tag、未 push、未 amend。
+- 最终修正：删除两个早期阶段已不可达的 `not implemented` CLI/Provider placeholder，核心 `cmd/internal/web/src` 已无 TODO/FIXME/未实现标记；README fresh-load 示例固定 loopback bind；新增 `RELEASE_NOTES.md`，准确列出V1能力、部署边界、at-least-once重复风险、占位Module和24h豁免。0001/0002/0003内容与发布提交一致。
+- 全新真实验收：隔离 embedded binary 的 desktop/mobile live E2E 以单worker运行5 passed/40.9s，实际覆盖Setup/Login、Channel、Template、Route、Token、Ingest、Queue、Retry/Dead/Replay、Digest、Settings、Audit、Maintenance和Backup；最终200 Messages、98 Deliveries、102 Attempts、pending实际/counter均0，Replay历史关联符合预期。日志/公开DB/backup无完整Token、密码或Secret，LocalStorage为空，Key/backup均0600。
+- 恢复与故障：CLI/UI在线Backup均成功；恢复到全新目录后ready、embedded SPA、`doctor --full`及业务计数一致，integrity_check=ok、WAL、FULL、FK=1。Kill-9 Claim演练中449个202全部可查并最终succeeded，2个abandoned恢复，pending实际/counter=0，logical duplicate=0。全部Provider只运行Fake、httptest和本地SMTP fixture，不访问真实外部服务。
+- 安全/构建/容器：最终`make check/e2e/build`、checksum、完整race、govulncheck和pnpm prod audit通过；可达Go漏洞0、生产前端已知漏洞0，默认E2E 2 passed/3 skipped。最终Docker实际构建运行，UID/GID65532、health/ready、SPA、API JSON404、version、full doctor及镜像checksum通过，测试资源已清理。Git fsck通过且无tag。
+- 最终残余风险：**24小时soak未执行，按用户明确要求豁免，不得视为通过。** 沿用真实30分钟8999/8999证据，FD/goroutine稳定但长期RSS未排除。remote-send/local-complete崩溃边界保持at-least-once；Go Module仍为`github.com/yourname/notifyrelay`。宿主Node22.22.3低于目标24，Docker生产构建已真实使用Node24。
