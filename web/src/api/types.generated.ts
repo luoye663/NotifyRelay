@@ -606,7 +606,7 @@ export interface paths {
         get: operations["getTemplate"];
         put: operations["updateTemplate"];
         post?: never;
-        delete?: never;
+        delete: operations["deleteTemplate"];
         options?: never;
         head?: never;
         patch?: never;
@@ -654,6 +654,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["previewTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/v1/templates/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["analyzeTemplate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1062,7 +1078,16 @@ export interface components {
             extra_template_fields?: {
                 [key: string]: string;
             };
+            variable_definitions?: components["schemas"]["TemplateVariableDefinition"][];
             enabled?: boolean;
+        };
+        TemplateVariableDefinition: {
+            name: string;
+            /** @enum {string} */
+            type: "text" | "number" | "boolean" | "json";
+            required: boolean;
+            has_default: boolean;
+            default?: unknown;
         };
         TemplateMessage: {
             id: string;
@@ -1997,6 +2022,23 @@ export interface operations {
             422: components["responses"]["Error"];
         };
     };
+    deleteTemplate: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path: {
+                id: components["parameters"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            409: components["responses"]["Error"];
+        };
+    };
     cloneTemplate: {
         parameters: {
             query?: never;
@@ -2040,6 +2082,21 @@ export interface operations {
             cookie?: never;
         };
         requestBody: components["requestBodies"]["TemplatePreview"];
+        responses: {
+            200: components["responses"]["Success"];
+            422: components["responses"]["Error"];
+        };
+    };
+    analyzeTemplate: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["Template"];
         responses: {
             200: components["responses"]["Success"];
             422: components["responses"]["Error"];

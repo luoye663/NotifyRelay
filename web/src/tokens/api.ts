@@ -1,10 +1,16 @@
 import { apiRequest } from "../api/client";
 
+export type TokenScope =
+  | "messages:send"
+  | "messages:read:self"
+  | "messages:send:direct"
+  | "messages:send:routes-and-direct";
+
 export interface APIToken {
   id: string;
   name: string;
   prefix: string;
-  scopes: string[];
+  scopes: TokenScope[];
   allowed_channel_ids: string[];
   default_route_key: string;
   reject_if_no_route: boolean;
@@ -13,13 +19,14 @@ export interface APIToken {
   enabled: boolean;
   expires_at: string | null;
   last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
   revoked_at: string | null;
-  token?: string;
 }
 
 export interface TokenInput {
   name: string;
-  scopes: string[];
+  scopes: TokenScope[];
   allowed_channel_ids: string[];
   default_route_key: string;
   reject_if_no_route: boolean;
@@ -29,30 +36,25 @@ export interface TokenInput {
   expires_at: string | null;
 }
 
-async function call<T>(path: string, csrf: string, init?: RequestInit) {
-  void csrf;
-  return apiRequest<T>(path, init);
-}
-
 export const tokenAPI = {
-  list: (csrf: string) => call<{ items: APIToken[] }>("/api-tokens", csrf),
-  create: (csrf: string, input: TokenInput) =>
-    call<APIToken>("/api-tokens", csrf, {
+  list: () => apiRequest<{ items: APIToken[] }>("/api-tokens"),
+  create: (input: TokenInput) =>
+    apiRequest<APIToken & { token: string }>("/api-tokens", {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  update: (csrf: string, id: string, input: TokenInput) =>
-    call<{ updated: boolean }>(`/api-tokens/${id}`, csrf, {
+  update: (id: string, input: TokenInput) =>
+    apiRequest<{ updated: boolean }>(`/api-tokens/${id}`, {
       method: "PUT",
       body: JSON.stringify(input),
     }),
-  rotate: (csrf: string, id: string) =>
-    call<{ token: string }>(`/api-tokens/${id}/rotate`, csrf, {
+  rotate: (id: string) =>
+    apiRequest<{ token: string }>(`/api-tokens/${id}/rotate`, {
       method: "POST",
       body: "{}",
     }),
-  revoke: (csrf: string, id: string) =>
-    call<{ revoked: boolean }>(`/api-tokens/${id}/revoke`, csrf, {
+  revoke: (id: string) =>
+    apiRequest<{ revoked: boolean }>(`/api-tokens/${id}/revoke`, {
       method: "POST",
       body: "{}",
     }),

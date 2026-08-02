@@ -50,8 +50,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("migration count = %d, want 3", count)
+	if count != 4 {
+		t.Fatalf("migration count = %d, want 4", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {

@@ -1,255 +1,332 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import {
+  Ban,
+  BookOpen,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+} from "lucide-vue-next";
 import { listChannels, type Channel } from "../../channels/api";
-import { useAuthStore } from "../../stores/auth";
 import { tokenAPI, type APIToken, type TokenInput } from "../../tokens/api";
+import { scopeName } from "../../tokens/scopes";
+import { formatDate } from "../../utils/date";
+import ApiGuide from "./ApiGuide.vue";
+import TokenFormDialog from "./TokenFormDialog.vue";
+import TokenSecretDialog from "./TokenSecretDialog.vue";
 
-defineEmits<{ close: [] }>();
-const auth = useAuthStore();
+type TokenStatus = "active" | "disabled" | "expired" | "revoked";
+
 const items = ref<APIToken[]>([]);
 const channels = ref<Channel[]>([]);
-const editing = ref<string | null>(null);
+const activeTab = ref<"tokens" | "api">("tokens");
+const search = ref("");
+const statusFilter = ref<"" | TokenStatus>("");
+const loading = ref(true);
+const loadError = ref("");
+const operationBusy = ref(false);
+const formError = ref("");
+const notice = ref("");
+const formOpen = ref(false);
+const editing = ref<APIToken | null>(null);
 const secret = ref("");
-const expiresLocal = ref("");
-const busy = ref(false);
-const error = ref("");
-const scopes = [
-  "messages:send",
-  "messages:read:self",
-  "messages:send:direct",
-  "messages:send:routes-and-direct",
-];
-const defaults: TokenInput = {
-  name: "",
-  scopes: ["messages:send", "messages:read:self"],
-  allowed_channel_ids: [],
-  default_route_key: "",
-  reject_if_no_route: false,
-  rate_per_second: 100,
-  burst: 200,
-  enabled: true,
-  expires_at: null,
+
+const statusLabels: Record<TokenStatus, string> = {
+  active: "使用中",
+  disabled: "已停用",
+  expired: "已过期",
+  revoked: "已撤销",
 };
-const form = reactive<TokenInput>({
-  ...defaults,
-  scopes: [...defaults.scopes],
+
+function tokenStatus(item: APIToken): TokenStatus {
+  if (item.revoked_at) return "revoked";
+  if (item.expires_at && new Date(item.expires_at).getTime() <= Date.now())
+    return "expired";
+  return item.enabled ? "active" : "disabled";
+}
+
+const counts = computed(() => ({
+  total: items.value.length,
+  active: items.value.filter((item) => tokenStatus(item) === "active").length,
+  disabled: items.value.filter((item) => tokenStatus(item) === "disabled")
+    .length,
+  unavailable: items.value.filter((item) =>
+    ["expired", "revoked"].includes(tokenStatus(item)),
+  ).length,
+}));
+
+const filteredItems = computed(() => {
+  const query = search.value.trim().toLocaleLowerCase();
+  return items.value.filter((item) => {
+    if (statusFilter.value && tokenStatus(item) !== statusFilter.value)
+      return false;
+    if (!query) return true;
+    return `${item.name} ${item.prefix}`.toLocaleLowerCase().includes(query);
+  });
 });
 
-async function load() {
-  const [tokens, channelItems] = await Promise.all([
-    tokenAPI.list(auth.csrfToken),
-    listChannels(),
-  ]);
-  items.value = tokens.items;
-  channels.value = channelItems.filter((item: Channel) => !item.archived_at);
-}
-function reset() {
-  editing.value = null;
-  Object.assign(form, defaults, {
-    scopes: [...defaults.scopes],
-    allowed_channel_ids: [],
-  });
-  expiresLocal.value = "";
-}
-function edit(item: APIToken) {
-  editing.value = item.id;
-  Object.assign(form, item, {
-    scopes: [...item.scopes],
-    allowed_channel_ids: [...item.allowed_channel_ids],
-  });
-  expiresLocal.value = item.expires_at ? item.expires_at.slice(0, 16) : "";
-}
-async function run(action: () => Promise<void>) {
-  busy.value = true;
-  error.value = "";
+async function load(showLoading = true) {
+  if (showLoading) loading.value = true;
   try {
-    await action();
+    const [tokens, channelItems] = await Promise.all([
+      tokenAPI.list(),
+      listChannels(),
+    ]);
+    items.value = tokens.items;
+    channels.value = channelItems.filter((item) => !item.archived_at);
+    loadError.value = "";
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : "请求失败";
+    loadError.value =
+      reason instanceof Error ? reason.message : "无法加载访问令牌";
   } finally {
-    busy.value = false;
+    loading.value = false;
   }
 }
-async function save() {
-  await run(async () => {
-    form.expires_at = expiresLocal.value
-      ? new Date(expiresLocal.value).toISOString()
-      : null;
-    if (editing.value)
-      await tokenAPI.update(auth.csrfToken, editing.value, form);
-    else
-      secret.value = (await tokenAPI.create(auth.csrfToken, form)).token ?? "";
-    reset();
-    await load();
-  });
+
+function openCreate() {
+  editing.value = null;
+  formError.value = "";
+  formOpen.value = true;
 }
+
+function openEdit(item: APIToken) {
+  editing.value = item;
+  formError.value = "";
+  formOpen.value = true;
+}
+
+function closeForm() {
+  if (operationBusy.value) return;
+  formOpen.value = false;
+  editing.value = null;
+  formError.value = "";
+}
+
+async function save(input: TokenInput) {
+  operationBusy.value = true;
+  formError.value = "";
+  notice.value = "";
+  try {
+    if (editing.value) {
+      await tokenAPI.update(editing.value.id, input);
+      notice.value = `已保存“${input.name}”的设置`;
+    } else {
+      const created = await tokenAPI.create(input);
+      secret.value = created.token;
+      notice.value = `已创建“${input.name}”`;
+    }
+    formOpen.value = false;
+    editing.value = null;
+    await load(false);
+  } catch (reason) {
+    formError.value = reason instanceof Error ? reason.message : "保存令牌失败";
+  } finally {
+    operationBusy.value = false;
+  }
+}
+
 async function rotate(item: APIToken) {
-  if (!globalThis.confirm(`轮换 ${item.name}？旧令牌将立即失效。`)) return;
-  await run(async () => {
-    secret.value = (await tokenAPI.rotate(auth.csrfToken, item.id)).token;
-    await load();
-  });
+  if (!globalThis.confirm(`轮换“${item.name}”？旧令牌将立即失效。`)) return;
+  operationBusy.value = true;
+  loadError.value = "";
+  notice.value = "";
+  try {
+    secret.value = (await tokenAPI.rotate(item.id)).token;
+    notice.value = `已轮换“${item.name}”`;
+    await load(false);
+  } catch (reason) {
+    loadError.value = reason instanceof Error ? reason.message : "轮换令牌失败";
+  } finally {
+    operationBusy.value = false;
+  }
 }
+
 async function revoke(item: APIToken) {
-  if (!globalThis.confirm(`撤销 ${item.name}？此操作不可恢复。`)) return;
-  await run(async () => {
-    await tokenAPI.revoke(auth.csrfToken, item.id);
-    await load();
-  });
-}
-function toggleScope(scope: string) {
-  const index = form.scopes.indexOf(scope);
-  if (index >= 0) form.scopes.splice(index, 1);
-  else form.scopes.push(scope);
-  if (scope === "messages:send:routes-and-direct" && index < 0) {
-    for (const required of ["messages:send", "messages:send:direct"])
-      if (!form.scopes.includes(required)) form.scopes.push(required);
-  }
-  if (!form.scopes.includes("messages:send:direct")) {
-    form.allowed_channel_ids = [];
-    form.scopes = form.scopes.filter(
-      (item) => item !== "messages:send:routes-and-direct",
-    );
+  if (!globalThis.confirm(`撤销“${item.name}”？此操作不可恢复。`)) return;
+  operationBusy.value = true;
+  loadError.value = "";
+  notice.value = "";
+  try {
+    await tokenAPI.revoke(item.id);
+    notice.value = `已撤销“${item.name}”`;
+    await load(false);
+  } catch (reason) {
+    loadError.value = reason instanceof Error ? reason.message : "撤销令牌失败";
+  } finally {
+    operationBusy.value = false;
   }
 }
-onMounted(() => run(load));
+
+onMounted(load);
 </script>
 
 <template>
-  <section class="channel-workspace">
-    <header class="workspace-heading">
+  <section class="page-workspace token-workspace">
+    <header class="page-heading token-page-heading">
       <div>
-        <p class="eyebrow">访问控制</p>
-        <h1>API 令牌</h1>
+        <p class="eyebrow">开发者接入</p>
+        <h1>访问令牌</h1>
+        <p class="subtle">管理外部调用凭据与消息接入方式</p>
       </div>
-      <button class="secondary" @click="$router.push('/')">返回</button>
+      <button
+        v-if="activeTab === 'tokens'"
+        class="primary heading-command"
+        @click="openCreate"
+      >
+        <Plus />创建令牌
+      </button>
     </header>
-    <p v-if="error" class="form-error">{{ error }}</p>
-    <div class="token-layout">
-      <form class="template-fields" @submit.prevent="save">
-        <h2>{{ editing ? "编辑令牌" : "创建令牌" }}</h2>
-        <label
-          >名称<input v-model="form.name" required maxlength="128"
-        /></label>
-        <fieldset>
-          <legend>权限范围</legend>
-          <label v-for="scope in scopes" :key="scope" class="check-row">
-            <input
-              type="checkbox"
-              :checked="form.scopes.includes(scope)"
-              @change="toggleScope(scope)"
-            />{{ scope }}
-          </label>
-        </fieldset>
-        <fieldset :disabled="!form.scopes.includes('messages:send:direct')">
-          <legend>直接通道允许列表</legend>
-          <label
-            v-for="channel in channels"
-            :key="channel.id"
-            class="check-row"
-          >
-            <input
-              v-model="form.allowed_channel_ids"
-              type="checkbox"
-              :value="channel.id"
-            />{{ channel.name }}
-          </label>
-        </fieldset>
-        <div class="channel-basics">
-          <label
-            >默认路由键<input v-model="form.default_route_key" maxlength="256"
-          /></label>
-          <label
-            >每秒速率<input
-              v-model.number="form.rate_per_second"
-              type="number"
-              min="0.1"
-              max="10000"
-              step="0.1"
-          /></label>
-          <label
-            >突发容量<input
-              v-model.number="form.burst"
-              type="number"
-              min="1"
-              max="100000"
-          /></label>
-          <label
-            >过期时间<input v-model="expiresLocal" type="datetime-local"
-          /></label>
+
+    <div class="token-tabs" role="tablist" aria-label="访问令牌页面">
+      <button
+        role="tab"
+        :aria-selected="activeTab === 'tokens'"
+        :class="{ active: activeTab === 'tokens' }"
+        @click="activeTab = 'tokens'"
+      >
+        <KeyRound />访问令牌
+      </button>
+      <button
+        role="tab"
+        :aria-selected="activeTab === 'api'"
+        :class="{ active: activeTab === 'api' }"
+        @click="activeTab = 'api'"
+      >
+        <BookOpen />API 调用
+      </button>
+    </div>
+
+    <div v-if="activeTab === 'tokens'" role="tabpanel" class="token-panel">
+      <div class="token-metrics" aria-label="令牌统计">
+        <div>
+          <span>全部</span><strong>{{ counts.total }}</strong>
         </div>
-        <label class="check-row"
-          ><input
-            v-model="form.reject_if_no_route"
-            type="checkbox"
-          />无匹配路由时拒绝请求</label
-        >
-        <label v-if="editing" class="check-row"
-          ><input v-model="form.enabled" type="checkbox" />启用</label
-        >
-        <div class="form-actions">
-          <button v-if="editing" type="button" class="secondary" @click="reset">
-            取消
-          </button>
-          <button class="primary" :disabled="busy">
-            {{ editing ? "保存" : "创建" }}
-          </button>
+        <div>
+          <span>使用中</span><strong>{{ counts.active }}</strong>
         </div>
-      </form>
-      <div class="channel-list">
-        <article
-          v-for="item in items"
+        <div>
+          <span>已停用</span><strong>{{ counts.disabled }}</strong>
+        </div>
+        <div>
+          <span>过期或撤销</span><strong>{{ counts.unavailable }}</strong>
+        </div>
+      </div>
+
+      <div class="token-toolbar">
+        <label class="token-search">
+          <span class="sr-only">搜索令牌</span>
+          <Search />
+          <input v-model="search" placeholder="搜索名称或令牌前缀" />
+        </label>
+        <select v-model="statusFilter" aria-label="筛选令牌状态">
+          <option value="">全部状态</option>
+          <option value="active">使用中</option>
+          <option value="disabled">已停用</option>
+          <option value="expired">已过期</option>
+          <option value="revoked">已撤销</option>
+        </select>
+        <span class="token-result-count"
+          >{{ filteredItems.length }} 个令牌</span
+        >
+      </div>
+
+      <p v-if="notice" class="success-note" role="status">{{ notice }}</p>
+      <div v-if="loadError" class="load-error" role="alert">
+        <p class="form-error">{{ loadError }}</p>
+        <button class="secondary" @click="load()">重新加载</button>
+      </div>
+
+      <div class="token-list" :aria-busy="loading">
+        <div class="token-list-header" aria-hidden="true">
+          <span>令牌</span><span>权限与限制</span><span>使用情况</span
+          ><span>状态</span><span>操作</span>
+        </div>
+        <p v-if="loading" class="empty-list">正在加载访问令牌...</p>
+        <div
+          v-for="item in filteredItems"
+          v-else
           :key="item.id"
-          class="channel-row token-row"
+          class="token-list-row"
         >
-          <div class="channel-main">
-            <div>
-              <strong>{{ item.name }}</strong
-              ><small
-                >{{ item.prefix }} · {{ item.rate_per_second }}/s · burst
-                {{ item.burst }}</small
-              ><small>{{ item.scopes.join(", ") }}</small>
-            </div>
+          <div class="token-identity">
+            <strong>{{ item.name }}</strong>
+            <code>{{ item.prefix }}...</code>
+            <small>创建于 {{ formatDate(item.created_at) }}</small>
           </div>
-          <span class="channel-state">{{
-            item.revoked_at ? "已撤销" : item.enabled ? "启用" : "停用"
-          }}</span>
-          <div class="row-actions">
-            <button
-              class="secondary"
-              :disabled="!!item.revoked_at"
-              @click="edit(item)"
+          <div class="token-capabilities">
+            <div class="scope-summary">
+              <span v-for="scope in item.scopes" :key="scope">{{
+                scopeName(scope)
+              }}</span>
+            </div>
+            <small>{{ item.rate_per_second }}/秒 · 突发 {{ item.burst }}</small>
+          </div>
+          <div class="token-activity">
+            <span>最近使用</span>
+            <strong>{{
+              item.last_used_at ? formatDate(item.last_used_at) : "从未使用"
+            }}</strong>
+            <small
+              >过期：{{
+                item.expires_at ? formatDate(item.expires_at) : "永不过期"
+              }}</small
             >
-              编辑</button
-            ><button
-              class="secondary"
-              :disabled="!!item.revoked_at"
+          </div>
+          <span :class="['token-status', tokenStatus(item)]">
+            {{ statusLabels[tokenStatus(item)] }}
+          </span>
+          <div class="token-actions">
+            <button
+              type="button"
+              class="icon-button"
+              :disabled="operationBusy || Boolean(item.revoked_at)"
+              :aria-label="`编辑 ${item.name}`"
+              title="编辑"
+              @click="openEdit(item)"
+            >
+              <Pencil />
+            </button>
+            <button
+              type="button"
+              class="icon-button"
+              :disabled="operationBusy || Boolean(item.revoked_at)"
+              :aria-label="`轮换 ${item.name}`"
+              title="轮换令牌"
               @click="rotate(item)"
             >
-              轮换</button
-            ><button
-              class="danger-command"
-              :disabled="!!item.revoked_at"
+              <RefreshCw />
+            </button>
+            <button
+              type="button"
+              class="icon-button danger-icon"
+              :disabled="operationBusy || Boolean(item.revoked_at)"
+              :aria-label="`撤销 ${item.name}`"
+              title="撤销令牌"
               @click="revoke(item)"
             >
-              撤销
+              <Ban />
             </button>
           </div>
-        </article>
+        </div>
+        <p v-if="!loading && !filteredItems.length" class="empty-list">
+          {{ items.length ? "没有符合筛选条件的令牌" : "尚未创建访问令牌" }}
+        </p>
       </div>
     </div>
-    <div
-      v-if="secret"
-      class="token-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-label="一次性 API 令牌"
-    >
-      <div>
-        <h2>API 令牌仅显示一次</h2>
-        <textarea class="code-input" readonly :value="secret"></textarea
-        ><button class="primary" @click="secret = ''">关闭</button>
-      </div>
-    </div>
+
+    <ApiGuide v-else role="tabpanel" />
+
+    <TokenFormDialog
+      v-if="formOpen"
+      :item="editing"
+      :channels="channels"
+      :busy="operationBusy"
+      :error="formError"
+      @close="closeForm"
+      @submit="save"
+    />
+    <TokenSecretDialog v-if="secret" :secret="secret" @close="secret = ''" />
   </section>
 </template>

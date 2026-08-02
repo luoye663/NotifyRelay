@@ -71,7 +71,11 @@ func (s TemplateStore) Update(ctx context.Context, item templates.Template, audi
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE message_templates SET name=?,provider_type=?,format=?,subject_template=?,title_template=?,body_template=?,extra_template_json=?,version=?,enabled=?,updated_at_ms=? WHERE id=? AND version=? AND is_builtin=0 AND archived_at_ms IS NULL`, item.Name, item.ProviderType, item.Draft.Format, nullString(item.Draft.SubjectTemplate), nullString(item.Draft.TitleTemplate), item.Draft.BodyTemplate, string(extra), item.Version, boolInt(item.Enabled), millis(item.UpdatedAt), item.ID, item.Version-1)
+		definitions, err := json.Marshal(item.Draft.VariableDefinitions)
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE message_templates SET name=?,provider_type=?,format=?,subject_template=?,title_template=?,body_template=?,extra_template_json=?,variable_definitions_json=?,version=?,enabled=?,updated_at_ms=? WHERE id=? AND version=? AND is_builtin=0 AND archived_at_ms IS NULL`, item.Name, item.ProviderType, item.Draft.Format, nullString(item.Draft.SubjectTemplate), nullString(item.Draft.TitleTemplate), item.Draft.BodyTemplate, string(extra), string(definitions), item.Version, boolInt(item.Enabled), millis(item.UpdatedAt), item.ID, item.Version-1)
 		if err != nil {
 			return err
 		}
@@ -92,6 +96,29 @@ func (s TemplateStore) Update(ctx context.Context, item templates.Template, audi
 func (s TemplateStore) Archive(ctx context.Context, id string, now time.Time, audit templates.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE message_templates SET enabled=0,archived_at_ms=?,updated_at_ms=? WHERE id=? AND is_builtin=0 AND archived_at_ms IS NULL`, millis(now), millis(now), id)
+		if err != nil {
+			return err
+		}
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			return templates.ErrNotFound
+		}
+		return insertTemplateAudit(ctx, tx, audit)
+	})
+}
+func (s TemplateStore) Delete(ctx context.Context, id string, audit templates.Audit) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		var references int
+		if err := tx.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM routing_rule_targets WHERE template_id=?) +
+			(SELECT count(*) FROM digest_buckets WHERE template_id=?) +
+			(SELECT count(*) FROM deliveries WHERE template_id=?)`, id, id, id).Scan(&references); err != nil {
+			return err
+		}
+		if references > 0 {
+			return templates.ErrReferenced
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM message_templates WHERE id=? AND is_builtin=0 AND archived_at_ms IS NOT NULL`, id)
 		if err != nil {
 			return err
 		}
@@ -127,23 +154,58 @@ func (s TemplateStore) ReferenceCounts(ctx context.Context, ids []string) (map[s
 	}
 	return result, rows.Err()
 }
+func (s TemplateStore) DeletionReferenceCounts(ctx context.Context, ids []string) (map[string]int, error) {
+	result := map[string]int{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids)*3)
+	for range 3 {
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	query := `SELECT template_id,sum(amount) FROM (
+		SELECT template_id,count(*) amount FROM routing_rule_targets WHERE template_id IN (` + placeholders + `) GROUP BY template_id
+		UNION ALL SELECT template_id,count(*) FROM digest_buckets WHERE template_id IN (` + placeholders + `) GROUP BY template_id
+		UNION ALL SELECT template_id,count(*) FROM deliveries WHERE template_id IN (` + placeholders + `) GROUP BY template_id
+	) GROUP BY template_id`
+	rows, err := s.DB.Read.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var count int
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, err
+		}
+		result[id] = count
+	}
+	return result, rows.Err()
+}
 
-const templateSelect = `SELECT id,name,provider_type,format,subject_template,title_template,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms,archived_at_ms FROM message_templates`
+const templateSelect = `SELECT id,name,provider_type,format,subject_template,title_template,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms,archived_at_ms,variable_definitions_json FROM message_templates`
 
 func scanTemplate(row scanner) (templates.Template, error) {
 	var item templates.Template
 	var subject, title sql.NullString
-	var extra string
+	var extra, definitions string
 	var enabled, builtin int
 	var created, updated int64
 	var archived sql.NullInt64
-	err := row.Scan(&item.ID, &item.Name, &item.ProviderType, &item.Draft.Format, &subject, &title, &item.Draft.BodyTemplate, &extra, &item.Version, &enabled, &builtin, &created, &updated, &archived)
+	err := row.Scan(&item.ID, &item.Name, &item.ProviderType, &item.Draft.Format, &subject, &title, &item.Draft.BodyTemplate, &extra, &item.Version, &enabled, &builtin, &created, &updated, &archived, &definitions)
 	if err != nil {
 		return item, err
 	}
 	item.Draft.SubjectTemplate = subject.String
 	item.Draft.TitleTemplate = title.String
 	if err = json.Unmarshal([]byte(extra), &item.Draft.ExtraTemplateFields); err != nil {
+		return item, err
+	}
+	if err = json.Unmarshal([]byte(definitions), &item.Draft.VariableDefinitions); err != nil {
 		return item, err
 	}
 	item.Enabled = enabled == 1
@@ -158,7 +220,11 @@ func insertTemplate(ctx context.Context, tx *sql.Tx, item templates.Template) er
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO message_templates(id,name,provider_type,format,subject_template,title_template,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms,archived_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, item.Name, item.ProviderType, item.Draft.Format, nullString(item.Draft.SubjectTemplate), nullString(item.Draft.TitleTemplate), item.Draft.BodyTemplate, string(extra), item.Version, boolInt(item.Enabled), boolInt(item.IsBuiltin), millis(item.CreatedAt), millis(item.UpdatedAt), nullableMillis(item.ArchivedAt))
+	definitions, err := json.Marshal(item.Draft.VariableDefinitions)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO message_templates(id,name,provider_type,format,subject_template,title_template,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms,archived_at_ms,variable_definitions_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, item.Name, item.ProviderType, item.Draft.Format, nullString(item.Draft.SubjectTemplate), nullString(item.Draft.TitleTemplate), item.Draft.BodyTemplate, string(extra), item.Version, boolInt(item.Enabled), boolInt(item.IsBuiltin), millis(item.CreatedAt), millis(item.UpdatedAt), nullableMillis(item.ArchivedAt), string(definitions))
 	return err
 }
 func insertTemplateAudit(ctx context.Context, tx *sql.Tx, item templates.Audit) error {

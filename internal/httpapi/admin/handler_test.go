@@ -362,9 +362,25 @@ func TestTemplateAPISeedCloneUpdateAndPreview(t *testing.T) {
 	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), `"server":"api-01"`) || !strings.Contains(preview.Body.String(), `"byte_length"`) {
 		t.Fatalf("preview status=%d body=%s", preview.Code, preview.Body.String())
 	}
+	analyzed := request(handler, http.MethodPost, "/templates/analyze", `{"name":"Preview","provider_type":"fake","format":"text","body_template":"{{ .Title }} {{ upper .Content1 }}","variable_definitions":[]}`, "127.0.0.1:1234", headers)
+	if analyzed.Code != http.StatusOK || !strings.Contains(analyzed.Body.String(), `"variables":["Content1"]`) {
+		t.Fatalf("analyze status=%d body=%s", analyzed.Code, analyzed.Body.String())
+	}
+	customPreview := request(handler, http.MethodPost, "/templates/preview", `{"provider_type":"fake","draft":{"name":"Preview","provider_type":"fake","format":"text","body_template":"{{ .Content1 }}","variable_definitions":[{"name":"Content1","type":"text","required":true,"has_default":false}]},"message":{"id":"m1","title":"Alert","content":"Body","content_format":"text","level":"warning","source":"test","route_key":"ops","url":"","tags":[],"metadata":{"Content1":"自定义内容"},"created_at":"2026-08-01T00:00:00Z","scheduled_at":"2026-08-01T00:00:00Z"}}`, "127.0.0.1:1234", headers)
+	if customPreview.Code != http.StatusOK || !strings.Contains(customPreview.Body.String(), "自定义内容") {
+		t.Fatalf("custom preview status=%d body=%s", customPreview.Code, customPreview.Body.String())
+	}
 	invalid := request(handler, http.MethodPost, "/templates", `{"name":"Broken card","provider_type":"feishu_robot","format":"card","body_template":"{\"broken\":"}`, "127.0.0.1:1234", headers)
 	if invalid.Code != http.StatusUnprocessableEntity || !strings.Contains(invalid.Body.String(), "line 1 column 1") {
 		t.Fatalf("invalid status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
+	archived := request(handler, http.MethodPost, "/templates/"+cloneBody.Data.ID+"/archive", `{}`, "127.0.0.1:1234", headers)
+	if archived.Code != http.StatusOK {
+		t.Fatalf("archive status=%d body=%s", archived.Code, archived.Body.String())
+	}
+	deleted := request(handler, http.MethodDelete, "/templates/"+cloneBody.Data.ID, ``, "127.0.0.1:1234", headers)
+	if deleted.Code != http.StatusOK || !strings.Contains(deleted.Body.String(), `"deleted":true`) {
+		t.Fatalf("delete status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 }
 

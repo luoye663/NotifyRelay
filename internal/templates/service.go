@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,6 +19,8 @@ var (
 	ErrNotFound        = errors.New("template not found")
 	ErrArchived        = errors.New("template is archived")
 	ErrBuiltin         = errors.New("built-in template must be cloned")
+	ErrReferenced      = errors.New("template is referenced")
+	ErrNotArchived     = errors.New("template must be archived before deletion")
 	ErrInvalid         = errors.New("template input is invalid")
 	ErrVersionConflict = errors.New("template version conflict")
 	ErrRender          = errors.New("template render failed")
@@ -33,21 +36,24 @@ type Template struct {
 }
 
 type View struct {
-	ID                  string            `json:"id"`
-	Name                string            `json:"name"`
-	ProviderType        string            `json:"provider_type"`
-	Format              string            `json:"format"`
-	SubjectTemplate     string            `json:"subject_template"`
-	TitleTemplate       string            `json:"title_template"`
-	BodyTemplate        string            `json:"body_template"`
-	ExtraTemplateFields map[string]string `json:"extra_template_fields"`
-	Version             int               `json:"version"`
-	Enabled             bool              `json:"enabled"`
-	IsBuiltin           bool              `json:"is_builtin"`
-	ReferenceCount      int               `json:"reference_count"`
-	CreatedAt           time.Time         `json:"created_at"`
-	UpdatedAt           time.Time         `json:"updated_at"`
-	ArchivedAt          *time.Time        `json:"archived_at"`
+	ID                     string               `json:"id"`
+	Name                   string               `json:"name"`
+	ProviderType           string               `json:"provider_type"`
+	Format                 string               `json:"format"`
+	SubjectTemplate        string               `json:"subject_template"`
+	TitleTemplate          string               `json:"title_template"`
+	BodyTemplate           string               `json:"body_template"`
+	ExtraTemplateFields    map[string]string    `json:"extra_template_fields"`
+	VariableDefinitions    []VariableDefinition `json:"variable_definitions"`
+	Version                int                  `json:"version"`
+	Enabled                bool                 `json:"enabled"`
+	IsBuiltin              bool                 `json:"is_builtin"`
+	ReferenceCount         int                  `json:"reference_count"`
+	DeletionReferenceCount int                  `json:"deletion_reference_count"`
+	CanDelete              bool                 `json:"can_delete"`
+	CreatedAt              time.Time            `json:"created_at"`
+	UpdatedAt              time.Time            `json:"updated_at"`
+	ArchivedAt             *time.Time           `json:"archived_at"`
 }
 
 type Actor struct{ ID, RequestID, IPAddress string }
@@ -63,7 +69,9 @@ type Store interface {
 	Create(context.Context, Template, Audit) error
 	Update(context.Context, Template, Audit) error
 	Archive(context.Context, string, time.Time, Audit) error
+	Delete(context.Context, string, Audit) error
 	ReferenceCounts(context.Context, []string) (map[string]int, error)
+	DeletionReferenceCounts(context.Context, []string) (map[string]int, error)
 }
 
 type Service struct {
@@ -242,6 +250,26 @@ func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
 	}
 	return s.changed(ctx)
 }
+func (s *Service) Delete(ctx context.Context, id string, actor Actor) error {
+	item, err := s.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if item.IsBuiltin {
+		return ErrBuiltin
+	}
+	if item.ArchivedAt == nil {
+		return ErrNotArchived
+	}
+	audit, err := s.audit(actor, "template.delete", id, s.clock.Now())
+	if err != nil {
+		return err
+	}
+	if err := s.store.Delete(ctx, id, audit); err != nil {
+		return err
+	}
+	return s.changed(ctx)
+}
 func (s *Service) Preview(ctx context.Context, providerType string, draft Draft, message TemplateMessage) (PreviewResult, error) {
 	if err := s.validateProviderFormat(providerType, draft.Format); err != nil {
 		return PreviewResult{}, err
@@ -283,12 +311,25 @@ func (s *Service) Preview(ctx context.Context, providerType string, draft Draft,
 	}
 	return result, nil
 }
+func (s *Service) Analyze(draft Draft) ([]string, error) {
+	names, err := s.engine.Analyze(draft)
+	if err != nil {
+		return nil, renderFailure(err)
+	}
+	return names, nil
+}
 func (s *Service) prepare(input Input) (Template, error) {
 	name := strings.TrimSpace(input.Name)
+	if input.Draft.VariableDefinitions == nil {
+		input.Draft.VariableDefinitions = []VariableDefinition{}
+	}
 	if name == "" || len(name) > 128 || input.Draft.BodyTemplate == "" {
 		return Template{}, ErrInvalid
 	}
 	if err := s.validateProviderFormat(input.ProviderType, input.Draft.Format); err != nil {
+		return Template{}, err
+	}
+	if err := s.validateVariableDefinitions(input.ProviderType, input.Draft); err != nil {
 		return Template{}, err
 	}
 	enabled := true
@@ -300,6 +341,13 @@ func (s *Service) prepare(input Input) (Template, error) {
 
 func (s *Service) validateDraft(id string, version int, item Template) error {
 	message := SampleMessage()
+	for _, definition := range item.Draft.VariableDefinitions {
+		if definition.HasDefault {
+			message.Metadata[definition.Name] = definition.Default
+		} else {
+			message.Metadata[definition.Name] = variableZero(definition.Type)
+		}
+	}
 	if item.ProviderType == "digest" {
 		_, err := s.engine.RenderDigest(id, version, item.Draft, DigestContext{Key: message.RouteKey, WindowStart: message.CreatedAt, WindowEnd: message.ScheduledAt, TotalCount: 1, StoredCount: 1, Items: []TemplateMessage{message}})
 		if err != nil {
@@ -310,6 +358,40 @@ func (s *Service) validateDraft(id string, version int, item Template) error {
 	_, err := s.engine.Render(id, version, item.Draft, message)
 	if err != nil {
 		return renderFailure(err)
+	}
+	return nil
+}
+
+var variableNamePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9_]{0,63}$`)
+
+func (s *Service) validateVariableDefinitions(providerType string, draft Draft) error {
+	names, err := s.engine.Analyze(draft)
+	if err != nil {
+		return renderFailure(err)
+	}
+	if providerType == "digest" && len(names) > 0 {
+		return ErrInvalid
+	}
+	definitions := make(map[string]VariableDefinition, len(draft.VariableDefinitions))
+	for _, definition := range draft.VariableDefinitions {
+		if !variableNamePattern.MatchString(definition.Name) || builtinMessageFields[definition.Name] {
+			return ErrInvalid
+		}
+		if _, exists := definitions[definition.Name]; exists || !variableTypeMatches(definition.Type, variableZero(definition.Type)) {
+			return ErrInvalid
+		}
+		if definition.HasDefault && !variableTypeMatches(definition.Type, definition.Default) {
+			return ErrInvalid
+		}
+		definitions[definition.Name] = definition
+	}
+	if len(names) != len(definitions) {
+		return ErrInvalid
+	}
+	for _, name := range names {
+		if _, exists := definitions[name]; !exists {
+			return ErrInvalid
+		}
 	}
 	return nil
 }
@@ -342,14 +424,18 @@ func (s *Service) views(ctx context.Context, items []Template) ([]View, error) {
 	if err != nil {
 		return nil, err
 	}
+	deletionCounts, err := s.store.DeletionReferenceCounts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]View, 0, len(items))
 	for _, item := range items {
-		result = append(result, view(item, counts[item.ID]))
+		result = append(result, view(item, counts[item.ID], deletionCounts[item.ID]))
 	}
 	return result, nil
 }
-func view(item Template, references int) View {
-	return View{ID: item.ID, Name: item.Name, ProviderType: item.ProviderType, Format: item.Draft.Format, SubjectTemplate: item.Draft.SubjectTemplate, TitleTemplate: item.Draft.TitleTemplate, BodyTemplate: item.Draft.BodyTemplate, ExtraTemplateFields: item.Draft.ExtraTemplateFields, Version: item.Version, Enabled: item.Enabled, IsBuiltin: item.IsBuiltin, ReferenceCount: references, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ArchivedAt: item.ArchivedAt}
+func view(item Template, references, deletionReferences int) View {
+	return View{ID: item.ID, Name: item.Name, ProviderType: item.ProviderType, Format: item.Draft.Format, SubjectTemplate: item.Draft.SubjectTemplate, TitleTemplate: item.Draft.TitleTemplate, BodyTemplate: item.Draft.BodyTemplate, ExtraTemplateFields: item.Draft.ExtraTemplateFields, VariableDefinitions: item.Draft.VariableDefinitions, Version: item.Version, Enabled: item.Enabled, IsBuiltin: item.IsBuiltin, ReferenceCount: references, DeletionReferenceCount: deletionReferences, CanDelete: !item.IsBuiltin && item.ArchivedAt != nil && deletionReferences == 0, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ArchivedAt: item.ArchivedAt}
 }
 func equalTemplate(a, b Template) bool {
 	left, _ := json.Marshal(struct {

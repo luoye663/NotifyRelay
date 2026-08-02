@@ -28,6 +28,7 @@ var (
 	ErrPermission          = errors.New("direct channel permission denied")
 	ErrProtected           = errors.New("ingest protection active")
 	ErrDigestWindowClosed  = errors.New("digest window is no longer open")
+	ErrTemplateRender      = errors.New("template render failed")
 )
 
 type MessageInput struct {

@@ -23,6 +23,15 @@ import (
 	"github.com/yourname/notifyrelay/internal/templates"
 )
 
+func TestTemplateRenderErrorIsUnprocessable(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)
+	recorder := httptest.NewRecorder()
+	writeIngestError(recorder, request, fmt.Errorf("%w: variable Content123 is required", ingest.ErrTemplateRender))
+	if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(recorder.Body.String(), `"code":"TEMPLATE_RENDER_FAILED"`) {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestDirectIdempotencyIncludesAlsoApplyRoutes(t *testing.T) {
 	handler, db, token := newHTTPIngestHarness(t, 1000)
 	body := []byte(`{"title":"direct","content":"body","route_key":"immediate","channel_ids":["channel"]}`)

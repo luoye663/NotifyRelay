@@ -1,0 +1,156 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { APIToken } from "../../tokens/api";
+import TokensPage from "./TokensPage.vue";
+
+function response(data: unknown) {
+  return { ok: true, json: async () => ({ data, request_id: "test" }) };
+}
+
+function token(overrides: Partial<APIToken> = {}): APIToken {
+  return {
+    id: "token-1",
+    name: "生产环境部署",
+    prefix: "nr_live_abcd",
+    scopes: ["messages:send", "messages:read:self"],
+    allowed_channel_ids: [],
+    default_route_key: "operations",
+    reject_if_no_route: true,
+    rate_per_second: 100,
+    burst: 200,
+    enabled: true,
+    expires_at: null,
+    last_used_at: null,
+    created_at: "2026-08-01T00:00:00Z",
+    updated_at: "2026-08-01T00:00:00Z",
+    revoked_at: null,
+    ...overrides,
+  };
+}
+
+function mountPage() {
+  return mount(TokensPage, {
+    global: { stubs: { Teleport: true } },
+  });
+}
+
+describe("TokensPage", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows token status and switches to the API guide", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/channels")) return response({ items: [] });
+        return response({
+          items: [
+            token({
+              expires_at: "2025-01-01T00:00:00Z",
+              last_used_at: "2026-08-01T01:00:00Z",
+            }),
+          ],
+        });
+      }),
+    );
+
+    const wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("生产环境部署");
+    expect(wrapper.text()).toContain("已过期");
+    expect(wrapper.text()).toContain("发送消息");
+
+    await wrapper.findAll('[role="tab"]')[1]!.trigger("click");
+    expect(wrapper.text()).toContain("/api/v1/messages");
+    expect(wrapper.text()).toContain("Bearer Token 认证");
+  });
+
+  it("submits only writable fields when editing", async () => {
+    let updateBody: Record<string, unknown> | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/channels")) return response({ items: [] });
+        if (init?.method === "PUT") {
+          updateBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+          return response({ updated: true });
+        }
+        return response({ items: [token()] });
+      }),
+    );
+
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.get('[aria-label="编辑 生产环境部署"]').trigger("click");
+    await wrapper
+      .get('input[placeholder="例如：生产环境部署通知"]')
+      .setValue("部署机器人");
+    await wrapper.get("form.token-form").trigger("submit");
+    await flushPromises();
+
+    expect(updateBody?.name).toBe("部署机器人");
+    expect(updateBody?.scopes).toEqual(["messages:send", "messages:read:self"]);
+    expect(updateBody).not.toHaveProperty("id");
+    expect(updateBody).not.toHaveProperty("prefix");
+    expect(updateBody).not.toHaveProperty("last_used_at");
+  });
+
+  it("maintains scope dependencies and reveals a created token once", async () => {
+    let createBody: Record<string, unknown> | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/channels")) return response({ items: [] });
+        if (init?.method === "POST") {
+          createBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+          return response({ ...token(), token: "nr_live_secret" });
+        }
+        return response({ items: [] });
+      }),
+    );
+
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("创建令牌"))!
+      .trigger("click");
+    await wrapper
+      .get('input[placeholder="例如：生产环境部署通知"]')
+      .setValue("CI 发布");
+
+    const combined = wrapper
+      .findAll(".scope-option")
+      .find((option) => option.text().includes("直接投递并应用路由"))!;
+    await combined.get('input[type="checkbox"]').setValue(true);
+
+    const send = wrapper
+      .findAll(".scope-option")
+      .find((option) => option.text().includes("messages:send"))!;
+    await send.get('input[type="checkbox"]').setValue(false);
+
+    await wrapper.get("form.token-form").trigger("submit");
+    await flushPromises();
+
+    expect(createBody?.scopes).toEqual(["messages:read:self"]);
+    expect(wrapper.text()).toContain("API 令牌仅显示一次");
+    expect(wrapper.text()).toContain("nr_live_secret");
+  });
+
+  it("copies the selected cURL example", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response({ items: [] })),
+    );
+
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.findAll('[role="tab"]')[1]!.trigger("click");
+    await wrapper.get('[aria-label="复制请求"]').trigger("click");
+
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(writeText.mock.calls[0]![0]).toContain("/api/v1/messages");
+  });
+});

@@ -140,8 +140,10 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/channels/{id}/test", h.testChannel)
 			r.Post("/templates", h.createTemplate)
 			r.Put("/templates/{id}", h.updateTemplate)
+			r.Delete("/templates/{id}", h.deleteTemplate)
 			r.Post("/templates/{id}/clone", h.cloneTemplate)
 			r.Post("/templates/{id}/archive", h.archiveTemplate)
+			r.Post("/templates/analyze", h.analyzeTemplate)
 			r.Post("/templates/preview", h.previewTemplate)
 			if h.routes != nil {
 				r.Post("/routes", h.createRoute)

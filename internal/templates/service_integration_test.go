@@ -2,6 +2,7 @@ package templates_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -90,6 +91,15 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 	}
 	if err := service.Archive(ctx, "builtin.generic.json", templates.Actor{}); err == nil {
 		t.Fatal("built-in template was archived")
+	}
+	if err := service.Delete(ctx, "builtin.generic.json", templates.Actor{}); err == nil {
+		t.Fatal("built-in template was deleted")
+	}
+	if err := service.Delete(ctx, clone.ID, templates.Actor{ID: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Get(ctx, clone.ID); !errors.Is(err, templates.ErrNotFound) {
+		t.Fatalf("deleted template error=%v", err)
 	}
 }
 

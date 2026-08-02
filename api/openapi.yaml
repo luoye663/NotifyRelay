@@ -435,6 +435,14 @@ paths:
         "200": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteTemplate
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/templates/{id}/clone:
     post:
       operationId: cloneTemplate
@@ -461,6 +469,14 @@ paths:
       operationId: previewTemplate
       parameters: [{ $ref: "#/components/parameters/CSRF" }]
       requestBody: { $ref: "#/components/requestBodies/TemplatePreview" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/templates/analyze:
+    post:
+      operationId: analyzeTemplate
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody: { $ref: "#/components/requestBodies/Template" }
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "422": { $ref: "#/components/responses/Error" }
@@ -1027,7 +1043,19 @@ components:
         extra_template_fields:
           type: object
           additionalProperties: { type: string }
+        variable_definitions:
+          type: array
+          items: { $ref: "#/components/schemas/TemplateVariableDefinition" }
         enabled: { type: boolean }
+    TemplateVariableDefinition:
+      type: object
+      required: [name, type, required, has_default]
+      properties:
+        name: { type: string, pattern: "^[A-Z][A-Za-z0-9_]{0,63}$" }
+        type: { type: string, enum: [text, number, boolean, json] }
+        required: { type: boolean }
+        has_default: { type: boolean }
+        default: {}
     TemplateMessage:
       type: object
       required:

@@ -7,13 +7,24 @@ export interface MessageTemplate {
   title_template: string;
   body_template: string;
   extra_template_fields: Record<string, string>;
+  variable_definitions: VariableDefinition[];
   version: number;
   enabled: boolean;
   is_builtin: boolean;
   reference_count: number;
+  deletion_reference_count: number;
+  can_delete: boolean;
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+}
+
+export interface VariableDefinition {
+  name: string;
+  type: "text" | "number" | "boolean" | "json";
+  required: boolean;
+  has_default: boolean;
+  default?: unknown;
 }
 
 export interface TemplateDraft {
@@ -24,6 +35,7 @@ export interface TemplateDraft {
   title_template: string;
   body_template: string;
   extra_template_fields: Record<string, string>;
+  variable_definitions: VariableDefinition[];
   enabled: boolean;
 }
 
@@ -58,6 +70,15 @@ export function templateAction(id: string, action: "clone" | "archive") {
   return request<MessageTemplate | { archived: boolean }>(`/${id}/${action}`, {
     method: "POST",
     body: "{}",
+  });
+}
+export function deleteTemplate(id: string) {
+  return request<{ deleted: boolean }>(`/${id}`, { method: "DELETE" });
+}
+export function analyzeTemplate(draft: TemplateDraft) {
+  return request<{ variables: string[] }>("/analyze", {
+    method: "POST",
+    body: JSON.stringify(draft),
   });
 }
 export function previewTemplate(

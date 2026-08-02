@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,6 +107,41 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	_ = db.Read.QueryRow(`SELECT count(*) FROM messages WHERE title LIKE 'batch-%'`).Scan(&count)
 	if count != 500 {
 		t.Fatalf("batch DB count=%d", count)
+	}
+}
+
+func TestWriterRendersCustomVariablesFromTemplateSnapshots(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	seedIngestFixtures(t, db, now)
+	if _, err = db.Write.Exec(`UPDATE message_templates SET body_template='{{ .Title }}: {{ .Content123 }}',variable_definitions_json='[{"name":"Content123","type":"text","required":true,"has_default":false}]' WHERE id='template'`); err != nil {
+		t.Fatal(err)
+	}
+	registry := routing.NewRegistry(storage.RouteStore{DB: db})
+	if err = registry.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), 64)
+	defer writer.Close(ctx)
+	token := auth.APIToken{ID: "token", Scopes: []string{"messages:send", "messages:send:direct"}, AllowedChannelIDs: []string{"channel"}, RatePerSecond: 10000, Burst: 10000}
+	metadata := map[string]any{"Content123": "哈哈哈哈哈哈哈"}
+	routed := submit(t, writer, token, []ingest.MessageInput{{Title: "alert", Content: "body", RouteKey: "immediate", Metadata: metadata}})
+	var payload string
+	if err = db.Read.QueryRow(`SELECT rendered_payload_json FROM deliveries WHERE message_id=?`, routed.Messages[0].MessageID).Scan(&payload); err != nil || !strings.Contains(payload, "哈哈哈哈哈哈哈") {
+		t.Fatalf("routed payload=%q err=%v", payload, err)
+	}
+	direct := submit(t, writer, token, []ingest.MessageInput{{Title: "direct", Content: "body", ChannelIDs: []string{"channel"}, Metadata: metadata}})
+	if err = db.Read.QueryRow(`SELECT rendered_payload_json FROM deliveries WHERE message_id=?`, direct.Messages[0].MessageID).Scan(&payload); err != nil || !strings.Contains(payload, "哈哈哈哈哈哈哈") {
+		t.Fatalf("direct payload=%q err=%v", payload, err)
+	}
+	missing := submitResult(writer, token, []ingest.MessageInput{{Title: "missing", Content: "body", RouteKey: "immediate"}})
+	if !errors.Is(missing.Err, ingest.ErrTemplateRender) {
+		t.Fatalf("missing variable error=%v", missing.Err)
 	}
 }
 

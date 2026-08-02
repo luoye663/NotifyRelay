@@ -581,12 +581,14 @@ test("live service login, session recovery, token and logout", async ({
     );
     await expect(page.locator(".route-editor")).toBeHidden();
     await navigate(page, "Tokens");
+    await page.getByRole("button", { name: "创建令牌", exact: true }).click();
     await page.getByLabel("名称").fill(`ui-token-${testInfo.project.name}`);
-    await page.getByRole("button", { name: "创建", exact: true }).click();
+    await page.getByRole("button", { name: "创建令牌", exact: true }).click();
     const tokenDialog = page.getByRole("dialog", {
       name: "一次性 API Token",
     });
     await expect(tokenDialog).toBeVisible();
+    await tokenDialog.getByLabel("我已安全保存此令牌").check();
     await tokenDialog.getByRole("button", { name: "关闭" }).click();
     await expect(tokenDialog).toBeHidden();
     expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({});

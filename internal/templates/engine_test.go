@@ -74,6 +74,38 @@ func TestMetadataDepthLimit(t *testing.T) {
 	}
 }
 
+func TestCustomVariablesAnalyzeAndRenderFromMetadata(t *testing.T) {
+	engine := NewEngine(time.UTC)
+	draft := Draft{
+		Format:        "text",
+		TitleTemplate: `{{ upper .Content1 }}`,
+		BodyTemplate:  `{{ .Title }}|{{ .RetryCount }}|{{ .Details }}`,
+		VariableDefinitions: []VariableDefinition{
+			{Name: "Content1", Type: "text", Required: true},
+			{Name: "RetryCount", Type: "number", HasDefault: true, Default: float64(3)},
+			{Name: "Details", Type: "json", HasDefault: true, Default: map[string]any{"region": "cn"}},
+		},
+	}
+	names, err := engine.Analyze(draft)
+	if err != nil || strings.Join(names, ",") != "Content1,Details,RetryCount" {
+		t.Fatalf("variables=%v err=%v", names, err)
+	}
+	message := SampleMessage()
+	message.Metadata["Content1"] = "latency"
+	output, err := engine.Render("custom", 1, draft, message)
+	if err != nil || output.Title != "LATENCY" || !strings.Contains(output.Body, "Database latency high|3|map[region:cn]") {
+		t.Fatalf("output=%+v err=%v", output, err)
+	}
+	message.Metadata["Content1"] = 42
+	if _, err = engine.Render("custom", 1, draft, message); err == nil || !strings.Contains(err.Error(), "must be text") {
+		t.Fatalf("type mismatch error=%v", err)
+	}
+	delete(message.Metadata, "Content1")
+	if _, err = engine.Render("custom", 1, draft, message); err == nil || !strings.Contains(err.Error(), "required") {
+		t.Fatalf("required error=%v", err)
+	}
+}
+
 func TestDigestContext(t *testing.T) {
 	output, err := NewEngine(time.UTC).RenderDigest("digest", 1, Draft{Format: "digest", BodyTemplate: `{{ .Key }}|{{ .TotalCount }}|{{ (index .Items 0).Title }}`}, DigestContext{Key: "ops", TotalCount: 3, Items: []TemplateMessage{{Title: "Alert"}}})
 	if err != nil || output.Body != "ops|3|Alert" {

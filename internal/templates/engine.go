@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	htmltemplate "html/template"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	texttemplate "text/template"
+	"text/template/parse"
 	"time"
 
 	"github.com/yourname/notifyrelay/internal/providers"
@@ -45,11 +48,28 @@ type DigestContext struct {
 }
 
 type Draft struct {
-	Format              string            `json:"format"`
-	SubjectTemplate     string            `json:"subject_template"`
-	TitleTemplate       string            `json:"title_template"`
-	BodyTemplate        string            `json:"body_template"`
-	ExtraTemplateFields map[string]string `json:"extra_template_fields"`
+	Format              string               `json:"format"`
+	SubjectTemplate     string               `json:"subject_template"`
+	TitleTemplate       string               `json:"title_template"`
+	BodyTemplate        string               `json:"body_template"`
+	ExtraTemplateFields map[string]string    `json:"extra_template_fields"`
+	VariableDefinitions []VariableDefinition `json:"variable_definitions"`
+}
+
+type VariableDefinition struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Required   bool   `json:"required"`
+	HasDefault bool   `json:"has_default"`
+	Default    any    `json:"default,omitempty"`
+}
+
+var builtinMessageFields = map[string]bool{
+	"ID": true, "Title": true, "Content": true, "ContentFormat": true,
+	"Level": true, "Source": true, "RouteKey": true, "URL": true,
+	"Tags": true, "Metadata": true, "CreatedAt": true, "ScheduledAt": true,
+	"Key": true, "WindowStart": true, "WindowEnd": true, "TotalCount": true,
+	"StoredCount": true, "DroppedCount": true, "Items": true,
 }
 
 type compiled struct {
@@ -117,18 +137,22 @@ func (e *Engine) Render(id string, version int, draft Draft, message TemplateMes
 	if err != nil {
 		return providers.TemplateOutput{}, err
 	}
+	data, err := renderData(message, draft.VariableDefinitions)
+	if err != nil {
+		return providers.TemplateOutput{}, err
+	}
 	output := providers.TemplateOutput{Format: draft.Format, Extra: map[string]string{}}
-	if output.Subject, err = e.execute(item.subject, item.html, message, &message); err != nil {
+	if output.Subject, err = e.execute(item.subject, item.html, data, &message); err != nil {
 		return output, sanitize(err)
 	}
-	if output.Title, err = e.execute(item.title, item.html, message, &message); err != nil {
+	if output.Title, err = e.execute(item.title, item.html, data, &message); err != nil {
 		return output, sanitize(err)
 	}
-	if output.Body, err = e.execute(item.body, item.html, message, &message); err != nil {
+	if output.Body, err = e.execute(item.body, item.html, data, &message); err != nil {
 		return output, sanitize(err)
 	}
 	for key, tmpl := range item.extra {
-		output.Extra[key], err = e.execute(tmpl, item.html, message, &message)
+		output.Extra[key], err = e.execute(tmpl, item.html, data, &message)
 		if err != nil {
 			return output, sanitize(err)
 		}
@@ -141,6 +165,137 @@ func (e *Engine) Render(id string, version int, draft Draft, message TemplateMes
 		return output, errors.New("template: line 1 column 1: rendered body is invalid JSON")
 	}
 	return output, nil
+}
+
+func (e *Engine) Analyze(draft Draft) ([]string, error) {
+	names := map[string]bool{}
+	sources := []string{draft.SubjectTemplate, draft.TitleTemplate, draft.BodyTemplate}
+	for _, source := range draft.ExtraTemplateFields {
+		sources = append(sources, source)
+	}
+	for index, source := range sources {
+		if source == "" {
+			continue
+		}
+		tmpl, err := texttemplate.New(fmt.Sprintf("analyze.%d", index)).Funcs(texttemplate.FuncMap(e.baseFuncs(nil))).Parse(source)
+		if err != nil {
+			return nil, sanitize(err)
+		}
+		for _, parsed := range tmpl.Templates() {
+			collectFields(parsed.Tree.Root, names)
+		}
+	}
+	result := make([]string, 0, len(names))
+	for name := range names {
+		if !builtinMessageFields[name] {
+			result = append(result, name)
+		}
+	}
+	slices.Sort(result)
+	return result, nil
+}
+
+func collectFields(node parse.Node, names map[string]bool) {
+	if node == nil {
+		return
+	}
+	switch value := node.(type) {
+	case *parse.ListNode:
+		for _, child := range value.Nodes {
+			collectFields(child, names)
+		}
+	case *parse.ActionNode:
+		collectFields(value.Pipe, names)
+	case *parse.PipeNode:
+		for _, command := range value.Cmds {
+			collectFields(command, names)
+		}
+	case *parse.CommandNode:
+		for _, argument := range value.Args {
+			collectFields(argument, names)
+		}
+	case *parse.FieldNode:
+		if len(value.Ident) > 0 {
+			names[value.Ident[0]] = true
+		}
+	case *parse.ChainNode:
+		collectFields(value.Node, names)
+	case *parse.IfNode:
+		collectFields(value.Pipe, names)
+		collectFields(value.List, names)
+		collectFields(value.ElseList, names)
+	case *parse.RangeNode:
+		collectFields(value.Pipe, names)
+		collectFields(value.List, names)
+		collectFields(value.ElseList, names)
+	case *parse.WithNode:
+		collectFields(value.Pipe, names)
+		collectFields(value.List, names)
+		collectFields(value.ElseList, names)
+	case *parse.TemplateNode:
+		collectFields(value.Pipe, names)
+	}
+}
+
+func renderData(message TemplateMessage, definitions []VariableDefinition) (map[string]any, error) {
+	data := map[string]any{
+		"ID": message.ID, "Title": message.Title, "Content": message.Content,
+		"ContentFormat": message.ContentFormat, "Level": message.Level, "Source": message.Source,
+		"RouteKey": message.RouteKey, "URL": message.URL, "Tags": message.Tags,
+		"Metadata": message.Metadata, "CreatedAt": message.CreatedAt, "ScheduledAt": message.ScheduledAt,
+	}
+	for _, definition := range definitions {
+		value, exists := message.Metadata[definition.Name]
+		if !exists && definition.HasDefault {
+			value, exists = definition.Default, true
+		}
+		if !exists && definition.Required {
+			return nil, fmt.Errorf("template variable %s is required in metadata", definition.Name)
+		}
+		if !exists {
+			value = variableZero(definition.Type)
+		}
+		if !variableTypeMatches(definition.Type, value) {
+			return nil, fmt.Errorf("template variable %s must be %s", definition.Name, definition.Type)
+		}
+		data[definition.Name] = value
+	}
+	return data, nil
+}
+
+func variableZero(kind string) any {
+	switch kind {
+	case "number":
+		return float64(0)
+	case "boolean":
+		return false
+	case "json":
+		return nil
+	default:
+		return ""
+	}
+}
+
+func variableTypeMatches(kind string, value any) bool {
+	if kind == "json" {
+		return true
+	}
+	switch kind {
+	case "text":
+		_, ok := value.(string)
+		return ok
+	case "boolean":
+		_, ok := value.(bool)
+		return ok
+	case "number":
+		if value == nil {
+			return false
+		}
+		kind := reflect.TypeOf(value).Kind()
+		return kind >= reflect.Int && kind <= reflect.Float64
+	default:
+		return false
+	}
 }
 
 func (e *Engine) RenderDigest(id string, version int, draft Draft, digest DigestContext) (providers.TemplateOutput, error) {
