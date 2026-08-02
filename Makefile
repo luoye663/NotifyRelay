@@ -1,4 +1,4 @@
-.PHONY: bootstrap fmt fmt-check lint test test-race web-test web-build e2e api-generate api-check security-check check build dev docker-build clean
+.PHONY: bootstrap fmt fmt-check lint test test-race web-test web-build web-dev e2e api-generate api-check security-check check build dev docker-build clean
 
 VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
@@ -57,8 +57,11 @@ build: web-build ## Build release binaries with embedded web assets and checksum
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(GO_LDFLAGS)' -o dist/notifybench ./cmd/notifybench
 	sha256sum dist/notifyd dist/notifyload dist/notifybench > dist/SHA256SUMS
 
-dev: ## Start the Go API and Vite development server
-	@go run ./cmd/notifyd serve --bind 127.0.0.1:8080 --data-dir ./data & pid=$$!; trap 'kill $$pid 2>/dev/null || true' EXIT INT TERM; NOTIFYRELAY_API_TARGET=http://127.0.0.1:8080 pnpm --dir=web run dev
+run-api: ## Start the Go API development server
+	go run ./cmd/notifyd serve --bind 127.0.0.1:8080 --data-dir ./data
+
+web-dev: ## Start the Vite development server
+	NOTIFYRELAY_API_TARGET=http://127.0.0.1:8080 pnpm --dir=web run dev
 
 docker-build: ## Build the production container
 	docker build --build-arg VERSION='$(VERSION)' --build-arg COMMIT='$(COMMIT)' --build-arg BUILD_TIME='$(BUILD_TIME)' -t notifyrelay:dev .
