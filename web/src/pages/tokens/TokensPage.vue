@@ -84,7 +84,7 @@ async function save() {
   });
 }
 async function rotate(item: APIToken) {
-  if (!globalThis.confirm(`轮换 ${item.name}？旧 Token 将立即失效。`)) return;
+  if (!globalThis.confirm(`轮换 ${item.name}？旧令牌将立即失效。`)) return;
   await run(async () => {
     secret.value = (await tokenAPI.rotate(auth.csrfToken, item.id)).token;
     await load();
@@ -119,15 +119,15 @@ onMounted(() => run(load));
   <section class="channel-workspace">
     <header class="workspace-heading">
       <div>
-        <p class="eyebrow">ACCESS CONTROL</p>
-        <h1>API Token</h1>
+        <p class="eyebrow">访问控制</p>
+        <h1>API 令牌</h1>
       </div>
       <button class="secondary" @click="$router.push('/')">返回</button>
     </header>
     <p v-if="error" class="form-error">{{ error }}</p>
     <div class="token-layout">
       <form class="template-fields" @submit.prevent="save">
-        <h2>{{ editing ? "编辑 Token" : "创建 Token" }}</h2>
+        <h2>{{ editing ? "编辑令牌" : "创建令牌" }}</h2>
         <label
           >名称<input v-model="form.name" required maxlength="128"
         /></label>
@@ -157,9 +157,7 @@ onMounted(() => run(load));
         </fieldset>
         <div class="channel-basics">
           <label
-            >默认 Route Key<input
-              v-model="form.default_route_key"
-              maxlength="256"
+            >默认路由键<input v-model="form.default_route_key" maxlength="256"
           /></label>
           <label
             >每秒速率<input
@@ -170,7 +168,7 @@ onMounted(() => run(load));
               step="0.1"
           /></label>
           <label
-            >Burst<input
+            >突发容量<input
               v-model.number="form.burst"
               type="number"
               min="1"
@@ -245,10 +243,10 @@ onMounted(() => run(load));
       class="token-dialog"
       role="dialog"
       aria-modal="true"
-      aria-label="一次性 API Token"
+      aria-label="一次性 API 令牌"
     >
       <div>
-        <h2>API Token 仅显示一次</h2>
+        <h2>API 令牌仅显示一次</h2>
         <textarea class="code-input" readonly :value="secret"></textarea
         ><button class="primary" @click="secret = ''">关闭</button>
       </div>

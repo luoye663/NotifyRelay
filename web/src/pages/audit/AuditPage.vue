@@ -74,21 +74,20 @@ onMounted(load);
   <section class="page-workspace">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">ACCOUNTABILITY</p>
-        <h1>Audit</h1>
+        <p class="eyebrow">审计追踪</p>
+        <h1>审计日志</h1>
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
       <label
-        >Actor<select v-model="filters.actor">
-          <option value="">全部 Actor</option>
+        >操作者<select v-model="filters.actor">
+          <option value="">全部操作者</option>
           <option value="admin">admin</option>
           <option value="api_token">api_token</option>
           <option value="system">system</option>
         </select></label
-      ><label>Action<input v-model="filters.action" maxlength="128" /></label
-      ><label
-        >Resource type<input v-model="filters.resource" maxlength="64" /></label
+      ><label>操作<input v-model="filters.action" maxlength="128" /></label
+      ><label>资源类型<input v-model="filters.resource" maxlength="64" /></label
       ><label>开始时间<input v-model="fromLocal" type="datetime-local" /></label
       ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
       ><button class="primary">筛选</button>

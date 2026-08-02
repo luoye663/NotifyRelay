@@ -20,7 +20,7 @@ function submit() {
 <template>
   <form class="auth-form" @submit.prevent="submit">
     <header>
-      <p class="eyebrow">FIRST RUN</p>
+      <p class="eyebrow">首次运行</p>
       <h1>初始化 NotifyRelay</h1>
       <p class="subtle">创建首个管理员账户。</p>
     </header>
@@ -66,7 +66,7 @@ function submit() {
       >
     </label>
     <label v-if="requiresToken">
-      Setup Token
+      初始化令牌
       <input
         v-model="setupToken"
         name="setup-token"

@@ -8,6 +8,7 @@ import {
   formatDate,
   millisFromDatetimeLocal,
 } from "../../utils/date";
+import { displayStatus } from "../../utils/display";
 const route = useRoute(),
   router = useRouter();
 const items = ref<MessageItem[]>([]),
@@ -96,8 +97,8 @@ useEventInvalidation(load);
   <section class="page-workspace">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">MESSAGE HISTORY</p>
-        <h1>Messages</h1>
+        <p class="eyebrow">消息记录</p>
+        <h1>消息记录</h1>
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
@@ -121,7 +122,7 @@ useEventInvalidation(load);
           ]"
           :key="s"
         >
-          {{ s }}
+          {{ displayStatus(s) }}
         </option></select
       ><select v-model="filters.level" aria-label="级别">
         <option value="">全部级别</option>
@@ -136,7 +137,7 @@ useEventInvalidation(load);
           ]"
           :key="s"
         >
-          {{ s }}
+          {{ displayStatus(s) }}
         </option></select
       ><input
         v-model="filters.source"
@@ -144,8 +145,8 @@ useEventInvalidation(load);
         aria-label="来源"
       /><input
         v-model="filters.route_key"
-        placeholder="Route Key"
-        aria-label="Route Key"
+        placeholder="路由键"
+        aria-label="路由键"
       /><label
         >开始时间<input v-model="fromLocal" type="datetime-local" /></label
       ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
@@ -160,10 +161,10 @@ useEventInvalidation(load);
         class="data-row selectable"
         @click="inspect(item)"
       >
-        <span class="status-badge">{{ item.level }}</span
+        <span class="status-badge">{{ displayStatus(item.level) }}</span
         ><strong>{{ item.title || "(无标题)" }}</strong
         ><span>{{ item.source || "-" }}</span
-        ><span>{{ item.status }}</span
+        ><span>{{ displayStatus(item.status) }}</span
         ><time>{{ formatDate(item.created_at) }}</time
         ><code>{{ item.id }}</code>
       </button>
@@ -187,18 +188,18 @@ useEventInvalidation(load);
       <dl class="detail-grid">
         <div>
           <dt>状态</dt>
-          <dd>{{ selected.status }}</dd>
+          <dd>{{ displayStatus(selected.status) }}</dd>
         </div>
         <div>
           <dt>来源</dt>
           <dd>{{ selected.source || "-" }}</dd>
         </div>
         <div>
-          <dt>Route Key</dt>
+          <dt>路由键</dt>
           <dd>{{ selected.route_key || "-" }}</dd>
         </div>
         <div>
-          <dt>Request ID</dt>
+          <dt>请求 ID</dt>
           <dd>
             <code>{{ selected.request_id }}</code>
           </dd>
@@ -213,7 +214,7 @@ useEventInvalidation(load);
         >
           <code>{{ delivery.id }}</code
           ><span>{{ delivery.channel_name }}</span
-          ><span>{{ delivery.status }}</span>
+          ><span>{{ displayStatus(String(delivery.status)) }}</span>
         </div>
         <p v-if="!selected.deliveries?.length" class="empty-list">无直接投递</p>
       </div>

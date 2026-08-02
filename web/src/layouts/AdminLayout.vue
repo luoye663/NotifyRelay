@@ -21,17 +21,17 @@ import { useAuthStore } from "../stores/auth";
 const auth = useAuthStore();
 const open = ref(false);
 const nav = [
-  ["/", "Dashboard", Gauge],
-  ["/channels", "Channels", Send],
-  ["/templates", "Templates", FileText],
-  ["/routes", "Routes", Route],
-  ["/tokens", "Tokens", ShieldCheck],
-  ["/messages", "Messages", MessageSquareText],
-  ["/deliveries", "Deliveries", Activity],
-  ["/dead-letters", "Dead Letters", ArchiveX],
-  ["/digests", "Digests", Boxes],
-  ["/settings", "Settings", Settings],
-  ["/audit", "Audit", FileClock],
+  ["/", "概览", Gauge],
+  ["/channels", "通知通道", Send],
+  ["/templates", "消息模板", FileText],
+  ["/routes", "路由规则", Route],
+  ["/tokens", "访问令牌", ShieldCheck],
+  ["/messages", "消息记录", MessageSquareText],
+  ["/deliveries", "投递任务", Activity],
+  ["/dead-letters", "死信任务", ArchiveX],
+  ["/digests", "摘要桶", Boxes],
+  ["/settings", "系统设置", Settings],
+  ["/audit", "审计日志", FileClock],
 ] as const;
 </script>
 
@@ -71,7 +71,7 @@ const nav = [
         >
           <Menu />
         </button>
-        <div class="service-state"><span></span> Admin API</div>
+        <div class="service-state"><span></span> 管理接口</div>
         <div class="account">
           <span>{{ auth.user?.username }}</span
           ><button class="secondary" @click="auth.logout">退出登录</button>

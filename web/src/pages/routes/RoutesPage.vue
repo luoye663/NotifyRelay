@@ -9,7 +9,7 @@ const items = ref<Route[]>([]);
 const selected = ref<Route | null>(null);
 const source = ref("");
 const sample = ref(
-  '{"title":"CPU high","content":"95%","level":"critical","source":"monitor","route_key":"ops","tags":["env:prod"],"metadata":{"service":"api"}}',
+  '{"title":"CPU 使用率过高","content":"95%","level":"critical","source":"monitor","route_key":"ops","tags":["env:prod"],"metadata":{"service":"api"}}',
 );
 const result = ref("");
 const error = ref("");
@@ -90,7 +90,7 @@ onMounted(() => run(load));
   <section class="channel-workspace">
     <header class="workspace-heading">
       <div>
-        <p class="eyebrow">ROUTING</p>
+        <p class="eyebrow">路由管理</p>
         <h1>路由规则</h1>
       </div>
       <div class="heading-actions">
@@ -109,7 +109,7 @@ onMounted(() => run(load));
           <div>
             <strong>{{ item.name }}</strong
             ><small
-              >Priority {{ item.priority }} ·
+              >优先级 {{ item.priority }} ·
               {{ item.targets.length }} 个目标</small
             >
           </div>

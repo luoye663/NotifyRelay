@@ -63,7 +63,7 @@ async function operate(action: "checkpoint" | "integrity-check" | "backup") {
       const result = await managementAPI.maintenance(action, grant.token);
       notice.value =
         action === "checkpoint"
-          ? `Checkpoint 完成，写入 ${String(result.checkpointed_frames ?? 0)} 帧`
+          ? `检查点完成，写入 ${String(result.checkpointed_frames ?? 0)} 帧`
           : `完整性检查：${String(result.result ?? "ok")}`;
     }
   } catch (reason) {
@@ -79,8 +79,8 @@ onMounted(load);
   <section class="page-workspace">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">SYSTEM</p>
-        <h1>Settings</h1>
+        <p class="eyebrow">系统管理</p>
+        <h1>系统设置</h1>
       </div>
     </header>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -164,13 +164,13 @@ onMounted(load);
             ><input
               v-model="model.allow_private_webhook_targets"
               type="checkbox"
-            />允许受控私网 Webhook</label
+            />允许受控私网回调</label
           >
           <label class="check-row"
             ><input
               v-model="model.allow_generic_webhook_via_proxy"
               type="checkbox"
-            />Generic Webhook 使用代理</label
+            />通用回调使用代理</label
           >
           <label class="full-field"
             >出站代理 URL<input
@@ -218,14 +218,14 @@ onMounted(load);
           :disabled="!!operationBusy"
           @click="operate('checkpoint')"
         >
-          <Gauge :size="17" /> Checkpoint
+          <Gauge :size="17" /> 执行检查点
         </button>
         <button
           type="button"
           :disabled="!!operationBusy"
           @click="operate('integrity-check')"
         >
-          <ScanSearch :size="17" /> Integrity Check
+          <ScanSearch :size="17" /> 完整性检查
         </button>
         <button
           type="button"

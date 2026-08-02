@@ -137,7 +137,7 @@ test("completes setup and reaches the authenticated console", async ({
       await route.fulfill({
         json: {
           data: {
-            payload: { title: "Database latency high" },
+            payload: { title: "数据库延迟过高" },
             character_length: 33,
             byte_length: 33,
             truncated: false,
@@ -194,24 +194,24 @@ test("completes setup and reaches the authenticated console", async ({
   await page.locator('input[name="password"]').fill("correct horse battery");
   await page.getByLabel("确认密码").fill("correct horse battery");
   await page.getByRole("button", { name: "创建管理员" }).click();
-  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "概览" })).toBeVisible();
   const menu = page.getByRole("button", { name: "打开导航" });
   if (await menu.isVisible()) await menu.click();
-  await page.getByRole("link", { name: "Channels" }).click();
+  await page.getByRole("link", { name: "通知通道" }).click();
   await page.getByRole("button", { name: "新建通道" }).click();
   await page.getByLabel("通道名称").fill("fake channel");
-  await page.getByLabel("Provider").selectOption("fake");
+  await page.getByLabel("服务提供方").selectOption("fake");
   await page.getByRole("button", { name: "保存通道" }).click();
   await expect(page.locator(".channel-row")).toContainText("fake channel");
   if (await menu.isVisible()) await menu.click();
-  await page.getByRole("link", { name: "Templates" }).click();
+  await page.getByRole("link", { name: "消息模板" }).click();
   await page
     .locator(".template-row")
     .getByRole("button", { name: "克隆" })
     .click();
   await page.getByRole("button", { name: "刷新预览" }).click();
   await expect(page.locator(".payload-preview")).toContainText(
-    "Database latency high",
+    "数据库延迟过高",
   );
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({});
 });

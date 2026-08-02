@@ -11,6 +11,7 @@ import {
 } from "../../channels/api";
 import { listProviderTypes } from "../../providers/api";
 import type { ProviderDefinition } from "../../providers/types";
+import { displayStatus } from "../../utils/display";
 
 const providers = ref<ProviderDefinition[]>([]);
 const channels = ref<Channel[]>([]);
@@ -164,7 +165,7 @@ async function run(
   <section class="channel-workspace">
     <header class="workspace-heading">
       <div>
-        <p class="eyebrow">CHANNELS</p>
+        <p class="eyebrow">通知通道</p>
         <h1>
           {{ mode === "list" ? "推送通道" : editing ? "编辑通道" : "新建通道" }}
         </h1>
@@ -187,8 +188,11 @@ async function run(
     <template v-if="mode === 'list'">
       <form class="filter-bar" @submit.prevent="applyFilters">
         <label
-          >Provider<select v-model="providerFilter" aria-label="通道 Provider">
-            <option value="">全部 Provider</option>
+          >服务提供方<select
+            v-model="providerFilter"
+            aria-label="通道服务提供方"
+          >
+            <option value="">全部服务提供方</option>
             <option
               v-for="item in providers"
               :key="item.type"
@@ -207,12 +211,12 @@ async function run(
           </select></label
         >
         <label
-          >健康<select v-model="healthFilter" aria-label="通道健康">
+          >健康状态<select v-model="healthFilter" aria-label="通道健康状态">
             <option value="">全部健康状态</option>
-            <option value="unknown">unknown</option>
-            <option value="healthy">healthy</option>
-            <option value="degraded">degraded</option>
-            <option value="error">error</option>
+            <option value="unknown">未知</option>
+            <option value="healthy">正常</option>
+            <option value="degraded">降级</option>
+            <option value="error">异常</option>
           </select></label
         >
         <button class="primary">筛选</button>
@@ -237,6 +241,7 @@ async function run(
               >
             </div>
           </div>
+          <span class="sr-only">{{ displayStatus(item.health.status) }}</span>
           <span :class="['channel-state', { archived: item.archived_at }]">{{
             item.archived_at ? "已归档" : item.enabled ? "已启用" : "已禁用"
           }}</span>
@@ -294,13 +299,13 @@ async function run(
       <div class="channel-basics">
         <label>通道名称<input v-model="name" maxlength="128" /></label>
         <label class="provider-picker"
-          >Provider
+          >服务提供方
           <select
             v-model="selectedType"
             :disabled="loading || !!editing"
             @change="selectProvider"
           >
-            <option value="">选择 Provider</option>
+            <option value="">选择服务提供方</option>
             <option
               v-for="item in providers"
               :key="item.type"
@@ -310,7 +315,7 @@ async function run(
             </option>
           </select>
           <small v-if="selected"
-            >{{ selected.description }} · Schema v{{
+            >{{ selected.description }} · 配置版本 v{{
               selected.schema_version
             }}</small
           >

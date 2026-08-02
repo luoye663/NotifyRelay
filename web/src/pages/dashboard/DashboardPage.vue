@@ -3,6 +3,7 @@ import { onMounted, ref } from "vue";
 import { managementAPI, type DashboardData } from "../../api/management";
 import { useEventInvalidation } from "../../api/events";
 import { formatBytes, formatDate } from "../../utils/date";
+import { displayStatus } from "../../utils/display";
 import DigestDashboard from "./DigestDashboard.vue";
 
 const data = ref<DashboardData>();
@@ -13,8 +14,7 @@ async function load() {
     data.value = await managementAPI.dashboard();
     error.value = "";
   } catch (reason) {
-    error.value =
-      reason instanceof Error ? reason.message : "无法加载 Dashboard";
+    error.value = reason instanceof Error ? reason.message : "无法加载概览数据";
   } finally {
     loading.value = false;
   }
@@ -26,8 +26,8 @@ const connected = useEventInvalidation(load);
   <section class="page-workspace">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">OPERATIONS</p>
-        <h1>Dashboard</h1>
+        <p class="eyebrow">运行概览</p>
+        <h1>概览</h1>
       </div>
       <span :class="['live-state', { connected }]">{{
         connected ? "实时提示已连接" : "实时提示重连中"
@@ -66,7 +66,7 @@ const connected = useEventInvalidation(load);
           <h2>投递状态</h2>
           <dl class="compact-stats">
             <div v-for="(count, status) in data.deliveries" :key="status">
-              <dt>{{ status }}</dt>
+              <dt>{{ displayStatus(String(status)) }}</dt>
               <dd>{{ count }}</dd>
             </div>
           </dl>
@@ -81,7 +81,7 @@ const connected = useEventInvalidation(load);
             >
               <strong>{{ channel.name }}</strong
               ><span>{{ channel.provider_type }}</span
-              ><span>{{ channel.health_status }}</span>
+              ><span>{{ displayStatus(String(channel.health_status)) }}</span>
             </div>
             <p v-if="!data.channels.length" class="empty-list">暂无通道</p>
           </div>

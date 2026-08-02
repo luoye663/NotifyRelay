@@ -8,6 +8,7 @@ import {
   formatDate,
   millisFromDatetimeLocal,
 } from "../../utils/date";
+import { displayStatus } from "../../utils/display";
 
 defineEmits<{ close: [] }>();
 const props = withDefaults(defineProps<{ initialMode?: "all" | "dead" }>(), {
@@ -170,7 +171,7 @@ watch(
   <section class="channel-workspace">
     <header class="workspace-heading">
       <div>
-        <p class="eyebrow">DELIVERIES</p>
+        <p class="eyebrow">投递管理</p>
         <h1>投递任务</h1>
       </div>
       <div class="heading-actions">
@@ -205,12 +206,12 @@ watch(
             ]"
             :key="value"
           >
-            {{ value }}
+            {{ displayStatus(value) }}
           </option>
         </select></label
+      ><label>通道 ID<input v-model="filters.channel" maxlength="128" /></label
       ><label
-        >Channel ID<input v-model="filters.channel" maxlength="128" /></label
-      ><label>Provider<input v-model="filters.provider" maxlength="64" /></label
+        >服务提供方<input v-model="filters.provider" maxlength="64" /></label
       ><label>开始时间<input v-model="fromLocal" type="datetime-local" /></label
       ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
       ><button class="primary">筛选</button>
@@ -260,7 +261,7 @@ watch(
             >
           </div>
         </div>
-        <span class="channel-state">{{ item.status }}</span>
+        <span class="channel-state">{{ displayStatus(item.status) }}</span>
         <div class="row-actions">
           <button class="secondary" @click="inspect(item)">详情</button>
           <button
@@ -311,8 +312,8 @@ watch(
           <div class="channel-main">
             <div>
               <strong
-                >Attempt {{ attempt.attempt_no }} ·
-                {{ attempt.outcome }}</strong
+                >第 {{ attempt.attempt_no }} 次尝试 ·
+                {{ displayStatus(attempt.outcome) }}</strong
               ><small
                 >{{ formatDate(attempt.started_at) }} ·
                 {{ attempt.duration_ms ?? 0 }}ms</small

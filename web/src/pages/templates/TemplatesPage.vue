@@ -64,8 +64,8 @@ watch(
 function defaultSample() {
   return {
     id: "preview-message",
-    title: "Database latency high",
-    content: "p95 latency exceeded 800ms",
+    title: "数据库延迟过高",
+    content: "p95 延迟超过 800ms",
     content_format: "text",
     level: "warning",
     source: "monitoring",
@@ -172,7 +172,7 @@ async function runPreview() {
   <section class="channel-workspace template-workspace">
     <header class="workspace-heading">
       <div>
-        <p class="eyebrow">TEMPLATES</p>
+        <p class="eyebrow">消息模板</p>
         <h1>
           {{ mode === "list" ? "消息模板" : editing ? "编辑模板" : "新建模板" }}
         </h1>
@@ -194,7 +194,7 @@ async function runPreview() {
 
     <template v-if="mode === 'list'">
       <label class="template-filter"
-        >Provider<select v-model="filter">
+        >服务提供方<select v-model="filter">
           <option value="">全部</option>
           <option v-for="type in providerTypes" :key="type" :value="type">
             {{ type }}
@@ -255,7 +255,7 @@ async function runPreview() {
         <div class="channel-basics">
           <label>模板名称<input v-model="draft.name" maxlength="128" /></label>
           <label
-            >Provider<select
+            >服务提供方<select
               v-model="draft.provider_type"
               :disabled="!!editing"
             >

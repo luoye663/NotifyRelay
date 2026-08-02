@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { digestAPI, type DigestBucket } from "../../digests/api";
+import { displayStatus } from "../../utils/display";
 
 defineEmits<{ close: [] }>();
 const statuses = ["", "open", "processing", "error", "flushed"];
@@ -69,7 +70,7 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
   <section class="channel-workspace">
     <header class="workspace-heading">
       <div>
-        <p class="eyebrow">DIGEST BUCKETS</p>
+        <p class="eyebrow">摘要管理</p>
         <h1>摘要桶</h1>
       </div>
       <button class="secondary" @click="$router.push('/')">返回控制台</button>
@@ -104,8 +105,8 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
           </div>
         </div>
         <span class="channel-state"
-          >{{ item.status }} · {{ item.item_count }} / {{ item.stored_count }} /
-          {{ item.dropped_count }}</span
+          >{{ displayStatus(item.status) }} · {{ item.item_count }} /
+          {{ item.stored_count }} / {{ item.dropped_count }}</span
         >
         <div class="row-actions">
           <button class="secondary" @click="inspect(item)">详情</button>
