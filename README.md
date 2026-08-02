@@ -174,6 +174,20 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/messages \
 
 消息正文 `content` 为必填项；级别可使用 `debug`、`info`、`success`、`warning`、`error` 或 `critical`。同一幂等键重复提交相同消息是安全的；用同一键提交不同内容会返回 `409`。
 
+#### 简化推送
+
+只需标题、正文和路由键时，可以使用简化推送接口。POST 接受 URL 编码表单，Token 可通过 `token` 参数或 Bearer 请求头提供：
+
+```bash
+curl --fail-with-body http://127.0.0.1:8080/api/v1/push \
+  --data-urlencode 'token=YOUR_TOKEN' \
+  --data-urlencode 'title=API 恢复' \
+  --data-urlencode 'content=各项指标已恢复正常' \
+  --data-urlencode 'route_key=operations'
+```
+
+`GET /api/v1/push` 接受相同的 query 参数。`content` 必填且不能为空，`title` 和 `route_key` 可选；省略路由键时使用令牌默认值。GET 会使 Token 和消息内容出现在 URL、浏览器历史及部分代理日志中，而且 GET/POST 简化接口均不提供幂等键，因此自动化调用优先使用 POST 并谨慎重试。
+
 批量提交使用 `POST /api/v1/messages/batch`，一次包含 1 至 500 条消息，并设置 `atomic: true`。完整字段和响应契约见 [`api/openapi.yaml`](api/openapi.yaml)。
 
 ### 7. 确认投递与处理失败

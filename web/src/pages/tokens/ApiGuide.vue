@@ -2,13 +2,60 @@
 import { computed, ref } from "vue";
 import { Check, Copy, ExternalLink } from "lucide-vue-next";
 
-type EndpointID = "single" | "batch" | "status";
+type EndpointID = "simple-post" | "simple-get" | "single" | "batch" | "status";
 
 const baseURL =
   globalThis.location?.origin ?? "https://notifyrelay.example.com";
-const selectedID = ref<EndpointID>("single");
+const selectedID = ref<EndpointID>("simple-post");
 const copied = ref("");
 const endpoints = [
+  {
+    id: "simple-post" as const,
+    method: "POST",
+    path: "/api/v1/push",
+    name: "简化推送",
+    scope: "messages:send",
+    description: "使用 URL 编码表单提交标题、正文和路由键，持久化后返回 202。",
+    curl: `curl --request POST '${baseURL}/api/v1/push' \\
+  --data-urlencode "token=\${NOTIFYRELAY_TOKEN}" \\
+  --data-urlencode 'title=部署完成' \\
+  --data-urlencode 'content=api-v1 已成功发布。' \\
+  --data-urlencode 'route_key=operations'`,
+    response: `{
+  "data": {
+    "message_id": "01JZ...",
+    "status": "routed",
+    "delivery_count": 2,
+    "digest_target_count": 0,
+    "deduplicated": false
+  },
+  "request_id": "01JZ..."
+}`,
+  },
+  {
+    id: "simple-get" as const,
+    method: "GET",
+    path: "/api/v1/push",
+    name: "简化推送（GET）",
+    scope: "messages:send",
+    description:
+      "通过 query 参数提交简化消息，适用于只能发起 GET 请求的调用方。",
+    curl: `curl --get '${baseURL}/api/v1/push' \\
+  --data-urlencode "token=\${NOTIFYRELAY_TOKEN}" \\
+  --data-urlencode 'title=节点恢复' \\
+  --data-urlencode 'content=worker-03 已恢复健康检查' \\
+  --data-urlencode 'route_key=infrastructure'`,
+    response: `{
+  "data": {
+    "message_id": "01JZ...",
+    "status": "routed",
+    "delivery_count": 1,
+    "digest_target_count": 0,
+    "deduplicated": false
+  },
+  "request_id": "01JZ..."
+}`,
+  },
   {
     id: "single" as const,
     method: "POST",
@@ -121,6 +168,12 @@ const messageFields = [
   ["expires_at", "RFC 3339", "可选，必须晚于计划发送时间"],
   ["channel_ids", "string[]", "可选，需要直接投递权限及通道允许列表"],
 ];
+const simpleMessageFields = [
+  ["token", "string", "参数或 Bearer 请求头至少提供一种"],
+  ["title", "string", "可选，最多 256 个字符"],
+  ["content", "string", "必填且不能为空，最大 64 KiB"],
+  ["route_key", "string", "可选，留空时使用令牌默认路由键"],
+];
 
 async function copyCode(key: string, value: string) {
   await globalThis.navigator.clipboard.writeText(value);
@@ -137,11 +190,11 @@ async function copyCode(key: string, value: string) {
       <div>
         <span class="api-intro-icon"><ExternalLink /></span>
         <div>
-          <strong>Bearer Token 认证</strong>
+          <strong>API Token 认证</strong>
           <p>
-            所有公开接口均使用
-            <code>Authorization: Bearer &lt;token&gt;</code>，基础地址为
-            <code>{{ baseURL }}</code
+            公开接口支持
+            <code>Authorization: Bearer &lt;token&gt;</code>；简化推送也可使用
+            <code>token</code> 参数。基础地址为 <code>{{ baseURL }}</code
             >。
           </p>
         </div>
@@ -227,13 +280,21 @@ async function copyCode(key: string, value: string) {
         <section v-if="selected.id !== 'status'" class="api-doc-section">
           <h3>消息字段</h3>
           <div class="api-field-table">
-            <div v-for="field in messageFields" :key="field[0]">
+            <div
+              v-for="field in selected.id.startsWith('simple')
+                ? simpleMessageFields
+                : messageFields"
+              :key="field[0]"
+            >
               <code>{{ field[0] }}</code
               ><span>{{ field[1] }}</span
               ><span>{{ field[2] }}</span>
             </div>
           </div>
-          <aside class="direct-send-note">
+          <aside
+            v-if="selected.id === 'single' || selected.id === 'batch'"
+            class="direct-send-note"
+          >
             <strong>直接投递</strong>
             <p>
               请求中传入 <code>channel_ids</code> 需要
@@ -241,6 +302,14 @@ async function copyCode(key: string, value: string) {
               权限，且通道必须在令牌允许列表中。 添加
               <code>?also_apply_routes=true</code> 可同时应用路由，但还需要
               <code>messages:send:routes-and-direct</code> 权限。
+            </p>
+          </aside>
+          <aside v-if="selected.id === 'simple-get'" class="direct-send-note">
+            <strong>GET 调用注意</strong>
+            <p>
+              Token 和消息内容会进入 URL、浏览器历史及部分代理日志，URL
+              长度也受部署环境限制。自动化调用优先使用
+              POST；简化接口不提供幂等键，重试可能创建重复消息。
             </p>
           </aside>
         </section>

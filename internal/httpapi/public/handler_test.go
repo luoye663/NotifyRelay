@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,149 @@ import (
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 	"github.com/yourname/notifyrelay/internal/templates"
 )
+
+func TestSimplePushGETAndPOST(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		bearer bool
+	}{
+		{name: "get query token", method: http.MethodGet},
+		{name: "post bearer token", method: http.MethodPost, bearer: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler, db, token := newHTTPIngestHarness(t, 1000)
+			values := url.Values{"title": {"部署完成"}, "content": {"服务已恢复"}, "route_key": {"immediate"}}
+			if !test.bearer {
+				values.Set("token", token)
+			}
+			bearerToken := ""
+			if test.bearer {
+				bearerToken = token
+			}
+			response := performSimplePush(handler, test.method, values, bearerToken)
+			if response.Code != http.StatusAccepted {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			if response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("Cache-Control=%q", response.Header().Get("Cache-Control"))
+			}
+			if strings.Contains(response.Body.String(), token) {
+				t.Fatal("response exposed API token")
+			}
+			var title, content, routeKey string
+			if err := db.Read.QueryRow(`SELECT title,content,route_key FROM messages`).Scan(&title, &content, &routeKey); err != nil {
+				t.Fatal(err)
+			}
+			if title != "部署完成" || content != "服务已恢复" || routeKey != "immediate" {
+				t.Fatalf("persisted title=%q content=%q route_key=%q", title, content, routeKey)
+			}
+		})
+	}
+}
+
+func TestSimplePushUsesTokenDefaultRoute(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+	if _, err := db.Write.Exec(`UPDATE api_tokens SET default_route_key='immediate' WHERE id='token'`); err != nil {
+		t.Fatal(err)
+	}
+	response := performSimplePush(handler, http.MethodPost, url.Values{"token": {token}, "content": {"body"}}, "")
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var routeKey string
+	if err := db.Read.QueryRow(`SELECT route_key FROM messages`).Scan(&routeKey); err != nil {
+		t.Fatal(err)
+	}
+	if routeKey != "immediate" {
+		t.Fatalf("route_key=%q", routeKey)
+	}
+}
+
+func TestSimplePushTokenSources(t *testing.T) {
+	handler, _, token := newHTTPIngestHarness(t, 1000)
+	equal := performSimplePush(handler, http.MethodPost, url.Values{"token": {token}, "content": {"body"}, "route_key": {"immediate"}}, token)
+	if equal.Code != http.StatusAccepted {
+		t.Fatalf("equal tokens status=%d body=%s", equal.Code, equal.Body.String())
+	}
+	mismatch := performSimplePush(handler, http.MethodGet, url.Values{"token": {token}, "content": {"body"}}, token+"-other")
+	if mismatch.Code != http.StatusBadRequest || !strings.Contains(mismatch.Body.String(), `"code":"INVALID_PARAMS"`) {
+		t.Fatalf("mismatch status=%d body=%s", mismatch.Code, mismatch.Body.String())
+	}
+	missing := performSimplePush(handler, http.MethodGet, url.Values{"content": {"body"}}, "")
+	if missing.Code != http.StatusUnauthorized || !strings.Contains(missing.Body.String(), `"code":"INVALID_TOKEN"`) {
+		t.Fatalf("missing status=%d body=%s", missing.Code, missing.Body.String())
+	}
+}
+
+func TestSimplePushRequiresSendScope(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+	if _, err := db.Write.Exec(`UPDATE api_tokens SET scopes_json='["messages:read:self"]' WHERE id='token'`); err != nil {
+		t.Fatal(err)
+	}
+	response := performSimplePush(handler, http.MethodPost, url.Values{"token": {token}, "content": {"body"}}, "")
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"SCOPE_DENIED"`) {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestSimplePushRejectsInvalidParameters(t *testing.T) {
+	handler, _, token := newHTTPIngestHarness(t, 1000)
+	tests := []struct {
+		name        string
+		method      string
+		values      url.Values
+		contentType string
+		wantStatus  int
+		wantCode    string
+	}{
+		{name: "missing content", method: http.MethodGet, values: url.Values{"token": {token}}, wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
+		{name: "empty content", method: http.MethodPost, values: url.Values{"token": {token}, "content": {""}}, wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
+		{name: "unknown parameter", method: http.MethodGet, values: url.Values{"token": {token}, "content": {"body"}, "level": {"error"}}, wantStatus: http.StatusBadRequest, wantCode: "INVALID_PARAMS"},
+		{name: "duplicate parameter", method: http.MethodGet, values: url.Values{"token": {token}, "content": {"first", "second"}}, wantStatus: http.StatusBadRequest, wantCode: "INVALID_PARAMS"},
+		{name: "wrong content type", method: http.MethodPost, values: url.Values{"token": {token}, "content": {"body"}}, contentType: "application/json", wantStatus: http.StatusUnsupportedMediaType, wantCode: "UNSUPPORTED_MEDIA_TYPE"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var request *http.Request
+			if test.method == http.MethodGet {
+				request = httptest.NewRequest(test.method, "/push?"+test.values.Encode(), nil)
+			} else {
+				request = httptest.NewRequest(test.method, "/push", strings.NewReader(test.values.Encode()))
+				contentType := test.contentType
+				if contentType == "" {
+					contentType = "application/x-www-form-urlencoded"
+				}
+				request.Header.Set("Content-Type", contentType)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), `"code":"`+test.wantCode+`"`) {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			if response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("Cache-Control=%q", response.Header().Get("Cache-Control"))
+			}
+		})
+	}
+}
+
+func performSimplePush(handler http.Handler, method string, values url.Values, bearerToken string) *httptest.ResponseRecorder {
+	var request *http.Request
+	if method == http.MethodGet {
+		request = httptest.NewRequest(method, "/push?"+values.Encode(), nil)
+	} else {
+		request = httptest.NewRequest(method, "/push", strings.NewReader(values.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if bearerToken != "" {
+		request.Header.Set("Authorization", "Bearer "+bearerToken)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
 
 func TestTemplateRenderErrorIsUnprocessable(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/messages", nil)

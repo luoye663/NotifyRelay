@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +33,111 @@ func New(authService *auth.Service, writer *ingest.Writer, timeSource clock.Cloc
 }
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
+	r.Get("/push", h.simplePush)
+	r.Post("/push", h.simplePush)
 	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages", h.message)
 	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages/batch", h.batch)
 	r.With(h.auth.RequireAPIToken("messages:read:self")).Get("/messages/{id}", h.status)
 	return r
+}
+
+func (h *Handler) simplePush(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	values, ok := decodeSimplePush(w, r)
+	if !ok {
+		return
+	}
+	token, ok := h.authenticateSimplePush(w, r, values.Get("token"))
+	if !ok {
+		return
+	}
+	content, present := values["content"]
+	if !present || content[0] == "" {
+		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "消息参数不合法", map[string]string{"message": "content 不能为空"})
+		return
+	}
+	input := ingest.MessageInput{Title: values.Get("title"), Content: content[0], RouteKey: values.Get("route_key")}
+	if input.RouteKey == "" {
+		input.RouteKey = token.DefaultRouteKey
+	}
+	if !h.allow(w, r, token, 1) {
+		return
+	}
+	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, "")
+	if ok {
+		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
+	}
+}
+
+func decodeSimplePush(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	var (
+		values url.Values
+		err    error
+	)
+	switch r.Method {
+	case http.MethodGet:
+		values, err = url.ParseQuery(r.URL.RawQuery)
+	case http.MethodPost:
+		if r.URL.RawQuery != "" {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "POST 简化推送参数必须放在表单中", nil)
+			return nil, false
+		}
+		mediaType, _, parseErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if parseErr != nil || mediaType != "application/x-www-form-urlencoded" {
+			response.Error(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "POST 简化推送仅支持 application/x-www-form-urlencoded", nil)
+			return nil, false
+		}
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(readErr, &tooLarge) {
+				response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "请求体过大", nil)
+			} else {
+				response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "表单参数不合法", nil)
+			}
+			return nil, false
+		}
+		values, err = url.ParseQuery(string(body))
+	}
+	if err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "简化推送参数不合法", nil)
+		return nil, false
+	}
+	allowed := map[string]bool{"token": true, "title": true, "content": true, "route_key": true}
+	for key, items := range values {
+		if !allowed[key] || len(items) != 1 {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "简化推送包含未知或重复参数", nil)
+			return nil, false
+		}
+	}
+	return values, true
+}
+
+func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request, parameterToken string) (auth.APIToken, bool) {
+	value := parameterToken
+	authorization := r.Header.Get("Authorization")
+	if authorization != "" {
+		scheme, bearerToken, ok := strings.Cut(authorization, " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || bearerToken == "" {
+			response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "API Token 无效", nil)
+			return auth.APIToken{}, false
+		}
+		if value != "" && value != bearerToken {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "Token 参数与 Authorization 不一致", nil)
+			return auth.APIToken{}, false
+		}
+		value = bearerToken
+	}
+	item, err := h.auth.AuthenticateAPIToken(r.Context(), value, "messages:send")
+	if err != nil {
+		if errors.Is(err, auth.ErrScope) {
+			response.Error(w, r, http.StatusForbidden, "SCOPE_DENIED", "API Token 权限不足", nil)
+		} else {
+			response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "API Token 无效", nil)
+		}
+		return auth.APIToken{}, false
+	}
+	return item, true
 }
 
 func (h *Handler) message(w http.ResponseWriter, r *http.Request) {

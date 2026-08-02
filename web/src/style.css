@@ -1253,8 +1253,11 @@ legend {
 .admin-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   background: #f4f6f5;
+}
+.admin-shell.sidebar-open {
+  grid-template-columns: 216px minmax(0, 1fr);
 }
 .admin-sidebar {
   position: sticky;
@@ -1306,6 +1309,9 @@ legend {
   height: 17px;
   flex: none;
 }
+.nav-scrim {
+  display: none;
+}
 .admin-main {
   min-width: 0;
 }
@@ -1321,14 +1327,9 @@ legend {
   background: rgba(255, 255, 255, 0.96);
   border-bottom: 1px solid #d9e0dc;
 }
-.service-state {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #53625b;
-  font-size: 12px;
+.admin-topbar .account {
+  margin-left: auto;
 }
-.service-state > span,
 .live-state::before {
   width: 7px;
   height: 7px;
@@ -1701,13 +1702,9 @@ legend {
     position: fixed;
     left: 0;
     width: min(280px, 85vw);
-    transform: translateX(-100%);
-    transition: transform 150ms ease;
-  }
-  .admin-sidebar.open {
-    transform: translateX(0);
   }
   .nav-scrim {
+    display: block;
     position: fixed;
     inset: 0;
     z-index: 9;
@@ -2555,18 +2552,23 @@ legend {
 .route-editor-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(340px, 0.8fr);
-  gap: 32px;
+  gap: 0;
   align-items: start;
 }
 .route-form,
 .route-preview-pane {
   min-width: 0;
 }
+.route-form {
+  padding-right: 32px;
+  border-right: 1px solid #d2dbd6;
+}
 .route-preview-pane {
   position: sticky;
   top: 82px;
   display: grid;
   gap: 20px;
+  padding-left: 32px;
 }
 .route-section {
   padding: 22px 0;
@@ -2771,8 +2773,13 @@ legend {
   .route-editor-grid {
     grid-template-columns: 1fr;
   }
+  .route-form {
+    padding-right: 0;
+    border-right: 0;
+  }
   .route-preview-pane {
     position: static;
+    padding-left: 0;
   }
 }
 

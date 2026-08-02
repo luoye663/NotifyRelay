@@ -964,6 +964,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Submit a simple message using query parameters. Supply either token or bearer authentication; if both are present, they must match. */
+        get: operations["simplePushGet"];
+        put?: never;
+        /** @description Submit a simple message using a URL-encoded form. Supply either token or bearer authentication; if both are present, they must match. */
+        post: operations["simplePushPost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1222,6 +1240,16 @@ export interface components {
         Reauth: string;
     };
     requestBodies: {
+        SimplePushForm: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    token?: string;
+                    title?: string;
+                    content: string;
+                    route_key?: string;
+                };
+            };
+        };
         Setup: {
             content: {
                 "application/json": {
@@ -2470,6 +2498,48 @@ export interface operations {
         responses: {
             200: components["responses"]["Success"];
             404: components["responses"]["Error"];
+        };
+    };
+    simplePushGet: {
+        parameters: {
+            query: {
+                token?: string;
+                title?: string;
+                content: string;
+                route_key?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["Success"];
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    simplePushPost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: components["requestBodies"]["SimplePushForm"];
+        responses: {
+            202: components["responses"]["Success"];
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            415: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
 }

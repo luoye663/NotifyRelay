@@ -739,6 +739,41 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Success" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/push:
+    get:
+      operationId: simplePushGet
+      description: Submit a simple message using query parameters. Supply either token or bearer authentication; if both are present, they must match.
+      security: [{ bearerAuth: [] }, {}]
+      parameters:
+        - { name: token, in: query, schema: { type: string } }
+        - { name: title, in: query, schema: { type: string, maxLength: 256 } }
+        - name: content
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 65536 }
+        - { name: route_key, in: query, schema: { type: string, maxLength: 256 } }
+      responses:
+        "202": { $ref: "#/components/responses/Success" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: simplePushPost
+      description: Submit a simple message using a URL-encoded form. Supply either token or bearer authentication; if both are present, they must match.
+      security: [{ bearerAuth: [] }, {}]
+      requestBody: { $ref: "#/components/requestBodies/SimplePushForm" }
+      responses:
+        "202": { $ref: "#/components/responses/Success" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearerAuth:
@@ -770,6 +805,18 @@ components:
       required: true
       schema: { type: string }
   requestBodies:
+    SimplePushForm:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [content]
+            properties:
+              token: { type: string }
+              title: { type: string, maxLength: 256 }
+              content: { type: string, minLength: 1, maxLength: 65536 }
+              route_key: { type: string, maxLength: 256 }
     Setup:
       required: true
       content:

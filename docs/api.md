@@ -8,6 +8,8 @@ Administrator endpoints under `/api/admin/v1` use a same-origin session cookie. 
 
 Ingest endpoints under `/api/v1` use `Authorization: Bearer <token>`. Tokens can carry `messages:send`, `messages:read:self`, `messages:send:direct`, and `messages:send:routes-and-direct` scopes, channel allowlists, a default route key, no-route rejection, and independent rate limits.
 
+The simple `/api/v1/push` endpoint also accepts the Token in its `token` parameter. If both parameter and Bearer credentials are supplied, they must match.
+
 ## Envelopes
 
 Successful responses contain `data` and `request_id`. Errors contain `error.code`, a safe `error.message`, optional field `details`, and `request_id`:
@@ -31,6 +33,18 @@ curl --fail-with-body https://notifyrelay.example.com/api/v1/messages \
 ```
 
 `POST /api/v1/messages` and `POST /api/v1/messages/batch` return `202` only after durable SQLite commit. Batch requests require `atomic: true` and 1-500 messages. A single request may use the `Idempotency-Key` header or body `idempotency_key`; reuse with different normalized content returns `409`. Direct `channel_ids` require direct-send scope and token allowlist permission. `also_apply_routes=true` requires the combined direct/routes scope.
+
+For clients that only need the core fields, use the URL-encoded simple endpoint:
+
+```bash
+curl --fail-with-body https://notifyrelay.example.com/api/v1/push \
+  --data-urlencode 'token=YOUR_TOKEN' \
+  --data-urlencode 'title=Deploy complete' \
+  --data-urlencode 'content=api v1 is healthy' \
+  --data-urlencode 'route_key=operations'
+```
+
+`GET /api/v1/push` accepts the same four fields as query parameters. `content` is required and non-empty; `title` and `route_key` are optional, and an omitted route key uses the Token default. Unknown or repeated parameters are rejected. Prefer POST because GET credentials and message content can be retained in browser history and intermediary access logs, URL length is deployment-dependent, and either method can create duplicates when retried.
 
 Messages accept text or Markdown content, levels `debug`, `info`, `success`, `warning`, `error`, or `critical`, up to 32 tags, bounded metadata, optional HTTPS/HTTP URL, schedule up to 30 days ahead, and an expiry after the schedule. `GET /api/v1/messages/{id}` requires `messages:read:self` and only exposes messages created by that token.
 

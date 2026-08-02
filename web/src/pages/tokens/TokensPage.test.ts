@@ -69,7 +69,8 @@ describe("TokensPage", () => {
 
     await wrapper.findAll('[role="tab"]')[1]!.trigger("click");
     expect(wrapper.text()).toContain("/api/v1/messages");
-    expect(wrapper.text()).toContain("Bearer Token 认证");
+    expect(wrapper.text()).toContain("API Token 认证");
+    expect(wrapper.text()).toContain("/api/v1/push");
   });
 
   it("submits only writable fields when editing", async () => {
@@ -158,7 +159,7 @@ describe("TokensPage", () => {
     await wrapper.get('[aria-label="复制请求"]').trigger("click");
 
     expect(writeText).toHaveBeenCalledOnce();
-    expect(writeText.mock.calls[0]![0]).toContain("/api/v1/messages");
+    expect(writeText.mock.calls[0]![0]).toContain("/api/v1/push");
   });
 
   it("does not revoke a token when confirmation is cancelled", async () => {
