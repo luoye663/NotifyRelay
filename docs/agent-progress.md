@@ -368,3 +368,12 @@
 - 权威结果：single10m `179990/179990`、0 error/busy、299.972 req/s、p95 26.826ms、counter=actual180493；digest10m `179993/179993`、0 error、299.984 msg/s、p95 20.018ms、121 buckets/output且`179994=12100+167894`；batch500 5m `180 requests/90000 messages`、0 error/busy、299.824 msg/s、counter=actual90503。post-change batch2m 36000/36000、299.447 msg/s、0 error。
 - 故障/稳定：low-limit40s严格pending100，104 accepted/verified后11895个503全带Retry-After1；Kill-9 Ingest/Claim/Send/Complete所有202可查、duplicate0、counter0且abandoned正确恢复；WAL60s 17998/17998，held34401/57、settled858/858；disk probe覆盖ready/Ingest503。30m soak8999/8999，FD0/h、goroutine-1.09/h，RSS长期风险保留。
 - 报告/验证/清理：完整报告`docs/performance-report.md`，脱敏证据`docs/performance-results/*.json`；无DB、Key、大日志、raw JSONL或pprof提交。阶段五条、完整race、`make check/build/e2e`、JSON、diff、0001/0002 hash、Secret/运行文件/进程检查全部通过；默认E2E 2 passed/3 skipped，FULL/FK/WAL/commit-before-202保持，真实Provider禁用。Node22.22.3保留目标Node24 engine警告。
+
+## 阶段 15：构建、容器和发布文档
+
+- 状态：成功；完成时间：2026-08-02T13:37:56+08:00；实现提交：`cfc007f843536966d83e1d5842b2ea99b9520529`。
+- 完成项：Vite production build 通过 `web/embed.go` 嵌入单一 Go 二进制；静态文件直接服务，非 API GET/HEAD 深链回退 index，未知 API 为统一 JSON 404，unsafe method 不回退。`notifyd version` 增加 Commit、Build Time、Go、SQLite；导入 `time/tzdata`。Makefile 满足最终契约，clean build 生成三个 CGO-disabled/trimpath 二进制及 `dist/SHA256SUMS`。
+- 容器/文档：Node24→Go1.26→distroless nonroot 多阶段 Dockerfile，构建参数写入版本信息，镜像含 notifyd checksum，`/data` 归属65532。`compose.yaml` 提供持久卷、doctor healthcheck、固定代理网络及可选 Caddy；`.env.example` 无真实Secret。补齐 `docs/configuration.md`、`providers.md`、`api.md`、`operations.md` 和 README，明确 Master Key、可信代理、备份恢复、nonroot bind mount 和升级边界。迁移及两份进度文件未进入实现提交。
+- 子 Agent 验证：阶段五条、内部race、`make check`、`make clean && make build`、checksum、`make e2e`、隔离嵌入二进制、Compose config及真实 Docker build/run 均通过；Docker 验证 health/ready、SPA/API404、bind/named volume持久化、UID/GID65532和镜像checksum，测试资源已清理。
+- 主 Agent 独立验收：审查提交边界、embed/router、Makefile、Docker/Compose、版本与四份文档；重跑 `make clean && make build`、checksum、`make check`、`make e2e` 和 `docker compose config --quiet` 全部0，E2E 2 passed/3 skipped。重新构建 `notifyrelay:stage15-acceptance`，实际容器 PID 为65532:65532，health/ready成功、`/channels/new`与根index一致、`/api/unknown`为404 application/json，DB/Key由nonroot写入；trap确认容器和隔离目录清理。
+- 偏差/风险：宿主前端命令使用Node22.22.3并保留目标Node24 engine警告；Docker production build真实使用Node24。镜像/模块首次下载受外部网络可用性影响，GOPROXY fallback仍由go.sum验证。远程地址和占位Go Module未知；不提前执行阶段16。

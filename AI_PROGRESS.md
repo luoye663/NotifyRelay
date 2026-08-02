@@ -341,3 +341,11 @@
 - 权威负载：single10m为179990/179990全量验证、0 error/busy、299.972 req/s、p95 26.826ms，counter=actual=180493；digest10m为179993/179993、0 error、299.984 msg/s、p95 20.018ms，121 buckets/output全成功且`179994=12100+167894`；batch500 5m为180 requests/90000 messages全量验证、0 error/busy、299.824 msg/s、counter=actual=90503。改动后batch500 2m smoke为36000/36000、299.447 msg/s、0 error。
 - 故障、稳定和证据：低限40s在100精确停止，104个202全量验证，11895个503全为`Retry-After:1`；Kill-9四阶段所有202可查、logical duplicate=0、counter=0，正确恢复abandoned；WAL 60s为17998/17998，held 34401/57、settled858/858；磁盘probe覆盖ready/Ingest 503。30m soak为8999/8999、FD 0/h、goroutine -1.09/h，RSS风险未清。脱敏小JSON提交在`docs/performance-results/`，不提交DB、Key、日志、原始JSONL或pprof，报告为`docs/performance-report.md`。
 - 最终验证：阶段五条、完整`go test -race ./...`、`make check`、`make build`、`make e2e`、JSON解析、diff、0001/0002 hash、Secret/DB/Key/进程检查全部通过；默认E2E `2 passed/3 skipped`。FULL=2、FK=1、WAL、commit-before-202和真实Provider禁用保持。Node22.22.3低于目标24，pnpm engine警告保留。
+
+## 阶段 15：构建、容器和发布文档
+
+- 状态与提交：成功；完成时间 2026-08-02T13:37:56+08:00；实现提交 `cfc007f843536966d83e1d5842b2ea99b9520529`。
+- 构建与运行：Vite production 产物通过 `go:embed` 进入 `notifyd`；非 API 的 GET/HEAD 深链回退 `index.html`，静态资源正常服务，未知 `/api` 路由保持 JSON 404，其他方法不回退 SPA。`notifyd version` 输出 Version、Commit、Build Time、Go 和 SQLite；CLI 与 Docker 使用 `CGO_ENABLED=0`、`-trimpath` 和 ldflags，`dist/SHA256SUMS` 覆盖三个二进制。导入 `time/tzdata`，最小镜像不依赖宿主时区数据库。
+- 容器与部署：Dockerfile 使用 Node 24、Go 1.26 和 distroless nonroot 多阶段构建，最终 UID/GID 65532，内置二进制 checksum；Compose 持久化 `/data`、doctor healthcheck、固定内部代理网段和可选 Caddy。新增安全 `.env.example`，并补齐 configuration/providers/api/operations 与 README 部署说明；未修改 0001/0002/0003。
+- 主验收：`make clean && make build`、`sha256sum -c dist/SHA256SUMS`、`make check`、`make e2e`、`docker compose config --quiet` 和独立 `docker build -t notifyrelay:stage15-acceptance .` 全部通过；默认 E2E 为 2 passed/3 live skipped。主 Agent 实际运行隔离容器，确认 ready/health、SPA 深链、API JSON 404、nonroot 进程及 `/data` DB/Key 写入，随后清理容器和临时目录。宿主 Node 22.22.3 仍有目标 Node 24 engine 警告，但 Docker production web build 已真实运行于 Node 24。
+- 残余与边界：Docker 构建依赖外部镜像和 Go module proxy 可用性，GOPROXY 按官方源、受 go.sum 校验的镜像源、direct 顺序回退。实际远程仓库地址与占位 Go Module 仍未知；阶段 16 最终验收尚未开始。
