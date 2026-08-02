@@ -137,7 +137,6 @@ type Settings struct {
 	Effective                    []string `json:"effective"`
 	RestartRequired              []string `json:"restart_required"`
 	OutboundProxyURL             string   `json:"outbound_proxy_url,omitempty"`
-	ClearOutboundProxy           bool     `json:"clear_outbound_proxy,omitempty"`
 }
 
 type Actor struct{ ID, RequestID, IPAddress string }
@@ -153,18 +152,25 @@ type Store interface {
 }
 
 type Service struct {
-	store       Store
-	clock       clock.Clock
-	settingsMu  sync.Mutex
-	settings    Settings
-	settingsSet bool
-	dashboardMu sync.Mutex
-	dashboard   Dashboard
-	dashboardAt time.Time
+	store             Store
+	clock             clock.Clock
+	settingsMu        sync.Mutex
+	settings          Settings
+	settingsSet       bool
+	onSettingsChanged func(context.Context, Settings) error
+	dashboardMu       sync.Mutex
+	dashboard         Dashboard
+	dashboardAt       time.Time
 }
 
 func New(store Store, timeSource clock.Clock) *Service {
 	return &Service{store: store, clock: timeSource}
+}
+
+func (s *Service) SetOnSettingsChanged(callback func(context.Context, Settings) error) {
+	s.settingsMu.Lock()
+	s.onSettingsChanged = callback
+	s.settingsMu.Unlock()
 }
 
 func validRange(filters ListOptions) bool {
@@ -314,6 +320,14 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 	}
 	s.settingsMu.Unlock()
 	if err == nil {
+		s.settingsMu.Lock()
+		callback := s.onSettingsChanged
+		s.settingsMu.Unlock()
+		if callback != nil {
+			if callbackErr := callback(ctx, updated); callbackErr != nil {
+				return Settings{}, callbackErr
+			}
+		}
 		s.dashboardMu.Lock()
 		s.dashboardAt = time.Time{}
 		s.dashboardMu.Unlock()

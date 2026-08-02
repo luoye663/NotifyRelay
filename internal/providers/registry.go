@@ -58,3 +58,16 @@ func (r *Registry) Definitions() []ProviderDefinition {
 	sort.Slice(items, func(i, j int) bool { return items[i].Type < items[j].Type })
 	return items
 }
+
+// Replace swaps providers in place so long-lived services share new runtime configuration.
+func (r *Registry) Replace(source *Registry) {
+	source.mu.RLock()
+	items := make(map[string]Provider, len(source.providers))
+	for providerType, provider := range source.providers {
+		items[providerType] = provider
+	}
+	source.mu.RUnlock()
+	r.mu.Lock()
+	r.providers = items
+	r.mu.Unlock()
+}

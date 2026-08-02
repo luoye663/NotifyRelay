@@ -998,7 +998,6 @@ components:
         outbound_proxy_url:
           { type: string, maxLength: 2048, description: Plaintext global outbound HTTP proxy URL. }
         outbound_proxy_configured: { type: boolean }
-        clear_outbound_proxy: { type: boolean }
         effective: { type: array, items: { type: string } }
         restart_required: { type: array, items: { type: string } }
     RuntimeMetricSample:

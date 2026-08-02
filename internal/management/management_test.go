@@ -215,3 +215,20 @@ func TestSettingsCacheSerializesLoadAndReflectsUpdateImmediately(t *testing.T) {
 		t.Fatalf("store reads=%d updates=%d", reads, updates)
 	}
 }
+
+func TestUpdateSettingsNotifiesRuntimeConsumers(t *testing.T) {
+	store := &clockStore{}
+	service := New(store, clock.Fixed{Time: time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)})
+	var received Settings
+	service.SetOnSettingsChanged(func(_ context.Context, value Settings) error {
+		received = value
+		return nil
+	})
+	input := Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, RuntimeSampleIntervalSeconds: 15, RuntimeHistoryRetentionHours: 168, MaxPendingDeliveries: 200000, MaxOpenDigestBuckets: 10000, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10, Timezone: "Asia/Shanghai", UseOutboundProxy: true, OutboundProxyURL: "http://proxy.example:8080"}
+	if _, err := service.UpdateSettings(context.Background(), input, Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	if received.Timezone != "Asia/Shanghai" || !received.UseOutboundProxy || received.OutboundProxyURL != "http://proxy.example:8080" {
+		t.Fatalf("runtime update=%+v", received)
+	}
+}

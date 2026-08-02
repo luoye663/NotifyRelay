@@ -21,7 +21,7 @@ NotifyRelay reads process configuration when `notifyd serve` starts. Command-lin
 
 ## Runtime Settings
 
-Administrators manage these settings from the application. Changes to the outbound proxy require a service restart:
+Administrators manage these settings from the application. Changes take effect without restarting the service:
 
 ```json
 {

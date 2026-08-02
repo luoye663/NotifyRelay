@@ -323,7 +323,7 @@ func (s ManagementStore) defaultSettings() management.Settings {
 		result.Timezone = "UTC"
 	}
 	result.Effective = []string{"completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent"}
-	result.RestartRequired = []string{"timezone", "allow_private_webhook_targets", "use_outbound_proxy", "outbound_proxy_url"}
+	result.RestartRequired = []string{}
 	return result
 }
 
@@ -365,7 +365,6 @@ func (s ManagementStore) Settings(ctx context.Context) (management.Settings, err
 	}
 	result := record.Settings
 	result.OutboundProxyConfigured = result.OutboundProxyURL != "" || record.ProxyCiphertext != ""
-	result.ClearOutboundProxy = false
 	result.RetentionDays, result.BacklogWarningThreshold = 0, 0
 	result.Effective = s.defaultSettings().Effective
 	result.RestartRequired = s.defaultSettings().RestartRequired
@@ -402,7 +401,7 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 	if err != nil {
 		return value, err
 	}
-	if value.ClearOutboundProxy {
+	if !value.UseOutboundProxy {
 		value.OutboundProxyURL = ""
 		record.ProxyCipherVersion, record.ProxyNonce, record.ProxyCiphertext = 0, "", ""
 	} else if value.OutboundProxyURL != "" {
@@ -415,7 +414,6 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 	value.Effective = s.defaultSettings().Effective
 	value.RestartRequired = s.defaultSettings().RestartRequired
 	value.OutboundProxyConfigured = false
-	value.ClearOutboundProxy = false
 	record.Settings = value
 	value.OutboundProxyConfigured = value.OutboundProxyURL != "" || record.ProxyCiphertext != ""
 	raw, err := json.Marshal(record)

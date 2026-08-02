@@ -93,6 +93,22 @@ func NewEngine(location *time.Location) *Engine {
 	return &Engine{cache: map[string]*compiled{}, location: location}
 }
 
+func (e *Engine) SetLocation(location *time.Location) {
+	if location == nil {
+		location = time.UTC
+	}
+	e.mu.Lock()
+	e.location = location
+	e.cache = map[string]*compiled{}
+	e.mu.Unlock()
+}
+
+func (e *Engine) currentLocation() *time.Location {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.location
+}
+
 func (e *Engine) Compile(id string, version int, draft Draft) (*compiled, error) {
 	raw, _ := json.Marshal(draft)
 	key := fmt.Sprintf("%s:%d:%x", id, version, raw)
@@ -368,6 +384,7 @@ func (e *Engine) execute(value any, html bool, data any, message *TemplateMessag
 }
 
 func (e *Engine) baseFuncs(message *TemplateMessage) map[string]any {
+	location := e.currentLocation()
 	return map[string]any{
 		"default": func(fallback, value any) any {
 			if value == nil || fmt.Sprint(value) == "" {
@@ -392,7 +409,7 @@ func (e *Engine) baseFuncs(message *TemplateMessage) map[string]any {
 			return prefix + strings.ReplaceAll(value, "\n", "\n"+prefix)
 		},
 		"date":      func(layout string, value time.Time) string { return value.Format(layout) },
-		"localTime": func(value time.Time) time.Time { return value.In(e.location) },
+		"localTime": func(value time.Time) time.Time { return value.In(location) },
 		"escapeHTML": func(value string) htmltemplate.HTML {
 			return htmltemplate.HTML(htmltemplate.HTMLEscapeString(value))
 		},

@@ -92,8 +92,8 @@ func TestManagementSettingsStoresProxyURLInPlaintext(t *testing.T) {
 	if err != nil || runtime.OutboundProxyURL != "http://proxy.invalid:8080" || !runtime.UseOutboundProxy {
 		t.Fatalf("runtime settings: %#v, %v", runtime, err)
 	}
-	cleared, err := store.UpdateSettings(context.Background(), management.Settings{RetentionDays: 30, BacklogWarningThreshold: 1000, Timezone: "UTC", ClearOutboundProxy: true}, management.Actor{ID: "admin"}, time.Now())
-	if err != nil || cleared.OutboundProxyConfigured {
+	cleared, err := store.UpdateSettings(context.Background(), management.Settings{RetentionDays: 30, BacklogWarningThreshold: 1000, Timezone: "UTC", UseOutboundProxy: false, OutboundProxyURL: "http://proxy.invalid:8080"}, management.Actor{ID: "admin"}, time.Now())
+	if err != nil || cleared.OutboundProxyConfigured || cleared.OutboundProxyURL != "" {
 		t.Fatalf("clear proxy: %#v, %v", cleared, err)
 	}
 }

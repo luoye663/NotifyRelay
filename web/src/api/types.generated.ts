@@ -1023,7 +1023,6 @@ export interface components {
             /** @description Plaintext global outbound HTTP proxy URL. */
             outbound_proxy_url?: string;
             outbound_proxy_configured?: boolean;
-            clear_outbound_proxy?: boolean;
             effective?: string[];
             restart_required?: string[];
         };

@@ -36,22 +36,23 @@ import (
 const ShutdownTimeout = 30 * time.Second
 
 type App struct {
-	logger       *slog.Logger
-	server       *http.Server
-	ready        atomic.Bool
-	db           *storage.Database
-	auth         *auth.Service
-	ingest       *ingest.Writer
-	queue        *queue.Manager
-	digest       *digest.Flusher
-	providers    *providers.Registry
-	maintenance  *maintenance.Service
-	metrics      *observability.Metrics
-	runtime      *observability.RuntimeMonitor
-	disk         *operations.DiskMonitor
-	settings     func(context.Context) (management.Settings, error)
-	shutdownOnce sync.Once
-	shutdownErr  error
+	logger         *slog.Logger
+	server         *http.Server
+	ready          atomic.Bool
+	db             *storage.Database
+	auth           *auth.Service
+	ingest         *ingest.Writer
+	queue          *queue.Manager
+	digest         *digest.Flusher
+	providers      *providers.Registry
+	templateEngine *templates.Engine
+	maintenance    *maintenance.Service
+	metrics        *observability.Metrics
+	runtime        *observability.RuntimeMonitor
+	disk           *operations.DiskMonitor
+	settings       func(context.Context) (management.Settings, error)
+	shutdownOnce   sync.Once
+	shutdownErr    error
 }
 
 type Options struct {
@@ -101,6 +102,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	queueService := queue.NewService(queueStore, timeSource, generator)
 	application.queue = queueManager
 	templateEngine := templates.NewEngine(templateLocation)
+	application.templateEngine = templateEngine
 	templateService := templates.NewService(storage.TemplateStore{DB: db}, providerRegistry, templateEngine, timeSource, generator)
 	if err := templateService.Seed(context.Background()); err != nil {
 		return nil, err
@@ -111,6 +113,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	application.digest.SetMetrics(metrics)
 	digestService := digest.NewService(digestStore, timeSource)
 	managementService := management.New(settingsStore, timeSource)
+	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
+		return application.applyRuntimeSettings(updated)
+	})
 	runtimeMonitor := observability.NewRuntimeMonitor(storage.RuntimeStore{DB: db}, timeSource, managementService.Settings, metrics, logger)
 	application.runtime = runtimeMonitor
 	application.settings = managementService.Settings
@@ -134,6 +139,20 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		IdleTimeout:       60 * time.Second,
 	}
 	return application, nil
+}
+
+func (a *App) applyRuntimeSettings(updated management.Settings) error {
+	location, err := time.LoadLocation(updated.Timezone)
+	if err != nil {
+		return err
+	}
+	reloaded, err := builtin.NewRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: updated.AllowPrivateWebhook, OutboundProxyURL: updated.OutboundProxyURL, UseOutboundProxy: updated.UseOutboundProxy})
+	if err != nil {
+		return err
+	}
+	a.providers.Replace(reloaded)
+	a.templateEngine.SetLocation(location)
+	return nil
 }
 
 func (a *App) Ready(ctx context.Context) bool {

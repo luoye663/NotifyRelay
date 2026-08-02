@@ -126,6 +126,26 @@ func TestLocalTimeUsesConfiguredLocation(t *testing.T) {
 	}
 }
 
+func TestSetLocationTakesEffectForCachedTemplate(t *testing.T) {
+	engine := NewEngine(time.UTC)
+	message := SampleMessage()
+	message.CreatedAt = time.Date(2026, 8, 1, 0, 30, 0, 0, time.UTC)
+	draft := Draft{Format: "text", BodyTemplate: `{{ date "15:04 -07:00" (localTime .CreatedAt) }}`}
+	first, err := engine.Render("timezone", 1, draft, message)
+	if err != nil || first.Body != "00:30 +00:00" {
+		t.Fatalf("UTC output=%q err=%v", first.Body, err)
+	}
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.SetLocation(shanghai)
+	second, err := engine.Render("timezone", 1, draft, message)
+	if err != nil || second.Body != "08:30 +08:00" {
+		t.Fatalf("Shanghai output=%q err=%v", second.Body, err)
+	}
+}
+
 func TestDefaultDigestIncludesAllCounts(t *testing.T) {
 	var draft Draft
 	for _, item := range DefaultTemplates(time.Unix(0, 0)) {

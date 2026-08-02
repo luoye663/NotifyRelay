@@ -36,9 +36,7 @@ async function save() {
   error.value = "";
   try {
     model.value = await managementAPI.updateSettings(model.value);
-    notice.value = model.value.restart_required.length
-      ? "设置已保存，部分设置需要重启"
-      : "设置已保存";
+    notice.value = "设置已保存";
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "设置校验失败";
   } finally {
@@ -221,22 +219,8 @@ onMounted(load);
                   model.outbound_proxy_configured ? "已配置代理" : "未配置代理"
                 }}</small></label
               >
-              <label
-                v-if="model.outbound_proxy_configured"
-                class="check-row full-field"
-                ><input
-                  v-model="model.clear_outbound_proxy"
-                  type="checkbox"
-                />清除已保存的出站代理</label
-              >
             </div>
           </section>
-          <aside v-if="model.restart_required.length" class="restart-note">
-            <strong>需要重启</strong
-            ><span v-for="item in model.restart_required" :key="item">{{
-              item
-            }}</span>
-          </aside>
           <div class="form-actions">
             <button class="primary" :disabled="busy">
               {{ busy ? "保存中..." : "保存设置" }}

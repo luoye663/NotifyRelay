@@ -323,6 +323,34 @@ func TestPrivateWebhookOptionChangesWebhookProvidersButNotTelegram(t *testing.T)
 	}
 }
 
+func TestApplyRuntimeSettingsHotReloadsWebhookPolicy(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	application, err := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("request-id"), openTestDatabase(t), testSecretManager(t), time.UTC, false, httpapi.Config{BindLoopback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := application.providers.Provider("generic_webhook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := provider.Send(context.Background(), genericLoopbackConfig(server.URL), providers.RenderedPayload{Value: map[string]any{"body": `{}`}}); result.ProviderCode != "TARGET_NOT_ALLOWED" {
+		t.Fatalf("strict Generic result=%+v", result)
+	}
+	if err := application.applyRuntimeSettings(management.Settings{Timezone: "Asia/Shanghai", AllowPrivateWebhook: true}); err != nil {
+		t.Fatal(err)
+	}
+	provider, err = application.providers.Provider("generic_webhook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := provider.Send(context.Background(), genericLoopbackConfig(server.URL), providers.RenderedPayload{Value: map[string]any{"body": `{}`}}); !result.Success {
+		t.Fatalf("reloaded Generic result=%+v", result)
+	}
+}
+
 func genericLoopbackConfig(target string) map[string]any {
 	return map[string]any{"url": target, "method": "POST", "content_type": "application/json", "headers": map[string]any{}, "auth_type": "none", "body_template": "{{ .Body }}", "signature_type": "none", "signature_header": "X-Signature", "timestamp_header": "X-Timestamp", "success_statuses": "200-299", "follow_redirects": false, "timeout_ms": float64(1000)}
 }
