@@ -26,8 +26,6 @@ import (
 	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
 )
 
-var errNotImplemented = errors.New("not implemented in current phase")
-
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -234,27 +232,4 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		}
 	}
 	return nil
-}
-
-func placeholderSubcommand(args []string, command string, allowed ...string) error {
-	if len(args) < 2 {
-		return fmt.Errorf("usage: notifyd %s <%s>", command, joinOr(allowed))
-	}
-	for _, subcommand := range allowed {
-		if args[1] == subcommand {
-			return fmt.Errorf("%s %s: %w", command, subcommand, errNotImplemented)
-		}
-	}
-	return fmt.Errorf("usage: notifyd %s <%s>", command, joinOr(allowed))
-}
-
-func joinOr(values []string) string {
-	result := ""
-	for index, value := range values {
-		if index != 0 {
-			result += "|"
-		}
-		result += value
-	}
-	return result
 }

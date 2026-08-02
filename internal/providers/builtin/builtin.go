@@ -2,10 +2,7 @@
 package builtin
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 
 	"github.com/yourname/notifyrelay/internal/providers"
@@ -18,56 +15,6 @@ import (
 	"github.com/yourname/notifyrelay/internal/providers/telegram"
 	"github.com/yourname/notifyrelay/internal/providers/wecom"
 )
-
-var errSendUnavailable = errors.New("provider network sending is not implemented until stage 9")
-var errRenderUnavailable = errors.New("provider rendering is not available for this provider in stage 6")
-
-type definitionProvider struct{ definition providers.ProviderDefinition }
-
-func (p definitionProvider) Type() string                             { return p.definition.Type }
-func (p definitionProvider) Definition() providers.ProviderDefinition { return p.definition }
-func (p definitionProvider) DecodeConfig(publicJSON []byte, secrets map[string]string) (any, error) {
-	config := map[string]any{}
-	if err := json.Unmarshal(publicJSON, &config); err != nil {
-		return nil, fmt.Errorf("decode public config: %w", err)
-	}
-	fields := fieldsByKey(p.definition.Form)
-	for key, value := range secrets {
-		field, exists := fields[key]
-		if !exists || !field.Secret {
-			return nil, fmt.Errorf("unknown secret field %q", key)
-		}
-		if field.Type == "key_value" {
-			var decoded map[string]any
-			if err := json.Unmarshal([]byte(value), &decoded); err != nil {
-				return nil, fmt.Errorf("decode secret field %q: %w", key, err)
-			}
-			config[key] = decoded
-		} else {
-			config[key] = value
-		}
-	}
-	return config, nil
-}
-func (p definitionProvider) ValidateConfig(_ context.Context, config any) error {
-	values, ok := config.(map[string]any)
-	if !ok {
-		return errors.New("provider config must be an object")
-	}
-	return providers.ValidateConfig(p.definition.Form, values)
-}
-func (p definitionProvider) MigrateConfig(_ context.Context, fromVersion int, publicJSON []byte) ([]byte, int, error) {
-	if fromVersion != p.definition.SchemaVersion {
-		return nil, fromVersion, fmt.Errorf("unsupported schema version %d", fromVersion)
-	}
-	return publicJSON, fromVersion, nil
-}
-func (p definitionProvider) Render(_ context.Context, _ providers.RenderInput, _ providers.CompiledTemplate) (providers.RenderedPayload, error) {
-	return providers.RenderedPayload{}, errRenderUnavailable
-}
-func (p definitionProvider) Send(context.Context, any, providers.RenderedPayload) providers.SendResult {
-	return providers.SendResult{ProviderCode: "PROVIDER_NOT_IMPLEMENTED", Err: errSendUnavailable}
-}
 
 type RegistryOptions struct {
 	AllowPrivateWebhookTargets  bool
@@ -112,16 +59,6 @@ func MustRegistryWithOptions(options RegistryOptions) *providers.Registry {
 		panic(err)
 	}
 	return registry
-}
-
-func fieldsByKey(schema providers.FormSchema) map[string]providers.FormField {
-	result := map[string]providers.FormField{}
-	for _, section := range schema.Sections {
-		for _, field := range section.Fields {
-			result[field.Key] = field
-		}
-	}
-	return result
 }
 
 func option(label string, value any) providers.FormOption {

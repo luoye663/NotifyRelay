@@ -38,7 +38,7 @@ The service exposes `/healthz`, database-backed `/readyz`, the administrator API
 
 ```bash
 make build
-./dist/notifyd serve --data-dir ./tmp/load-data
+./dist/notifyd serve --bind 127.0.0.1:8080 --data-dir ./tmp/load-data
 ./dist/notifyload --rate 300 --duration 60s --batch-size 1
 ```
 
