@@ -1,0 +1,61 @@
+services:
+  notifyrelay:
+    build:
+      context: .
+      args:
+        VERSION: ${NOTIFYRELAY_VERSION:-dev}
+        COMMIT: ${NOTIFYRELAY_COMMIT:-unknown}
+        BUILD_TIME: ${NOTIFYRELAY_BUILD_TIME:-unknown}
+    image: notifyrelay:${NOTIFYRELAY_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      APP_BIND: "0.0.0.0:8080"
+      APP_DATA_DIR: "/data"
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-info}
+      APP_LOG_FORMAT: "json"
+      APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:-}
+      APP_SETUP_TOKEN: ${APP_SETUP_TOKEN:-}
+      APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-172.30.0.0/24}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      - notifyrelay-data:/data
+    networks:
+      - notifyrelay
+    healthcheck:
+      test: ["CMD", "/app/notifyd", "doctor", "--data-dir", "/data"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      notifyrelay:
+        condition: service_healthy
+    environment:
+      NOTIFYRELAY_DOMAIN: ${NOTIFYRELAY_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - notifyrelay
+
+volumes:
+  notifyrelay-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  notifyrelay:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

@@ -6,6 +6,25 @@
 - Keep the data directory on local reliable storage with one NotifyRelay instance. Ensure the service user can create, rename, and remove files there.
 - Back up `/data/master.key` separately using restricted secret storage. Database backups do not include it.
 - Put the service behind HTTPS and confirm `/readyz` before directing ingest traffic to it.
+- Verify the release with `sha256sum -c dist/SHA256SUMS` and record `notifyd version` output. It includes the version, commit, build time, Go runtime, and SQLite version.
+
+## Container Deployment
+
+`docker compose up -d` starts NotifyRelay with the persistent `notifyrelay-data` named volume and binds direct HTTP only to `127.0.0.1:8080`. Set a random `APP_SETUP_TOKEN` before first setup. To run the included HTTPS proxy, set `NOTIFYRELAY_DOMAIN` and `APP_PUBLIC_BASE_URL`, then run `docker compose --profile caddy up -d`.
+
+The image runs as non-root UID/GID `65532`. A named volume is initialized with usable ownership by the image runtime. For a host bind mount, create an empty local directory, assign it to `65532:65532`, and restrict access before startup. Never place the active database on NFS or a shared multi-writer volume, and never run two NotifyRelay containers against one data directory.
+
+The container health check runs `notifyd doctor --data-dir /data`; `/healthz` remains the process liveness endpoint and `/readyz` is the traffic readiness endpoint. Trust forwarding headers only from the exact reverse-proxy IP/CIDR. Do not publish port 8080 to the public network.
+
+## Upgrades
+
+1. Create and verify a database backup, and separately verify access to the matching master key.
+2. Pull or build the new image and verify its SHA-256/release provenance.
+3. Stop the old container cleanly. Keep the persistent data volume intact.
+4. Start one new container; forward-only migrations run during database open.
+5. Confirm `/readyz`, `notifyd doctor --full --data-dir /data`, the reported version, and a Fake channel test before restoring traffic.
+
+Downgrades are not supported after a newer migration has been applied. Restore a pre-upgrade database and its matching master key instead.
 
 ## Health And Metrics
 

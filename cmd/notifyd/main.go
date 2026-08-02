@@ -12,6 +12,7 @@ import (
 	"runtime/pprof"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/yourname/notifyrelay/internal/app"
 	"github.com/yourname/notifyrelay/internal/buildinfo"
@@ -48,7 +49,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 			return errors.New("usage: notifyd version")
 		}
 		info := buildinfo.Current()
-		_, err := fmt.Fprintf(stdout, "notifyd %s\ncommit: %s\nbuild time: %s\n", info.Version, info.Commit, info.BuildTime)
+		_, err := fmt.Fprintf(stdout, "notifyd %s\ncommit: %s\nbuild time: %s\nGo: %s\nSQLite: %s\n", info.Version, info.Commit, info.BuildTime, info.GoVersion, info.SQLite)
 		return err
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr)

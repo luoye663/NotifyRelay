@@ -1,0 +1,48 @@
+# NotifyRelay Configuration
+
+NotifyRelay reads process configuration when `notifyd serve` starts. Command-line flags override environment variables. Invalid values stop startup with a field-specific error.
+
+## Process Settings
+
+| Environment | Flag | Default | Description |
+|---|---|---|---|
+| `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP listen address. |
+| `APP_DATA_DIR` | `--data-dir` | `./data` | Directory containing the database, WAL/SHM, backups, and generated master key. |
+| `APP_LOG_LEVEL` | `--log-level` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `APP_LOG_FORMAT` | `--log-format` | `json` | Only structured JSON is supported. |
+| `APP_PUBLIC_BASE_URL` | `--public-base-url` | empty | Public HTTP(S) origin, with no path, query, credentials, or fragment. Set this behind a reverse proxy. |
+| `APP_MASTER_KEY` | `--master-key` | generated file | Base64-encoded 32-byte key. Prefer the restricted `/data/master.key` file or a secret manager. |
+| `APP_SETUP_TOKEN` | `--setup-token` | empty | Required for first setup when binding beyond loopback. Generate a unique random value and remove it after setup. |
+| `APP_TRUSTED_PROXIES` | `--trusted-proxies` | empty | Comma-separated proxy IPs/CIDRs allowed to supply forwarding headers. Use the narrowest possible networks. |
+| `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | IANA timezone used by templates and initial UI settings. Timezone data is embedded in the binary. |
+| `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | Allows webhook targets resolving to private/special IP space. Keep disabled unless the network boundary is controlled. |
+
+`APP_MASTER_KEY` and `APP_SETUP_TOKEN` are secrets. Do not commit them, place them in image layers, print them in logs, or reuse the examples in `.env.example`. Losing the master key makes encrypted channel secrets unrecoverable. Database backups do not contain it.
+
+## Runtime Settings
+
+Administrators update these settings without restarting the service:
+
+```json
+{
+  "retention": { "completed_days": 7, "dead_days": 30, "audit_days": 90 },
+  "queue": { "max_pending_deliveries": 200000, "max_open_digest_buckets": 10000 },
+  "storage": {
+    "max_database_bytes": 5368709120,
+    "min_free_disk_bytes": 2147483648,
+    "min_free_disk_percent": 10
+  },
+  "outbound": {
+    "allow_private_webhooks": false,
+    "allow_generic_webhook_via_proxy": false,
+    "proxy_url": ""
+  },
+  "ui": { "timezone": "Asia/Shanghai" }
+}
+```
+
+Storage thresholds activate ingest protection and readiness failure; they are not advisory limits. An outbound proxy does not bypass Generic Webhook private-target protection unless `allow_generic_webhook_via_proxy` is explicitly enabled.
+
+## Container Setup
+
+Start with `.env.example`, set a freshly generated `APP_SETUP_TOKEN`, and set the exact HTTPS `APP_PUBLIC_BASE_URL`. The Compose file uses a named volume and a fixed internal proxy network. When replacing Caddy, update `APP_TRUSTED_PROXIES` to only the actual proxy addresses.

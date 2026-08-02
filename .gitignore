@@ -1,7 +1,8 @@
 # Build output and runtime data
 /data/
 /dist/
-/web/dist/
+/web/dist/*
+!/web/dist/embed-placeholder.txt
 
 # Local environment files
 .env

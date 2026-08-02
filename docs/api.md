@@ -1,0 +1,41 @@
+# NotifyRelay API
+
+The complete machine-readable contract is [`api/openapi.yaml`](../api/openapi.yaml). All API responses use JSON; unknown `/api` routes return the same JSON error envelope and never the SPA HTML.
+
+## Authentication
+
+Administrator endpoints under `/api/admin/v1` use a same-origin session cookie. Mutating requests require the `X-CSRF-Token` value supplied by setup/login and exposed in the strict same-site CSRF cookie. Sensitive maintenance and backup operations additionally require a short-lived, one-use `X-Reauth-Token`.
+
+Ingest endpoints under `/api/v1` use `Authorization: Bearer <token>`. Tokens can carry `messages:send`, `messages:read:self`, `messages:send:direct`, and `messages:send:routes-and-direct` scopes, channel allowlists, a default route key, no-route rejection, and independent rate limits.
+
+## Envelopes
+
+Successful responses contain `data` and `request_id`. Errors contain `error.code`, a safe `error.message`, optional field `details`, and `request_id`:
+
+```json
+{"error":{"code":"VALIDATION_FAILED","message":"消息参数不合法"},"request_id":"01..."}
+```
+
+The server also returns `X-Request-ID`. Clients may supply a valid request ID; otherwise NotifyRelay creates one.
+
+## Message Ingest
+
+Submit one message:
+
+```bash
+curl --fail-with-body https://notifyrelay.example.com/api/v1/messages \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: deployment-123' \
+  --data '{"title":"Deploy complete","content":"api v1 is healthy","level":"success","source":"deploy","route_key":"operations"}'
+```
+
+`POST /api/v1/messages` and `POST /api/v1/messages/batch` return `202` only after durable SQLite commit. Batch requests require `atomic: true` and 1-500 messages. A single request may use the `Idempotency-Key` header or body `idempotency_key`; reuse with different normalized content returns `409`. Direct `channel_ids` require direct-send scope and token allowlist permission. `also_apply_routes=true` requires the combined direct/routes scope.
+
+Messages accept text or Markdown content, levels `debug`, `info`, `success`, `warning`, `error`, or `critical`, up to 32 tags, bounded metadata, optional HTTPS/HTTP URL, schedule up to 30 days ahead, and an expiry after the schedule. `GET /api/v1/messages/{id}` requires `messages:read:self` and only exposes messages created by that token.
+
+Respect `Retry-After` on `429` and `503`. A `202` response does not mean provider delivery has completed; inspect status or administrator delivery views.
+
+## Administrator API
+
+The administrator API covers setup/authentication, sessions, API tokens, provider definitions, channels and tests, templates and preview, routing and match tests, messages, deliveries/dead letters/replay, digest buckets, dashboard, settings, audit logs, server-sent events, maintenance, and backups. Pagination cursors are opaque; do not parse or construct them. Regenerate frontend types with `make api-generate` after intentional OpenAPI changes and use `make api-check` to verify consistency.

@@ -23,7 +23,7 @@ func TestVersion(t *testing.T) {
 	if err := execute(context.Background(), []string{"version"}, &stdout, &bytes.Buffer{}, nil); err != nil {
 		t.Fatalf("execute() error = %v", err)
 	}
-	for _, expected := range []string{"notifyd 1.2.3", "commit: abc123", "build time: 2026-08-01T00:00:00Z"} {
+	for _, expected := range []string{"notifyd 1.2.3", "commit: abc123", "build time: 2026-08-01T00:00:00Z", "Go: go1.", "SQLite: 3."} {
 		if !strings.Contains(stdout.String(), expected) {
 			t.Fatalf("version output %q does not contain %q", stdout.String(), expected)
 		}

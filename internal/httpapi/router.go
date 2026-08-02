@@ -26,6 +26,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/queue"
 	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/templates"
+	webui "github.com/yourname/notifyrelay/web"
 )
 
 type Readiness interface {
@@ -82,6 +83,7 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	if deps.Ingest != nil {
 		router.Mount("/api/v1", publicapi.New(authService, deps.Ingest, timeSource).Routes())
 	}
+	router.NotFound(webui.Handler().ServeHTTP)
 
 	return router
 }

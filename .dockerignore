@@ -1,0 +1,17 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+data
+dist
+web/dist
+web/node_modules
+web/coverage
+test-results
+playwright-report
+*.db
+*.sqlite
+*.sqlite3
+*-wal
+*-shm

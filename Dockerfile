@@ -1,0 +1,35 @@
+FROM node:24 AS web-build
+WORKDIR /src/web
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN corepack enable && corepack prepare pnpm@11.5.1 --activate \
+    && pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build
+
+FROM golang:1.26 AS go-build
+WORKDIR /src
+ARG GOPROXY=https://proxy.golang.org|https://goproxy.cn|direct
+ENV GOPROXY=${GOPROXY}
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+COPY --from=web-build /src/web/dist ./web/dist
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-s -w -X github.com/yourname/notifyrelay/internal/buildinfo.Version=${VERSION} -X github.com/yourname/notifyrelay/internal/buildinfo.Commit=${COMMIT} -X github.com/yourname/notifyrelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+    -o /out/notifyd ./cmd/notifyd \
+    && cd /out && sha256sum notifyd > notifyd.sha256
+RUN mkdir -p /out/data
+
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /app
+COPY --from=go-build /out/notifyd /app/notifyd
+COPY --from=go-build /out/notifyd.sha256 /app/notifyd.sha256
+COPY --from=go-build --chown=65532:65532 /out/data /data
+VOLUME ["/data"]
+EXPOSE 8080
+USER nonroot:nonroot
+ENTRYPOINT ["/app/notifyd"]
+CMD ["serve", "--data-dir", "/data"]
