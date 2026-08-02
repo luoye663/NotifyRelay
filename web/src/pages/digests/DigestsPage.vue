@@ -75,15 +75,15 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
 </script>
 
 <template>
-  <section class="channel-workspace">
-    <header class="workspace-heading">
+  <section class="page-workspace digest-workspace">
+    <header class="page-heading">
       <div>
-        <p class="eyebrow">摘要管理</p>
+        <p class="eyebrow">运行记录 / 摘要</p>
         <h1>摘要桶</h1>
+        <p class="page-intro">查看聚合窗口、压缩结果和被省略的消息数量。</p>
       </div>
-      <button class="secondary" @click="$router.push('/')">返回控制台</button>
     </header>
-    <label class="template-filter"
+    <label class="digest-filter"
       >状态
       <select v-model="status" @change="filter">
         <option value="">全部</option>
@@ -94,13 +94,12 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
       </select>
     </label>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-    <div class="channel-list">
+    <div class="records-list digest-list">
+      <div class="records-head digest-records-head" aria-hidden="true">
+        <span>聚合键与窗口</span><span>状态与计数</span><span>操作</span>
+      </div>
       <p v-if="!items.length" class="empty-list">暂无摘要桶</p>
-      <article
-        v-for="item in items"
-        :key="item.id"
-        class="channel-row digest-row"
-      >
+      <article v-for="item in items" :key="item.id" class="digest-row">
         <div class="channel-main">
           <span :class="['status-dot', item.status]"></span>
           <div>
@@ -112,7 +111,9 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
             >
           </div>
         </div>
-        <span class="channel-state"
+        <span
+          :class="['channel-state', `status-${item.status}`]"
+          data-label="状态与计数"
           >{{ displayStatus(item.status) }} · {{ item.item_count }} /
           {{ item.stored_count }} / {{ item.dropped_count }}</span
         >
@@ -138,10 +139,12 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
       </article>
     </div>
     <section v-if="selected" class="digest-detail">
-      <header class="workspace-heading">
+      <header class="digest-detail-heading">
         <div>
           <h2>{{ selected.aggregation_key }}</h2>
-          <p>{{ selected.last_error }}</p>
+          <p v-if="selected.last_error" class="delivery-error">
+            {{ selected.last_error }}
+          </p>
         </div>
         <button class="secondary" @click="selected = null">关闭</button>
       </header>

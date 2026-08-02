@@ -74,8 +74,9 @@ onMounted(load);
   <section class="page-workspace">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">审计追踪</p>
+        <p class="eyebrow">系统 / 审计</p>
         <h1>审计日志</h1>
+        <p class="page-intro">追踪管理操作、资源变更与对应请求。</p>
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
@@ -94,14 +95,19 @@ onMounted(load);
     </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <div class="data-list">
+      <div class="records-head audit-records-head" aria-hidden="true">
+        <span>时间</span><span>操作</span><span>操作者</span><span>资源</span>
+      </div>
       <p v-if="!loading && !items.length" class="empty-list">暂无审计记录</p>
       <div v-for="item in items" :key="item.id" class="audit-row">
-        <time>{{ formatDate(item.created_at) }}</time
-        ><strong>{{ item.action }}</strong
-        ><span>{{ item.actor_type }} / {{ item.actor_id || "-" }}</span
-        ><span>{{ item.resource_type }} / {{ item.resource_id || "-" }}</span
-        ><code>{{ item.request_id || "-" }}</code>
-        <pre>{{ JSON.stringify(item.summary) }}</pre>
+        <time data-label="时间">{{ formatDate(item.created_at) }}</time
+        ><strong data-label="操作">{{ item.action }}</strong
+        ><span data-label="操作者"
+          >{{ item.actor_type }} / {{ item.actor_id || "-" }}</span
+        ><span data-label="资源"
+          >{{ item.resource_type }} / {{ item.resource_id || "-" }}</span
+        ><code data-label="请求 ID">{{ item.request_id || "-" }}</code>
+        <pre data-label="摘要">{{ JSON.stringify(item.summary, null, 2) }}</pre>
       </div>
     </div>
     <div class="pagination">

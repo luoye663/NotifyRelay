@@ -109,11 +109,12 @@ onMounted(load);
 useEventInvalidation(load);
 </script>
 <template>
-  <section class="page-workspace">
+  <section class="page-workspace messages-workspace">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">消息记录</p>
+        <p class="eyebrow">运行记录 / 消息</p>
         <h1>消息记录</h1>
+        <p class="page-intro">检查消息如何进入路由，以及最终产生了哪些投递。</p>
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
@@ -169,19 +170,29 @@ useEventInvalidation(load);
     </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <div class="data-list" :aria-busy="loading">
+      <div class="records-head message-records-head" aria-hidden="true">
+        <span>级别</span><span>消息</span><span>来源</span><span>状态</span
+        ><span>接入时间</span><span>消息 ID</span>
+      </div>
       <p v-if="!loading && !items.length" class="empty-list">没有匹配消息</p>
       <button
         v-for="item in items"
         :key="item.id"
-        class="data-row selectable"
+        class="data-row selectable message-record-row"
         @click="inspect(item)"
       >
-        <span class="status-badge">{{ displayStatus(item.level) }}</span
-        ><strong>{{ item.title || "(无标题)" }}</strong
-        ><span>{{ item.source || "-" }}</span
-        ><span>{{ displayStatus(item.status) }}</span
-        ><time>{{ formatDate(item.created_at) }}</time
-        ><code>{{ item.id }}</code>
+        <span
+          :class="['token-status', 'status-badge', `level-${item.level}`]"
+          data-label="级别"
+          >{{ displayStatus(item.level) }}</span
+        ><strong data-label="消息">{{ item.title || "(无标题)" }}</strong
+        ><span data-label="来源">{{ item.source || "-" }}</span
+        ><span
+          :class="['token-status', 'record-status', `status-${item.status}`]"
+          data-label="状态"
+          >{{ displayStatus(item.status) }}</span
+        ><time data-label="接入时间">{{ formatDate(item.created_at) }}</time
+        ><code data-label="消息 ID">{{ item.id }}</code>
       </button>
     </div>
     <div class="pagination">
@@ -221,7 +232,11 @@ useEventInvalidation(load);
         <dl class="detail-grid">
           <div>
             <dt>状态</dt>
-            <dd>{{ displayStatus(selected.status) }}</dd>
+            <dd>
+              <span :class="['token-status', `status-${selected.status}`]">{{
+                displayStatus(selected.status)
+              }}</span>
+            </dd>
           </div>
           <div>
             <dt>来源</dt>
@@ -247,7 +262,10 @@ useEventInvalidation(load);
           >
             <code>{{ delivery.id }}</code
             ><span>{{ delivery.channel_name }}</span
-            ><span>{{ displayStatus(String(delivery.status)) }}</span>
+            ><span
+              :class="['token-status', `status-${String(delivery.status)}`]"
+              >{{ displayStatus(String(delivery.status)) }}</span
+            >
           </div>
           <p v-if="!selected.deliveries?.length" class="empty-list">
             无直接投递

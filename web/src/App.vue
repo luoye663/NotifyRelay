@@ -35,8 +35,8 @@ async function run(action: () => Promise<void>) {
         <strong>NotifyRelay</strong>
         <p>通知编排与投递控制台</p>
       </div>
-      <div class="signal-lines" aria-hidden="true">
-        <span></span><span></span><span></span>
+      <div class="auth-signal" aria-hidden="true">
+        <span>接入</span><i></i><span>路由</span><i></i><span>投递</span>
       </div>
     </aside>
     <section class="form-panel">

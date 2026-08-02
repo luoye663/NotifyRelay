@@ -186,26 +186,28 @@ watch(
 </script>
 
 <template>
-  <section class="channel-workspace">
-    <header class="workspace-heading">
+  <section class="page-workspace deliveries-workspace">
+    <header class="page-heading">
       <div>
-        <p class="eyebrow">投递管理</p>
+        <p class="eyebrow">运行记录 / 投递</p>
         <h1>投递任务</h1>
+        <p class="page-intro">跟踪外部通道的每次发送、重试与最终结果。</p>
       </div>
-      <div class="heading-actions">
+      <div class="mode-switch" aria-label="投递记录类型">
         <button
-          :class="mode === 'all' ? 'primary' : 'secondary'"
+          :class="{ active: mode === 'all' }"
+          :aria-pressed="mode === 'all'"
           @click="switchMode('all')"
         >
           全部
         </button>
         <button
-          :class="mode === 'dead' ? 'primary' : 'secondary'"
+          :class="{ active: mode === 'dead' }"
+          :aria-pressed="mode === 'dead'"
           @click="switchMode('dead')"
         >
           死信
         </button>
-        <button class="secondary" @click="$router.push('/')">返回</button>
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
@@ -248,29 +250,25 @@ watch(
         取消所选
       </button>
     </div>
-    <div class="pagination">
-      <button
-        class="secondary"
-        :disabled="!previous.length"
-        @click="previousPage"
-      >
-        上一页</button
-      ><button class="secondary" :disabled="!nextCursor" @click="nextPage">
-        下一页
-      </button>
-    </div>
-    <div class="channel-list">
+    <div class="records-list delivery-list">
+      <div class="records-head delivery-records-head" aria-hidden="true">
+        <span>通道与提供方</span><span>状态</span><span>操作</span>
+      </div>
       <p v-if="!items.length" class="empty-list">暂无投递任务</p>
-      <article v-for="item in items" :key="item.id" class="channel-row">
+      <article
+        v-for="item in items"
+        :key="item.id"
+        :class="['delivery-row', { 'is-selectable': mode === 'dead' }]"
+      >
         <input
           v-if="mode === 'dead'"
           type="checkbox"
+          class="delivery-select"
           :checked="checked.includes(item.id)"
           :aria-label="`选择 ${item.id}`"
           @change="toggle(item.id, ($event.target as HTMLInputElement).checked)"
         />
-        <div class="channel-main">
-          <span :class="['status-dot', item.status]"></span>
+        <div class="channel-main" data-label="通道">
           <div>
             <strong>{{ item.channel_name }}</strong
             ><small
@@ -279,7 +277,11 @@ watch(
             >
           </div>
         </div>
-        <span class="channel-state">{{ displayStatus(item.status) }}</span>
+        <span
+          :class="['token-status', 'channel-state', `status-${item.status}`]"
+          data-label="状态"
+          >{{ displayStatus(item.status) }}</span
+        >
         <div class="row-actions">
           <button class="secondary" @click="inspect(item)">详情</button>
           <button
@@ -311,6 +313,17 @@ watch(
         </div>
       </article>
     </div>
+    <div class="pagination">
+      <button
+        class="secondary"
+        :disabled="!previous.length"
+        @click="previousPage"
+      >
+        上一页</button
+      ><button class="secondary" :disabled="!nextCursor" @click="nextPage">
+        下一页
+      </button>
+    </div>
     <el-dialog
       v-model="detailVisible"
       class="delivery-detail-dialog"
@@ -340,7 +353,11 @@ watch(
         <dl class="detail-grid">
           <div>
             <dt>状态</dt>
-            <dd>{{ displayStatus(selected.status) }}</dd>
+            <dd>
+              <span :class="['token-status', `status-${selected.status}`]">{{
+                displayStatus(selected.status)
+              }}</span>
+            </dd>
           </div>
           <div>
             <dt>投递类型</dt>
@@ -365,11 +382,11 @@ watch(
           <p>{{ selected.last_error_message }}</p>
         </div>
         <h3>尝试记录</h3>
-        <div class="channel-list">
+        <div class="records-list attempt-list">
           <article
             v-for="attempt in selected.attempts"
             :key="attempt.id"
-            class="channel-row"
+            class="attempt-row"
           >
             <div class="channel-main">
               <div>

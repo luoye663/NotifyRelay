@@ -82,8 +82,9 @@ const connected = useEventInvalidation(load);
   <section class="page-workspace">
     <header class="page-heading">
       <div>
-        <p class="eyebrow">运行概览</p>
-        <h1>概览</h1>
+        <p class="eyebrow">交换台 / 实时状态</p>
+        <h1>消息流概览</h1>
+        <p class="page-intro">从接入、排队到外部投递，检查当前消息链路。</p>
       </div>
       <span :class="['live-state', { connected }]">{{
         connected ? "实时提示已连接" : "实时提示重连中"
@@ -95,14 +96,16 @@ const connected = useEventInvalidation(load);
     </p>
     <div v-if="loading" class="empty-list">正在加载...</div>
     <template v-else-if="data"
-      ><div class="metric-band">
-        <div>
+      ><div class="metric-band" aria-label="消息链路核心指标">
+        <div class="metric-primary metric-ingest">
           <span>1 小时接入</span><strong>{{ data.ingest["1h"] }}</strong>
+          <small>条消息进入中继</small>
         </div>
-        <div>
+        <div class="metric-primary">
           <span>24 小时接入</span><strong>{{ data.ingest["24h"] }}</strong>
+          <small>过去一天累计</small>
         </div>
-        <div>
+        <div class="metric-pending">
           <span>队列积压</span><strong>{{ data.pending }}</strong
           ><small>{{ formatDate(data.oldest_pending_at) }}</small>
         </div>
@@ -133,9 +136,10 @@ const connected = useEventInvalidation(load);
           >
         </div>
       </div>
-      <section class="runtime-chart-section">
+      <section class="runtime-chart-section control-section">
         <header>
           <div>
+            <p class="section-kicker">运行时</p>
             <h2>内存与 GC 历史</h2>
             <small v-if="runtimeData?.current">
               最近采样 {{ formatDate(runtimeData.current.sampled_at) }}
@@ -162,7 +166,10 @@ const connected = useEventInvalidation(load);
       <DigestDashboard />
       <div class="dashboard-grid">
         <section class="status-panel">
-          <h2>投递状态</h2>
+          <header>
+            <span class="panel-index">D</span>
+            <h2>投递状态</h2>
+          </header>
           <dl class="compact-stats">
             <div v-for="(count, status) in data.deliveries" :key="status">
               <dt>{{ displayStatus(String(status)) }}</dt>
@@ -177,7 +184,10 @@ const connected = useEventInvalidation(load);
           </dl>
         </section>
         <section class="status-panel">
-          <h2>通道状态</h2>
+          <header>
+            <span class="panel-index">C</span>
+            <h2>通道状态</h2>
+          </header>
           <div class="data-list">
             <div
               v-for="channel in data.channels"

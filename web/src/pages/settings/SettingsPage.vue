@@ -92,7 +92,7 @@ onMounted(load);
       </div>
     </header>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="validation-success">{{ notice }}</p>
+    <p v-if="notice" class="success-note" role="status">{{ notice }}</p>
     <div v-if="loading" class="empty-list">正在加载...</div>
     <form v-else-if="model" class="settings-form" @submit.prevent="save">
       <section>
@@ -237,6 +237,7 @@ onMounted(load);
       <div class="form-actions maintenance-actions">
         <button
           type="button"
+          class="secondary"
           :disabled="!!operationBusy"
           @click="operate('checkpoint')"
         >
@@ -244,6 +245,7 @@ onMounted(load);
         </button>
         <button
           type="button"
+          class="secondary"
           :disabled="!!operationBusy"
           @click="operate('integrity-check')"
         >
