@@ -36,10 +36,27 @@ export interface DashboardData {
   warnings: Array<Record<string, unknown>>;
   effective_settings?: Record<string, number>;
 }
+export type RuntimeRange = "1h" | "6h" | "24h" | "7d";
+export interface RuntimeMetricSample {
+  sampled_at: string;
+  memory_rss_bytes: number;
+  memory_heap_bytes: number;
+  cpu_percent: number;
+  gc_cycles: number;
+  gc_pause_ns: number;
+}
+export interface RuntimeDashboardData {
+  current?: RuntimeMetricSample;
+  samples: RuntimeMetricSample[];
+  sample_interval_seconds: number;
+  retention_hours: number;
+}
 export interface SettingsData {
   completed_days: number;
   dead_days: number;
   audit_days: number;
+  runtime_sample_interval_seconds: number;
+  runtime_history_retention_hours: number;
   max_pending_deliveries: number;
   max_open_digest_buckets: number;
   max_database_bytes: number;
@@ -73,6 +90,8 @@ export interface AuditItem {
 
 export const managementAPI = {
   dashboard: () => apiRequest<DashboardData>("/dashboard"),
+  runtimeDashboard: (range: RuntimeRange) =>
+    apiRequest<RuntimeDashboardData>(`/dashboard/runtime${toQuery({ range })}`),
   messages: (filters: Record<string, string>) =>
     apiRequest<Page<MessageItem>>(`/messages${toQuery(filters)}`),
   message: (id: string) =>

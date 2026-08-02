@@ -47,6 +47,7 @@ type App struct {
 	providers    *providers.Registry
 	maintenance  *maintenance.Service
 	metrics      *observability.Metrics
+	runtime      *observability.RuntimeMonitor
 	disk         *operations.DiskMonitor
 	settings     func(context.Context) (management.Settings, error)
 	shutdownOnce sync.Once
@@ -110,6 +111,8 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	application.digest.SetMetrics(metrics)
 	digestService := digest.NewService(digestStore, timeSource)
 	managementService := management.New(settingsStore, timeSource)
+	runtimeMonitor := observability.NewRuntimeMonitor(storage.RuntimeStore{DB: db}, timeSource, managementService.Settings, metrics, logger)
+	application.runtime = runtimeMonitor
 	application.settings = managementService.Settings
 	maintenanceService := maintenance.New(db, filepath.Dir(db.Path), timeSource, managementService.Settings, diskMonitor, metrics, eventBus, logger)
 	application.maintenance = maintenanceService
@@ -126,7 +129,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
 	application.ingest.SetMetrics(metrics)
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics}),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -160,6 +163,7 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		return errors.Join(err, a.shutdown("digest_start_error"))
 	}
 	a.maintenance.Start(ctx)
+	a.runtime.Start(ctx)
 	a.ready.Store(true)
 	a.logger.Info("service ready", "component", "lifecycle", "phase", "ready", "bind", listener.Addr().String(), "duration_ms", time.Since(startedAt).Milliseconds())
 
@@ -214,13 +218,16 @@ func (a *App) shutdown(trigger string) error {
 		maintenanceCtx, maintenanceCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		maintenanceErr := a.maintenance.Close(maintenanceCtx)
 		maintenanceCancel()
+		runtimeCtx, runtimeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		runtimeErr := a.runtime.Close(runtimeCtx)
+		runtimeCancel()
 		checkpointCtx, checkpointCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, checkpointErr := a.maintenance.Checkpoint(checkpointCtx)
 		checkpointCancel()
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		a.auth.FlushActivity(flushCtx)
 		flushCancel()
-		a.shutdownErr = errors.Join(writerErr, digestErr, queueErr, maintenanceErr, checkpointErr)
+		a.shutdownErr = errors.Join(writerErr, digestErr, queueErr, maintenanceErr, runtimeErr, checkpointErr)
 		a.logger.Info("service shutdown completed", "component", "lifecycle", "phase", "shutdown", "trigger", trigger, "duration_ms", time.Since(shutdownAt).Milliseconds(), "success", a.shutdownErr == nil)
 	})
 	return a.shutdownErr

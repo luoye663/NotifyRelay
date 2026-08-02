@@ -44,6 +44,7 @@ type Handler struct {
 	management   *management.Service
 	maintenance  *maintenance.Service
 	metrics      *observability.Metrics
+	runtime      *observability.RuntimeMonitor
 	events       *events.Bus
 	sseMu        sync.Mutex
 	sseBySession map[string]int
@@ -58,6 +59,7 @@ type Dependencies struct {
 	Events      *events.Bus
 	Maintenance *maintenance.Service
 	Metrics     *observability.Metrics
+	Runtime     *observability.RuntimeMonitor
 }
 type sessionKey struct{}
 
@@ -71,6 +73,7 @@ func New(service *auth.Service, channelService *channels.Service, providerRegist
 		handler.events = dependencies[0].Events
 		handler.maintenance = dependencies[0].Maintenance
 		handler.metrics = dependencies[0].Metrics
+		handler.runtime = dependencies[0].Runtime
 	}
 	return handler
 }
@@ -117,6 +120,9 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/messages/{id}", h.getMessage)
 			r.Get("/audit-logs", h.listAuditLogs)
 			r.Get("/settings", h.getSettings)
+		}
+		if h.runtime != nil {
+			r.Get("/dashboard/runtime", h.runtimeDashboard)
 		}
 		if h.events != nil {
 			r.Get("/events", h.streamEvents)

@@ -49,6 +49,7 @@ type Dependencies struct {
 	Events      *events.Bus
 	Maintenance *maintenance.Service
 	Metrics     *observability.Metrics
+	Runtime     *observability.RuntimeMonitor
 }
 
 func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, readiness Readiness, authService *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) http.Handler {
@@ -79,7 +80,7 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	if deps.Metrics != nil {
 		router.Handle("/metrics", deps.Metrics.Handler())
 	}
-	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics}).Routes())
+	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics, Runtime: deps.Runtime}).Routes())
 	if deps.Ingest != nil {
 		router.Mount("/api/v1", publicapi.New(authService, deps.Ingest, timeSource).Routes())
 	}

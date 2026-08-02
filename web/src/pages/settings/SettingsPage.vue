@@ -119,6 +119,20 @@ onMounted(load);
               min="1"
               max="3650"
           /></label>
+          <label
+            >运行指标采样秒数<input
+              v-model.number="model.runtime_sample_interval_seconds"
+              type="number"
+              min="5"
+              max="300"
+          /></label>
+          <label
+            >运行指标保留小时<input
+              v-model.number="model.runtime_history_retention_hours"
+              type="number"
+              min="1"
+              max="720"
+          /></label>
         </div>
       </section>
       <section>

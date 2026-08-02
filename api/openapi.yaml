@@ -552,6 +552,16 @@ paths:
       operationId: getDashboard
       responses:
         "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/dashboard/runtime:
+    get:
+      operationId: getRuntimeDashboard
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: [1h, 6h, 24h, 7d], default: 1h }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/messages:
     get:
       operationId: listMessages
@@ -957,6 +967,8 @@ components:
           completed_days,
           dead_days,
           audit_days,
+          runtime_sample_interval_seconds,
+          runtime_history_retention_hours,
           max_pending_deliveries,
           max_open_digest_buckets,
           max_database_bytes,
@@ -970,6 +982,10 @@ components:
         completed_days: { type: integer, minimum: 1, maximum: 3650 }
         dead_days: { type: integer, minimum: 1, maximum: 3650 }
         audit_days: { type: integer, minimum: 1, maximum: 3650 }
+        runtime_sample_interval_seconds:
+          { type: integer, minimum: 5, maximum: 300, default: 15 }
+        runtime_history_retention_hours:
+          { type: integer, minimum: 1, maximum: 720, default: 168 }
         max_pending_deliveries:
           { type: integer, minimum: 100, maximum: 10000000 }
         max_open_digest_buckets: { type: integer, minimum: 1, maximum: 1000000 }
@@ -984,6 +1000,27 @@ components:
         clear_outbound_proxy: { type: boolean }
         effective: { type: array, items: { type: string } }
         restart_required: { type: array, items: { type: string } }
+    RuntimeMetricSample:
+      type: object
+      required:
+        [sampled_at, memory_rss_bytes, memory_heap_bytes, cpu_percent, gc_cycles, gc_pause_ns]
+      properties:
+        sampled_at: { type: string, format: date-time }
+        memory_rss_bytes: { type: integer, format: int64, minimum: 0 }
+        memory_heap_bytes: { type: integer, format: int64, minimum: 0 }
+        cpu_percent: { type: number, minimum: 0, maximum: 100 }
+        gc_cycles: { type: integer, minimum: 0 }
+        gc_pause_ns: { type: integer, format: int64, minimum: 0 }
+    RuntimeDashboard:
+      type: object
+      required: [samples, sample_interval_seconds, retention_hours]
+      properties:
+        current: { $ref: "#/components/schemas/RuntimeMetricSample" }
+        samples:
+          type: array
+          items: { $ref: "#/components/schemas/RuntimeMetricSample" }
+        sample_interval_seconds: { type: integer, minimum: 5 }
+        retention_hours: { type: integer, minimum: 1 }
     MessageInput:
       type: object
       required: [content]

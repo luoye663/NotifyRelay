@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/yourname/notifyrelay/internal/observability"
 	"github.com/yourname/notifyrelay/internal/operations"
 	"github.com/yourname/notifyrelay/internal/secrets"
 )
@@ -297,6 +298,12 @@ func (s ManagementStore) defaultSettings() management.Settings {
 	if result.AuditDays == 0 {
 		result.AuditDays = 90
 	}
+	if result.RuntimeSampleIntervalSeconds == 0 {
+		result.RuntimeSampleIntervalSeconds = observability.DefaultRuntimeSampleInterval
+	}
+	if result.RuntimeHistoryRetentionHours == 0 {
+		result.RuntimeHistoryRetentionHours = observability.DefaultRuntimeRetentionHours
+	}
 	if result.MaxPendingDeliveries == 0 {
 		result.MaxPendingDeliveries = 200000
 	}
@@ -315,7 +322,7 @@ func (s ManagementStore) defaultSettings() management.Settings {
 	if result.Timezone == "" {
 		result.Timezone = "UTC"
 	}
-	result.Effective = []string{"completed_days", "dead_days", "audit_days", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent"}
+	result.Effective = []string{"completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent"}
 	result.RestartRequired = []string{"timezone", "allow_private_webhook_targets", "allow_generic_webhook_via_proxy", "outbound_proxy_url"}
 	return result
 }
@@ -425,7 +432,7 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms`, string(raw), now.UnixMilli()); err != nil {
 			return err
 		}
-		summary := `{"changed":["retention","queue","storage","timezone","outbound_policy","outbound_proxy_configured"]}`
+		summary := `{"changed":["retention","runtime_metrics","queue","storage","timezone","outbound_policy","outbound_proxy_configured"]}`
 		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'settings.update','settings','system',?,?,?,?)`, actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
 		return err
 	})

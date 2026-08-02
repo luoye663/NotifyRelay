@@ -118,6 +118,27 @@ func TestServiceUsesInjectedClockAndValidatesFilters(t *testing.T) {
 	}
 }
 
+func TestRuntimeMetricSettingsValidation(t *testing.T) {
+	store := &clockStore{}
+	service := New(store, clock.Fixed{Time: time.Now()})
+	base := Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, RuntimeSampleIntervalSeconds: 15, RuntimeHistoryRetentionHours: 168, MaxPendingDeliveries: 1000, MaxOpenDigestBuckets: 100, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10, Timezone: "UTC"}
+	if _, err := service.UpdateSettings(context.Background(), base, Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*Settings){
+		func(value *Settings) { value.RuntimeSampleIntervalSeconds = 4 },
+		func(value *Settings) { value.RuntimeSampleIntervalSeconds = 301 },
+		func(value *Settings) { value.RuntimeHistoryRetentionHours = 721 },
+		func(value *Settings) { value.RuntimeSampleIntervalSeconds, value.RuntimeHistoryRetentionHours = 5, 720 },
+	} {
+		value := base
+		mutate(&value)
+		if _, err := service.UpdateSettings(context.Background(), value, Actor{}); err != ErrInvalid {
+			t.Fatalf("settings %+v error = %v", value, err)
+		}
+	}
+}
+
 type settingsCacheStore struct {
 	clockStore
 	mu      sync.Mutex

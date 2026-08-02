@@ -1430,7 +1430,7 @@ legend {
 }
 .metric-band {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   border: 1px solid #d2dbd6;
   background: #fff;
 }
@@ -1452,11 +1452,63 @@ legend {
   font-size: 21px;
   overflow-wrap: anywhere;
 }
+.runtime-chart-section {
+  margin-top: 28px;
+  border-top: 1px solid #d2dbd6;
+  padding-top: 18px;
+}
+.runtime-chart-section > header {
+  display: flex;
+  min-height: 34px;
+  align-items: start;
+  justify-content: space-between;
+  gap: 20px;
+}
+.runtime-chart-section h2 {
+  margin: 0 0 3px;
+  font-size: 16px;
+}
+.runtime-chart-section small {
+  color: #68766f;
+  font-size: 12px;
+}
+.range-control {
+  display: inline-flex;
+  border: 1px solid #bdc9c3;
+  border-radius: 4px;
+  overflow: hidden;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+}
+.range-control button {
+  min-height: 30px;
+  border: 0;
+  border-radius: 0;
+  padding: 4px 10px;
+  background: #fff;
+  color: #526159;
+  font-size: 12px;
+  cursor: pointer;
+}
+.range-control button + button {
+  border-left: 1px solid #bdc9c3;
+}
+.range-control button.active {
+  background: #2e6655;
+  color: #fff;
+}
+.runtime-chart-canvas {
+  width: 100%;
+  height: 300px;
+  margin-top: 12px;
+}
 .dashboard-grid {
   display: grid;
-  grid-template-columns: minmax(260px, 0.7fr) minmax(420px, 1.3fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 30px;
   margin-top: 28px;
+  align-items: start;
 }
 .dashboard-grid h2,
 .settings-form h2 {
@@ -1469,9 +1521,19 @@ legend {
 }
 .compact-stats div {
   display: flex;
+  min-height: 48px;
+  align-items: center;
   justify-content: space-between;
   padding: 10px 2px;
   border-bottom: 1px solid #d2dbd6;
+}
+.compact-stats .status-empty {
+  justify-content: center;
+  color: #65736d;
+}
+.status-panel .data-list .empty-list {
+  min-height: 48px;
+  padding: 14px 0;
 }
 .compact-stats dd {
   margin: 0;
@@ -1786,6 +1848,20 @@ legend {
   .filter-bar,
   .detail-grid {
     grid-template-columns: 1fr;
+  }
+  .runtime-chart-section > header {
+    display: grid;
+  }
+  .range-control {
+    width: 100%;
+  }
+  .range-control button {
+    min-width: 0;
+    flex: 1;
+    padding-inline: 5px;
+  }
+  .runtime-chart-canvas {
+    height: 260px;
   }
   .data-row,
   .data-row.selectable,

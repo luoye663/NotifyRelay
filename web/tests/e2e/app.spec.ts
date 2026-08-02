@@ -270,6 +270,52 @@ test("completes setup and reaches the authenticated console", async ({
       });
       return;
     }
+    if (path.endsWith("/dashboard/runtime")) {
+      await route.fulfill({
+        json: {
+          data: {
+            current: {
+              sampled_at: "2026-08-03T12:00:00Z",
+              memory_rss_bytes: 67108864,
+              memory_heap_bytes: 33554432,
+              cpu_percent: 12.5,
+              gc_cycles: 1,
+              gc_pause_ns: 1200000,
+            },
+            samples: [
+              {
+                sampled_at: "2026-08-03T11:59:30Z",
+                memory_rss_bytes: 65011712,
+                memory_heap_bytes: 31457280,
+                cpu_percent: 8.2,
+                gc_cycles: 0,
+                gc_pause_ns: 0,
+              },
+              {
+                sampled_at: "2026-08-03T11:59:45Z",
+                memory_rss_bytes: 66060288,
+                memory_heap_bytes: 32505856,
+                cpu_percent: 10.4,
+                gc_cycles: 2,
+                gc_pause_ns: 1800000,
+              },
+              {
+                sampled_at: "2026-08-03T12:00:00Z",
+                memory_rss_bytes: 67108864,
+                memory_heap_bytes: 33554432,
+                cpu_percent: 12.5,
+                gc_cycles: 1,
+                gc_pause_ns: 1200000,
+              },
+            ],
+            sample_interval_seconds: 15,
+            retention_hours: 168,
+          },
+          request_id: "e2e-runtime-dashboard",
+        },
+      });
+      return;
+    }
     if (path.endsWith("/dashboard")) {
       await route.fulfill({
         json: {
@@ -305,6 +351,59 @@ test("completes setup and reaches the authenticated console", async ({
   await page.getByLabel("确认密码").fill("correct horse battery");
   await page.getByRole("button", { name: "创建管理员" }).click();
   await expect(page.getByRole("heading", { name: "概览" })).toBeVisible();
+  await expect(page.getByText("12.5%", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("内存占用和 GC 暂停时间折线图")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect
+    .poll(() =>
+      page.locator(".runtime-chart-canvas canvas").evaluate((canvas) => {
+        const element = canvas as HTMLCanvasElement;
+        const context = element.getContext("2d");
+        if (!context) return 0;
+        const pixels = context.getImageData(
+          0,
+          0,
+          element.width,
+          element.height,
+        ).data;
+        let painted = 0;
+        for (let index = 3; index < pixels.length; index += 4) {
+          if (pixels[index] !== 0) painted++;
+        }
+        return painted;
+      }),
+    )
+    .toBeGreaterThan(100);
+  await expectMainControlsFit(page);
+  await page.getByRole("button", { name: "6 小时" }).click();
+  await expect(page.getByRole("button", { name: "6 小时" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  if ((page.viewportSize()?.width ?? 0) > 980) {
+    const panels = await page
+      .locator(".dashboard-grid .status-panel")
+      .evaluateAll((items) =>
+        items.map((item) => {
+          const box = item.getBoundingClientRect();
+          const list = item.querySelector(".compact-stats,.data-list");
+          return {
+            top: box.top,
+            width: box.width,
+            listTop: list?.getBoundingClientRect().top,
+          };
+        }),
+      );
+    expect(panels).toHaveLength(2);
+    expect(Math.abs(panels[0]!.top - panels[1]!.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panels[0]!.width - panels[1]!.width)).toBeLessThanOrEqual(
+      1,
+    );
+    expect(
+      Math.abs(panels[0]!.listTop! - panels[1]!.listTop!),
+    ).toBeLessThanOrEqual(1);
+  }
   const menu = page.getByRole("button", { name: "打开导航" });
   if (await menu.isVisible()) await menu.click();
   await page.getByRole("link", { name: "通知通道" }).click();

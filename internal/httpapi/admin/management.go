@@ -88,6 +88,25 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, http.StatusOK, item)
 }
+
+func (h *Handler) runtimeDashboard(w http.ResponseWriter, r *http.Request) {
+	ranges := map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}
+	value := r.URL.Query().Get("range")
+	if value == "" {
+		value = "1h"
+	}
+	history, ok := ranges[value]
+	if !ok {
+		managementError(w, r, management.ErrInvalid)
+		return
+	}
+	item, err := h.runtime.Dashboard(r.Context(), history)
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
 func (h *Handler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 	limit, err := queryLimit(r)
 	if err != nil {

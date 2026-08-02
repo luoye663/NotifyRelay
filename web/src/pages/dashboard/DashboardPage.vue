@@ -1,14 +1,35 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { managementAPI, type DashboardData } from "../../api/management";
+import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  managementAPI,
+  type DashboardData,
+  type RuntimeDashboardData,
+  type RuntimeRange,
+} from "../../api/management";
 import { useEventInvalidation } from "../../api/events";
 import { formatBytes, formatDate } from "../../utils/date";
 import { displayStatus } from "../../utils/display";
 import DigestDashboard from "./DigestDashboard.vue";
 
+const RuntimeHistoryChart = defineAsyncComponent(
+  () => import("./RuntimeHistoryChart.vue"),
+);
+
 const data = ref<DashboardData>();
 const loading = ref(true);
 const error = ref("");
+const runtimeData = ref<RuntimeDashboardData>();
+const runtimeError = ref("");
+const runtimeRange = ref<RuntimeRange>("1h");
+const ranges: Array<{ value: RuntimeRange; label: string }> = [
+  { value: "1h", label: "1 小时" },
+  { value: "6h", label: "6 小时" },
+  { value: "24h", label: "24 小时" },
+  { value: "7d", label: "7 天" },
+];
+let runtimeTimer: number | undefined;
+let mounted = false;
+let runtimeRequest = 0;
 async function load() {
   try {
     data.value = await managementAPI.dashboard();
@@ -19,7 +40,42 @@ async function load() {
     loading.value = false;
   }
 }
-onMounted(load);
+async function loadRuntime() {
+  globalThis.clearTimeout(runtimeTimer);
+  const request = ++runtimeRequest;
+  try {
+    const result = await managementAPI.runtimeDashboard(runtimeRange.value);
+    if (request !== runtimeRequest) return;
+    runtimeData.value = result;
+    runtimeError.value = "";
+  } catch (reason) {
+    if (request !== runtimeRequest) return;
+    runtimeError.value =
+      reason instanceof Error ? reason.message : "无法加载运行指标";
+  } finally {
+    if (mounted && request === runtimeRequest) {
+      const seconds = runtimeData.value?.sample_interval_seconds ?? 15;
+      runtimeTimer = globalThis.setTimeout(
+        loadRuntime,
+        Math.max(5, seconds) * 1000,
+      );
+    }
+  }
+}
+function selectRuntimeRange(value: RuntimeRange) {
+  if (runtimeRange.value === value) return;
+  runtimeRange.value = value;
+  void loadRuntime();
+}
+onMounted(() => {
+  mounted = true;
+  load();
+  loadRuntime();
+});
+onBeforeUnmount(() => {
+  mounted = false;
+  globalThis.clearTimeout(runtimeTimer);
+});
 const connected = useEventInvalidation(load);
 </script>
 <template>
@@ -59,19 +115,68 @@ const connected = useEventInvalidation(load);
           <span>磁盘可用</span
           ><strong>{{ formatBytes(data.disk_free_bytes) }}</strong>
         </div>
+        <div>
+          <span>CPU 占用</span
+          ><strong v-if="runtimeData?.current"
+            >{{ runtimeData.current.cpu_percent.toFixed(1) }}%</strong
+          ><strong v-else>--</strong>
+        </div>
+        <div>
+          <span>内存占用</span
+          ><strong v-if="runtimeData?.current">{{
+            formatBytes(runtimeData.current.memory_rss_bytes)
+          }}</strong
+          ><strong v-else>--</strong
+          ><small v-if="runtimeData?.current"
+            >Go 堆
+            {{ formatBytes(runtimeData.current.memory_heap_bytes) }}</small
+          >
+        </div>
       </div>
+      <section class="runtime-chart-section">
+        <header>
+          <div>
+            <h2>内存与 GC 历史</h2>
+            <small v-if="runtimeData?.current">
+              最近采样 {{ formatDate(runtimeData.current.sampled_at) }}
+            </small>
+          </div>
+          <div class="range-control" aria-label="运行历史范围">
+            <button
+              v-for="range in ranges"
+              :key="range.value"
+              type="button"
+              :class="{ active: runtimeRange === range.value }"
+              :aria-pressed="runtimeRange === range.value"
+              @click="selectRuntimeRange(range.value)"
+            >
+              {{ range.label }}
+            </button>
+          </div>
+        </header>
+        <p v-if="runtimeError" class="form-error" role="alert">
+          {{ runtimeError }}
+        </p>
+        <RuntimeHistoryChart :samples="runtimeData?.samples ?? []" />
+      </section>
       <DigestDashboard />
       <div class="dashboard-grid">
-        <section>
+        <section class="status-panel">
           <h2>投递状态</h2>
           <dl class="compact-stats">
             <div v-for="(count, status) in data.deliveries" :key="status">
               <dt>{{ displayStatus(String(status)) }}</dt>
               <dd>{{ count }}</dd>
             </div>
+            <div
+              v-if="!Object.keys(data.deliveries).length"
+              class="status-empty"
+            >
+              <dt>暂无投递</dt>
+            </div>
           </dl>
         </section>
-        <section>
+        <section class="status-panel">
           <h2>通道状态</h2>
           <div class="data-list">
             <div

@@ -772,6 +772,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/dashboard/runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getRuntimeDashboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/messages": {
         parameters: {
             query?: never;
@@ -990,6 +1006,10 @@ export interface components {
             completed_days: number;
             dead_days: number;
             audit_days: number;
+            /** @default 15 */
+            runtime_sample_interval_seconds: number;
+            /** @default 168 */
+            runtime_history_retention_hours: number;
             max_pending_deliveries: number;
             max_open_digest_buckets: number;
             /** Format: int64 */
@@ -1005,6 +1025,24 @@ export interface components {
             clear_outbound_proxy?: boolean;
             effective?: string[];
             restart_required?: string[];
+        };
+        RuntimeMetricSample: {
+            /** Format: date-time */
+            sampled_at: string;
+            /** Format: int64 */
+            memory_rss_bytes: number;
+            /** Format: int64 */
+            memory_heap_bytes: number;
+            cpu_percent: number;
+            gc_cycles: number;
+            /** Format: int64 */
+            gc_pause_ns: number;
+        };
+        RuntimeDashboard: {
+            current?: components["schemas"]["RuntimeMetricSample"];
+            samples: components["schemas"]["RuntimeMetricSample"][];
+            sample_interval_seconds: number;
+            retention_hours: number;
         };
         MessageInput: {
             title?: string;
@@ -2264,6 +2302,21 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["Success"];
+        };
+    };
+    getRuntimeDashboard: {
+        parameters: {
+            query?: {
+                range?: "1h" | "6h" | "24h" | "7d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            422: components["responses"]["Error"];
         };
     };
     listMessages: {
