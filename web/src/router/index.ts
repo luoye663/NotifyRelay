@@ -9,6 +9,7 @@ import DeliveriesPage from "../pages/deliveries/DeliveriesPage.vue";
 import DigestsPage from "../pages/digests/DigestsPage.vue";
 import SettingsPage from "../pages/settings/SettingsPage.vue";
 import AuditPage from "../pages/audit/AuditPage.vue";
+import NotFoundPage from "../pages/NotFoundPage.vue";
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -32,5 +33,6 @@ export const router = createRouter({
     { path: "/digests", component: DigestsPage },
     { path: "/settings", component: SettingsPage },
     { path: "/audit", component: AuditPage },
+    { path: "/:pathMatch(.*)*", component: NotFoundPage },
   ],
 });

@@ -49,6 +49,7 @@ const providerFilter = ref("");
 const statusFilter = ref<"active" | "archived" | "all">("active");
 const searchText = ref("");
 const mode = ref<"list" | "edit">("list");
+const mobilePane = ref<"edit" | "preview">("edit");
 const editing = ref<MessageTemplate | null>(null);
 const loading = ref(true);
 const busy = ref(false);
@@ -654,7 +655,30 @@ async function refreshPreview() {
     </template>
 
     <div v-else class="template-editor">
-      <main class="template-fields">
+      <div class="mobile-pane-switch" aria-label="模板编辑视图">
+        <button
+          type="button"
+          :class="{ active: mobilePane === 'edit' }"
+          :aria-pressed="mobilePane === 'edit'"
+          @click="mobilePane = 'edit'"
+        >
+          编辑
+        </button>
+        <button
+          type="button"
+          :class="{ active: mobilePane === 'preview' }"
+          :aria-pressed="mobilePane === 'preview'"
+          @click="mobilePane = 'preview'"
+        >
+          预览
+        </button>
+      </div>
+      <main
+        :class="[
+          'template-fields',
+          { 'mobile-pane-hidden': mobilePane !== 'edit' },
+        ]"
+      >
         <section class="template-form-section">
           <header>
             <h2>基本信息</h2>
@@ -810,7 +834,12 @@ async function refreshPreview() {
         </section>
       </main>
 
-      <aside class="preview-pane">
+      <aside
+        :class="[
+          'preview-pane',
+          { 'mobile-pane-hidden': mobilePane !== 'preview' },
+        ]"
+      >
         <header class="preview-heading">
           <div>
             <h2>实时预览</h2>

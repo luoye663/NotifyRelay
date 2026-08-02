@@ -17,6 +17,7 @@ const items = ref<MessageItem[]>([]),
   selected = ref<MessageItem>(),
   loading = ref(true),
   error = ref(""),
+  detailError = ref(""),
   next = ref(""),
   previous = ref<string[]>([]);
 const filters = ref({
@@ -31,6 +32,17 @@ const filters = ref({
 });
 const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
 const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
+const hasFilters = computed(() =>
+  Boolean(
+    filters.value.q ||
+    filters.value.status ||
+    filters.value.level ||
+    filters.value.source ||
+    filters.value.route_key ||
+    fromLocal.value ||
+    toLocal.value,
+  ),
+);
 const detailVisible = computed({
   get: () => Boolean(selected.value),
   set: (visible: boolean) => {
@@ -72,6 +84,21 @@ async function apply(reset = true) {
   });
   await load();
 }
+async function clearFilters() {
+  filters.value = {
+    q: "",
+    status: "",
+    level: "",
+    source: "",
+    route_key: "",
+    from_ms: "",
+    to_ms: "",
+    cursor: "",
+  };
+  fromLocal.value = "";
+  toLocal.value = "";
+  await apply();
+}
 async function nextPage() {
   previous.value.push(filters.value.cursor);
   filters.value.cursor = next.value;
@@ -82,7 +109,13 @@ async function prevPage() {
   await apply(false);
 }
 async function inspect(item: MessageItem) {
-  selected.value = await managementAPI.message(item.id);
+  detailError.value = "";
+  try {
+    selected.value = await managementAPI.message(item.id);
+  } catch (reason) {
+    detailError.value =
+      reason instanceof Error ? reason.message : "无法加载消息详情";
+  }
 }
 async function cancel() {
   if (!selected.value) return;
@@ -166,33 +199,55 @@ useEventInvalidation(load);
       /><label
         >开始时间<input v-model="fromLocal" type="datetime-local" /></label
       ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
-      ><button class="primary">筛选</button>
+      ><button class="primary">筛选</button
+      ><button
+        v-if="hasFilters"
+        type="button"
+        class="secondary"
+        @click="clearFilters"
+      >
+        清除筛选
+      </button>
     </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-    <div class="data-list" :aria-busy="loading">
-      <div class="records-head message-records-head" aria-hidden="true">
-        <span>级别</span><span>消息</span><span>来源</span><span>状态</span
-        ><span>接入时间</span><span>消息 ID</span>
+    <p v-if="detailError" class="form-error" role="alert">
+      {{ detailError }}
+    </p>
+    <div class="data-list" role="table" :aria-busy="loading">
+      <div class="records-head message-records-head" role="row">
+        <span role="columnheader">级别</span
+        ><span role="columnheader">消息</span
+        ><span role="columnheader">来源</span
+        ><span role="columnheader">状态</span
+        ><span role="columnheader">接入时间</span
+        ><span role="columnheader">消息 ID</span>
       </div>
       <p v-if="!loading && !items.length" class="empty-list">没有匹配消息</p>
       <button
         v-for="item in items"
         :key="item.id"
         class="data-row selectable message-record-row"
+        role="row"
         @click="inspect(item)"
       >
         <span
           :class="['token-status', 'status-badge', `level-${item.level}`]"
           data-label="级别"
+          role="cell"
           >{{ displayStatus(item.level) }}</span
-        ><strong data-label="消息">{{ item.title || "(无标题)" }}</strong
-        ><span data-label="来源">{{ item.source || "-" }}</span
+        ><strong data-label="消息" role="cell">{{
+          item.title || "(无标题)"
+        }}</strong
+        ><span data-label="来源" role="cell">{{ item.source || "-" }}</span
         ><span
           :class="['token-status', 'record-status', `status-${item.status}`]"
           data-label="状态"
+          role="cell"
           >{{ displayStatus(item.status) }}</span
-        ><time data-label="接入时间">{{ formatDate(item.created_at) }}</time
-        ><code data-label="消息 ID">{{ item.id }}</code>
+        ><time data-label="接入时间" role="cell">{{
+          formatDate(item.created_at)
+        }}</time
+        ><code data-label="消息 ID" role="cell">{{ item.id }}</code>
       </button>
     </div>
     <div class="pagination">

@@ -1,21 +1,22 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { digestAPI, type DigestBucket } from "../../digests/api";
 import { displayStatus } from "../../utils/display";
 import { confirmAction } from "../../utils/confirm";
 
 defineEmits<{ close: [] }>();
 const statuses = ["", "open", "processing", "error", "flushed"];
-const status = ref(
-  new globalThis.URLSearchParams(globalThis.location.search).get(
-    "digest_status",
-  ) ?? "",
-);
+const route = useRoute();
+const router = useRouter();
+const status = ref(String(route.query.digest_status ?? ""));
 if (!statuses.includes(status.value)) status.value = "";
 const items = ref<DigestBucket[]>([]);
 const selected = ref<DigestBucket | null>(null);
 const busy = ref(false);
+const loading = ref(true);
 const error = ref("");
+const detailError = ref("");
 let timer = 0;
 
 async function load() {
@@ -24,24 +25,34 @@ async function load() {
     items.value = (await digestAPI.list(status.value)).items;
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "无法加载摘要桶";
+  } finally {
+    loading.value = false;
   }
 }
 
 async function filter() {
-  const query = new globalThis.URLSearchParams(globalThis.location.search);
-  if (status.value) query.set("digest_status", status.value);
-  else query.delete("digest_status");
-  globalThis.history.replaceState(
-    null,
-    "",
-    `${globalThis.location.pathname}${query.size ? `?${query}` : ""}`,
-  );
+  const query = { ...route.query };
+  delete query.digest_status;
+  await router.replace({
+    query: status.value ? { ...query, digest_status: status.value } : query,
+  });
   selected.value = null;
   await load();
 }
 
+async function clearFilter() {
+  status.value = "";
+  await filter();
+}
+
 async function inspect(item: DigestBucket) {
-  selected.value = await digestAPI.get(item.id);
+  detailError.value = "";
+  try {
+    selected.value = await digestAPI.get(item.id);
+  } catch (reason) {
+    detailError.value =
+      reason instanceof Error ? reason.message : "无法加载摘要桶详情";
+  }
 }
 
 async function act(item: DigestBucket, action: "close" | "retry") {
@@ -83,24 +94,45 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
         <p class="page-intro">查看聚合窗口、压缩结果和被省略的消息数量。</p>
       </div>
     </header>
-    <label class="digest-filter"
-      >状态
-      <select v-model="status" @change="filter">
-        <option value="">全部</option>
-        <option value="open">开放</option>
-        <option value="processing">处理中</option>
-        <option value="error">错误</option>
-        <option value="flushed">已输出</option>
-      </select>
-    </label>
+    <form class="filter-bar digest-filter" @submit.prevent="filter">
+      <label
+        >状态
+        <select v-model="status" @change="filter">
+          <option value="">全部</option>
+          <option value="open">开放</option>
+          <option value="processing">处理中</option>
+          <option value="error">错误</option>
+          <option value="flushed">已输出</option>
+        </select>
+      </label>
+      <button
+        v-if="status"
+        type="button"
+        class="secondary"
+        @click="clearFilter"
+      >
+        清除筛选
+      </button>
+    </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-    <div class="records-list digest-list">
-      <div class="records-head digest-records-head" aria-hidden="true">
-        <span>聚合键与窗口</span><span>状态与计数</span><span>操作</span>
+    <p v-if="detailError" class="form-error" role="alert">
+      {{ detailError }}
+    </p>
+    <div class="records-list digest-list" role="table" :aria-busy="loading">
+      <div class="records-head digest-records-head" role="row">
+        <span role="columnheader">聚合键与窗口</span
+        ><span role="columnheader">状态与计数</span
+        ><span role="columnheader">操作</span>
       </div>
-      <p v-if="!items.length" class="empty-list">暂无摘要桶</p>
-      <article v-for="item in items" :key="item.id" class="digest-row">
-        <div class="channel-main">
+      <p v-if="loading" class="empty-list">正在加载摘要桶...</p>
+      <p v-else-if="!items.length" class="empty-list">暂无摘要桶</p>
+      <article
+        v-for="item in items"
+        :key="item.id"
+        class="digest-row"
+        role="row"
+      >
+        <div class="channel-main" role="cell">
           <span :class="['status-dot', item.status]"></span>
           <div>
             <strong>{{ item.aggregation_key }}</strong>
@@ -114,10 +146,11 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
         <span
           :class="['channel-state', `status-${item.status}`]"
           data-label="状态与计数"
+          role="cell"
           >{{ displayStatus(item.status) }} · {{ item.item_count }} /
           {{ item.stored_count }} / {{ item.dropped_count }}</span
         >
-        <div class="row-actions">
+        <div class="row-actions" role="cell">
           <button class="secondary" @click="inspect(item)">详情</button>
           <button
             v-if="item.status === 'open'"

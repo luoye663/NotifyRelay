@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, useAttrs, useId, watch } from "vue";
 import { Plus, Trash2 } from "lucide-vue-next";
 
 interface Row {
@@ -12,11 +12,46 @@ const props = withDefaults(
   defineProps<{ modelValue?: Record<string, string> }>(),
   { modelValue: () => ({}) },
 );
+defineOptions({ inheritAttrs: false });
 const emit = defineEmits<{
   "update:modelValue": [value: Record<string, string>];
 }>();
 let nextID = 1;
 const rows = ref<Row[]>([]);
+const attrs = useAttrs();
+const generatedId = useId();
+const editorId = computed(
+  () => (attrs.id as string | undefined) || generatedId,
+);
+const parentDescription = computed(
+  () => attrs["aria-describedby"] as string | undefined,
+);
+const duplicateKeys = computed(() => {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const row of rows.value) {
+    const key = row.key.trim();
+    if (!key) continue;
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  return duplicates;
+});
+const duplicateErrorId = computed(() => `${editorId.value}-duplicate-error`);
+const editorInvalid = computed(
+  () => duplicateKeys.value.size > 0 || attrs["aria-invalid"] === "true",
+);
+
+function describedBy(row: Row) {
+  return (
+    [
+      attrs["aria-describedby"],
+      duplicateKeys.value.has(row.key.trim()) && duplicateErrorId.value,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined
+  );
+}
 
 watch(
   () => props.modelValue,
@@ -35,6 +70,7 @@ watch(
 );
 
 function update() {
+  if (duplicateKeys.value.size) return;
   emit(
     "update:modelValue",
     Object.fromEntries(
@@ -54,29 +90,46 @@ function remove(id: number) {
 </script>
 
 <template>
-  <div class="key-value-editor">
-    <div v-for="row in rows" :key="row.id" class="key-value-row">
+  <div
+    v-bind="$attrs"
+    :id="editorId"
+    class="key-value-editor"
+    role="group"
+    :aria-invalid="editorInvalid"
+  >
+    <div v-for="(row, index) in rows" :key="row.id" class="key-value-row">
       <input
         v-model="row.key"
-        aria-label="键"
+        :aria-label="`第 ${index + 1} 行键`"
+        :aria-invalid="duplicateKeys.has(row.key.trim())"
+        :aria-describedby="describedBy(row)"
         placeholder="Header-Name"
         @input="update"
       />
       <input
         v-model="row.value"
-        aria-label="值"
+        :aria-label="`第 ${index + 1} 行值`"
+        :aria-describedby="parentDescription"
         placeholder="值"
         @input="update"
       />
       <button
         type="button"
-        aria-label="删除键值对"
-        title="删除键值对"
+        :aria-label="`删除第 ${index + 1} 行键值对`"
+        :title="`删除第 ${index + 1} 行键值对`"
         @click="remove(row.id)"
       >
         <Trash2 />
       </button>
     </div>
+    <small
+      v-if="duplicateKeys.size"
+      :id="duplicateErrorId"
+      class="field-error"
+      role="alert"
+    >
+      键不能重复：{{ Array.from(duplicateKeys).join("、") }}
+    </small>
     <button
       type="button"
       class="secondary add-row icon-command"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { managementAPI, type AuditItem } from "../../api/management";
 import {
@@ -24,6 +24,15 @@ const filters = ref({
 });
 const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
 const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
+const hasFilters = computed(() =>
+  Boolean(
+    filters.value.actor ||
+    filters.value.action ||
+    filters.value.resource ||
+    fromLocal.value ||
+    toLocal.value,
+  ),
+);
 async function load() {
   loading.value = true;
   try {
@@ -59,6 +68,19 @@ async function apply(reset = true) {
   });
   await load();
 }
+async function clearFilters() {
+  filters.value = {
+    actor: "",
+    action: "",
+    resource: "",
+    from_ms: "",
+    to_ms: "",
+    cursor: "",
+  };
+  fromLocal.value = "";
+  toLocal.value = "";
+  await apply();
+}
 async function forward() {
   previous.value.push(filters.value.cursor);
   filters.value.cursor = next.value;
@@ -91,23 +113,43 @@ onMounted(load);
       ><label>资源类型<input v-model="filters.resource" maxlength="64" /></label
       ><label>开始时间<input v-model="fromLocal" type="datetime-local" /></label
       ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
-      ><button class="primary">筛选</button>
+      ><button class="primary">筛选</button
+      ><button
+        v-if="hasFilters"
+        type="button"
+        class="secondary"
+        @click="clearFilters"
+      >
+        清除筛选
+      </button>
     </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-    <div class="data-list">
-      <div class="records-head audit-records-head" aria-hidden="true">
-        <span>时间</span><span>操作</span><span>操作者</span><span>资源</span>
+    <div class="data-list" role="table" :aria-busy="loading">
+      <div class="records-head audit-records-head" role="row">
+        <span role="columnheader">时间</span
+        ><span role="columnheader">操作</span
+        ><span role="columnheader">操作者</span
+        ><span role="columnheader">资源</span
+        ><span role="columnheader">请求</span
+        ><span role="columnheader">摘要</span>
       </div>
       <p v-if="!loading && !items.length" class="empty-list">暂无审计记录</p>
-      <div v-for="item in items" :key="item.id" class="audit-row">
-        <time data-label="时间">{{ formatDate(item.created_at) }}</time
-        ><strong data-label="操作">{{ item.action }}</strong
-        ><span data-label="操作者"
+      <div v-for="item in items" :key="item.id" class="audit-row" role="row">
+        <time data-label="时间" role="cell">{{
+          formatDate(item.created_at)
+        }}</time
+        ><strong data-label="操作" role="cell">{{ item.action }}</strong
+        ><span data-label="操作者" role="cell"
           >{{ item.actor_type }} / {{ item.actor_id || "-" }}</span
-        ><span data-label="资源"
+        ><span data-label="资源" role="cell"
           >{{ item.resource_type }} / {{ item.resource_id || "-" }}</span
-        ><code data-label="请求 ID">{{ item.request_id || "-" }}</code>
-        <pre data-label="摘要">{{ JSON.stringify(item.summary, null, 2) }}</pre>
+        ><code data-label="请求 ID" role="cell">{{
+          item.request_id || "-"
+        }}</code>
+        <details class="audit-summary" data-label="摘要" role="cell">
+          <summary>查看摘要</summary>
+          <pre>{{ JSON.stringify(item.summary, null, 2) }}</pre>
+        </details>
       </div>
     </div>
     <div class="pagination">

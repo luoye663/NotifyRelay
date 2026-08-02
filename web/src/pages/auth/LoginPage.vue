@@ -9,13 +9,20 @@ const password = ref("");
 </script>
 
 <template>
-  <form class="auth-form" @submit.prevent="emit('submit', username, password)">
+  <form
+    class="auth-form"
+    :aria-busy="busy"
+    :aria-describedby="error ? 'login-submit-error' : undefined"
+    @submit.prevent="emit('submit', username, password)"
+  >
     <header>
       <p class="eyebrow">管理控制台</p>
       <h1>登录 NotifyRelay</h1>
       <p class="subtle">使用管理员账户继续。</p>
     </header>
-    <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+    <p v-if="error" id="login-submit-error" class="form-error" role="alert">
+      {{ error }}
+    </p>
     <label>
       用户名
       <input

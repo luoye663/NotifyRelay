@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ArrowLeft, Plus, Save } from "lucide-vue-next";
+import { ArrowLeft, MoreHorizontal, Plus, Save } from "lucide-vue-next";
 import DynamicForm from "../../components/DynamicForm.vue";
 import {
   channelAction,
@@ -33,6 +33,7 @@ const busy = ref(false);
 const error = ref("");
 const notice = ref("");
 const form = ref<InstanceType<typeof DynamicForm>>();
+const openMenuId = ref<string | null>(null);
 const selected = computed(() =>
   providers.value.find((item) => item.type === selectedType.value),
 );
@@ -57,6 +58,9 @@ const filteredChannels = computed(() =>
       (!healthFilter.value || item.health.status === healthFilter.value)
     );
   }),
+);
+const hasFilters = computed(() =>
+  Boolean(providerFilter.value || stateFilter.value || healthFilter.value),
 );
 
 onMounted(load);
@@ -85,6 +89,12 @@ async function applyFilters() {
     ),
   });
 }
+async function clearFilters() {
+  providerFilter.value = "";
+  stateFilter.value = "";
+  healthFilter.value = "";
+  await applyFilters();
+}
 function create() {
   editing.value = null;
   selectedType.value = "";
@@ -111,6 +121,11 @@ function toggleClear(key: string, clear: boolean) {
   clearSecretKeys.value = clear
     ? [...new Set([...clearSecretKeys.value, key])]
     : clearSecretKeys.value.filter((item) => item !== key);
+}
+function toggleRowMenu(id: string, event: Event) {
+  const isOpen = (event.currentTarget as HTMLDetailsElement).open;
+  if (isOpen) openMenuId.value = id;
+  else if (openMenuId.value === id) openMenuId.value = null;
 }
 async function save() {
   if (!selected.value || !name.value.trim() || !form.value?.validate()) {
@@ -190,9 +205,6 @@ async function run(
         >
           <ArrowLeft />返回列表
         </button>
-        <button v-else class="secondary" @click="$router.push('/')">
-          返回控制台
-        </button>
         <button
           v-if="mode === 'list'"
           class="primary icon-command"
@@ -240,6 +252,17 @@ async function run(
           </select></label
         >
         <button class="primary">筛选</button>
+        <button
+          v-if="hasFilters"
+          type="button"
+          class="secondary"
+          @click="clearFilters"
+        >
+          清除筛选
+        </button>
+        <span class="list-result-count"
+          >{{ filteredChannels.length }} 个通道</span
+        >
       </form>
       <div class="channel-list" :aria-busy="loading">
         <p v-if="!loading && filteredChannels.length === 0" class="empty-list">
@@ -281,13 +304,6 @@ async function run(
               测试
             </button>
             <button
-              class="secondary"
-              :disabled="busy || !!item.archived_at"
-              @click="run(item, 'clone')"
-            >
-              克隆
-            </button>
-            <button
               v-if="item.enabled"
               class="secondary"
               :disabled="busy || !!item.archived_at"
@@ -303,13 +319,31 @@ async function run(
             >
               启用
             </button>
-            <button
-              class="danger-command"
-              :disabled="busy || !!item.archived_at"
-              @click="run(item, 'archive')"
+            <details
+              class="row-menu"
+              :open="openMenuId === item.id"
+              @toggle="toggleRowMenu(item.id, $event)"
             >
-              归档
-            </button>
+              <summary title="更多操作" aria-label="更多操作">
+                <MoreHorizontal />
+              </summary>
+              <div>
+                <button
+                  class="secondary"
+                  :disabled="busy || !!item.archived_at"
+                  @click="run(item, 'clone')"
+                >
+                  克隆通道
+                </button>
+                <button
+                  class="danger-command"
+                  :disabled="busy || !!item.archived_at"
+                  @click="run(item, 'archive')"
+                >
+                  归档通道
+                </button>
+              </div>
+            </details>
           </div>
         </article>
       </div>

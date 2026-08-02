@@ -18,13 +18,20 @@ function submit() {
 </script>
 
 <template>
-  <form class="auth-form" @submit.prevent="submit">
+  <form
+    class="auth-form"
+    :aria-busy="busy"
+    :aria-describedby="error ? 'setup-submit-error' : undefined"
+    @submit.prevent="submit"
+  >
     <header>
       <p class="eyebrow">首次运行</p>
       <h1>初始化 NotifyRelay</h1>
       <p class="subtle">创建首个管理员账户。</p>
     </header>
-    <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+    <p v-if="error" id="setup-submit-error" class="form-error" role="alert">
+      {{ error }}
+    </p>
     <label>
       管理员用户名
       <input
@@ -58,9 +65,18 @@ function submit() {
         required
         minlength="12"
         maxlength="128"
+        :aria-invalid="
+          confirmation && password !== confirmation ? 'true' : undefined
+        "
+        :aria-describedby="
+          confirmation && password !== confirmation
+            ? 'setup-password-mismatch'
+            : undefined
+        "
       />
       <small
         v-if="confirmation && password !== confirmation"
+        id="setup-password-mismatch"
         class="field-error"
         >两次输入的密码不一致</small
       >

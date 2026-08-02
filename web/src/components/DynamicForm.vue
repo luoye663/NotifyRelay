@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, watch } from "vue";
+import { reactive, useId, watch } from "vue";
 import KeyValueEditor from "./KeyValueEditor.vue";
 import SecretInput from "./SecretInput.vue";
 import type { FormField, FormSchema } from "../providers/types";
@@ -23,6 +23,7 @@ const emit = defineEmits<{
   "toggle-secret-clear": [key: string, clear: boolean];
 }>();
 const localErrors = reactive<Record<string, string>>({});
+const formId = useId();
 
 watch(
   () => props.schema,
@@ -86,6 +87,27 @@ function visible(field: FormField) {
 }
 function fieldError(field: FormField) {
   return props.errors[field.key] || localErrors[field.key] || "";
+}
+function fieldId(sectionKey: string, fieldKey: string) {
+  return `${formId}-${sectionKey}-${fieldKey}`;
+}
+function fieldLabelId(sectionKey: string, fieldKey: string) {
+  return `${fieldId(sectionKey, fieldKey)}-label`;
+}
+function fieldDescribedBy(sectionKey: string, field: FormField) {
+  const id = fieldId(sectionKey, field.key);
+  return (
+    [field.help && `${id}-help`, fieldError(field) && `${id}-error`]
+      .filter(Boolean)
+      .join(" ") || undefined
+  );
+}
+function fieldAttrs(sectionKey: string, field: FormField) {
+  return {
+    id: fieldId(sectionKey, field.key),
+    "aria-invalid": Boolean(fieldError(field)),
+    "aria-describedby": fieldDescribedBy(sectionKey, field),
+  };
 }
 function isWideField(field: FormField) {
   return ["textarea", "template", "json", "key_value", "multi_select"].includes(
@@ -167,6 +189,7 @@ defineExpose({ validate });
           v-for="field in section.fields"
           v-show="visible(field)"
           :key="field.key"
+          :for="fieldId(section.key, field.key)"
           :class="[
             'dynamic-field',
             {
@@ -175,18 +198,20 @@ defineExpose({ validate });
             },
           ]"
         >
-          <span
+          <span :id="fieldLabelId(section.key, field.key)"
             >{{ field.label }}
             <b v-if="field.required" aria-hidden="true">*</b></span
           >
           <SecretInput
             v-if="field.secret && field.type !== 'key_value'"
+            v-bind="fieldAttrs(section.key, field)"
             :model-value="String(modelValue[field.key] ?? '')"
             :placeholder="field.placeholder"
             @update:model-value="setValue(field.key, $event)"
           />
           <input
             v-else-if="['text', 'url', 'email'].includes(field.type)"
+            v-bind="fieldAttrs(section.key, field)"
             :type="field.type === 'text' ? 'text' : field.type"
             :value="String(modelValue[field.key] ?? '')"
             :placeholder="field.placeholder"
@@ -197,6 +222,7 @@ defineExpose({ validate });
           />
           <input
             v-else-if="field.type === 'number'"
+            v-bind="fieldAttrs(section.key, field)"
             type="number"
             :value="modelValue[field.key]"
             :min="field.validation?.min"
@@ -205,7 +231,9 @@ defineExpose({ validate });
           />
           <span v-else-if="field.type === 'switch'" class="switch-control">
             <input
+              v-bind="fieldAttrs(section.key, field)"
               type="checkbox"
+              :aria-label="field.label"
               :checked="Boolean(modelValue[field.key])"
               @change="setValue(field.key, checked($event))"
             />
@@ -213,6 +241,7 @@ defineExpose({ validate });
           </span>
           <select
             v-else-if="field.type === 'select'"
+            v-bind="fieldAttrs(section.key, field)"
             :value="modelValue[field.key]"
             @change="setValue(field.key, inputValue($event))"
           >
@@ -226,6 +255,7 @@ defineExpose({ validate });
           </select>
           <select
             v-else-if="field.type === 'multi_select'"
+            v-bind="fieldAttrs(section.key, field)"
             multiple
             :value="stringValues(field.key)"
             @change="setValue(field.key, multiSelect($event))"
@@ -240,6 +270,7 @@ defineExpose({ validate });
           </select>
           <textarea
             v-else-if="['textarea', 'template', 'json'].includes(field.type)"
+            v-bind="fieldAttrs(section.key, field)"
             :value="String(modelValue[field.key] ?? '')"
             :placeholder="field.placeholder"
             :class="{
@@ -250,6 +281,7 @@ defineExpose({ validate });
           ></textarea>
           <input
             v-else-if="field.type === 'tags' || field.type === 'email_list'"
+            v-bind="fieldAttrs(section.key, field)"
             type="text"
             :value="stringValues(field.key).join(', ')"
             :placeholder="field.placeholder ?? '使用逗号分隔'"
@@ -257,6 +289,8 @@ defineExpose({ validate });
           />
           <KeyValueEditor
             v-else-if="field.type === 'key_value'"
+            v-bind="fieldAttrs(section.key, field)"
+            :aria-labelledby="fieldLabelId(section.key, field.key)"
             :model-value="keyValues(field.key)"
             @update:model-value="setValue(field.key, $event)"
           />
@@ -280,10 +314,18 @@ defineExpose({ validate });
               清除
             </label>
           </span>
-          <small v-if="field.help">{{ field.help }}</small>
-          <small v-if="fieldError(field)" class="field-error" role="alert">{{
-            fieldError(field)
-          }}</small>
+          <small
+            v-if="field.help"
+            :id="`${fieldId(section.key, field.key)}-help`"
+            >{{ field.help }}</small
+          >
+          <small
+            v-if="fieldError(field)"
+            :id="`${fieldId(section.key, field.key)}-error`"
+            class="field-error"
+            role="alert"
+            >{{ fieldError(field) }}</small
+          >
         </label>
       </div>
     </section>

@@ -58,6 +58,7 @@ const items = ref<Route[]>([]);
 const channels = ref<Channel[]>([]);
 const templates = ref<MessageTemplate[]>([]);
 const mode = ref<"list" | "edit">("list");
+const mobilePane = ref<"rules" | "test">("rules");
 const busy = ref(false);
 const loading = ref(true);
 const previewLoading = ref(false);
@@ -516,9 +517,6 @@ async function runPreview() {
         <button v-if="mode === 'edit'" class="secondary" @click="mode = 'list'">
           返回列表
         </button>
-        <button v-else class="secondary" @click="$router.push('/')">
-          返回控制台
-        </button>
         <button v-if="mode === 'list'" class="primary" @click="edit()">
           新建路由
         </button>
@@ -601,7 +599,31 @@ async function runPreview() {
 
     <template v-else>
       <div class="route-editor-grid">
-        <form class="route-form" @submit.prevent="save">
+        <div class="mobile-pane-switch" aria-label="路由编辑视图">
+          <button
+            type="button"
+            :class="{ active: mobilePane === 'rules' }"
+            :aria-pressed="mobilePane === 'rules'"
+            @click="mobilePane = 'rules'"
+          >
+            规则
+          </button>
+          <button
+            type="button"
+            :class="{ active: mobilePane === 'test' }"
+            :aria-pressed="mobilePane === 'test'"
+            @click="mobilePane = 'test'"
+          >
+            测试
+          </button>
+        </div>
+        <form
+          :class="[
+            'route-form',
+            { 'mobile-pane-hidden': mobilePane !== 'rules' },
+          ]"
+          @submit.prevent="save"
+        >
           <section class="route-section">
             <h2>基本设置</h2>
             <p class="section-help">
@@ -847,7 +869,12 @@ async function runPreview() {
           </footer>
         </form>
 
-        <aside class="route-preview-pane">
+        <aside
+          :class="[
+            'route-preview-pane',
+            { 'mobile-pane-hidden': mobilePane !== 'test' },
+          ]"
+        >
           <section class="route-section">
             <header class="section-heading">
               <h2>测试消息</h2>

@@ -23,7 +23,9 @@ const items = ref<Delivery[]>([]);
 const selected = ref<Delivery | null>(null);
 const checked = ref<string[]>([]);
 const busy = ref(false);
+const loading = ref(true);
 const error = ref("");
+const detailError = ref("");
 const nextCursor = ref("");
 const previous = ref<string[]>([]);
 const filters = ref({
@@ -36,6 +38,15 @@ const filters = ref({
 });
 const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
 const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
+const hasFilters = computed(() =>
+  Boolean(
+    filters.value.status ||
+    filters.value.channel ||
+    filters.value.provider ||
+    fromLocal.value ||
+    toLocal.value,
+  ),
+);
 const detailVisible = computed({
   get: () => selected.value !== null,
   set: (visible: boolean) => {
@@ -62,6 +73,8 @@ async function load() {
       selected.value = await deliveryAPI.get(selected.value.id);
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "无法加载投递任务";
+  } finally {
+    loading.value = false;
   }
 }
 async function switchMode(value: "all" | "dead") {
@@ -89,6 +102,19 @@ async function apply(reset = true) {
   });
   await load();
 }
+async function clearFilters() {
+  filters.value = {
+    status: "",
+    channel: "",
+    provider: "",
+    from_ms: "",
+    to_ms: "",
+    cursor: "",
+  };
+  fromLocal.value = "";
+  toLocal.value = "";
+  await apply();
+}
 async function nextPage() {
   previous.value.push(filters.value.cursor);
   filters.value.cursor = nextCursor.value;
@@ -99,7 +125,13 @@ async function previousPage() {
   await apply(false);
 }
 async function inspect(item: Delivery) {
-  selected.value = await deliveryAPI.get(item.id);
+  detailError.value = "";
+  try {
+    selected.value = await deliveryAPI.get(item.id);
+  } catch (reason) {
+    detailError.value =
+      reason instanceof Error ? reason.message : "无法加载投递详情";
+  }
 }
 async function act(item: Delivery, action: "retry-now" | "replay" | "cancel") {
   if (
@@ -234,9 +266,20 @@ watch(
         >服务提供方<input v-model="filters.provider" maxlength="64" /></label
       ><label>开始时间<input v-model="fromLocal" type="datetime-local" /></label
       ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
-      ><button class="primary">筛选</button>
+      ><button class="primary">筛选</button
+      ><button
+        v-if="hasFilters"
+        type="button"
+        class="secondary"
+        @click="clearFilters"
+      >
+        清除筛选
+      </button>
     </form>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+    <p v-if="detailError" class="form-error" role="alert">
+      {{ detailError }}
+    </p>
     <div v-if="mode === 'dead' && errorGroups.length" class="error-summary">
       <span v-for="[code, count] in errorGroups" :key="code"
         ><strong>{{ count }}</strong> {{ code }}</span
@@ -250,15 +293,19 @@ watch(
         取消所选
       </button>
     </div>
-    <div class="records-list delivery-list">
-      <div class="records-head delivery-records-head" aria-hidden="true">
-        <span>通道与提供方</span><span>状态</span><span>操作</span>
+    <div class="records-list delivery-list" role="table" :aria-busy="loading">
+      <div class="records-head delivery-records-head" role="row">
+        <span role="columnheader">通道与提供方</span
+        ><span role="columnheader">状态</span
+        ><span role="columnheader">操作</span>
       </div>
-      <p v-if="!items.length" class="empty-list">暂无投递任务</p>
+      <p v-if="loading" class="empty-list">正在加载投递任务...</p>
+      <p v-else-if="!items.length" class="empty-list">暂无投递任务</p>
       <article
         v-for="item in items"
         :key="item.id"
         :class="['delivery-row', { 'is-selectable': mode === 'dead' }]"
+        role="row"
       >
         <input
           v-if="mode === 'dead'"
@@ -268,7 +315,7 @@ watch(
           :aria-label="`选择 ${item.id}`"
           @change="toggle(item.id, ($event.target as HTMLInputElement).checked)"
         />
-        <div class="channel-main" data-label="通道">
+        <div class="channel-main" data-label="通道" role="cell">
           <div>
             <strong>{{ item.channel_name }}</strong
             ><small
@@ -280,9 +327,10 @@ watch(
         <span
           :class="['token-status', 'channel-state', `status-${item.status}`]"
           data-label="状态"
+          role="cell"
           >{{ displayStatus(item.status) }}</span
         >
-        <div class="row-actions">
+        <div class="row-actions" role="cell">
           <button class="secondary" @click="inspect(item)">详情</button>
           <button
             v-if="item.status === 'retry'"

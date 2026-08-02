@@ -1,15 +1,32 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref, useAttrs } from "vue";
 import { Eye, EyeOff } from "lucide-vue-next";
 
 defineProps<{ modelValue?: string; placeholder?: string }>();
+defineOptions({ inheritAttrs: false });
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const visible = ref(false);
+const attrs = useAttrs();
+const inputAttrs = computed(() =>
+  Object.fromEntries(
+    Object.entries(attrs).filter(
+      ([key]) => key === "id" || key.startsWith("aria-"),
+    ),
+  ),
+);
+const rootAttrs = computed(() =>
+  Object.fromEntries(
+    Object.entries(attrs).filter(
+      ([key]) => key !== "id" && !key.startsWith("aria-"),
+    ),
+  ),
+);
 </script>
 
 <template>
-  <div class="secret-input">
+  <div v-bind="rootAttrs" class="secret-input">
     <input
+      v-bind="inputAttrs"
       :value="modelValue ?? ''"
       :type="visible ? 'text' : 'password'"
       :placeholder="placeholder"

@@ -64,7 +64,7 @@ export interface SettingsData {
   min_free_disk_percent: number;
   timezone: string;
   allow_private_webhook_targets: boolean;
-  allow_generic_webhook_via_proxy: boolean;
+  use_outbound_proxy: boolean;
   outbound_proxy_configured: boolean;
   outbound_proxy_url?: string;
   clear_outbound_proxy?: boolean;

@@ -213,6 +213,58 @@ describe("DynamicForm", () => {
     expect((tokenField.element as HTMLElement).style.display).not.toBe("none");
   });
 
+  it("associates labels, help, and errors with every field control", async () => {
+    const schema: FormSchema = {
+      version: 1,
+      sections: [
+        {
+          key: "settings",
+          title: "Settings",
+          fields: [
+            {
+              key: "endpoint",
+              label: "Endpoint",
+              type: "url",
+              required: true,
+              secret: false,
+              write_only: false,
+              help: "HTTPS only",
+            },
+            {
+              key: "enabled",
+              label: "Enabled",
+              type: "switch",
+              required: false,
+              secret: false,
+              write_only: false,
+            },
+          ],
+        },
+      ],
+    };
+    const wrapper = host(schema, { endpoint: "Invalid endpoint" });
+    await wrapper.vm.$nextTick();
+
+    const endpoint = wrapper.get('input[type="url"]');
+    const endpointId = endpoint.attributes("id");
+    expect(endpointId).toBeTruthy();
+    expect(wrapper.get(`label[for="${endpointId}"]`).text()).toContain(
+      "Endpoint",
+    );
+    expect(endpoint.attributes("aria-invalid")).toBe("true");
+    const describedBy = endpoint.attributes("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    const descriptions = describedBy!.split(" ");
+    expect(descriptions).toEqual([`${endpointId}-help`, `${endpointId}-error`]);
+    expect(wrapper.get(`#${descriptions[0]}`).text()).toBe("HTTPS only");
+    expect(wrapper.get(`#${descriptions[1]}`).text()).toBe("Invalid endpoint");
+
+    const toggle = wrapper.get('input[type="checkbox"]');
+    expect(toggle.attributes("id")).toBeTruthy();
+    expect(toggle.attributes("aria-label")).toBe("Enabled");
+    expect(toggle.attributes("aria-invalid")).toBe("false");
+  });
+
   it("validates required and JSON fields", async () => {
     const schema: FormSchema = {
       version: 1,

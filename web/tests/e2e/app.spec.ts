@@ -22,7 +22,7 @@ async function expectMainControlsFit(page: import("@playwright/test").Page) {
 
 test("completes setup and reaches the authenticated console", async ({
   page,
-}) => {
+}, testInfo) => {
   const channels: Array<Record<string, unknown>> = [];
   const builtinTemplate = {
     id: "builtin.generic.json",
@@ -376,6 +376,12 @@ test("completes setup and reaches the authenticated console", async ({
     )
     .toBeGreaterThan(100);
   await expectMainControlsFit(page);
+  if (process.env.CAPTURE_SCREENSHOTS) {
+    await page.screenshot({
+      path: `/tmp/opencode/notifyrelay-dashboard-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+  }
   await page.getByRole("button", { name: "6 小时" }).click();
   await expect(page.getByRole("button", { name: "6 小时" })).toHaveAttribute(
     "aria-pressed",
@@ -439,6 +445,12 @@ test("completes setup and reaches the authenticated console", async ({
   await page.getByLabel("认证方式").selectOption("bearer");
   await expect(page.getByLabel("Bearer Token")).toBeVisible();
   await expectMainControlsFit(page);
+  if (process.env.CAPTURE_SCREENSHOTS) {
+    await page.screenshot({
+      path: `/tmp/opencode/notifyrelay-channel-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+  }
   const fieldColumnCount = await page
     .locator(".dynamic-form .field-grid")
     .first()
@@ -468,9 +480,18 @@ test("completes setup and reaches the authenticated console", async ({
     .locator(".template-row")
     .getByRole("button", { name: "克隆" })
     .click();
+  if ((page.viewportSize()?.width ?? 0) <= 760) {
+    await page.getByRole("button", { name: "预览", exact: true }).click();
+  }
   await page.getByRole("button", { name: "刷新预览" }).click();
   await expect(page.locator(".payload-preview")).toContainText(
     "数据库延迟过高",
   );
+  if (process.env.CAPTURE_SCREENSHOTS) {
+    await page.screenshot({
+      path: `/tmp/opencode/notifyrelay-template-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+  }
   expect(await page.evaluate(() => ({ ...localStorage }))).toEqual({});
 });

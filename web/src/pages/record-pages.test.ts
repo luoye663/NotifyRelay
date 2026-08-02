@@ -1,0 +1,179 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Component } from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
+
+import { managementAPI } from "../api/management";
+import { deliveryAPI } from "../deliveries/api";
+import { digestAPI } from "../digests/api";
+import AuditPage from "./audit/AuditPage.vue";
+import DeliveriesPage from "./deliveries/DeliveriesPage.vue";
+import DigestsPage from "./digests/DigestsPage.vue";
+import MessagesPage from "./messages/MessagesPage.vue";
+
+vi.mock("../api/events", () => ({ useEventInvalidation: vi.fn() }));
+vi.mock("../api/management", () => ({
+  managementAPI: {
+    audit: vi.fn(),
+    message: vi.fn(),
+    messages: vi.fn(),
+  },
+}));
+vi.mock("../deliveries/api", () => ({
+  deliveryAPI: { get: vi.fn(), list: vi.fn() },
+}));
+vi.mock("../digests/api", () => ({
+  digestAPI: { get: vi.fn(), list: vi.fn() },
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function mountPage(path: string, component: Component) {
+  const routePath = path.split("?")[0];
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: routePath, component }],
+  });
+  await router.push(path);
+  await router.isReady();
+  return {
+    router,
+    wrapper: mount(component, { global: { plugins: [router] } }),
+  };
+}
+
+describe("record pages", () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ["delivery", "/deliveries", DeliveriesPage, deliveryAPI.list],
+    ["digest", "/digests", DigestsPage, digestAPI.list],
+  ] as const)(
+    "shows initial %s loading without an empty state",
+    async (_, path, page, list) => {
+      const request = deferred<{ items: never[] }>();
+      vi.mocked(list).mockReturnValue(request.promise);
+
+      const { wrapper } = await mountPage(path, page);
+
+      expect(wrapper.get('[role="table"]').attributes("aria-busy")).toBe(
+        "true",
+      );
+      expect(wrapper.text()).toContain("正在加载");
+      expect(wrapper.text()).not.toContain(
+        path === "/digests" ? "暂无摘要桶" : "暂无投递任务",
+      );
+
+      request.resolve({ items: [] });
+      await flushPromises();
+      expect(wrapper.get('[role="table"]').attributes("aria-busy")).toBe(
+        "false",
+      );
+      expect(wrapper.text()).toContain(
+        path === "/digests" ? "暂无摘要桶" : "暂无投递任务",
+      );
+      wrapper.unmount();
+    },
+  );
+
+  it("updates the digest filter through Vue Router and preserves other query", async () => {
+    vi.mocked(digestAPI.list).mockResolvedValue({ items: [] });
+    const { router, wrapper } = await mountPage(
+      "/digests?digest_status=open&source=ops",
+      DigestsPage,
+    );
+    await flushPromises();
+
+    expect(wrapper.get("select").element.value).toBe("open");
+    await wrapper.get("button.secondary").trigger("click");
+    await flushPromises();
+
+    expect(router.currentRoute.value.query).toEqual({ source: "ops" });
+    expect(digestAPI.list).toHaveBeenLastCalledWith("");
+    wrapper.unmount();
+  });
+
+  it.each([
+    [
+      "message",
+      "/messages",
+      MessagesPage,
+      managementAPI.messages,
+      managementAPI.message,
+      ".message-record-row",
+    ],
+    [
+      "delivery",
+      "/deliveries",
+      DeliveriesPage,
+      deliveryAPI.list,
+      deliveryAPI.get,
+      ".row-actions .secondary",
+    ],
+    [
+      "digest",
+      "/digests",
+      DigestsPage,
+      digestAPI.list,
+      digestAPI.get,
+      ".row-actions .secondary",
+    ],
+  ] as const)(
+    "reports a failed %s detail request in place",
+    async (_, path, page, list, get, trigger) => {
+      vi.mocked(list).mockResolvedValue({
+        items: [
+          {
+            id: "record-1",
+            title: "Record",
+            level: "info",
+            status: "open",
+            source: "test",
+            created_at: "2026-01-01T00:00:00Z",
+            channel_name: "Ops",
+            provider_type: "webhook",
+            kind: "immediate",
+            attempt_count: 0,
+            max_attempts: 3,
+            aggregation_key: "ops",
+            window_start: "2026-01-01T00:00:00Z",
+            window_end: "2026-01-01T01:00:00Z",
+            item_count: 1,
+            stored_count: 1,
+            dropped_count: 0,
+          },
+        ],
+      } as never);
+      vi.mocked(get).mockRejectedValue(new Error("详情不可用"));
+      const { wrapper } = await mountPage(path, page);
+      await flushPromises();
+
+      await wrapper.get(trigger).trigger("click");
+      await flushPromises();
+
+      expect(wrapper.get('[role="alert"]').text()).toContain("详情不可用");
+      wrapper.unmount();
+    },
+  );
+
+  it.each([
+    ["/messages", MessagesPage, managementAPI.messages],
+    ["/audit", AuditPage, managementAPI.audit],
+  ] as const)("exposes table semantics on %s", async (path, page, list) => {
+    vi.mocked(list).mockResolvedValue({ items: [] });
+    const { wrapper } = await mountPage(path, page);
+    await flushPromises();
+
+    expect(wrapper.get('[role="table"]')).toBeTruthy();
+    expect(wrapper.findAll('[role="columnheader"]').length).toBeGreaterThan(0);
+    wrapper.unmount();
+  });
+});
