@@ -1,0 +1,41 @@
+:root {
+  --nr-ink: #17201c;
+  --nr-ink-soft: #3f4d46;
+  --nr-muted: #68766f;
+  --nr-canvas: #f3f5f3;
+  --nr-surface: #ffffff;
+  --nr-surface-muted: #eef2ef;
+  --nr-surface-raised: #f9fbfa;
+  --nr-line: #d8dfda;
+  --nr-line-strong: #b8c4bd;
+  --nr-relay: #216b53;
+  --nr-relay-strong: #185640;
+  --nr-signal: #187d8f;
+  --nr-attention: #c5842e;
+  --nr-fault: #b84a3d;
+  --nr-sidebar: #17201c;
+  --nr-sidebar-raised: #222f29;
+  --nr-sidebar-line: #34423b;
+  --nr-sidebar-text: #c2cec8;
+  --nr-radius: 4px;
+  --nr-control-height: 36px;
+  --nr-control-height-primary: 40px;
+  --nr-shadow-drawer: -18px 0 48px rgba(23, 32, 28, 0.16);
+  --nr-mono:
+    "SFMono-Regular", "Cascadia Code", "Roboto Mono", Consolas, monospace;
+
+  --ink: var(--nr-ink);
+  --ink-soft: var(--nr-ink-soft);
+  --muted: var(--nr-muted);
+  --canvas: var(--nr-canvas);
+  --surface: var(--nr-surface);
+  --surface-subtle: var(--nr-surface-muted);
+  --control-surface: var(--nr-surface-raised);
+  --line: var(--nr-line);
+  --line-strong: var(--nr-line-strong);
+  --relay: var(--nr-relay);
+  --signal: var(--nr-signal);
+  --attention: var(--nr-attention);
+  --fault: var(--nr-fault);
+  --mono: var(--nr-mono);
+}

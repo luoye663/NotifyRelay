@@ -1020,6 +1020,7 @@ export interface components {
             timezone: string;
             allow_private_webhook_targets: boolean;
             use_outbound_proxy: boolean;
+            /** @description Plaintext global outbound HTTP proxy URL. */
             outbound_proxy_url?: string;
             outbound_proxy_configured?: boolean;
             clear_outbound_proxy?: boolean;

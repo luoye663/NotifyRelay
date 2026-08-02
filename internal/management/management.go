@@ -132,7 +132,7 @@ type Settings struct {
 	MinFreeDiskPercent           float64  `json:"min_free_disk_percent"`
 	Timezone                     string   `json:"timezone"`
 	AllowPrivateWebhook          bool     `json:"allow_private_webhook_targets"`
-	AllowGenericWebhookProxy     bool     `json:"allow_generic_webhook_via_proxy"`
+	UseOutboundProxy             bool     `json:"use_outbound_proxy"`
 	OutboundProxyConfigured      bool     `json:"outbound_proxy_configured"`
 	Effective                    []string `json:"effective"`
 	RestartRequired              []string `json:"restart_required"`

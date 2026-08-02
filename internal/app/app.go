@@ -79,7 +79,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 			return nil, err
 		}
 	}
-	providerRegistry, err := builtin.NewRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: runtimeSettings.AllowPrivateWebhook, GenericProxyURL: runtimeSettings.OutboundProxyURL, AllowGenericWebhookViaProxy: runtimeSettings.AllowGenericWebhookProxy})
+	providerRegistry, err := builtin.NewRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: runtimeSettings.AllowPrivateWebhook, OutboundProxyURL: runtimeSettings.OutboundProxyURL, UseOutboundProxy: runtimeSettings.UseOutboundProxy})
 	if err != nil {
 		return nil, err
 	}

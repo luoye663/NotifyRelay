@@ -8,7 +8,7 @@ import AdminLayout from "./AdminLayout.vue";
 describe("AdminLayout", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("collapses and reopens the desktop navigation without hiding content", async () => {
+  it("collapses the desktop navigation into an icon rail", async () => {
     vi.stubGlobal("matchMedia", () => ({
       matches: true,
       addEventListener: vi.fn(),
@@ -28,15 +28,17 @@ describe("AdminLayout", () => {
     });
 
     expect(wrapper.find(".admin-sidebar").exists()).toBe(true);
-    wrapper.get('[aria-label="关闭导航"]');
+    wrapper.get('[aria-label="收起导航"]');
 
-    await wrapper.get('[aria-label="关闭导航"]').trigger("click");
-    expect(wrapper.find(".admin-sidebar").exists()).toBe(false);
-    wrapper.get('[aria-label="打开导航"]');
+    await wrapper.get('[aria-label="收起导航"]').trigger("click");
+    expect(wrapper.find(".admin-sidebar").exists()).toBe(true);
+    expect(wrapper.classes()).toContain("sidebar-collapsed");
+    wrapper.get('[aria-label="展开导航"]');
     expect(wrapper.text()).toContain("页面内容");
 
-    await wrapper.get('[aria-label="打开导航"]').trigger("click");
+    await wrapper.get('[aria-label="展开导航"]').trigger("click");
     expect(wrapper.find(".admin-sidebar").exists()).toBe(true);
+    expect(wrapper.classes()).not.toContain("sidebar-collapsed");
     expect(wrapper.text()).toContain("页面内容");
   });
 });

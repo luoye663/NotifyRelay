@@ -18,7 +18,7 @@ Each channel has independent `rate_per_second`, `burst`, `max_concurrency`, `tim
 
 ## Network Safety
 
-HTTP providers resolve and validate every destination and redirect. Loopback, private, link-local, multicast, unspecified, and metadata-style targets are rejected by default. `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` affects robot and Generic Webhook targets globally; the runtime Generic Webhook proxy exception must also be explicitly enabled. SMTP enforces bounded operations and TLS 1.2 or newer for encrypted modes.
+HTTP providers resolve and validate every destination and redirect. Loopback, private, link-local, multicast, unspecified, and metadata-style targets are rejected by default. `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` affects robot and Generic Webhook targets globally. When enabled in system settings, the global outbound HTTP proxy is used by every HTTP provider. SMTP enforces bounded operations and TLS 1.2 or newer for encrypted modes.
 
 ## Failure Classification
 

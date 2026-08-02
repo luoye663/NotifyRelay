@@ -9,7 +9,6 @@ import (
 
 	"github.com/yourname/notifyrelay/internal/management"
 	"github.com/yourname/notifyrelay/internal/operations"
-	"github.com/yourname/notifyrelay/internal/secrets"
 )
 
 func TestManagementMessagesCursorFTSAndCancel(t *testing.T) {
@@ -71,27 +70,27 @@ func TestDashboardUsesSharedDatabaseSizeProtection(t *testing.T) {
 	}
 }
 
-func TestManagementSettingsNeverReturnProxyURL(t *testing.T) {
+func TestManagementSettingsStoresProxyURLInPlaintext(t *testing.T) {
 	db := openTestDatabase(t)
-	manager, err := secrets.NewManager(make([]byte, 32))
+	store := ManagementStore{DB: db, Defaults: management.Settings{Timezone: "Asia/Shanghai"}}
+	updated, err := store.UpdateSettings(context.Background(), management.Settings{RetentionDays: 30, BacklogWarningThreshold: 1000, Timezone: "UTC", UseOutboundProxy: true, OutboundProxyURL: "http://proxy.invalid:8080"}, management.Actor{ID: "admin"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := ManagementStore{DB: db, Secrets: manager, Defaults: management.Settings{Timezone: "Asia/Shanghai"}}
-	updated, err := store.UpdateSettings(context.Background(), management.Settings{RetentionDays: 30, BacklogWarningThreshold: 1000, Timezone: "UTC", OutboundProxyURL: "https://proxy.invalid"}, management.Actor{ID: "admin"}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if updated.OutboundProxyURL != "" || !updated.OutboundProxyConfigured {
-		t.Fatalf("unsafe settings response: %#v", updated)
+	if updated.OutboundProxyURL != "http://proxy.invalid:8080" || !updated.OutboundProxyConfigured {
+		t.Fatalf("settings response: %#v", updated)
 	}
 	loaded, err := store.Settings(context.Background())
-	if err != nil || loaded.OutboundProxyURL != "" || !loaded.OutboundProxyConfigured {
+	if err != nil || loaded.OutboundProxyURL != "http://proxy.invalid:8080" || !loaded.OutboundProxyConfigured {
 		t.Fatalf("loaded settings: %#v, %v", loaded, err)
 	}
 	var raw string
-	if err := db.Read.QueryRow(`SELECT value_json FROM app_settings WHERE key='system'`).Scan(&raw); err != nil || strings.Contains(raw, "proxy.invalid") {
-		t.Fatalf("proxy URL leaked in settings: %v, %s", err, raw)
+	if err := db.Read.QueryRow(`SELECT value_json FROM app_settings WHERE key='system'`).Scan(&raw); err != nil || !strings.Contains(raw, "http://proxy.invalid:8080") || strings.Contains(raw, "proxy_ciphertext") {
+		t.Fatalf("proxy URL was not stored in plaintext: %v, %s", err, raw)
+	}
+	runtime, err := store.RuntimeSettings(context.Background())
+	if err != nil || runtime.OutboundProxyURL != "http://proxy.invalid:8080" || !runtime.UseOutboundProxy {
+		t.Fatalf("runtime settings: %#v, %v", runtime, err)
 	}
 	cleared, err := store.UpdateSettings(context.Background(), management.Settings{RetentionDays: 30, BacklogWarningThreshold: 1000, Timezone: "UTC", ClearOutboundProxy: true}, management.Actor{ID: "admin"}, time.Now())
 	if err != nil || cleared.OutboundProxyConfigured {

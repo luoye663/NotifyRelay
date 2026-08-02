@@ -21,7 +21,7 @@ NotifyRelay reads process configuration when `notifyd serve` starts. Command-lin
 
 ## Runtime Settings
 
-Administrators update these settings without restarting the service:
+Administrators manage these settings from the application. Changes to the outbound proxy require a service restart:
 
 ```json
 {
@@ -34,14 +34,14 @@ Administrators update these settings without restarting the service:
   },
   "outbound": {
     "allow_private_webhooks": false,
-    "allow_generic_webhook_via_proxy": false,
+     "use_outbound_proxy": false,
     "proxy_url": ""
   },
   "ui": { "timezone": "Asia/Shanghai" }
 }
 ```
 
-Storage thresholds activate ingest protection and readiness failure; they are not advisory limits. An outbound proxy does not bypass Generic Webhook private-target protection unless `allow_generic_webhook_via_proxy` is explicitly enabled.
+Storage thresholds activate ingest protection and readiness failure; they are not advisory limits. When enabled, the outbound HTTP proxy is used by HTTP notification providers and Generic Webhook. It does not bypass Generic Webhook private-target protection.
 
 ## Container Setup
 

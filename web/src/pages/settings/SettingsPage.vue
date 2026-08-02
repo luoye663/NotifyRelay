@@ -208,15 +208,15 @@ onMounted(load);
               <label class="check-row"
                 ><input
                   v-model="model.use_outbound_proxy"
-	                  type="checkbox"
-	                />使用代理</label
+                  type="checkbox"
+                />使用代理</label
               >
               <label class="full-field"
                 >出站代理 URL<input
                   v-model="model.outbound_proxy_url"
-	                  type="url"
-	                  autocomplete="off"
-	                  placeholder="http://proxy.example:8080"
+                  type="url"
+                  autocomplete="off"
+                  placeholder="http://proxy.example:8080"
                 /><small>{{
                   model.outbound_proxy_configured ? "已配置代理" : "未配置代理"
                 }}</small></label

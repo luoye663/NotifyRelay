@@ -323,7 +323,7 @@ func (s ManagementStore) defaultSettings() management.Settings {
 		result.Timezone = "UTC"
 	}
 	result.Effective = []string{"completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent"}
-	result.RestartRequired = []string{"timezone", "allow_private_webhook_targets", "allow_generic_webhook_via_proxy", "outbound_proxy_url"}
+	result.RestartRequired = []string{"timezone", "allow_private_webhook_targets", "use_outbound_proxy", "outbound_proxy_url"}
 	return result
 }
 
@@ -364,8 +364,7 @@ func (s ManagementStore) Settings(ctx context.Context) (management.Settings, err
 		return management.Settings{}, err
 	}
 	result := record.Settings
-	result.OutboundProxyConfigured = record.ProxyCiphertext != ""
-	result.OutboundProxyURL = ""
+	result.OutboundProxyConfigured = result.OutboundProxyURL != "" || record.ProxyCiphertext != ""
 	result.ClearOutboundProxy = false
 	result.RetentionDays, result.BacklogWarningThreshold = 0, 0
 	result.Effective = s.defaultSettings().Effective
@@ -373,15 +372,15 @@ func (s ManagementStore) Settings(ctx context.Context) (management.Settings, err
 	return result, nil
 }
 
-// RuntimeSettings is used only during process assembly. It is the sole path
-// that decrypts the proxy URL; callers must never log or serialize the result.
+// RuntimeSettings is used only during process assembly. It reads legacy encrypted
+// proxy URLs so administrators can replace or clear them after upgrading.
 func (s ManagementStore) RuntimeSettings(ctx context.Context) (management.Settings, error) {
 	record, err := s.settingsRecord(ctx)
 	if err != nil {
 		return management.Settings{}, err
 	}
 	result := record.Settings
-	if record.ProxyCiphertext != "" {
+	if result.OutboundProxyURL == "" && record.ProxyCiphertext != "" {
 		if s.Secrets == nil {
 			return management.Settings{}, errors.New("settings secret manager unavailable")
 		}
@@ -404,26 +403,21 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 		return value, err
 	}
 	if value.ClearOutboundProxy {
+		value.OutboundProxyURL = ""
 		record.ProxyCipherVersion, record.ProxyNonce, record.ProxyCiphertext = 0, "", ""
 	} else if value.OutboundProxyURL != "" {
-		if s.Secrets == nil {
-			return value, errors.New("settings secret manager unavailable")
-		}
-		encrypted, err := s.Secrets.Encrypt(map[string]string{"url": value.OutboundProxyURL}, settingsProxyAAD)
-		if err != nil {
-			return value, err
-		}
-		record.ProxyCipherVersion = encrypted.Version
-		record.ProxyNonce = base64.RawStdEncoding.EncodeToString(encrypted.Nonce)
-		record.ProxyCiphertext = base64.RawStdEncoding.EncodeToString(encrypted.Ciphertext)
+		// New settings use the ordinary JSON field. Clear any obsolete encrypted value.
+		record.ProxyCipherVersion, record.ProxyNonce, record.ProxyCiphertext = 0, "", ""
+	} else {
+		value.OutboundProxyURL = record.Settings.OutboundProxyURL
 	}
-	value.OutboundProxyConfigured = record.ProxyCiphertext != ""
-	value.OutboundProxyURL = ""
-	value.ClearOutboundProxy = false
 	value.RetentionDays, value.BacklogWarningThreshold = 0, 0
 	value.Effective = s.defaultSettings().Effective
 	value.RestartRequired = s.defaultSettings().RestartRequired
+	value.OutboundProxyConfigured = false
+	value.ClearOutboundProxy = false
 	record.Settings = value
+	value.OutboundProxyConfigured = value.OutboundProxyURL != "" || record.ProxyCiphertext != ""
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return value, err

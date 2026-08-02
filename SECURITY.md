@@ -28,7 +28,7 @@ Forwarded client IP and protocol headers are ignored by default. Add only immedi
 
 Generic webhook targets are DNS-resolved and every answer is checked before sending and again at direct dial. Redirect targets are checked on every hop, and sensitive headers are removed across origins. Private targets are disabled by default. Enabling them permits only loopback, RFC1918, and IPv6 ULA destinations; metadata, link-local, CGNAT, multicast, unspecified, and reserved ranges remain blocked.
 
-When an administrator enables Generic webhook delivery through an outbound proxy, NotifyRelay validates the destination URL and its current DNS answers before each request and redirect. The proxy performs the final destination DNS resolution and connection, so DNS pinning at dial time cannot be enforced by NotifyRelay in proxy mode. Use only a trusted egress proxy that independently enforces destination and metadata restrictions.
+When an administrator enables the outbound HTTP proxy, NotifyRelay validates Generic Webhook destination URLs and their current DNS answers before each request and redirect. The proxy performs the final destination DNS resolution and connection, so DNS pinning at dial time cannot be enforced by NotifyRelay in proxy mode. Use only a trusted egress proxy that independently enforces destination and metadata restrictions.
 
 ## Logging and Diagnostics
 

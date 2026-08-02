@@ -1237,7 +1237,7 @@ Provider Type：`generic_webhook`
 - 自定义 `DialContext` 在实际拨号 IP 上再次检查。
 - 默认不跟随重定向；允许时，每次重定向目标都重新校验。
 - 禁止关闭 TLS 证书校验。
-- 配置全局 HTTP Proxy 时，Generic Webhook 默认不经代理，因为应用无法验证代理最终连接的 IP；只有管理员显式启用 `allow_generic_webhook_via_proxy` 并确认风险后才允许。
+- 配置并启用全局 HTTP Proxy 时，所有 HTTP 通知渠道与 Generic Webhook 都经代理发送。Generic Webhook 仍会验证目标 URL 和当前 DNS 解析结果，但代理执行最终 DNS 解析与连接，因此必须使用受控的出口代理。
 - 响应最多读取 64 KiB。
 - Body 模板最多渲染 256 KiB。
 - Header 名称和值禁止 CR/LF。
@@ -3174,7 +3174,7 @@ services:
   },
   "outbound": {
     "allow_private_webhooks": false,
-    "allow_generic_webhook_via_proxy": false,
+    "use_outbound_proxy": false,
     "proxy_url": ""
   },
   "ui": {
@@ -3359,4 +3359,3 @@ V2 可评估 PostgreSQL 队列或专业消息系统，但不属于本文件的�
 - [ ] `make check`、E2E、`govulncheck`、生产依赖审计通过。
 - [ ] 300 msg/s 目标有真实性能报告，未通过项如实记录。
 - [ ] 文档与实际命令一致，无伪实现和核心 TODO。
-

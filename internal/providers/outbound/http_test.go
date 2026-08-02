@@ -3,6 +3,8 @@ package outbound
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strings"
@@ -157,6 +159,36 @@ func TestRetryAfterBoundsAndExcerptUTF8(t *testing.T) {
 	}
 	if expanded := RedactExcerpt([]byte(strings.Repeat("x", MaxExcerptBytes)), "x"); len(expanded) > MaxExcerptBytes {
 		t.Fatalf("expanded excerpt length=%d", len(expanded))
+	}
+}
+
+func TestPolicyTransportUsesHTTPProxy(t *testing.T) {
+	requests := make(chan *http.Request, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer proxy.Close()
+	proxyURL := mustURL(t, proxy.URL)
+	request, err := http.NewRequest(http.MethodPost, "http://notification.example/deliver", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := (Policy{ProxyURL: proxyURL}).Transport().RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("status=%d", response.StatusCode)
+	}
+	select {
+	case received := <-requests:
+		if received.URL.String() != "http://notification.example/deliver" {
+			t.Fatalf("proxy target=%q", received.URL)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("proxy did not receive request")
 	}
 }
 

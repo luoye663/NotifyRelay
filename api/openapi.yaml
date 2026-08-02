@@ -976,7 +976,7 @@ components:
           min_free_disk_percent,
           timezone,
           allow_private_webhook_targets,
-          allow_generic_webhook_via_proxy,
+          use_outbound_proxy,
         ]
       properties:
         completed_days: { type: integer, minimum: 1, maximum: 3650 }
@@ -994,8 +994,9 @@ components:
         min_free_disk_percent: { type: number, minimum: 1, maximum: 100 }
         timezone: { type: string, maxLength: 128 }
         allow_private_webhook_targets: { type: boolean }
-        allow_generic_webhook_via_proxy: { type: boolean }
-        outbound_proxy_url: { type: string, maxLength: 2048 }
+        use_outbound_proxy: { type: boolean }
+        outbound_proxy_url:
+          { type: string, maxLength: 2048, description: Plaintext global outbound HTTP proxy URL. }
         outbound_proxy_configured: { type: boolean }
         clear_outbound_proxy: { type: boolean }
         effective: { type: array, items: { type: string } }
