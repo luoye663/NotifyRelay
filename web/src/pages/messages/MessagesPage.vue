@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { X } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { managementAPI, type MessageItem } from "../../api/management";
 import { useEventInvalidation } from "../../api/events";
@@ -30,6 +31,12 @@ const filters = ref({
 });
 const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
 const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
+const detailVisible = computed({
+  get: () => Boolean(selected.value),
+  set: (visible: boolean) => {
+    if (!visible) selected.value = undefined;
+  },
+});
 async function load() {
   loading.value = true;
   try {
@@ -184,59 +191,82 @@ useEventInvalidation(load);
         下一页
       </button>
     </div>
-    <div v-if="selected" class="detail-panel">
-      <header>
-        <div>
-          <h2>{{ selected.title || "(无标题)" }}</h2>
-          <code>{{ selected.id }}</code>
+    <el-dialog
+      v-model="detailVisible"
+      class="message-detail-dialog"
+      width="860px"
+      align-center
+      destroy-on-close
+      :show-close="false"
+    >
+      <template #header>
+        <header v-if="selected" class="dialog-heading">
+          <div>
+            <p class="eyebrow">消息详情</p>
+            <h2>{{ selected.title || "(无标题)" }}</h2>
+            <code>{{ selected.id }}</code>
+          </div>
+          <button
+            class="icon-button"
+            title="关闭"
+            aria-label="关闭"
+            @click="selected = undefined"
+          >
+            <X />
+          </button>
+        </header>
+      </template>
+      <div v-if="selected" class="detail-panel">
+        <p class="message-content">{{ selected.content }}</p>
+        <dl class="detail-grid">
+          <div>
+            <dt>状态</dt>
+            <dd>{{ displayStatus(selected.status) }}</dd>
+          </div>
+          <div>
+            <dt>来源</dt>
+            <dd>{{ selected.source || "-" }}</dd>
+          </div>
+          <div>
+            <dt>路由键</dt>
+            <dd>{{ selected.route_key || "-" }}</dd>
+          </div>
+          <div>
+            <dt>请求 ID</dt>
+            <dd>
+              <code>{{ selected.request_id }}</code>
+            </dd>
+          </div>
+        </dl>
+        <h3>关联投递</h3>
+        <div class="data-list">
+          <div
+            v-for="delivery in selected.deliveries"
+            :key="String(delivery.id)"
+            class="data-row"
+          >
+            <code>{{ delivery.id }}</code
+            ><span>{{ delivery.channel_name }}</span
+            ><span>{{ displayStatus(String(delivery.status)) }}</span>
+          </div>
+          <p v-if="!selected.deliveries?.length" class="empty-list">
+            无直接投递
+          </p>
         </div>
-        <button class="secondary" @click="selected = undefined">关闭</button>
-      </header>
-      <p class="message-content">{{ selected.content }}</p>
-      <dl class="detail-grid">
-        <div>
-          <dt>状态</dt>
-          <dd>{{ displayStatus(selected.status) }}</dd>
-        </div>
-        <div>
-          <dt>来源</dt>
-          <dd>{{ selected.source || "-" }}</dd>
-        </div>
-        <div>
-          <dt>路由键</dt>
-          <dd>{{ selected.route_key || "-" }}</dd>
-        </div>
-        <div>
-          <dt>请求 ID</dt>
-          <dd>
-            <code>{{ selected.request_id }}</code>
-          </dd>
-        </div>
-      </dl>
-      <h3>关联投递</h3>
-      <div class="data-list">
-        <div
-          v-for="delivery in selected.deliveries"
-          :key="String(delivery.id)"
-          class="data-row"
-        >
-          <code>{{ delivery.id }}</code
-          ><span>{{ delivery.channel_name }}</span
-          ><span>{{ displayStatus(String(delivery.status)) }}</span>
-        </div>
-        <p v-if="!selected.deliveries?.length" class="empty-list">无直接投递</p>
+        <h3>摘要目标</h3>
+        <pre class="json-view">{{
+          JSON.stringify(selected.digest_targets ?? [], null, 2)
+        }}</pre>
+        <footer class="detail-actions">
+          <button
+            v-if="['accepted', 'routed', 'no_route'].includes(selected.status)"
+            class="danger-command"
+            @click="cancel"
+          >
+            取消消息
+          </button>
+        </footer>
       </div>
-      <h3>摘要目标</h3>
-      <pre class="json-view">{{
-        JSON.stringify(selected.digest_targets ?? [], null, 2)
-      }}</pre>
-      <button
-        v-if="['accepted', 'routed', 'no_route'].includes(selected.status)"
-        class="danger-command"
-        @click="cancel"
-      >
-        取消消息
-      </button>
-    </div>
+    </el-dialog>
   </section>
 </template>

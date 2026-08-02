@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { X } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { deliveryAPI, type Delivery } from "../../deliveries/api";
 import { useEventInvalidation } from "../../api/events";
@@ -35,6 +36,12 @@ const filters = ref({
 });
 const fromLocal = ref(datetimeLocalFromMillis(filters.value.from_ms));
 const toLocal = ref(datetimeLocalFromMillis(filters.value.to_ms));
+const detailVisible = computed({
+  get: () => selected.value !== null,
+  set: (visible: boolean) => {
+    if (!visible) selected.value = null;
+  },
+});
 const errorGroups = computed(() =>
   Object.entries(
     items.value.reduce<Record<string, number>>((all, item) => {
@@ -304,39 +311,89 @@ watch(
         </div>
       </article>
     </div>
-    <section v-if="selected" class="route-test">
-      <div class="workspace-heading">
-        <div>
-          <h2>{{ selected.id }}</h2>
-          <p>
-            {{ selected.last_error_code }} {{ selected.last_error_message }}
+    <el-dialog
+      v-model="detailVisible"
+      class="delivery-detail-dialog"
+      width="760px"
+      align-center
+      destroy-on-close
+      :show-close="false"
+    >
+      <template #header>
+        <header v-if="selected" class="dialog-heading">
+          <div>
+            <p class="eyebrow">投递详情</p>
+            <h2>{{ selected.channel_name }}</h2>
+            <code>{{ selected.id }}</code>
+          </div>
+          <button
+            class="icon-button"
+            title="关闭"
+            aria-label="关闭"
+            @click="selected = null"
+          >
+            <X />
+          </button>
+        </header>
+      </template>
+      <section v-if="selected" class="detail-panel">
+        <dl class="detail-grid">
+          <div>
+            <dt>状态</dt>
+            <dd>{{ displayStatus(selected.status) }}</dd>
+          </div>
+          <div>
+            <dt>投递类型</dt>
+            <dd>{{ selected.provider_type }} · {{ selected.kind }}</dd>
+          </div>
+          <div>
+            <dt>尝试次数</dt>
+            <dd>{{ selected.attempt_count }}/{{ selected.max_attempts }}</dd>
+          </div>
+          <div>
+            <dt>消息 ID</dt>
+            <dd>
+              <code>{{ selected.message_id }}</code>
+            </dd>
+          </div>
+        </dl>
+        <div
+          v-if="selected.last_error_code || selected.last_error_message"
+          class="delivery-error"
+        >
+          <strong>{{ selected.last_error_code || "投递失败" }}</strong>
+          <p>{{ selected.last_error_message }}</p>
+        </div>
+        <h3>尝试记录</h3>
+        <div class="channel-list">
+          <article
+            v-for="attempt in selected.attempts"
+            :key="attempt.id"
+            class="channel-row"
+          >
+            <div class="channel-main">
+              <div>
+                <strong
+                  >第 {{ attempt.attempt_no }} 次尝试 ·
+                  {{ displayStatus(attempt.outcome) }}</strong
+                ><small
+                  >{{ formatDate(attempt.started_at) }} ·
+                  {{ attempt.duration_ms ?? 0 }}ms</small
+                >
+              </div>
+            </div>
+            <span class="channel-state"
+              >HTTP {{ attempt.http_status ?? "-" }}</span
+            >
+            <small
+              >{{ attempt.provider_code }} {{ attempt.error_message }}</small
+            >
+          </article>
+          <p v-if="!selected.attempts?.length" class="empty-list">
+            暂无尝试记录
           </p>
         </div>
-        <button class="secondary" @click="selected = null">关闭</button>
-      </div>
-      <div class="channel-list">
-        <article
-          v-for="attempt in selected.attempts"
-          :key="attempt.id"
-          class="channel-row"
-        >
-          <div class="channel-main">
-            <div>
-              <strong
-                >第 {{ attempt.attempt_no }} 次尝试 ·
-                {{ displayStatus(attempt.outcome) }}</strong
-              ><small
-                >{{ formatDate(attempt.started_at) }} ·
-                {{ attempt.duration_ms ?? 0 }}ms</small
-              >
-            </div>
-          </div>
-          <span class="channel-state"
-            >HTTP {{ attempt.http_status ?? "-" }}</span
-          >
-          <small>{{ attempt.provider_code }} {{ attempt.error_message }}</small>
-        </article>
-      </div>
-    </section>
+      </section>
+    </el-dialog>
   </section>
 </template>

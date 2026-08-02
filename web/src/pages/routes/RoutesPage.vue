@@ -365,12 +365,26 @@ function isMultiValue(operation: string) {
 function conditionLabel(condition: { field: string; op: string }) {
   const field =
     (condition.field.startsWith("metadata.")
-      ? "元数据字段"
+      ? `元数据字段 ${condition.field}`
       : conditionFields.find(([value]) => value === condition.field)?.[1]) ??
     condition.field;
   const operation =
     operations.find(([value]) => value === condition.op)?.[1] ?? condition.op;
   return `${field} ${operation}`;
+}
+
+function conditionSummary(condition: RouteCondition) {
+  if (condition.op === "exists") return conditionLabel(condition);
+  const value = Array.isArray(condition.value)
+    ? condition.value.join(", ")
+    : condition.value;
+  return value
+    ? `${conditionLabel(condition)} ${value}`
+    : conditionLabel(condition);
+}
+
+function hasConditions(route: Route) {
+  return groups.some(([group]) => Boolean(route.match[group]?.length));
 }
 
 function validate() {
@@ -561,6 +575,25 @@ async function runPreview() {
             >
               删除
             </button>
+          </div>
+          <div class="route-rule-summary">
+            <template v-if="hasConditions(item)">
+              <div
+                v-for="[group, label] in groups"
+                v-show="item.match[group]?.length"
+                :key="group"
+                class="route-rule-group"
+              >
+                <strong>{{ label }}</strong>
+                <span
+                  v-for="(condition, conditionIndex) in item.match[group]"
+                  :key="`${group}-${conditionIndex}`"
+                  class="route-rule-token"
+                  >{{ conditionSummary(condition) }}</span
+                >
+              </div>
+            </template>
+            <span v-else class="route-rule-empty">匹配所有消息</span>
           </div>
         </article>
       </div>

@@ -1542,15 +1542,30 @@ legend {
   margin-top: 16px;
 }
 .detail-panel {
-  margin-top: 28px;
-  padding: 22px 0;
-  border-top: 2px solid #263a32;
+  padding: 22px 24px 24px;
 }
-.detail-panel > header {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  align-items: start;
+.message-detail-dialog,
+.delivery-detail-dialog {
+  width: min(860px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  border: 1px solid #aebdb5;
+  border-radius: 6px;
+  background: #f8faf8;
+  box-shadow: 0 22px 70px rgba(16, 25, 21, 0.24);
+}
+.delivery-detail-dialog {
+  width: min(760px, 100%);
+}
+.message-detail-dialog .el-dialog__header,
+.delivery-detail-dialog .el-dialog__header {
+  padding: 0;
+  margin-right: 0;
+}
+.message-detail-dialog .el-dialog__body,
+.delivery-detail-dialog .el-dialog__body {
+  padding: 0;
+  color: inherit;
 }
 .detail-panel h2 {
   margin: 0 0 6px;
@@ -1593,6 +1608,24 @@ legend {
   border: 1px solid #d2dbd6;
   background: #fff;
   font-size: 12px;
+}
+.detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+.delivery-error {
+  margin-top: 20px;
+  padding: 12px;
+  border-left: 3px solid #b94336;
+  background: #fff4f2;
+  color: #6d352f;
+}
+.delivery-error p {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
 }
 .settings-form {
   display: grid;
@@ -2701,6 +2734,38 @@ legend {
   overflow-wrap: anywhere;
   font-size: 12px;
 }
+.route-rule-summary {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 12px;
+  border-top: 1px dashed #d2dbd6;
+}
+.route-rule-group {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.route-rule-group > strong {
+  color: #53625b;
+  font-size: 11px;
+}
+.route-rule-token {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 3px 6px;
+  border: 1px solid #bdc9c3;
+  border-radius: 3px;
+  background: #fff;
+  font-size: 11px;
+}
+.route-rule-empty {
+  color: #65736d;
+  font-size: 12px;
+}
 
 @media (max-width: 1180px) {
   .route-editor-grid {
@@ -2712,6 +2777,11 @@ legend {
 }
 
 @media (max-width: 700px) {
+  .message-detail-dialog,
+  .delivery-detail-dialog {
+    width: calc(100% - 24px) !important;
+    max-height: calc(100vh - 24px);
+  }
   .condition-row {
     grid-template-columns: 1fr 1fr 34px;
   }
@@ -2725,6 +2795,10 @@ legend {
 }
 
 @media (max-width: 520px) {
+  .message-detail-dialog .detail-panel,
+  .delivery-detail-dialog .detail-panel {
+    padding-inline: 16px;
+  }
   .condition-row,
   .metadata-row {
     grid-template-columns: minmax(0, 1fr) 34px;

@@ -141,5 +141,58 @@ describe("RoutesPage", () => {
 
     expect(wrapper.text()).toContain("Legacy route");
     expect(wrapper.text()).toContain("0 个目标");
+    expect(wrapper.text()).toContain("匹配所有消息");
+  });
+
+  it("summarizes match conditions directly in the route list", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/channels") || path.endsWith("/templates")) {
+        return response({ items: [] });
+      }
+      return response({
+        items: [
+          {
+            id: "route-1",
+            name: "Critical ops",
+            priority: 10,
+            enabled: true,
+            stop_on_match: false,
+            match: {
+              all: [{ field: "route_key", op: "eq", value: "ops" }],
+              any: [{ field: "level", op: "in", value: ["error", "critical"] }],
+              none: [
+                { field: "source", op: "eq", value: "test" },
+                {
+                  field: "metadata.service.name",
+                  op: "eq",
+                  value: "worker",
+                },
+              ],
+            },
+            targets: [],
+          },
+        ],
+        revision: 1,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(RoutesPage, {
+      global: {
+        plugins: [createPinia()],
+        mocks: { $router: { push: vi.fn() } },
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("全部满足");
+    expect(wrapper.text()).toContain("路由键 等于 ops");
+    expect(wrapper.text()).toContain("任一满足");
+    expect(wrapper.text()).toContain("级别 属于任一值 error, critical");
+    expect(wrapper.text()).toContain("均不满足");
+    expect(wrapper.text()).toContain("来源 等于 test");
+    expect(wrapper.text()).toContain(
+      "元数据字段 metadata.service.name 等于 worker",
+    );
   });
 });
