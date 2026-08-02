@@ -20,6 +20,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/clock"
 	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
 	"github.com/yourname/notifyrelay/internal/providers/builtin"
+	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/secrets"
 	"github.com/yourname/notifyrelay/internal/storage/sqlite"
 	"github.com/yourname/notifyrelay/internal/templates"
@@ -56,7 +57,13 @@ func testHandler(t *testing.T, config Config) http.Handler {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return appmiddleware.Security(appmiddleware.SecurityConfig{})(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config).Routes()))
+	routeStore := sqlite.RouteStore{DB: database}
+	routeRegistry := routing.NewRegistry(routeStore)
+	if err := routeRegistry.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	routeService := routing.NewService(routeStore, routeRegistry, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	return appmiddleware.Security(appmiddleware.SecurityConfig{})(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -238,7 +245,13 @@ func testHandlerWithSecurity(t *testing.T, config Config, securityConfig appmidd
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	return appmiddleware.Security(securityConfig)(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config).Routes()))
+	routeStore := sqlite.RouteStore{DB: database}
+	routeRegistry := routing.NewRegistry(routeStore)
+	if err := routeRegistry.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	routeService := routing.NewService(routeStore, routeRegistry, timeSource, generator)
+	return appmiddleware.Security(securityConfig)(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
 }
 
 func TestProviderTypesRequireSession(t *testing.T) {
@@ -352,5 +365,52 @@ func TestTemplateAPISeedCloneUpdateAndPreview(t *testing.T) {
 	invalid := request(handler, http.MethodPost, "/templates", `{"name":"Broken card","provider_type":"feishu_robot","format":"card","body_template":"{\"broken\":"}`, "127.0.0.1:1234", headers)
 	if invalid.Code != http.StatusUnprocessableEntity || !strings.Contains(invalid.Body.String(), "line 1 column 1") {
 		t.Fatalf("invalid status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
+}
+
+func TestRoutePreviewEvaluatesUnpublishedDraft(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup status=%d body=%s", setup.Code, setup.Body.String())
+	}
+	var setupBody struct {
+		Data struct {
+			CSRF string `json:"csrf_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &setupBody); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": setupBody.Data.CSRF}
+	emptyRoute := request(handler, http.MethodPost, "/routes", `{"name":"Empty route","priority":5,"enabled":true,"stop_on_match":false,"match":{"all":[],"any":[],"none":[]},"targets":[]}`, "127.0.0.1:1234", headers)
+	if emptyRoute.Code != http.StatusCreated || !strings.Contains(emptyRoute.Body.String(), `"targets":[]`) {
+		t.Fatalf("empty route status=%d body=%s", emptyRoute.Code, emptyRoute.Body.String())
+	}
+	body := `{"rule":{"name":"Draft critical route","priority":10,"enabled":true,"stop_on_match":false,"match":{"all":[{"field":"level","op":"eq","value":"critical"}]},"targets":[]},"message":{"level":"critical","metadata":{}}}`
+	preview := request(handler, http.MethodPost, "/routes/preview", body, "127.0.0.1:1234", headers)
+	if preview.Code != http.StatusOK || !strings.Contains(preview.Body.String(), `"matched":true`) || !strings.Contains(preview.Body.String(), "Draft critical route") {
+		t.Fatalf("preview status=%d body=%s", preview.Code, preview.Body.String())
+	}
+	invalid := request(handler, http.MethodPost, "/routes/preview", `{"rule":{"name":"Broken","priority":10,"enabled":true,"stop_on_match":false,"match":{"all":[{"field":"title","op":"regex","value":"("}]},"targets":[]},"message":{}}`, "127.0.0.1:1234", headers)
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid preview status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
+	channel := request(handler, http.MethodPost, "/channels", `{"name":"route webhook","provider_type":"generic_webhook","config":{"url":"https://example.com/notify"}}`, "127.0.0.1:1234", headers)
+	if channel.Code != http.StatusCreated {
+		t.Fatalf("channel status=%d body=%s", channel.Code, channel.Body.String())
+	}
+	var channelBody struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(channel.Body.Bytes(), &channelBody); err != nil {
+		t.Fatal(err)
+	}
+	createBody := fmt.Sprintf(`{"name":"Immediate route","priority":10,"enabled":true,"stop_on_match":false,"match":{"all":[{"field":"route_key","op":"eq","value":"ops"}]},"targets":[{"channel_id":%q,"template_id":"builtin.generic.json","enabled":true,"delivery_mode":"immediate","delivery_priority":0}]}`, channelBody.Data.ID)
+	created := request(handler, http.MethodPost, "/routes", createBody, "127.0.0.1:1234", headers)
+	if created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `"aggregate_max_items":100`) || !strings.Contains(created.Body.String(), `"aggregate_overflow":"count_only"`) {
+		t.Fatalf("create route status=%d body=%s", created.Code, created.Body.String())
 	}
 }

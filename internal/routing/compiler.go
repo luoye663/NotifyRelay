@@ -108,20 +108,22 @@ type CompiledRule struct {
 }
 
 type MatchDetail struct {
-	Field, Op string
-	Matched   bool
+	Field   string `json:"field"`
+	Op      string `json:"op"`
+	Matched bool   `json:"matched"`
 }
 
 type RuleMatch struct {
-	RuleID, Name string
-	Matched      bool
-	Conditions   []MatchDetail
+	RuleID     string        `json:"rule_id"`
+	Name       string        `json:"name"`
+	Matched    bool          `json:"matched"`
+	Conditions []MatchDetail `json:"conditions"`
 }
 
 type MatchResult struct {
-	Rules      []RuleMatch
-	MatchedIDs []string
-	Targets    []Target
+	Rules      []RuleMatch `json:"rules"`
+	MatchedIDs []string    `json:"matched_ids"`
+	Targets    []Target    `json:"targets"`
 }
 
 func DecodeMatch(raw json.RawMessage) (MatchSpec, error) {
@@ -227,6 +229,9 @@ func validateTarget(target Target) error {
 	if target.ChannelID == "" || target.TemplateID == "" || !slices.Contains([]string{"immediate", "digest"}, target.DeliveryMode) {
 		return invalid("target")
 	}
+	if target.MaxAttemptsOverride != nil && (*target.MaxAttemptsOverride < 1 || *target.MaxAttemptsOverride > 32) {
+		return invalid("target max attempts")
+	}
 	if target.DeliveryMode == "digest" && (target.AggregateWindowMS < 1000 || target.AggregateWindowMS > 3600000 || target.AggregateMaxItems < 1 || target.AggregateMaxItems > 1000) {
 		return invalid("digest target")
 	}
@@ -242,6 +247,15 @@ func validateTarget(target Target) error {
 		}
 	}
 	return nil
+}
+
+func applyTargetDefaults(target *Target) {
+	if target.AggregateMaxItems == 0 {
+		target.AggregateMaxItems = 100
+	}
+	if target.AggregateOverflow == "" {
+		target.AggregateOverflow = "count_only"
+	}
 }
 
 func CompileAggregationKey(source string) (*regexp.Regexp, error) {

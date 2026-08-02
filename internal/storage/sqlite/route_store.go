@@ -44,7 +44,7 @@ func (s RouteStore) loadWhere(ctx context.Context, where string, args ...any) ([
 	items := []routing.Rule{}
 	indexes := map[string]int{}
 	for rows.Next() {
-		var rule routing.Rule
+		rule := routing.Rule{Targets: []routing.Target{}}
 		var match string
 		var enabled, stop int
 		var created, updated int64

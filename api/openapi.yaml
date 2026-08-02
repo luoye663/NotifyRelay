@@ -514,6 +514,23 @@ paths:
       parameters: [{ $ref: "#/components/parameters/CSRF" }]
       responses:
         "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/routes/preview:
+    post:
+      operationId: previewRoute
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rule, message]
+              properties:
+                rule: { $ref: "#/components/schemas/Route" }
+                message: { $ref: "#/components/schemas/MessageInput" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/dashboard:
     get:
       operationId: getDashboard

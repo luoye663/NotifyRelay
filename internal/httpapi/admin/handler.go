@@ -149,6 +149,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Delete("/routes/{id}", h.deleteRoute)
 				r.Post("/routes/reorder", h.reorderRoutes)
 				r.Post("/routes/test-match", h.testRouteMatch)
+				r.Post("/routes/preview", h.previewRoute)
 			}
 			if h.queue != nil {
 				r.Post("/deliveries/{id}/retry-now", h.retryDelivery)

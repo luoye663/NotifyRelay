@@ -35,6 +35,47 @@ func TestMatcherOrderStopAndTargetDeduplication(t *testing.T) {
 	}
 }
 
+func TestPreviewValidatesDraftAndDoesNotMatchDisabledRule(t *testing.T) {
+	rule := Rule{
+		ID:      "draft",
+		Name:    "draft rule",
+		Enabled: false,
+		Match:   MatchSpec{All: []Condition{{Field: "level", Op: "eq", Value: "critical"}}},
+		Targets: []Target{{ChannelID: "channel", TemplateID: "template", DeliveryMode: "immediate", Enabled: true}},
+	}
+	result, err := Preview(rule, Message{Level: "critical"})
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if len(result.Rules) != 1 || result.Rules[0].Matched || len(result.MatchedIDs) != 0 || len(result.Targets) != 0 {
+		t.Fatalf("disabled preview = %#v", result)
+	}
+	if _, err := Preview(Rule{Name: "invalid", Match: MatchSpec{All: []Condition{{Field: "title", Op: "regex", Value: "("}}}}, Message{}); err == nil {
+		t.Fatal("invalid draft accepted")
+	}
+}
+
+func TestPreviewAppliesTargetDefaultsAndValidatesMaxAttempts(t *testing.T) {
+	rule := Rule{
+		ID:      "draft",
+		Name:    "immediate",
+		Enabled: true,
+		Targets: []Target{{ChannelID: "channel", TemplateID: "template", DeliveryMode: "immediate", Enabled: true}},
+	}
+	result, err := Preview(rule, Message{})
+	if err != nil {
+		t.Fatalf("Preview() error = %v", err)
+	}
+	if len(result.Targets) != 1 || result.Targets[0].AggregateMaxItems != 100 || result.Targets[0].AggregateOverflow != "count_only" {
+		t.Fatalf("target defaults = %#v", result.Targets)
+	}
+	invalidAttempts := 33
+	rule.Targets[0].MaxAttemptsOverride = &invalidAttempts
+	if _, err := Preview(rule, Message{}); err == nil {
+		t.Fatal("invalid max attempts accepted")
+	}
+}
+
 func TestCompilerLimitsAndInvalidRegex(t *testing.T) {
 	conditions := make([]Condition, 51)
 	for index := range conditions {

@@ -88,6 +88,21 @@ func (h *Handler) testRouteMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, http.StatusOK, result)
 }
+func (h *Handler) previewRoute(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Rule    routing.Rule    `json:"rule"`
+		Message routing.Message `json:"message"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	result, err := routing.Preview(request.Rule, request.Message)
+	if err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
 func (h *Handler) routeActor(r *http.Request) routing.Actor {
 	session := currentSession(r)
 	client := h.client(r)

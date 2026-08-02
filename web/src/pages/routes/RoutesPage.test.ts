@@ -1,0 +1,145 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { createPinia } from "pinia";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import RoutesPage from "./RoutesPage.vue";
+
+function response(data: unknown) {
+  return { ok: true, json: async () => ({ data }) };
+}
+
+describe("RoutesPage", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("builds a draft visually and previews the unpublished route", async () => {
+    vi.useFakeTimers();
+    const previewBodies: Array<{
+      rule: { match: { all: unknown[] } };
+      message: { metadata: unknown };
+    }> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path.endsWith("/routes/preview")) {
+          previewBodies.push(
+            JSON.parse(String(init?.body)) as (typeof previewBodies)[number],
+          );
+          return response({
+            rules: [
+              {
+                rule_id: "",
+                name: "新路由",
+                matched: true,
+                conditions: [{ field: "route_key", op: "eq", matched: true }],
+              },
+            ],
+            matched_ids: [""],
+            targets: [],
+          });
+        }
+        if (path.endsWith("/channels")) {
+          return response({
+            items: [
+              {
+                id: "channel-1",
+                name: "Ops Webhook",
+                provider_type: "generic_webhook",
+                enabled: true,
+                archived_at: null,
+              },
+            ],
+          });
+        }
+        if (path.endsWith("/templates")) {
+          return response({
+            items: [
+              {
+                id: "template-1",
+                name: "Webhook JSON",
+                provider_type: "generic_webhook",
+                enabled: true,
+                archived_at: null,
+              },
+            ],
+          });
+        }
+        return response({ items: [], revision: 1 });
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(RoutesPage, {
+      global: {
+        plugins: [createPinia()],
+        mocks: { $router: { push: vi.fn() } },
+      },
+    });
+    await flushPromises();
+
+    await wrapper.get("button.primary").trigger("click");
+    await wrapper.get('[aria-label="添加条件"]').trigger("click");
+    await wrapper.find(".condition-row input").setValue("ops");
+    await wrapper.get('[aria-label="添加投递目标"]').trigger("click");
+
+    const targetSelects = wrapper.findAll(".target-editor select");
+    await targetSelects[0]!.setValue("channel-1");
+    await targetSelects[1]!.setValue("template-1");
+    await vi.advanceTimersByTimeAsync(350);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("已命中");
+    expect(wrapper.find(".target-editor").text()).toContain("目标 1");
+    await wrapper.get("summary").trigger("click");
+    expect(wrapper.find(".route-json").text()).toContain(
+      '"channel_id": "channel-1"',
+    );
+    expect(wrapper.find(".route-json").text()).toContain(
+      '"aggregate_max_items": 100',
+    );
+    expect(wrapper.text()).toContain("三个条件组可以同时使用");
+    expect(wrapper.text()).toContain("测试消息元数据");
+
+    expect(previewBodies).not.toHaveLength(0);
+    const body = previewBodies[previewBodies.length - 1]!;
+    expect(body.rule.match.all).toEqual([
+      { field: "route_key", op: "eq", value: "ops" },
+    ]);
+    expect(body.message.metadata).toEqual({ service: "api" });
+  });
+
+  it("renders routes without targets returned by older servers", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/channels") || path.endsWith("/templates")) {
+        return response({ items: [] });
+      }
+      return response({
+        items: [
+          {
+            id: "route-1",
+            name: "Legacy route",
+            priority: 10,
+            enabled: true,
+            stop_on_match: false,
+            match: {},
+            targets: null,
+          },
+        ],
+        revision: 1,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(RoutesPage, {
+      global: {
+        plugins: [createPinia()],
+        mocks: { $router: { push: vi.fn() } },
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Legacy route");
+    expect(wrapper.text()).toContain("0 个目标");
+  });
+});

@@ -34,6 +34,26 @@ func MatchRules(rules []CompiledRule, message Message) MatchResult {
 	return result
 }
 
+// Preview validates and evaluates one unpublished rule without changing the active registry.
+func Preview(rule Rule, message Message) (MatchResult, error) {
+	for index := range rule.Targets {
+		applyTargetDefaults(&rule.Targets[index])
+	}
+	compiled, err := Compile(rule)
+	if err != nil {
+		return MatchResult{}, err
+	}
+	result := MatchRules([]CompiledRule{compiled}, message)
+	if !rule.Enabled {
+		result.MatchedIDs = nil
+		result.Targets = nil
+		if len(result.Rules) == 1 {
+			result.Rules[0].Matched = false
+		}
+	}
+	return result, nil
+}
+
 func matchRule(rule CompiledRule, message Message) (bool, []MatchDetail) {
 	details := make([]MatchDetail, 0, len(rule.All)+len(rule.Any)+len(rule.None))
 	all := true

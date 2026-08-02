@@ -6,9 +6,46 @@ export interface Route {
   priority: number;
   enabled: boolean;
   stop_on_match: boolean;
-  match: Record<string, unknown>;
-  targets: Array<Record<string, unknown>>;
+  match: RouteMatch;
+  targets: RouteTarget[] | null;
   created_at?: string;
+}
+
+export interface RouteCondition {
+  field: string;
+  op: string;
+  value?: string | string[];
+}
+
+export interface RouteMatch {
+  all?: RouteCondition[];
+  any?: RouteCondition[];
+  none?: RouteCondition[];
+}
+
+export interface RouteTarget {
+  id?: string;
+  channel_id: string;
+  template_id: string;
+  enabled: boolean;
+  delivery_mode: "immediate" | "digest";
+  delivery_priority: number;
+  aggregate_window_ms?: number;
+  aggregate_key_template?: string;
+  aggregate_max_items?: number;
+  aggregate_overflow?: "count_only" | "drop_oldest_sample";
+  max_attempts_override?: number;
+}
+
+export interface RoutePreview {
+  rules: Array<{
+    rule_id: string;
+    name: string;
+    matched: boolean;
+    conditions: Array<{ field: string; op: string; matched: boolean }>;
+  }>;
+  matched_ids: string[];
+  targets: RouteTarget[];
 }
 
 async function call<T>(path: string, csrf: string, init?: RequestInit) {
@@ -40,5 +77,10 @@ export const routeAPI = {
     call<Record<string, unknown>>("/routes/test-match", csrf, {
       method: "POST",
       body: JSON.stringify(message),
+    }),
+  preview: (csrf: string, rule: Route, message: Record<string, unknown>) =>
+    call<RoutePreview>("/routes/preview", csrf, {
+      method: "POST",
+      body: JSON.stringify({ rule, message }),
     }),
 };

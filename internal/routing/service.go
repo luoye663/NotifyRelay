@@ -137,6 +137,7 @@ func (s *Service) Revision() int64                  { return s.registry.Snapshot
 func (s *Service) prepareTargets(rule *Rule, now time.Time) error {
 	for index := range rule.Targets {
 		target := &rule.Targets[index]
+		applyTargetDefaults(target)
 		target.RuleID = rule.ID
 		target.CreatedAt = now
 		target.UpdatedAt = now
