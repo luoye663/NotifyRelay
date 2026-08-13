@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -49,6 +50,13 @@ func TestPreviewValidatesDraftAndDoesNotMatchDisabledRule(t *testing.T) {
 	}
 	if len(result.Rules) != 1 || result.Rules[0].Matched || len(result.MatchedIDs) != 0 || len(result.Targets) != 0 {
 		t.Fatalf("disabled preview = %#v", result)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `null`) {
+		t.Fatalf("disabled preview contains null collections: %s", encoded)
 	}
 	if _, err := Preview(Rule{Name: "invalid", Match: MatchSpec{All: []Condition{{Field: "title", Op: "regex", Value: "("}}}}, Message{}); err == nil {
 		t.Fatal("invalid draft accepted")

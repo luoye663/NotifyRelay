@@ -45,7 +45,7 @@ export interface RoutePreview {
     conditions: Array<{ field: string; op: string; matched: boolean }>;
   }>;
   matched_ids: string[];
-  targets: RouteTarget[];
+  targets: RouteTarget[] | null;
 }
 
 async function call<T>(path: string, csrf: string, init?: RequestInit) {

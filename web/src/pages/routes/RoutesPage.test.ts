@@ -37,7 +37,7 @@ describe("RoutesPage", () => {
               },
             ],
             matched_ids: [""],
-            targets: [],
+            targets: null,
           });
         }
         if (path.endsWith("/channels")) {
@@ -105,6 +105,7 @@ describe("RoutesPage", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("已命中");
+    expect(wrapper.text()).toContain("无启用目标");
     expect(wrapper.find(".target-editor").text()).toContain("目标 1");
     await wrapper.get("summary").trigger("click");
     expect(wrapper.find(".route-json").text()).toContain(

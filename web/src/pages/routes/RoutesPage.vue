@@ -228,6 +228,10 @@ function routeTargets(route: Route) {
   return route.targets ?? [];
 }
 
+function previewTargets(value: RoutePreview | null) {
+  return value?.targets ?? [];
+}
+
 function messagePayload() {
   return {
     title: message.title,
@@ -987,11 +991,11 @@ async function runPreview() {
                 >
               </div>
               <h3>最终目标</h3>
-              <p v-if="!preview?.targets.length" class="empty-inline">
+              <p v-if="!previewTargets(preview).length" class="empty-inline">
                 无启用目标
               </p>
               <div
-                v-for="target in preview?.targets"
+                v-for="target in previewTargets(preview)"
                 :key="target.id ?? `${target.channel_id}-${target.template_id}`"
                 class="preview-target"
               >

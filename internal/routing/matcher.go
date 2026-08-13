@@ -8,7 +8,11 @@ import (
 )
 
 func MatchRules(rules []CompiledRule, message Message) MatchResult {
-	result := MatchResult{}
+	result := MatchResult{
+		Rules:      make([]RuleMatch, 0, len(rules)),
+		MatchedIDs: []string{},
+		Targets:    []Target{},
+	}
 	seen := map[string]bool{}
 	for _, rule := range rules {
 		matched, details := matchRule(rule, message)
@@ -45,8 +49,8 @@ func Preview(rule Rule, message Message) (MatchResult, error) {
 	}
 	result := MatchRules([]CompiledRule{compiled}, message)
 	if !rule.Enabled {
-		result.MatchedIDs = nil
-		result.Targets = nil
+		result.MatchedIDs = []string{}
+		result.Targets = []Target{}
 		if len(result.Rules) == 1 {
 			result.Rules[0].Matched = false
 		}
