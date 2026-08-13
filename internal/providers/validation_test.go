@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers"
 )
 
 func number(value float64) *float64 { return &value }

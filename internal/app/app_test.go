@@ -14,16 +14,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/auth"
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/httpapi"
-	"github.com/yourname/notifyrelay/internal/ids"
-	"github.com/yourname/notifyrelay/internal/ingest"
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/operations"
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/secrets"
-	"github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/httpapi"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/ingest"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/operations"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
+	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 )
 
 func TestSignalContextShutsDownServer(t *testing.T) {

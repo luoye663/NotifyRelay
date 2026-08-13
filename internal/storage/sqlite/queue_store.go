@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/queue"
 )
 
 type QueueStore struct{ DB *Database }

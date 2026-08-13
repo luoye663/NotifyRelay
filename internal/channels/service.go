@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/ids"
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/secrets"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
 )
 
 var (

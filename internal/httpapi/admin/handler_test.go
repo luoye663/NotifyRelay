@@ -15,15 +15,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/auth"
-	"github.com/yourname/notifyrelay/internal/channels"
-	"github.com/yourname/notifyrelay/internal/clock"
-	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
-	"github.com/yourname/notifyrelay/internal/providers/builtin"
-	"github.com/yourname/notifyrelay/internal/routing"
-	"github.com/yourname/notifyrelay/internal/secrets"
-	"github.com/yourname/notifyrelay/internal/storage/sqlite"
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/channels"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	appmiddleware "github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
+	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/routing"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
+	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 type sequenceGenerator struct {

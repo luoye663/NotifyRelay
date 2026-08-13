@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/yourname/notifyrelay/internal/buildinfo"
-	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 )
 
 func TestVersion(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/clock"
 )
 
 func TestCursorRoundTripAndRejectsMalformedValues(t *testing.T) {

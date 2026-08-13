@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/observability"
 )
 
 func TestRuntimeStoreRecordsAggregatesAndRetainsSamples(t *testing.T) {

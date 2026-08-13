@@ -1,3 +1,0 @@
-{$NOTIFYRELAY_DOMAIN:localhost} {
-	reverse_proxy notifyrelay:8080
-}

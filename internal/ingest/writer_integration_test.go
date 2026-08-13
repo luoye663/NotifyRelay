@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/auth"
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/ids"
-	"github.com/yourname/notifyrelay/internal/ingest"
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/providers/builtin"
-	"github.com/yourname/notifyrelay/internal/routing"
-	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/ingest"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/routing"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {

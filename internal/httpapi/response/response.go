@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
+	appmiddleware "github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
 )
 
 type ErrorBody struct {

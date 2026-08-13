@@ -17,7 +17,121 @@ NotifyRelay 是一个自托管的通知中继服务。它将应用提交的消�
 
 版本声明位于 `.tool-versions`、`.nvmrc`、`go.mod` 和 `web/package.json`。执行 `make bootstrap` 可检查版本并安装锁定的前端依赖。
 
-当前 Go 模块路径为占位符 `github.com/yourname/notifyrelay`。确定仓库地址后，请同步修改 `go.mod` 与 Go 导入路径。
+## Docker 部署
+
+GitHub Release 会同时发布 `ghcr.io/luoye663/notifyrelay` 镜像。镜像支持 Linux amd64 和 arm64，容器使用非 root 用户运行，运行数据保存在 `/data`。
+
+### Docker Compose
+
+下载仓库中的 [`compose.yaml`](compose.yaml) 和 [`.env.example`](.env.example)，复制环境变量文件并生成首次初始化令牌：
+
+```bash
+cp .env.example .env
+openssl rand -base64 32
+```
+
+将生成值写入 `.env` 的 `APP_SETUP_TOKEN`，再启动服务：
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose ps
+curl --fail http://127.0.0.1:8080/readyz
+```
+
+Compose 默认使用 `latest` 镜像并将服务公开到宿主机的 `8080` 端口。生产环境建议将 `NOTIFYRELAY_VERSION` 固定为明确版本（例如 `1.2.3`），升级时修改版本后执行：
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+镜像不提供 TLS。若端口可从公网访问，必须在服务前配置 HTTPS 反向代理或通过防火墙限制访问。使用反向代理时，将 `APP_PUBLIC_BASE_URL` 设置为实际 HTTPS 地址，并将 `APP_TRUSTED_PROXIES` 限制为反向代理的准确 IP 或 CIDR。
+
+查看日志与停止服务：
+
+```bash
+docker compose logs -f --tail=200 notifyrelay
+docker compose down
+```
+
+`docker compose down` 不会删除 `notifyrelay-data` 卷。不要使用 `docker compose down -v`，除非已经完成数据库和 `/data/master.key` 的独立备份并确定要永久删除数据。
+
+### Docker Run
+
+```bash
+docker volume create notifyrelay-data
+docker run -d \
+  --name notifyrelay \
+  --restart unless-stopped \
+  --read-only \
+  --user 65532:65532 \
+  --cap-drop ALL \
+  --security-opt no-new-privileges:true \
+  -p 8080:8080 \
+  -e APP_BIND=0.0.0.0:8080 \
+  -e APP_DATA_DIR=/data \
+  -e APP_SETUP_TOKEN='替换为随机令牌' \
+  -v notifyrelay-data:/data \
+  ghcr.io/luoye663/notifyrelay:latest
+```
+
+## 二进制安装
+
+GitHub Release 提供 Linux amd64 的静态 `notifyd`。下载后先验证 SHA-256：
+
+```bash
+version=v1.2.3
+curl -fLO "https://github.com/luoye663/NotifyRelay/releases/download/${version}/notifyrelay_linux_amd64.tar.gz"
+curl -fLO "https://github.com/luoye663/NotifyRelay/releases/download/${version}/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf notifyrelay_linux_amd64.tar.gz
+sudo install -m 0755 notifyd /usr/local/bin/notifyd
+notifyd version
+```
+
+压缩包还包含生产用的 `notifyrelay.service`。手动部署 systemd 服务时，创建 `notifyrelay` 系统用户和 `/var/lib/notifyrelay` 数据目录，将 unit 安装到 `/etc/systemd/system/`，并在 `/etc/notifyrelay/notifyrelay.env` 中至少配置：
+
+```dotenv
+APP_BIND=0.0.0.0:8080
+APP_DATA_DIR=/var/lib/notifyrelay
+APP_LOG_LEVEL=info
+APP_LOG_FORMAT=json
+APP_TIMEZONE=Asia/Shanghai
+APP_SETUP_TOKEN=替换为随机令牌
+```
+
+环境文件应由 `root:notifyrelay` 持有且权限为 `0640`。启用服务后用 `systemctl status notifyrelay` 和 `curl --fail http://127.0.0.1:8080/readyz` 检查状态。首次初始化完成后，从环境文件中删除 `APP_SETUP_TOKEN` 并重启服务。
+
+### 一键安装
+
+安装脚本支持 Linux amd64，会验证 Release 校验和、创建专用用户和目录、生成初始化令牌并启动 systemd 服务：
+
+```bash
+curl --fail --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/luoye663/NotifyRelay/main/scripts/install.sh \
+  -o install-notifyrelay.sh
+sudo sh install-notifyrelay.sh
+```
+
+安装明确版本或执行原地升级：
+
+```bash
+sudo sh install-notifyrelay.sh --version v1.2.3
+```
+
+升级会保留 `/etc/notifyrelay/notifyrelay.env`、数据库和主密钥。卸载脚本默认保留这些数据，并在交互终端中询问是否一并删除：
+
+```bash
+curl --fail --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/luoye663/NotifyRelay/main/scripts/uninstall.sh \
+  -o uninstall-notifyrelay.sh
+sudo sh uninstall-notifyrelay.sh
+```
+
+自动化环境中默认同样保留数据。只有明确需要永久删除配置、数据库和主密钥时才使用 `sudo sh uninstall-notifyrelay.sh --purge`；该操作不可恢复。
+
+发布镜像包含 `v1.2.3`、`1.2.3`、`1.2`、`1` 和 `latest` 标签。生产环境应固定精确版本；Release 页提供二进制和容器镜像的构建来源证明。
 
 ## 本地体验
 

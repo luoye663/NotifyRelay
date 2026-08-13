@@ -26,7 +26,7 @@ import (
 
 	xhtml "golang.org/x/net/html"
 
-	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers"
 )
 
 const (

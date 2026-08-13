@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/providers/outbound"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
 )
 
 var urlPattern = regexp.MustCompile(`https?://[^\s<>]+`)

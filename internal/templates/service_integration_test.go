@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/providers/builtin"
-	"github.com/yourname/notifyrelay/internal/storage/sqlite"
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 type sequence struct {

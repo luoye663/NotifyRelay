@@ -10,10 +10,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/providers/builtin"
-	"github.com/yourname/notifyrelay/internal/providers/outbound"
-	"github.com/yourname/notifyrelay/internal/providers/wecom"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
+	"github.com/luoye663/NotifyRelay/internal/providers/wecom"
 )
 
 func TestOfficialPayloadShapesAndUTF8Limits(t *testing.T) {

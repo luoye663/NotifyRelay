@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/providers/outbound"
+	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
 )
 
 const siteverifyURL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"

@@ -45,7 +45,7 @@ Storage thresholds activate ingest protection and readiness failure; they are no
 
 ## Container Setup
 
-Start with `.env.example`, set a freshly generated `APP_SETUP_TOKEN`, and set the exact HTTPS `APP_PUBLIC_BASE_URL`. The Compose file uses a named volume and a fixed internal proxy network. When replacing Caddy, update `APP_TRUSTED_PROXIES` to only the actual proxy addresses.
+Start with `.env.example`, set a freshly generated `APP_SETUP_TOKEN`, pin `NOTIFYRELAY_VERSION`, and set the exact HTTPS `APP_PUBLIC_BASE_URL` when a reverse proxy is used. The Compose file uses a named volume and publishes port 8080 directly; it does not include TLS. Set `APP_TRUSTED_PROXIES` only to the actual proxy addresses.
 
 ## Cloudflare Turnstile
 

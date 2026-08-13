@@ -1,4 +1,4 @@
-module github.com/yourname/notifyrelay
+module github.com/luoye663/NotifyRelay
 
 go 1.26.5
 

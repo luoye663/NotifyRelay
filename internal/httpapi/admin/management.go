@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/yourname/notifyrelay/internal/httpapi/response"
-	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/management"
 )
 
 func queryInt64(r *http.Request, key string) (int64, error) {

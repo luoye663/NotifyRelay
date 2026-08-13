@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/auth"
-	"github.com/yourname/notifyrelay/internal/routing"
+	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/routing"
 )
 
 const (

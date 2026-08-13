@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/auth"
-	"github.com/yourname/notifyrelay/internal/events"
+	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/events"
 )
 
 type lockedStreamWriter struct {

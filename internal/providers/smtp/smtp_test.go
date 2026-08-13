@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers"
 )
 
 type serverOptions struct {

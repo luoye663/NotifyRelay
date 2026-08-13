@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/auth"
-	"github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 )
 
 type mutableClock struct {

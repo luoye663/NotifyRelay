@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/digest"
-	"github.com/yourname/notifyrelay/internal/ids"
-	"github.com/yourname/notifyrelay/internal/providers/builtin"
-	"github.com/yourname/notifyrelay/internal/queue"
-	"github.com/yourname/notifyrelay/internal/secrets"
-	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/digest"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 func TestFlusherCreatesExactlyOneSystemDeliveryAndQueueSendsIt(t *testing.T) {

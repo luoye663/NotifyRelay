@@ -1,15 +1,13 @@
 services:
   notifyrelay:
-    build:
-      context: .
-      args:
-        VERSION: ${NOTIFYRELAY_VERSION:-dev}
-        COMMIT: ${NOTIFYRELAY_COMMIT:-unknown}
-        BUILD_TIME: ${NOTIFYRELAY_BUILD_TIME:-unknown}
-    image: notifyrelay:${NOTIFYRELAY_VERSION:-latest}
+    image: ghcr.io/luoye663/notifyrelay:${NOTIFYRELAY_VERSION:-latest}
+    pull_policy: always
     restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    init: true
     ports:
-      - "127.0.0.1:8080:8080"
+      - "${NOTIFYRELAY_PORT:-8080}:8080"
     environment:
       APP_BIND: "0.0.0.0:8080"
       APP_DATA_DIR: "/data"
@@ -17,45 +15,29 @@ services:
       APP_LOG_FORMAT: "json"
       APP_PUBLIC_BASE_URL: ${APP_PUBLIC_BASE_URL:-}
       APP_SETUP_TOKEN: ${APP_SETUP_TOKEN:-}
-      APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-172.30.0.0/24}
+      APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
+      APP_ALLOW_PRIVATE_WEBHOOK_TARGETS: ${APP_ALLOW_PRIVATE_WEBHOOK_TARGETS:-false}
     volumes:
       - notifyrelay-data:/data
-    networks:
-      - notifyrelay
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "/app/notifyd", "doctor", "--data-dir", "/data"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
-
-  caddy:
-    image: caddy:2-alpine
-    profiles: ["caddy"]
-    restart: unless-stopped
-    depends_on:
-      notifyrelay:
-        condition: service_healthy
-    environment:
-      NOTIFYRELAY_DOMAIN: ${NOTIFYRELAY_DOMAIN:-localhost}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    networks:
-      - notifyrelay
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${NOTIFYRELAY_LOG_MAX_SIZE:-10m}
+        max-file: ${NOTIFYRELAY_LOG_MAX_FILES:-5}
 
 volumes:
   notifyrelay-data:
-  caddy-data:
-  caddy-config:
-
-networks:
-  notifyrelay:
-    ipam:
-      config:
-        - subnet: 172.30.0.0/24

@@ -5,9 +5,9 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/yourname/notifyrelay/internal/httpapi/response"
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 type templateRequest struct {

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/queue"
 )
 
 func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {

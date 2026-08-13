@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/auth"
 )
 
 type AuthStore struct{ DB *Database }

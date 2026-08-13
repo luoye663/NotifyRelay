@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/channels"
+	"github.com/luoye663/NotifyRelay/internal/channels"
 )
 
 type ChannelStore struct{ DB *Database }

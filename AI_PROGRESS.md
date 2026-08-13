@@ -6,7 +6,7 @@
 - 完成时间：2026-08-01T05:55:50+08:00
 - Git 提交哈希：`e89773806c4464374c6d9c42349ef7dbae23f659`
 - 验证摘要：Go 格式化、测试、vet、race、govulncheck，前端 lint、Vitest、构建、API 类型一致性、Playwright 及 `make check` 均通过；Secret/SQLite 扫描为空。验证运行于 Node.js 22.22.3，pnpm 对 Node 24 engines 要求发出预期警告。
-- 关键决策：Go Module 暂用 `github.com/yourname/notifyrelay`；Node.js 24 LTS、pnpm 11.5.1 通过版本文件、package engines 和检查脚本声明；仅创建阶段 0 工具链和空目录骨架。
+- 关键决策：Go Module 暂用 `github.com/luoye663/NotifyRelay`；Node.js 24 LTS、pnpm 11.5.1 通过版本文件、package engines 和检查脚本声明；仅创建阶段 0 工具链和空目录骨架。
 - 偏差：执行环境 Node.js 为 22.22.3，低于目标 Node.js 24 LTS；不得视为 Node.js 24 验证。
 - 未解决问题：实际远程仓库地址未知，后续需替换占位 Go Module；Node.js 24 LTS 环境验证尚未执行。
 - 下一阶段最小上下文：阶段 0 提交提供空 Go 包、完整目录骨架、Vite Vue TypeScript 基线、锁定依赖、Makefile 和 CI；阶段 1 才可实现应用骨架、配置、生命周期、CLI 与健康检查。
@@ -357,4 +357,4 @@
 - 全新真实验收：隔离 embedded binary 的 desktop/mobile live E2E 以单worker运行5 passed/40.9s，实际覆盖Setup/Login、Channel、Template、Route、Token、Ingest、Queue、Retry/Dead/Replay、Digest、Settings、Audit、Maintenance和Backup；最终200 Messages、98 Deliveries、102 Attempts、pending实际/counter均0，Replay历史关联符合预期。日志/公开DB/backup无完整Token、密码或Secret，LocalStorage为空，Key/backup均0600。
 - 恢复与故障：CLI/UI在线Backup均成功；恢复到全新目录后ready、embedded SPA、`doctor --full`及业务计数一致，integrity_check=ok、WAL、FULL、FK=1。Kill-9 Claim演练中449个202全部可查并最终succeeded，2个abandoned恢复，pending实际/counter=0，logical duplicate=0。全部Provider只运行Fake、httptest和本地SMTP fixture，不访问真实外部服务。
 - 安全/构建/容器：最终`make check/e2e/build`、checksum、完整race、govulncheck和pnpm prod audit通过；可达Go漏洞0、生产前端已知漏洞0，默认E2E 2 passed/3 skipped。最终Docker实际构建运行，UID/GID65532、health/ready、SPA、API JSON404、version、full doctor及镜像checksum通过，测试资源已清理。Git fsck通过且无tag。
-- 最终残余风险：**24小时soak未执行，按用户明确要求豁免，不得视为通过。** 沿用真实30分钟8999/8999证据，FD/goroutine稳定但长期RSS未排除。remote-send/local-complete崩溃边界保持at-least-once；Go Module仍为`github.com/yourname/notifyrelay`。宿主Node22.22.3低于目标24，Docker生产构建已真实使用Node24。
+- 最终残余风险：**24小时soak未执行，按用户明确要求豁免，不得视为通过。** 沿用真实30分钟8999/8999证据，FD/goroutine稳定但长期RSS未排除。remote-send/local-complete崩溃边界保持at-least-once；Go Module仍为`github.com/luoye663/NotifyRelay`。宿主Node22.22.3低于目标24，Docker生产构建已真实使用Node24。

@@ -7,8 +7,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/digest"
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/digest"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 type DigestStore struct {

@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/yourname/notifyrelay/internal/ingest"
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/operations"
-	"github.com/yourname/notifyrelay/internal/routing"
+	"github.com/luoye663/NotifyRelay/internal/ingest"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/operations"
+	"github.com/luoye663/NotifyRelay/internal/routing"
 )
 
 const (

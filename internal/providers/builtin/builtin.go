@@ -5,15 +5,15 @@ import (
 	"errors"
 	"net/url"
 
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/providers/dingtalk"
-	"github.com/yourname/notifyrelay/internal/providers/fake"
-	"github.com/yourname/notifyrelay/internal/providers/feishu"
-	"github.com/yourname/notifyrelay/internal/providers/genericwebhook"
-	"github.com/yourname/notifyrelay/internal/providers/outbound"
-	"github.com/yourname/notifyrelay/internal/providers/smtp"
-	"github.com/yourname/notifyrelay/internal/providers/telegram"
-	"github.com/yourname/notifyrelay/internal/providers/wecom"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/dingtalk"
+	"github.com/luoye663/NotifyRelay/internal/providers/fake"
+	"github.com/luoye663/NotifyRelay/internal/providers/feishu"
+	"github.com/luoye663/NotifyRelay/internal/providers/genericwebhook"
+	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
+	"github.com/luoye663/NotifyRelay/internal/providers/smtp"
+	"github.com/luoye663/NotifyRelay/internal/providers/telegram"
+	"github.com/luoye663/NotifyRelay/internal/providers/wecom"
 )
 
 type RegistryOptions struct {

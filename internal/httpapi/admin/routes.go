@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/yourname/notifyrelay/internal/httpapi/response"
-	"github.com/yourname/notifyrelay/internal/routing"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/routing"
 )
 
 func (h *Handler) listRoutes(w http.ResponseWriter, r *http.Request) {

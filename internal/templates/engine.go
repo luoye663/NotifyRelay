@@ -17,7 +17,7 @@ import (
 	"text/template/parse"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers"
 )
 
 const HardOutputBytes = 1 << 20

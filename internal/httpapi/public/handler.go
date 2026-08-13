@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/yourname/notifyrelay/internal/auth"
-	"github.com/yourname/notifyrelay/internal/clock"
-	appmiddleware "github.com/yourname/notifyrelay/internal/httpapi/middleware"
-	"github.com/yourname/notifyrelay/internal/httpapi/response"
-	"github.com/yourname/notifyrelay/internal/ingest"
+	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	appmiddleware "github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/ingest"
 )
 
 type Handler struct {

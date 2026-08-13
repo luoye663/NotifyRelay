@@ -6,9 +6,9 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/yourname/notifyrelay/internal/channels"
-	"github.com/yourname/notifyrelay/internal/httpapi/response"
-	"github.com/yourname/notifyrelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/channels"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/providers"
 )
 
 type channelRequest struct {

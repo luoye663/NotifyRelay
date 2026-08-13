@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/yourname/notifyrelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/ids"
 )
 
 func TestRecoverer(t *testing.T) {

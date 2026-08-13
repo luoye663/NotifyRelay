@@ -2322,7 +2322,7 @@ Agent 必须把命令和退出码写入 `docs/agent-progress.md`。
 
 执行步骤：
 
-1. 创建 Git 仓库和 Go Module。若实际远程地址未知，暂用 `github.com/yourname/notifyrelay`，并把替换位置记录在 README。
+1. 创建 Git 仓库和 Go Module。若实际远程地址未知，暂用 `github.com/luoye663/NotifyRelay`，并把替换位置记录在 README。
 2. 创建本文档规定的目录骨架。
 3. 使用 Vite Vue TypeScript 模板初始化 `web/`。
 4. 安装 Vue Router、Pinia、Element Plus、Vitest、Vue Test Utils、ESLint、Prettier、Playwright、openapi-typescript。
@@ -2354,7 +2354,7 @@ docker-build
 ```bash
 mkdir notifyrelay && cd notifyrelay
 git init
-go mod init github.com/yourname/notifyrelay
+go mod init github.com/luoye663/NotifyRelay
 corepack enable
 pnpm create vite web --template vue-ts
 pnpm --dir web install
@@ -3110,7 +3110,7 @@ COPY --from=web-build /src/web/dist ./web/dist
 ARG VERSION=dev
 ARG COMMIT=unknown
 RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags "-s -w -X github.com/yourname/notifyrelay/internal/buildinfo.Version=${VERSION} -X github.com/yourname/notifyrelay/internal/buildinfo.Commit=${COMMIT}" \
+    -ldflags "-s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=${VERSION} -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=${COMMIT}" \
     -o /out/notifyd ./cmd/notifyd
 
 FROM gcr.io/distroless/static-debian12:nonroot

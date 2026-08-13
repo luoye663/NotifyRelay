@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/events"
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/operations"
-	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/events"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/operations"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 )
 
 func testService(t *testing.T) (*Service, *storage.Database) {

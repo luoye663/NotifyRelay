@@ -6,8 +6,8 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/yourname/notifyrelay/internal/digest"
-	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/digest"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
 )
 
 func (h *Handler) listDigestBuckets(w http.ResponseWriter, r *http.Request) {

@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/ids"
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/providers/fake"
-	"github.com/yourname/notifyrelay/internal/queue"
-	"github.com/yourname/notifyrelay/internal/secrets"
-	"github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/fake"
+	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
+	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 )
 
 func TestManagerConsumesDisabledTestButLeavesNormalPending(t *testing.T) {

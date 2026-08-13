@@ -11,10 +11,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/observability"
-	"github.com/yourname/notifyrelay/internal/operations"
-	"github.com/yourname/notifyrelay/internal/secrets"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/operations"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
 )
 
 type ManagementStore struct {

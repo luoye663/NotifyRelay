@@ -3,7 +3,7 @@
 VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
 BUILD_TIME ?= unknown
-GO_LDFLAGS = -s -w -X github.com/yourname/notifyrelay/internal/buildinfo.Version=$(VERSION) -X github.com/yourname/notifyrelay/internal/buildinfo.Commit=$(COMMIT) -X github.com/yourname/notifyrelay/internal/buildinfo.BuildTime=$(BUILD_TIME)
+GO_LDFLAGS = -s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=$(VERSION) -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=$(COMMIT) -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
 bootstrap: ## Check toolchain and install frontend dependencies
 	./scripts/check-toolchain.sh

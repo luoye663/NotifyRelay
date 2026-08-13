@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/providers/outbound"
-	"github.com/yourname/notifyrelay/internal/providers/robotutil"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
+	"github.com/luoye663/NotifyRelay/internal/providers/robotutil"
 )
 
 const MaxContentBytes = 20_000

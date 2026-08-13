@@ -14,16 +14,16 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/yourname/notifyrelay/internal/app"
-	"github.com/yourname/notifyrelay/internal/buildinfo"
-	"github.com/yourname/notifyrelay/internal/clock"
-	"github.com/yourname/notifyrelay/internal/config"
-	"github.com/yourname/notifyrelay/internal/httpapi"
-	"github.com/yourname/notifyrelay/internal/ids"
-	"github.com/yourname/notifyrelay/internal/maintenance"
-	"github.com/yourname/notifyrelay/internal/observability"
-	"github.com/yourname/notifyrelay/internal/secrets"
-	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/app"
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/config"
+	"github.com/luoye663/NotifyRelay/internal/httpapi"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/maintenance"
+	"github.com/luoye663/NotifyRelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 )
 
 func main() {

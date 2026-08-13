@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/management"
-	"github.com/yourname/notifyrelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/observability"
 )
 
 type RuntimeStore struct{ DB *Database }

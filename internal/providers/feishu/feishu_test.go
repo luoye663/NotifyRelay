@@ -14,10 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/providers/builtin"
-	"github.com/yourname/notifyrelay/internal/providers/feishu"
-	"github.com/yourname/notifyrelay/internal/providers/outbound"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/providers/feishu"
+	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
 )
 
 func TestRenderTextPostCardAndSigning(t *testing.T) {

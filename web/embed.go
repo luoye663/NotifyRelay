@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
 )
 
 //go:embed dist

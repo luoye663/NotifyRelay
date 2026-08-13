@@ -18,12 +18,21 @@ ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 RUN CGO_ENABLED=0 go build -trimpath \
-    -ldflags "-s -w -X github.com/yourname/notifyrelay/internal/buildinfo.Version=${VERSION} -X github.com/yourname/notifyrelay/internal/buildinfo.Commit=${COMMIT} -X github.com/yourname/notifyrelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+    -ldflags "-s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=${VERSION} -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=${COMMIT} -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
     -o /out/notifyd ./cmd/notifyd \
     && cd /out && sha256sum notifyd > notifyd.sha256
 RUN mkdir -p /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_TIME=unknown
+LABEL org.opencontainers.image.title="NotifyRelay" \
+      org.opencontainers.image.description="Self-hosted notification relay service" \
+      org.opencontainers.image.source="https://github.com/luoye663/NotifyRelay" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.created="${BUILD_TIME}"
 WORKDIR /app
 COPY --from=go-build /out/notifyd /app/notifyd
 COPY --from=go-build /out/notifyd.sha256 /app/notifyd.sha256

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 const (

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/routing"
-	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/routing"
+	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
 type RouteStore struct{ DB *Database }

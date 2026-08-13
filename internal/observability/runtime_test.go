@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/management"
 )
 
 type runtimeTestClock struct{ now time.Time }

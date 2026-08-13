@@ -5,7 +5,7 @@ import (
 	"io"
 	"log/slog"
 
-	"github.com/yourname/notifyrelay/internal/buildinfo"
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
 )
 
 func NewLogger(output io.Writer, level string) *slog.Logger {

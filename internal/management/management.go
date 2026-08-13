@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/yourname/notifyrelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/clock"
 )
 
 var (

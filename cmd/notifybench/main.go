@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	storage "github.com/yourname/notifyrelay/internal/storage/sqlite"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 	_ "modernc.org/sqlite"
 )
 

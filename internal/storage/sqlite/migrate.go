@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	assets "github.com/yourname/notifyrelay"
+	assets "github.com/luoye663/NotifyRelay"
 )
 
 type MigrationStatus struct {

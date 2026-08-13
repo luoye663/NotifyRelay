@@ -18,8 +18,8 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/yourname/notifyrelay/internal/providers"
-	"github.com/yourname/notifyrelay/internal/providers/outbound"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
 )
 
 const MaxBodyBytes = 256 << 10
