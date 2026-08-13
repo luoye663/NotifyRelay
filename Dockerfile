@@ -1,6 +1,6 @@
 FROM node:24 AS web-build
 WORKDIR /src/web
-COPY web/package.json web/pnpm-lock.yaml ./
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN corepack enable && corepack prepare pnpm@11.5.1 --activate \
     && pnpm install --frozen-lockfile
 COPY web/ ./
