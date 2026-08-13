@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { X } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { managementAPI, type AuditItem } from "../../api/management";
 import {
@@ -10,10 +11,17 @@ import {
 const route = useRoute(),
   router = useRouter(),
   items = ref<AuditItem[]>([]),
+  selected = ref<AuditItem | null>(null),
   error = ref(""),
   loading = ref(true),
   next = ref(""),
   previous = ref<string[]>([]);
+const detailVisible = computed({
+  get: () => selected.value !== null,
+  set: (visible: boolean) => {
+    if (!visible) selected.value = null;
+  },
+});
 const filters = ref({
   actor: String(route.query.actor ?? ""),
   action: String(route.query.action ?? ""),
@@ -134,7 +142,16 @@ onMounted(load);
         ><span role="columnheader">摘要</span>
       </div>
       <p v-if="!loading && !items.length" class="empty-list">暂无审计记录</p>
-      <div v-for="item in items" :key="item.id" class="audit-row" role="row">
+      <div
+        v-for="item in items"
+        :key="item.id"
+        class="audit-row record-clickable"
+        role="row"
+        tabindex="0"
+        @click="selected = item"
+        @keydown.enter="selected = item"
+        @keydown.space.prevent="selected = item"
+      >
         <time data-label="时间" role="cell">{{
           formatDate(item.created_at)
         }}</time
@@ -146,10 +163,9 @@ onMounted(load);
         ><code data-label="请求 ID" role="cell">{{
           item.request_id || "-"
         }}</code>
-        <details class="audit-summary" data-label="摘要" role="cell">
-          <summary>查看摘要</summary>
-          <pre>{{ JSON.stringify(item.summary, null, 2) }}</pre>
-        </details>
+        <code class="audit-summary-preview" data-label="摘要" role="cell">{{
+          JSON.stringify(item.summary)
+        }}</code>
       </div>
     </div>
     <div class="pagination">
@@ -159,5 +175,59 @@ onMounted(load);
         下一页
       </button>
     </div>
+    <el-dialog
+      v-model="detailVisible"
+      class="audit-detail-dialog"
+      width="760px"
+      align-center
+      destroy-on-close
+      :show-close="false"
+    >
+      <template #header>
+        <header v-if="selected" class="dialog-heading">
+          <div>
+            <p class="eyebrow">审计详情</p>
+            <h2>{{ selected.action }}</h2>
+            <code>{{ selected.id }}</code>
+          </div>
+          <button
+            class="icon-button"
+            title="关闭"
+            aria-label="关闭"
+            @click="selected = null"
+          >
+            <X />
+          </button>
+        </header>
+      </template>
+      <section v-if="selected" class="detail-panel">
+        <dl class="detail-grid">
+          <div>
+            <dt>时间</dt>
+            <dd>{{ formatDate(selected.created_at) }}</dd>
+          </div>
+          <div>
+            <dt>操作者</dt>
+            <dd>{{ selected.actor_type }} / {{ selected.actor_id || "-" }}</dd>
+          </div>
+          <div>
+            <dt>资源</dt>
+            <dd>
+              {{ selected.resource_type }} / {{ selected.resource_id || "-" }}
+            </dd>
+          </div>
+          <div>
+            <dt>请求 ID</dt>
+            <dd>
+              <code>{{ selected.request_id || "-" }}</code>
+            </dd>
+          </div>
+        </dl>
+        <h3>变更摘要</h3>
+        <pre class="json-view">{{
+          JSON.stringify(selected.summary, null, 2)
+        }}</pre>
+      </section>
+    </el-dialog>
   </section>
 </template>

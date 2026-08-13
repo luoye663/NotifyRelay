@@ -281,7 +281,7 @@ test("live service login, session recovery, token and logout", async ({
   );
   expect(lateDigest).toEqual({ status: 409, code: "DIGEST_WINDOW_CLOSED" });
   await expect(digestRow).toContainText("flushed", { timeout: 5_000 });
-  await digestRow.getByRole("button", { name: "详情" }).click();
+  await digestRow.click();
   await expect(page.getByText("输出投递：", { exact: false })).toBeVisible();
   const cursorAccepted = await page.evaluate(
     async ({ project, token }) => {
@@ -532,14 +532,15 @@ test("live service login, session recovery, token and logout", async ({
     .click();
   await expect(editedAfterDelivery).toContainText("已归档");
   await navigate(page, "Templates");
+  await page.getByRole("button", { name: /内置模板/ }).click();
   const generic = page
     .locator(".template-row")
-    .filter({
-      has: page.locator(".channel-state", { hasText: /^内置$/ }),
-    })
     .filter({ hasText: "Generic JSON" });
-  await expect(generic).toContainText("内置");
-  await generic.getByRole("button", { name: "克隆" }).click();
+  await generic.getByRole("button", { name: "预览模板" }).click();
+  await expect(
+    page.getByRole("heading", { name: "预览内置模板" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "克隆并编辑" }).click();
   await expect(page.getByRole("heading", { name: "编辑模板" })).toBeVisible();
   await page.getByLabel("模板名称").fill(`generic-${testInfo.project.name}`);
   await page

@@ -476,9 +476,10 @@ test("completes setup and reaches the authenticated console", async ({
   await expect(page.locator(".channel-row")).toContainText("fake channel");
   if (await menu.isVisible()) await menu.click();
   await page.getByRole("link", { name: "消息模板" }).click();
+  await page.getByRole("button", { name: /内置模板/ }).click();
   await page
     .locator(".template-row")
-    .getByRole("button", { name: "克隆" })
+    .getByRole("button", { name: "预览模板" })
     .click();
   if ((page.viewportSize()?.width ?? 0) <= 760) {
     await page.getByRole("button", { name: "预览", exact: true }).click();
@@ -487,6 +488,7 @@ test("completes setup and reaches the authenticated console", async ({
   await expect(page.locator(".payload-preview")).toContainText(
     "数据库延迟过高",
   );
+  await page.getByRole("button", { name: "克隆并编辑" }).click();
   if (process.env.CAPTURE_SCREENSHOTS) {
     await page.screenshot({
       path: `/tmp/opencode/notifyrelay-template-${testInfo.project.name}.png`,

@@ -633,6 +633,38 @@ small {
 .template-page-heading {
   align-items: center;
 }
+.template-source-tabs {
+  display: flex;
+  gap: 28px;
+  border-bottom: 1px solid #aebdb6;
+}
+.template-source-tabs button {
+  min-height: 52px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: -1px;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  color: #607068;
+  background: transparent;
+  font-size: 15px;
+  font-weight: 680;
+}
+.template-source-tabs button.active {
+  border-bottom-color: #276c59;
+  color: #173f35;
+}
+.template-source-tabs button span {
+  min-width: 24px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: #607068;
+  background: #edf2ef;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .icon-command {
   display: inline-flex;
   align-items: center;
@@ -652,8 +684,10 @@ small {
   gap: 16px;
   align-items: end;
   padding: 12px 0;
-  border-top: 1px solid #d3dcd7;
   border-bottom: 1px solid #d3dcd7;
+}
+.template-toolbar-builtin {
+  grid-template-columns: minmax(260px, 1fr) 220px;
 }
 .template-toolbar > label > span:not(.sr-only) {
   color: #68766f;
@@ -744,10 +778,15 @@ small {
   background: #f4f8f6;
   font-size: 12px;
 }
-.template-state.builtin {
-  border-color: #d1bd79;
-  color: #79631f;
-  background: #fffaf0;
+.template-form-section input:not([type="checkbox"]):disabled,
+.template-form-section select:disabled,
+.template-form-section textarea:disabled,
+.template-form-section input:not([type="checkbox"])[readonly],
+.template-form-section textarea[readonly] {
+  color: #52615a;
+  background: #f3f6f4;
+  cursor: default;
+  opacity: 1;
 }
 .template-state.archived {
   border-color: #d4b0ac;
@@ -809,11 +848,18 @@ small {
   gap: 20px;
 }
 .template-enabled {
-  grid-template-columns: auto 42px minmax(0, 1fr);
+  grid-template-columns: 42px minmax(0, 1fr);
   align-items: center;
 }
 .template-enabled > span:first-child {
   grid-column: 1 / -1;
+}
+.template-enabled > small {
+  min-width: 0;
+}
+.switch-control input:disabled + span {
+  cursor: default;
+  opacity: 0.68;
 }
 .template-content-fields,
 .variable-list {
@@ -1035,6 +1081,9 @@ small {
   .variable-name,
   .variable-default {
     grid-column: 1 / -1;
+  }
+  .template-source-tabs {
+    gap: 20px;
   }
 }
 
@@ -3604,6 +3653,21 @@ body,
   background: transparent;
 }
 
+.record-clickable {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.record-clickable:hover,
+.record-clickable:focus-visible {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.record-clickable:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+
 .filter-bar,
 .template-toolbar,
 .token-toolbar {
@@ -3904,6 +3968,14 @@ textarea:disabled,
   background: rgba(255, 255, 255, 0.42);
   font-family: var(--mono);
   line-height: 1.55;
+}
+
+.audit-summary-preview {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-form > section,

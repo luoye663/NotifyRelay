@@ -44,7 +44,10 @@ async function mountPage(path: string, component: Component) {
   await router.isReady();
   return {
     router,
-    wrapper: mount(component, { global: { plugins: [router] } }),
+    wrapper: mount(component, {
+      props: path.startsWith("/dead-letters") ? { initialMode: "dead" } : {},
+      global: { plugins: [router] },
+    }),
   };
 }
 
@@ -84,6 +87,40 @@ describe("record pages", () => {
     },
   );
 
+  it.each(["/deliveries", "/dead-letters"])(
+    "opens delivery details from the row on %s",
+    async (path) => {
+      const item = {
+        id: "delivery-1",
+        message_id: "message-1",
+        channel_id: "channel-1",
+        channel_name: "Ops",
+        provider_type: "webhook",
+        kind: "immediate",
+        status: "succeeded",
+        attempt_count: 1,
+        max_attempts: 3,
+        available_at: "2026-01-01T00:00:00Z",
+      };
+      vi.mocked(deliveryAPI.list).mockResolvedValue({
+        items: [item],
+      });
+      vi.mocked(deliveryAPI.get).mockResolvedValue({
+        ...item,
+        attempts: [],
+      });
+      const { wrapper } = await mountPage(path, DeliveriesPage);
+      await flushPromises();
+
+      await wrapper.get(".delivery-row").trigger("click");
+      await flushPromises();
+
+      expect(deliveryAPI.get).toHaveBeenCalledWith("delivery-1");
+      expect(wrapper.find(".row-actions button").exists()).toBe(false);
+      wrapper.unmount();
+    },
+  );
+
   it("updates the digest filter through Vue Router and preserves other query", async () => {
     vi.mocked(digestAPI.list).mockResolvedValue({ items: [] });
     const { router, wrapper } = await mountPage(
@@ -116,7 +153,7 @@ describe("record pages", () => {
       DeliveriesPage,
       deliveryAPI.list,
       deliveryAPI.get,
-      ".row-actions .secondary",
+      ".delivery-row",
     ],
     [
       "digest",
@@ -124,7 +161,7 @@ describe("record pages", () => {
       DigestsPage,
       digestAPI.list,
       digestAPI.get,
-      ".row-actions .secondary",
+      ".digest-row",
     ],
   ] as const)(
     "reports a failed %s detail request in place",

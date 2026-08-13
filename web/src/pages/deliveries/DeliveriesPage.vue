@@ -304,8 +304,16 @@ watch(
       <article
         v-for="item in items"
         :key="item.id"
-        :class="['delivery-row', { 'is-selectable': mode === 'dead' }]"
+        :class="[
+          'delivery-row',
+          'record-clickable',
+          { 'is-selectable': mode === 'dead' },
+        ]"
         role="row"
+        tabindex="0"
+        @click="inspect(item)"
+        @keydown.enter="inspect(item)"
+        @keydown.space.prevent="inspect(item)"
       >
         <input
           v-if="mode === 'dead'"
@@ -313,6 +321,8 @@ watch(
           class="delivery-select"
           :checked="checked.includes(item.id)"
           :aria-label="`选择 ${item.id}`"
+          @click.stop
+          @keydown.stop
           @change="toggle(item.id, ($event.target as HTMLInputElement).checked)"
         />
         <div class="channel-main" data-label="通道" role="cell">
@@ -330,8 +340,7 @@ watch(
           role="cell"
           >{{ displayStatus(item.status) }}</span
         >
-        <div class="row-actions" role="cell">
-          <button class="secondary" @click="inspect(item)">详情</button>
+        <div class="row-actions" role="cell" @click.stop @keydown.stop>
           <button
             v-if="item.status === 'retry'"
             class="secondary"

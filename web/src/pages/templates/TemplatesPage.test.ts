@@ -1,6 +1,20 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMemoryHistory, createRouter } from "vue-router";
 import TemplatesPage from "./TemplatesPage.vue";
+
+async function mountPage(path = "/templates") {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/templates", component: TemplatesPage }],
+  });
+  await router.push(path);
+  await router.isReady();
+  return {
+    router,
+    wrapper: mount(TemplatesPage, { global: { plugins: [router] } }),
+  };
+}
 
 describe("TemplatesPage", () => {
   afterEach(() => {
@@ -73,18 +87,34 @@ describe("TemplatesPage", () => {
       return { ok: true, json: async () => ({ data: { items: [builtin] } }) };
     });
     vi.stubGlobal("fetch", fetchMock);
-    const wrapper = mount(TemplatesPage);
+    const { router, wrapper } = await mountPage();
     await flushPromises();
+    expect(wrapper.text()).not.toContain("Generic JSON");
+    await wrapper
+      .get(".template-source-tabs button:last-child")
+      .trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.query.source).toBe("builtin");
     expect(wrapper.text()).toContain("Generic JSON");
-    await wrapper.get('[aria-label="克隆模板"]').trigger("click");
+    await wrapper.get('[aria-label="预览模板"]').trigger("click");
     await flushPromises();
-    expect(wrapper.get("h1").text()).toBe("编辑模板");
-    await wrapper.get(".preview-pane button").trigger("click");
+    expect(wrapper.get("h1").text()).toBe("预览内置模板");
+    expect(
+      wrapper.find(".template-form-grid input").attributes("readonly"),
+    ).toBe("");
+    expect(wrapper.find(".heading-actions button.primary").text()).toContain(
+      "克隆并编辑",
+    );
+    await wrapper.get('[aria-label="刷新预览"]').trigger("click");
     await flushPromises();
     expect(wrapper.get(".payload-preview").text()).toContain(
       "Database latency high",
     );
     expect(wrapper.html()).not.toContain("v-html");
+    await wrapper.get(".heading-actions button.primary").trigger("click");
+    await flushPromises();
+    expect(router.currentRoute.value.query.source).toBe("custom");
+    expect(wrapper.get("h1").text()).toBe("编辑模板");
   });
 
   it("creates a typed preview field for a custom template variable", async () => {
@@ -135,7 +165,7 @@ describe("TemplatesPage", () => {
       },
     );
     vi.stubGlobal("fetch", fetchMock);
-    const wrapper = mount(TemplatesPage);
+    const { wrapper } = await mountPage();
     await flushPromises();
     await wrapper.get(".heading-actions .primary").trigger("click");
     await wrapper.get(".template-body").setValue("{{ .Content1 }}");

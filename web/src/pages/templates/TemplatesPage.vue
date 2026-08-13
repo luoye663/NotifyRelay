@@ -4,12 +4,14 @@ import {
   Archive,
   ArrowLeft,
   Copy,
+  Eye,
   Pencil,
   Plus,
   RefreshCw,
   Search,
   Trash2,
 } from "lucide-vue-next";
+import { useRoute, useRouter } from "vue-router";
 import { listProviderTypes } from "../../providers/api";
 import type { ProviderDefinition } from "../../providers/types";
 import { APIError } from "../../api/client";
@@ -43,12 +45,20 @@ type SampleMessage = {
   scheduled_at: string;
 };
 
+type TemplateSource = "custom" | "builtin";
+
+const route = useRoute();
+const router = useRouter();
+
 const items = ref<MessageTemplate[]>([]);
 const providers = ref<ProviderDefinition[]>([]);
 const providerFilter = ref("");
 const statusFilter = ref<"active" | "archived" | "all">("active");
 const searchText = ref("");
-const mode = ref<"list" | "edit">("list");
+const source = ref<TemplateSource>(
+  route.query.source === "builtin" ? "builtin" : "custom",
+);
+const mode = ref<"list" | "edit" | "builtin-preview">("list");
 const mobilePane = ref<"edit" | "preview">("edit");
 const editing = ref<MessageTemplate | null>(null);
 const loading = ref(true);
@@ -88,15 +98,21 @@ const supportedFormats = computed(() => {
     return [...new Set([...formats, "markdown_v2"])];
   return formats;
 });
+const isBuiltinPreview = computed(() => mode.value === "builtin-preview");
+const isWorkspace = computed(() => mode.value !== "list");
 const visibleItems = computed(() => {
   const query = searchText.value.trim().toLocaleLowerCase();
   return items.value.filter((item) => {
+    const sourceMatches =
+      source.value === "builtin" ? item.is_builtin : !item.is_builtin;
     const statusMatches =
+      source.value === "builtin" ||
       statusFilter.value === "all" ||
       (statusFilter.value === "archived"
         ? !!item.archived_at
         : !item.archived_at);
     return (
+      sourceMatches &&
       statusMatches &&
       (!providerFilter.value || item.provider_type === providerFilter.value) &&
       (!query ||
@@ -109,7 +125,11 @@ const payloadText = computed(() =>
   preview.value ? JSON.stringify(preview.value.payload, null, 2) : "",
 );
 
-onMounted(load);
+onMounted(async () => {
+  if (route.query.source !== source.value)
+    await router.replace({ query: { ...route.query, source: source.value } });
+  await load();
+});
 onBeforeUnmount(() => {
   globalThis.clearTimeout(previewTimer);
   globalThis.clearTimeout(analyzeTimer);
@@ -135,17 +155,23 @@ watch(
 watch(
   sample,
   () => {
-    if (mode.value !== "edit" || sampleMode.value !== "form") return;
+    if (!isWorkspace.value || sampleMode.value !== "form") return;
     globalThis.clearTimeout(previewTimer);
     previewTimer = globalThis.setTimeout(() => void runPreview(), 500);
   },
   { deep: true },
 );
 watch(sampleText, () => {
-  if (mode.value !== "edit" || sampleMode.value !== "json") return;
+  if (!isWorkspace.value || sampleMode.value !== "json") return;
   globalThis.clearTimeout(previewTimer);
   previewTimer = globalThis.setTimeout(() => void runPreview(), 500);
 });
+watch(
+  () => route.query.source,
+  (value) => {
+    source.value = value === "builtin" ? "builtin" : "custom";
+  },
+);
 
 function defaultSample(): SampleMessage {
   return {
@@ -208,7 +234,7 @@ async function load() {
     loading.value = false;
   }
 }
-function edit(item?: MessageTemplate) {
+function populateDraft(item?: MessageTemplate) {
   editing.value = item ?? null;
   const defaultProvider = providers.value[0]?.type ?? "fake";
   draft.value = item
@@ -237,13 +263,26 @@ function edit(item?: MessageTemplate) {
   error.value = "";
   notice.value = "";
   sampleMode.value = "form";
+}
+function edit(item?: MessageTemplate) {
+  populateDraft(item);
   mode.value = "edit";
   scheduleAnalyze();
 }
+function previewBuiltin(item: MessageTemplate) {
+  populateDraft(item);
+  mode.value = "builtin-preview";
+  void runPreview();
+}
 function backToList() {
   mode.value = "list";
+  editing.value = null;
   error.value = "";
   previewError.value = "";
+}
+async function setSource(next: TemplateSource) {
+  source.value = next;
+  await router.replace({ query: { ...route.query, source: next } });
 }
 function providerChanged() {
   const next = supportedFormats.value[0];
@@ -299,7 +338,10 @@ async function action(item: MessageTemplate, name: "clone" | "archive") {
     notice.value = name === "clone" ? "模板已克隆，可编辑副本" : "模板已归档";
     if (name === "archive") statusFilter.value = "archived";
     await load();
-    if (name === "clone" && "id" in result) edit(result);
+    if (name === "clone" && "id" in result) {
+      await setSource("custom");
+      edit(result);
+    }
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "操作失败";
   } finally {
@@ -491,19 +533,29 @@ async function refreshPreview() {
       <div>
         <p class="eyebrow">消息编排</p>
         <h1>
-          {{ mode === "list" ? "消息模板" : editing ? "编辑模板" : "新建模板" }}
+          {{
+            mode === "list"
+              ? "消息模板"
+              : mode === "builtin-preview"
+                ? "预览内置模板"
+                : editing
+                  ? "编辑模板"
+                  : "新建模板"
+          }}
         </h1>
         <p class="subtle">
           {{
             mode === "list"
               ? "管理通知内容、格式和运行时变量。"
-              : "配置模板内容，并使用示例消息验证最终输出。"
+              : mode === "builtin-preview"
+                ? "查看系统提供的模板，并使用示例消息验证最终输出。"
+                : "配置模板内容，并使用示例消息验证最终输出。"
           }}
         </p>
       </div>
       <div class="heading-actions">
         <button
-          v-if="mode === 'edit'"
+          v-if="mode !== 'list'"
           class="secondary icon-command"
           @click="backToList"
         >
@@ -517,7 +569,19 @@ async function refreshPreview() {
         >
           {{ busy ? "保存中..." : "保存模板" }}
         </button>
-        <button v-else class="primary icon-command" @click="edit()">
+        <button
+          v-if="mode === 'builtin-preview' && editing"
+          class="primary icon-command"
+          :disabled="busy"
+          @click="action(editing, 'clone')"
+        >
+          <Copy />克隆并编辑
+        </button>
+        <button
+          v-if="mode === 'list'"
+          class="primary icon-command"
+          @click="edit()"
+        >
           <Plus />新建模板
         </button>
       </div>
@@ -526,7 +590,30 @@ async function refreshPreview() {
     <p v-if="notice" class="validation-success" role="status">{{ notice }}</p>
 
     <template v-if="mode === 'list'">
-      <div class="template-toolbar">
+      <nav class="template-source-tabs" aria-label="模板来源">
+        <button
+          :class="{ active: source === 'custom' }"
+          :aria-current="source === 'custom' ? 'page' : undefined"
+          @click="setSource('custom')"
+        >
+          自定义模板
+          <span>{{ items.filter((item) => !item.is_builtin).length }}</span>
+        </button>
+        <button
+          :class="{ active: source === 'builtin' }"
+          :aria-current="source === 'builtin' ? 'page' : undefined"
+          @click="setSource('builtin')"
+        >
+          内置模板
+          <span>{{ items.filter((item) => item.is_builtin).length }}</span>
+        </button>
+      </nav>
+      <div
+        :class="[
+          'template-toolbar',
+          { 'template-toolbar-builtin': source === 'builtin' },
+        ]"
+      >
         <label class="template-search"
           ><span class="sr-only">搜索模板</span><Search /><input
             v-model="searchText"
@@ -545,7 +632,11 @@ async function refreshPreview() {
             </option>
           </select></label
         >
-        <div class="template-status-tabs" aria-label="模板状态">
+        <div
+          v-if="source === 'custom'"
+          class="template-status-tabs"
+          aria-label="模板状态"
+        >
           <button
             :class="{ active: statusFilter === 'active' }"
             @click="statusFilter = 'active'"
@@ -586,23 +677,21 @@ async function refreshPreview() {
             }}</span
             ><small>{{ item.provider_type }}</small>
           </div>
-          <span
-            :class="[
-              'template-state',
-              { archived: item.archived_at, builtin: item.is_builtin },
-            ]"
-            >{{
-              item.archived_at
-                ? "已归档"
-                : item.is_builtin
-                  ? "内置"
-                  : item.enabled
-                    ? "已启用"
-                    : "已停用"
-            }}</span
-          >
+          <span :class="['template-state', { archived: item.archived_at }]">{{
+            item.archived_at ? "已归档" : item.enabled ? "已启用" : "已停用"
+          }}</span>
           <span class="template-reference">{{ item.reference_count }}</span>
           <div class="template-icon-actions">
+            <button
+              v-if="item.is_builtin"
+              class="icon-button"
+              title="预览模板"
+              aria-label="预览模板"
+              :disabled="busy"
+              @click="previewBuiltin(item)"
+            >
+              <Eye />
+            </button>
             <button
               v-if="!item.is_builtin && !item.archived_at"
               class="icon-button"
@@ -649,7 +738,11 @@ async function refreshPreview() {
           </div>
         </article>
         <p v-if="!loading && visibleItems.length === 0" class="empty-list">
-          没有符合条件的模板
+          {{
+            source === "custom" && !searchText && !providerFilter
+              ? "还没有自定义模板，可新建模板或从内置模板克隆。"
+              : "没有符合条件的模板"
+          }}
         </p>
       </div>
     </template>
@@ -662,7 +755,7 @@ async function refreshPreview() {
           :aria-pressed="mobilePane === 'edit'"
           @click="mobilePane = 'edit'"
         >
-          编辑
+          {{ isBuiltinPreview ? "模板" : "编辑" }}
         </button>
         <button
           type="button"
@@ -688,13 +781,14 @@ async function refreshPreview() {
             <label
               >模板名称<input
                 v-model="draft.name"
+                :readonly="isBuiltinPreview"
                 maxlength="128"
                 placeholder="例如：生产环境延迟告警"
             /></label>
             <label
               >服务提供方<select
                 v-model="draft.provider_type"
-                :disabled="!!editing"
+                :disabled="!!editing || isBuiltinPreview"
                 @change="providerChanged"
               >
                 <option
@@ -707,7 +801,10 @@ async function refreshPreview() {
               </select></label
             >
             <label
-              >消息格式<select v-model="draft.format" :disabled="!!editing">
+              >消息格式<select
+                v-model="draft.format"
+                :disabled="!!editing || isBuiltinPreview"
+              >
                 <option
                   v-for="format in supportedFormats"
                   :key="format"
@@ -722,6 +819,7 @@ async function refreshPreview() {
               ><span class="switch-control"
                 ><input
                   v-model="draft.enabled"
+                  :disabled="isBuiltinPreview"
                   type="checkbox" /><span></span></span
               ><small>{{
                 draft.enabled ? "保存后可用于投递" : "暂不用于投递"
@@ -740,6 +838,7 @@ async function refreshPreview() {
               >主题模板 <small>主要用于邮件主题，可留空</small
               ><input
                 v-model="draft.subject_template"
+                :readonly="isBuiltinPreview"
                 class="code-input"
                 placeholder="{{ .Title }}"
             /></label>
@@ -747,12 +846,14 @@ async function refreshPreview() {
               >标题模板 <small>支持标题的平台会使用此内容</small
               ><input
                 v-model="draft.title_template"
+                :readonly="isBuiltinPreview"
                 class="code-input"
                 placeholder="{{ .Title }}"
             /></label>
             <label
               >正文模板<textarea
                 v-model="draft.body_template"
+                :readonly="isBuiltinPreview"
                 class="code-input template-body"
                 spellcheck="false"
               ></textarea>
@@ -790,6 +891,7 @@ async function refreshPreview() {
               <label
                 >类型<select
                   v-model="definition.type"
+                  :disabled="isBuiltinPreview"
                   @change="variableTypeChanged(definition)"
                 >
                   <option value="text">文本</option>
@@ -801,12 +903,14 @@ async function refreshPreview() {
               <label class="compact-check"
                 ><input
                   v-model="definition.required"
+                  :disabled="isBuiltinPreview"
                   type="checkbox"
                 />必填</label
               >
               <label class="compact-check"
                 ><input
                   v-model="definition.has_default"
+                  :disabled="isBuiltinPreview"
                   type="checkbox"
                   @change="defaultToggled(definition)"
                 />默认值</label
@@ -816,18 +920,24 @@ async function refreshPreview() {
                 ><textarea
                   v-if="definition.type === 'json'"
                   v-model="defaultJSONValues[definition.name]"
+                  :readonly="isBuiltinPreview"
                   class="code-input"
                 ></textarea
                 ><select
                   v-else-if="definition.type === 'boolean'"
                   v-model="definition.default"
+                  :disabled="isBuiltinPreview"
                 >
                   <option :value="true">true</option>
                   <option :value="false">false</option></select
                 ><input
                   v-else-if="definition.type === 'number'"
                   v-model.number="definition.default"
-                  type="number" /><input v-else v-model="definition.default"
+                  :readonly="isBuiltinPreview"
+                  type="number" /><input
+                  v-else
+                  v-model="definition.default"
+                  :readonly="isBuiltinPreview"
               /></label>
             </article>
           </div>

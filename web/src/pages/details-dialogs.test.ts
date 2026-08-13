@@ -5,6 +5,8 @@ import type { Component } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import DeliveriesPage from "./deliveries/DeliveriesPage.vue";
+import DigestsPage from "./digests/DigestsPage.vue";
+import AuditPage from "./audit/AuditPage.vue";
 import MessagesPage from "./messages/MessagesPage.vue";
 
 function response(data: unknown) {
@@ -126,12 +128,79 @@ describe("record detail dialogs", () => {
     const wrapper = await mountPage("/deliveries", DeliveriesPage);
     await flushPromises();
 
-    await wrapper.get(".row-actions .secondary").trigger("click");
+    await wrapper.get(".delivery-row").trigger("click");
     await flushPromises();
 
     expect(wrapper.findComponent(ElDialog).props("modelValue")).toBe(true);
     expect(wrapper.text()).toContain("投递详情");
     expect(wrapper.text()).toContain("HTTP_500");
+    wrapper.unmount();
+  });
+
+  it("opens a digest detail by clicking its row", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        const digest = {
+          id: "digest-1",
+          aggregation_key: "ops",
+          channel_name: "Ops",
+          status: "flushed",
+          window_start: "2026-01-01T00:00:00Z",
+          window_end: "2026-01-01T01:00:00Z",
+          item_count: 2,
+          stored_count: 1,
+          dropped_count: 1,
+          output_delivery_id: "delivery-1",
+          items: [],
+        };
+        return response(
+          path.endsWith("/digest-1") ? digest : { items: [digest] },
+        );
+      }),
+    );
+    const wrapper = await mountPage("/digests", DigestsPage);
+    await flushPromises();
+
+    await wrapper.get(".digest-row").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.findComponent(ElDialog).props("modelValue")).toBe(true);
+    expect(wrapper.text()).toContain("摘要详情");
+    expect(wrapper.text()).toContain("delivery-1");
+    wrapper.unmount();
+  });
+
+  it("opens an audit detail from data already present in the row", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        response({
+          items: [
+            {
+              id: "audit-1",
+              actor_type: "admin",
+              actor_id: "admin",
+              action: "settings.update",
+              resource_type: "settings",
+              resource_id: "global",
+              request_id: "request-1",
+              summary: { changed: ["timezone"] },
+              created_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+        }),
+      ),
+    );
+    const wrapper = await mountPage("/audit", AuditPage);
+    await flushPromises();
+
+    await wrapper.get(".audit-row").trigger("click");
+
+    expect(wrapper.findComponent(ElDialog).props("modelValue")).toBe(true);
+    expect(wrapper.text()).toContain("审计详情");
+    expect(wrapper.text()).toContain("timezone");
     wrapper.unmount();
   });
 });

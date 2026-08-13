@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { X } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { digestAPI, type DigestBucket } from "../../digests/api";
 import { displayStatus } from "../../utils/display";
@@ -17,6 +18,12 @@ const busy = ref(false);
 const loading = ref(true);
 const error = ref("");
 const detailError = ref("");
+const detailVisible = computed({
+  get: () => selected.value !== null,
+  set: (visible: boolean) => {
+    if (!visible) selected.value = null;
+  },
+});
 let timer = 0;
 
 async function load() {
@@ -129,8 +136,12 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
       <article
         v-for="item in items"
         :key="item.id"
-        class="digest-row"
+        class="digest-row record-clickable"
         role="row"
+        tabindex="0"
+        @click="inspect(item)"
+        @keydown.enter="inspect(item)"
+        @keydown.space.prevent="inspect(item)"
       >
         <div class="channel-main" role="cell">
           <span :class="['status-dot', item.status]"></span>
@@ -150,8 +161,7 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
           >{{ displayStatus(item.status) }} · {{ item.item_count }} /
           {{ item.stored_count }} / {{ item.dropped_count }}</span
         >
-        <div class="row-actions" role="cell">
-          <button class="secondary" @click="inspect(item)">详情</button>
+        <div class="row-actions" role="cell" @click.stop @keydown.stop>
           <button
             v-if="item.status === 'open'"
             class="danger-command"
@@ -171,39 +181,59 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
         </div>
       </article>
     </div>
-    <section v-if="selected" class="digest-detail">
-      <header class="digest-detail-heading">
-        <div>
-          <h2>{{ selected.aggregation_key }}</h2>
-          <p v-if="selected.last_error" class="delivery-error">
-            {{ selected.last_error }}
-          </p>
-        </div>
-        <button class="secondary" @click="selected = null">关闭</button>
-      </header>
-      <dl class="digest-counts">
-        <div>
-          <dt>总数</dt>
-          <dd>{{ selected.item_count }}</dd>
-        </div>
-        <div>
-          <dt>样本</dt>
-          <dd>{{ selected.stored_count }}</dd>
-        </div>
-        <div>
-          <dt>省略</dt>
-          <dd>{{ selected.dropped_count }}</dd>
-        </div>
-      </dl>
-      <p v-if="selected.output_delivery_id">
-        <strong>输出投递：</strong>{{ selected.output_delivery_id }}
-      </p>
-      <ol class="digest-samples">
-        <li v-for="sample in selected.items" :key="sample.id">
-          <strong>{{ sample.title || "(无标题)" }}</strong>
-          <p>{{ sample.content }}</p>
-        </li>
-      </ol>
-    </section>
+    <el-dialog
+      v-model="detailVisible"
+      class="digest-detail-dialog"
+      width="760px"
+      align-center
+      destroy-on-close
+      :show-close="false"
+    >
+      <template #header>
+        <header v-if="selected" class="dialog-heading">
+          <div>
+            <p class="eyebrow">摘要详情</p>
+            <h2>{{ selected.aggregation_key }}</h2>
+            <code>{{ selected.id }}</code>
+          </div>
+          <button
+            class="icon-button"
+            title="关闭"
+            aria-label="关闭"
+            @click="selected = null"
+          >
+            <X />
+          </button>
+        </header>
+      </template>
+      <section v-if="selected" class="detail-panel">
+        <p v-if="selected.last_error" class="delivery-error">
+          {{ selected.last_error }}
+        </p>
+        <dl class="digest-counts">
+          <div>
+            <dt>总数</dt>
+            <dd>{{ selected.item_count }}</dd>
+          </div>
+          <div>
+            <dt>样本</dt>
+            <dd>{{ selected.stored_count }}</dd>
+          </div>
+          <div>
+            <dt>省略</dt>
+            <dd>{{ selected.dropped_count }}</dd>
+          </div>
+        </dl>
+        <p v-if="selected.output_delivery_id">
+          <strong>输出投递：</strong>{{ selected.output_delivery_id }}
+        </p>
+        <ol class="digest-samples">
+          <li v-for="sample in selected.items" :key="sample.id">
+            <strong>{{ sample.title || "(无标题)" }}</strong>
+            <p>{{ sample.content }}</p>
+          </li>
+        </ol>
+      </section>
+    </el-dialog>
   </section>
 </template>
