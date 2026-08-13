@@ -10,12 +10,6 @@ export default defineConfig({
     proxy: {
       "/api": {
         target: apiTarget,
-        changeOrigin: true,
-        configure(proxy) {
-          proxy.on("proxyReq", (request) =>
-            request.setHeader("Origin", apiTarget),
-          );
-        },
       },
     },
   },
