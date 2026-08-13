@@ -1,4 +1,6 @@
-FROM node:24 AS web-build
+# syntax=docker/dockerfile:1
+
+FROM --platform=$BUILDPLATFORM node:24 AS web-build
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN corepack enable && corepack prepare pnpm@11.5.1 --activate \
@@ -6,18 +8,23 @@ RUN corepack enable && corepack prepare pnpm@11.5.1 --activate \
 COPY web/ ./
 RUN pnpm build
 
-FROM golang:1.26 AS go-build
+FROM --platform=$BUILDPLATFORM golang:1.26 AS go-build
 WORKDIR /src
 ARG GOPROXY=https://proxy.golang.org|https://goproxy.cn|direct
 ENV GOPROXY=${GOPROXY}
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,id=notifyrelay-go-mod,target=/go/pkg/mod \
+    go mod download
 COPY . .
 COPY --from=web-build /src/web/dist ./web/dist
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
-RUN CGO_ENABLED=0 go build -trimpath \
+RUN --mount=type=cache,id=notifyrelay-go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=notifyrelay-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=${VERSION} -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=${COMMIT} -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
     -o /out/notifyd ./cmd/notifyd \
     && cd /out && sha256sum notifyd > notifyd.sha256
