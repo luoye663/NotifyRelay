@@ -506,7 +506,6 @@ async function runPreview() {
   <section class="channel-workspace route-workspace">
     <header class="workspace-heading">
       <div>
-        <p class="eyebrow">路由管理</p>
         <h1>
           {{
             mode === "list" ? "路由规则" : draft.id ? "编辑路由" : "新建路由"
@@ -624,243 +623,262 @@ async function runPreview() {
           ]"
           @submit.prevent="save"
         >
-          <section class="route-section">
-            <h2>基本设置</h2>
-            <p class="section-help">
-              优先级数字越小越先执行；命中后停止表示不再检查后续路由。
-            </p>
-            <div class="field-grid">
-              <label
-                >路由名称<input v-model="draft.name" maxlength="128"
-              /></label>
-              <label
-                >优先级<input v-model.number="draft.priority" type="number"
-              /></label>
-            </div>
-            <div class="route-switches">
-              <label
-                ><input
-                  v-model="draft.enabled"
-                  type="checkbox"
-                />启用路由</label
-              >
-              <label
-                ><input
-                  v-model="draft.stop_on_match"
-                  type="checkbox"
-                />命中后停止</label
-              >
-            </div>
-          </section>
-
-          <p class="logic-note">
-            三个条件组可以同时使用，最终按“全部满足 AND 任一满足 AND
-            均不满足”判断。
-          </p>
-          <section
-            v-for="[group, title, description] in groups"
-            :key="group"
-            class="route-section"
-          >
-            <header class="section-heading">
-              <h2>{{ title }}</h2>
-              <button
-                type="button"
-                class="icon-button"
-                title="添加条件"
-                aria-label="添加条件"
-                @click="addCondition(group)"
-              >
-                <Plus />
-              </button>
-            </header>
-            <p class="section-help">{{ description }}</p>
-            <p v-if="!draft.match[group].length" class="empty-inline">
-              未添加条件
-            </p>
-            <div
-              v-for="(condition, index) in draft.match[group]"
-              :key="`${group}-${index}`"
-              class="condition-row"
-            >
-              <select
-                :value="
-                  condition.field.startsWith('metadata.')
-                    ? 'metadata'
-                    : condition.field
-                "
-                aria-label="条件字段"
-                @change="selectConditionField(condition, selectedValue($event))"
-              >
-                <option
-                  v-for="[value, label] in conditionFields"
-                  :key="value"
-                  :value="value"
-                >
-                  {{ label }}
-                </option>
-              </select>
-              <input
-                v-if="condition.field.startsWith('metadata.')"
-                v-model="condition.field"
-                aria-label="元数据字段路径"
-                placeholder="metadata.service.name"
-              />
-              <select v-model="condition.op" aria-label="条件运算符">
-                <option
-                  v-for="[value, label] in operations"
-                  :key="value"
-                  :value="value"
-                >
-                  {{ label }}
-                </option>
-              </select>
-              <input
-                v-if="condition.op !== 'exists'"
-                v-model="condition.value"
-                :placeholder="
-                  isMultiValue(condition.op) ? '使用逗号分隔' : '匹配值'
-                "
-                :aria-label="
-                  isMultiValue(condition.op) ? '多个匹配值' : '匹配值'
-                "
-              />
-              <span v-else class="condition-value-empty">无需匹配值</span>
-              <button
-                type="button"
-                class="icon-button"
-                title="删除条件"
-                aria-label="删除条件"
-                @click="removeCondition(group, index)"
-              >
-                <Trash2 />
-              </button>
-            </div>
-          </section>
-
-          <section class="route-section">
-            <header class="section-heading">
-              <h2>投递目标</h2>
-              <button
-                type="button"
-                class="icon-button"
-                title="添加投递目标"
-                aria-label="添加投递目标"
-                @click="addTarget"
-              >
-                <Plus />
-              </button>
-            </header>
-            <p class="section-help">
-              路由命中后，消息将使用所选模板发送到以下通知通道。
-            </p>
-            <p v-if="!draft.targets.length" class="empty-inline">
-              未添加投递目标
-            </p>
-            <article
-              v-for="(target, index) in draft.targets"
-              :key="target.id ?? index"
-              class="target-editor"
-            >
-              <header>
-                <strong>目标 {{ index + 1 }}</strong
-                ><button
-                  type="button"
-                  class="icon-button"
-                  title="删除投递目标"
-                  aria-label="删除投递目标"
-                  @click="removeTarget(index)"
-                >
-                  <Trash2 />
-                </button>
+          <section class="route-step" data-step="1">
+            <span class="step-marker" aria-hidden="true">1</span>
+            <div class="step-content">
+              <header class="step-heading">
+                <h2>基本设置</h2>
+                <p>设置路由名称、执行顺序和启用状态。</p>
               </header>
               <div class="field-grid">
                 <label
-                  >通知通道<select v-model="target.channel_id">
-                    <option value="">选择通道</option>
-                    <option
-                      v-for="channel in channels"
-                      :key="channel.id"
-                      :value="channel.id"
-                    >
-                      {{ channel.name
-                      }}{{ channel.archived_at ? "（已归档）" : "" }}
-                    </option>
-                  </select></label
-                >
-                <label
-                  >消息模板<select v-model="target.template_id">
-                    <option value="">选择模板</option>
-                    <option
-                      v-for="template in templatesFor(target)"
-                      :key="template.id"
-                      :value="template.id"
-                    >
-                      {{ template.name }}
-                    </option>
-                  </select></label
-                >
-                <label
-                  >投递方式<select
-                    v-model="target.delivery_mode"
-                    @change="setDeliveryMode(target)"
-                  >
-                    <option value="immediate">即时投递</option>
-                    <option value="digest">摘要投递</option>
-                  </select></label
-                >
-                <label
-                  >投递优先级<input
-                    v-model.number="target.delivery_priority"
-                    type="number"
+                  >路由名称<input v-model="draft.name" maxlength="128"
                 /></label>
                 <label
-                  >最大重试次数<input
-                    :value="target.max_attempts_override ?? ''"
-                    type="number"
-                    min="1"
-                    @input="setMaxAttempts(target, $event)"
+                  >优先级<input v-model.number="draft.priority" type="number"
                 /></label>
               </div>
+              <p class="field-hint">优先级数字越小越先执行。</p>
               <div class="route-switches">
                 <label
                   ><input
-                    v-model="target.enabled"
+                    v-model="draft.enabled"
                     type="checkbox"
-                  />启用目标</label
+                  />启用路由</label
+                >
+                <label
+                  ><input
+                    v-model="draft.stop_on_match"
+                    type="checkbox"
+                  />命中后停止</label
                 >
               </div>
+            </div>
+          </section>
+
+          <section class="route-step match-section" data-step="2">
+            <span class="step-marker" aria-hidden="true">2</span>
+            <div class="step-content">
+              <header class="step-heading">
+                <h2>匹配条件</h2>
+                <p>
+                  三组条件共同判断消息是否命中：全部满足 AND 任一满足 AND
+                  均不满足。
+                </p>
+              </header>
               <div
-                v-if="target.delivery_mode === 'digest'"
-                class="field-grid digest-fields"
+                v-for="[group, title, description] in groups"
+                :key="group"
+                class="condition-group"
               >
-                <label
-                  >聚合窗口（毫秒）<input
-                    v-model.number="target.aggregate_window_ms"
-                    type="number"
-                    min="1000"
-                    max="3600000"
-                /></label>
-                <label
-                  >最大条数<input
-                    v-model.number="target.aggregate_max_items"
-                    type="number"
-                    min="1"
-                    max="1000"
-                /></label>
-                <label
-                  >聚合键模板<input
-                    v-model="target.aggregate_key_template"
-                    :placeholder="'{{ .RouteKey }}'"
-                /></label>
-                <label
-                  >溢出策略<select v-model="target.aggregate_overflow">
-                    <option value="count_only">仅计数</option>
-                    <option value="drop_oldest_sample">丢弃最早样本</option>
-                  </select></label
+                <header class="condition-group-heading">
+                  <div>
+                    <h3>{{ title }}</h3>
+                    <p>{{ description }}</p>
+                  </div>
+                  <button
+                    type="button"
+                    class="icon-button"
+                    title="添加条件"
+                    aria-label="添加条件"
+                    @click="addCondition(group)"
+                  >
+                    <Plus />
+                  </button>
+                </header>
+                <p v-if="!draft.match[group].length" class="empty-inline">
+                  未添加条件
+                </p>
+                <div
+                  v-for="(condition, index) in draft.match[group]"
+                  :key="`${group}-${index}`"
+                  class="condition-row"
                 >
+                  <select
+                    :value="
+                      condition.field.startsWith('metadata.')
+                        ? 'metadata'
+                        : condition.field
+                    "
+                    aria-label="条件字段"
+                    @change="
+                      selectConditionField(condition, selectedValue($event))
+                    "
+                  >
+                    <option
+                      v-for="[value, label] in conditionFields"
+                      :key="value"
+                      :value="value"
+                    >
+                      {{ label }}
+                    </option>
+                  </select>
+                  <input
+                    v-if="condition.field.startsWith('metadata.')"
+                    v-model="condition.field"
+                    aria-label="元数据字段路径"
+                    placeholder="metadata.service.name"
+                  />
+                  <select v-model="condition.op" aria-label="条件运算符">
+                    <option
+                      v-for="[value, label] in operations"
+                      :key="value"
+                      :value="value"
+                    >
+                      {{ label }}
+                    </option>
+                  </select>
+                  <input
+                    v-if="condition.op !== 'exists'"
+                    v-model="condition.value"
+                    :placeholder="
+                      isMultiValue(condition.op) ? '使用逗号分隔' : '匹配值'
+                    "
+                    :aria-label="
+                      isMultiValue(condition.op) ? '多个匹配值' : '匹配值'
+                    "
+                  />
+                  <span v-else class="condition-value-empty">无需匹配值</span>
+                  <button
+                    type="button"
+                    class="icon-button"
+                    title="删除条件"
+                    aria-label="删除条件"
+                    @click="removeCondition(group, index)"
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
               </div>
-            </article>
+            </div>
+          </section>
+
+          <section class="route-step" data-step="3">
+            <span class="step-marker" aria-hidden="true">3</span>
+            <div class="step-content">
+              <header class="step-heading step-heading-action">
+                <div>
+                  <h2>投递目标</h2>
+                  <p>选择路由命中后使用的通知通道和消息模板。</p>
+                </div>
+                <button
+                  type="button"
+                  class="icon-button"
+                  title="添加投递目标"
+                  aria-label="添加投递目标"
+                  @click="addTarget"
+                >
+                  <Plus />
+                </button>
+              </header>
+              <p v-if="!draft.targets.length" class="empty-inline">
+                未添加投递目标
+              </p>
+              <article
+                v-for="(target, index) in draft.targets"
+                :key="target.id ?? index"
+                class="target-editor"
+              >
+                <header>
+                  <strong>目标 {{ index + 1 }}</strong
+                  ><button
+                    type="button"
+                    class="icon-button"
+                    title="删除投递目标"
+                    aria-label="删除投递目标"
+                    @click="removeTarget(index)"
+                  >
+                    <Trash2 />
+                  </button>
+                </header>
+                <div class="field-grid">
+                  <label
+                    >通知通道<select v-model="target.channel_id">
+                      <option value="">选择通道</option>
+                      <option
+                        v-for="channel in channels"
+                        :key="channel.id"
+                        :value="channel.id"
+                      >
+                        {{ channel.name
+                        }}{{ channel.archived_at ? "（已归档）" : "" }}
+                      </option>
+                    </select></label
+                  >
+                  <label
+                    >消息模板<select v-model="target.template_id">
+                      <option value="">选择模板</option>
+                      <option
+                        v-for="template in templatesFor(target)"
+                        :key="template.id"
+                        :value="template.id"
+                      >
+                        {{ template.name }}
+                      </option>
+                    </select></label
+                  >
+                  <label
+                    >投递方式<select
+                      v-model="target.delivery_mode"
+                      @change="setDeliveryMode(target)"
+                    >
+                      <option value="immediate">即时投递</option>
+                      <option value="digest">摘要投递</option>
+                    </select></label
+                  >
+                  <label
+                    >投递优先级<input
+                      v-model.number="target.delivery_priority"
+                      type="number"
+                  /></label>
+                  <label
+                    >最大重试次数<input
+                      :value="target.max_attempts_override ?? ''"
+                      type="number"
+                      min="1"
+                      @input="setMaxAttempts(target, $event)"
+                  /></label>
+                </div>
+                <div class="route-switches">
+                  <label
+                    ><input
+                      v-model="target.enabled"
+                      type="checkbox"
+                    />启用目标</label
+                  >
+                </div>
+                <div
+                  v-if="target.delivery_mode === 'digest'"
+                  class="field-grid digest-fields"
+                >
+                  <label
+                    >聚合窗口（毫秒）<input
+                      v-model.number="target.aggregate_window_ms"
+                      type="number"
+                      min="1000"
+                      max="3600000"
+                  /></label>
+                  <label
+                    >最大条数<input
+                      v-model.number="target.aggregate_max_items"
+                      type="number"
+                      min="1"
+                      max="1000"
+                  /></label>
+                  <label
+                    >聚合键模板<input
+                      v-model="target.aggregate_key_template"
+                      :placeholder="'{{ .RouteKey }}'"
+                  /></label>
+                  <label
+                    >溢出策略<select v-model="target.aggregate_overflow">
+                      <option value="count_only">仅计数</option>
+                      <option value="drop_oldest_sample">丢弃最早样本</option>
+                    </select></label
+                  >
+                </div>
+              </article>
+            </div>
           </section>
           <footer class="form-actions">
             <button type="submit" class="primary" :disabled="busy">
@@ -875,12 +893,16 @@ async function runPreview() {
             { 'mobile-pane-hidden': mobilePane !== 'test' },
           ]"
         >
-          <section class="route-section">
+          <header class="test-bench-heading">
+            <p>草稿测试台</p>
+            <h2>实时验证路由</h2>
+            <span>测试内容不会随路由保存。</span>
+          </header>
+          <section class="route-section test-message-section">
             <header class="section-heading">
               <h2>测试消息</h2>
               <span v-if="previewLoading" class="preview-state">更新中</span>
             </header>
-            <p class="section-help">仅用于实时检查当前草稿，不会随路由保存。</p>
             <div class="field-grid">
               <label>标题<input v-model="message.title" /></label>
               <label

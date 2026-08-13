@@ -79,6 +79,21 @@ describe("RoutesPage", () => {
     await flushPromises();
 
     await wrapper.get("button.primary").trigger("click");
+    const steps = wrapper.findAll(".route-step");
+    expect(steps.map((step) => step.attributes("data-step"))).toEqual([
+      "1",
+      "2",
+      "3",
+    ]);
+    expect(steps.map((step) => step.get("h2").text())).toEqual([
+      "基本设置",
+      "匹配条件",
+      "投递目标",
+    ]);
+    const matchSection = wrapper.get(".match-section");
+    expect(matchSection.findAll(".condition-group")).toHaveLength(3);
+    expect(wrapper.get(".test-bench-heading h2").text()).toBe("实时验证路由");
+    expect(wrapper.text()).not.toContain("路由管理");
     await wrapper.get('[aria-label="添加条件"]').trigger("click");
     await wrapper.find(".condition-row input").setValue("ops");
     await wrapper.get('[aria-label="添加投递目标"]').trigger("click");
@@ -98,7 +113,7 @@ describe("RoutesPage", () => {
     expect(wrapper.find(".route-json").text()).toContain(
       '"aggregate_max_items": 100',
     );
-    expect(wrapper.text()).toContain("三个条件组可以同时使用");
+    expect(wrapper.text()).toContain("三组条件共同判断消息是否命中");
     expect(wrapper.text()).toContain("测试消息元数据");
 
     expect(previewBodies).not.toHaveLength(0);
