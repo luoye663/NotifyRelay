@@ -13,7 +13,7 @@ import (
 const (
 	maxForwardedBytes     = 1024
 	maxForwardedHops      = 16
-	contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+	contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; connect-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 )
 
 type SecurityConfig struct {
@@ -70,6 +70,14 @@ func RequestSecurityFromContext(ctx context.Context) RequestSecurity {
 
 func ClientIP(r *http.Request) string { return RequestSecurityFromContext(r.Context()).ClientIP }
 func IsHTTPS(r *http.Request) bool    { return RequestSecurityFromContext(r.Context()).Scheme == "https" }
+
+func RequestHostname(r *http.Request) string {
+	host := RequestSecurityFromContext(r.Context()).Host
+	if parsed, err := url.Parse("http://" + host); err == nil {
+		return strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	}
+	return ""
+}
 
 func ValidSameOrigin(r *http.Request) bool {
 	security := RequestSecurityFromContext(r.Context())

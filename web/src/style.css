@@ -222,6 +222,25 @@ small {
 .auth-form button:hover:not(:disabled) {
   background: #205748;
 }
+.turnstile-field,
+.turnstile-widget {
+  width: 100%;
+  min-width: 0;
+}
+.turnstile-field .field-error {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.auth-form .turnstile-retry {
+  width: auto;
+  min-height: 34px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-color: #bdc9c3;
+  color: #33423c;
+  background: #fff;
+  font-size: 13px;
+}
 .console-shell {
   min-height: 100vh;
   background: #f3f5f2;

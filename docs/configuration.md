@@ -46,3 +46,9 @@ Storage thresholds activate ingest protection and readiness failure; they are no
 ## Container Setup
 
 Start with `.env.example`, set a freshly generated `APP_SETUP_TOKEN`, and set the exact HTTPS `APP_PUBLIC_BASE_URL`. The Compose file uses a named volume and a fixed internal proxy network. When replacing Caddy, update `APP_TRUSTED_PROXIES` to only the actual proxy addresses.
+
+## Cloudflare Turnstile
+
+管理员可在“系统设置 > 登录安全”中动态启用 Cloudflare Turnstile。启用后，普通管理员登录必须完成挑战；首次初始化和已有会话不受影响。服务端验证请求使用全局出站 HTTP 代理设置，Cloudflare 验证服务不可达时登录会被拒绝。
+
+Site Key 会公开给登录页。Secret Key 不通过 API、审计或日志回显，但按当前存储策略以明文写入 SQLite `app_settings`，因此数据库和备份的读取者可以获得该密钥。

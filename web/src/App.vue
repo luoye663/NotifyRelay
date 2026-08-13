@@ -54,8 +54,11 @@ async function run(action: () => Promise<void>) {
         v-else
         :busy="busy"
         :error="error"
+        :turnstile-enabled="auth.loginConfig.turnstile_enabled"
+        :turnstile-site-key="auth.loginConfig.turnstile_site_key"
         @submit="
-          (username, password) => run(() => auth.login(username, password))
+          (username, password, token) =>
+            run(() => auth.login(username, password, token))
         "
       />
     </section>

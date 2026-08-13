@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/auth/login-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["loginConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/auth/logout": {
         parameters: {
             query?: never;
@@ -1023,6 +1039,11 @@ export interface components {
             /** @description Plaintext global outbound HTTP proxy URL. */
             outbound_proxy_url?: string;
             outbound_proxy_configured?: boolean;
+            turnstile_enabled: boolean;
+            turnstile_site_key?: string;
+            turnstile_secret_key?: string;
+            readonly turnstile_secret_configured?: boolean;
+            turnstile_clear_secret?: boolean;
             effective?: string[];
             restart_required?: string[];
         };
@@ -1302,6 +1323,7 @@ export interface components {
                 "application/json": {
                     username: string;
                     password: string;
+                    turnstile_token?: string;
                 };
             };
         };
@@ -1430,6 +1452,19 @@ export interface operations {
             200: components["responses"]["Success"];
             401: components["responses"]["Error"];
             429: components["responses"]["Error"];
+            503: components["responses"]["Error"];
+        };
+    };
+    loginConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
         };
     };
     logout: {

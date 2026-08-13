@@ -24,6 +24,12 @@ paths:
         "200": { $ref: "#/components/responses/Success" }
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/auth/login-config:
+    get:
+      operationId: loginConfig
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/auth/logout:
     post:
       operationId: logout
@@ -761,7 +767,11 @@ paths:
           in: query
           required: true
           schema: { type: string, minLength: 1, maxLength: 65536 }
-        - { name: route_key, in: query, schema: { type: string, maxLength: 256 } }
+        - {
+            name: route_key,
+            in: query,
+            schema: { type: string, maxLength: 256 },
+          }
       responses:
         "202": { $ref: "#/components/responses/Success" }
         "400": { $ref: "#/components/responses/Error" }
@@ -848,6 +858,7 @@ components:
             properties:
               username: { type: string }
               password: { type: string }
+              turnstile_token: { type: string, maxLength: 2048 }
     APIToken:
       required: true
       content:
@@ -977,6 +988,7 @@ components:
           timezone,
           allow_private_webhook_targets,
           use_outbound_proxy,
+          turnstile_enabled,
         ]
       properties:
         completed_days: { type: integer, minimum: 1, maximum: 3650 }
@@ -996,14 +1008,30 @@ components:
         allow_private_webhook_targets: { type: boolean }
         use_outbound_proxy: { type: boolean }
         outbound_proxy_url:
-          { type: string, maxLength: 2048, description: Plaintext global outbound HTTP proxy URL. }
+          {
+            type: string,
+            maxLength: 2048,
+            description: Plaintext global outbound HTTP proxy URL.,
+          }
         outbound_proxy_configured: { type: boolean }
+        turnstile_enabled: { type: boolean }
+        turnstile_site_key: { type: string, maxLength: 256 }
+        turnstile_secret_key: { type: string, maxLength: 256, writeOnly: true }
+        turnstile_secret_configured: { type: boolean, readOnly: true }
+        turnstile_clear_secret: { type: boolean, writeOnly: true }
         effective: { type: array, items: { type: string } }
         restart_required: { type: array, items: { type: string } }
     RuntimeMetricSample:
       type: object
       required:
-        [sampled_at, memory_rss_bytes, memory_heap_bytes, cpu_percent, gc_cycles, gc_pause_ns]
+        [
+          sampled_at,
+          memory_rss_bytes,
+          memory_heap_bytes,
+          cpu_percent,
+          gc_cycles,
+          gc_pause_ns,
+        ]
       properties:
         sampled_at: { type: string, format: date-time }
         memory_rss_bytes: { type: integer, format: int64, minimum: 0 }

@@ -239,6 +239,11 @@ func (s *Service) SetupRateLimited(username string, client Client) bool {
 	return s.failuresLimited(now, failureIdentity("setup:user", username), "setup:ip:"+client.IPAddress)
 }
 
+func (s *Service) LoginRateLimited(username string, client Client) bool {
+	now := s.clock.Now()
+	return s.failuresLimited(now, failureIdentity("user", strings.TrimSpace(username)), "ip:"+client.IPAddress)
+}
+
 func (s *Service) RecordSetupFailure(ctx context.Context, username, reason string, client Client) {
 	now := s.clock.Now()
 	s.recordFailure(failureIdentity("setup:user", username), now)

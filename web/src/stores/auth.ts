@@ -12,11 +12,19 @@ export const useAuthStore = defineStore("auth", () => {
   const csrfToken = ref("");
   const setupAvailable = ref(false);
   const setupRequiresToken = ref(false);
+  const loginConfig = ref({ turnstile_enabled: false, turnstile_site_key: "" });
   const loading = ref(true);
   onUnauthorized(() => {
     user.value = null;
     csrfToken.value = "";
   });
+
+  async function refreshLoginConfig() {
+    loginConfig.value = await apiRequest<{
+      turnstile_enabled: boolean;
+      turnstile_site_key: string;
+    }>("/auth/login-config");
+  }
 
   async function initialize() {
     loading.value = true;
@@ -28,6 +36,7 @@ export const useAuthStore = defineStore("auth", () => {
       setupAvailable.value = status.available;
       setupRequiresToken.value = status.requires_token;
       if (!status.available) {
+        await refreshLoginConfig();
         try {
           const current = await apiRequest<{ user: AdminUser }>("/auth/me");
           user.value = current.user;
@@ -54,12 +63,20 @@ export const useAuthStore = defineStore("auth", () => {
     setupAvailable.value = false;
   }
 
-  async function login(username: string, password: string) {
+  async function login(
+    username: string,
+    password: string,
+    turnstileToken = "",
+  ) {
     const result = await apiRequest<{ user: AdminUser; csrf_token: string }>(
       "/auth/login",
       {
         method: "POST",
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({
+          username,
+          password,
+          turnstile_token: turnstileToken,
+        }),
       },
     );
     user.value = result.user;
@@ -73,6 +90,7 @@ export const useAuthStore = defineStore("auth", () => {
     });
     user.value = null;
     csrfToken.value = "";
+    await refreshLoginConfig();
   }
 
   return {
@@ -80,10 +98,12 @@ export const useAuthStore = defineStore("auth", () => {
     csrfToken,
     setupAvailable,
     setupRequiresToken,
+    loginConfig,
     loading,
     initialize,
     setup,
     login,
     logout,
+    refreshLoginConfig,
   };
 });

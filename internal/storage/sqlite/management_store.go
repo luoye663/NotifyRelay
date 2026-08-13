@@ -323,6 +323,7 @@ func (s ManagementStore) defaultSettings() management.Settings {
 		result.Timezone = "UTC"
 	}
 	result.Effective = []string{"completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent"}
+	result.Effective = append(result.Effective, "turnstile_enabled", "turnstile_site_key", "turnstile_secret_configured")
 	result.RestartRequired = []string{}
 	return result
 }
@@ -365,6 +366,7 @@ func (s ManagementStore) Settings(ctx context.Context) (management.Settings, err
 	}
 	result := record.Settings
 	result.OutboundProxyConfigured = result.OutboundProxyURL != "" || record.ProxyCiphertext != ""
+	result.TurnstileSecretConfigured = result.TurnstileSecretKey != ""
 	result.RetentionDays, result.BacklogWarningThreshold = 0, 0
 	result.Effective = s.defaultSettings().Effective
 	result.RestartRequired = s.defaultSettings().RestartRequired
@@ -410,6 +412,16 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 	} else {
 		value.OutboundProxyURL = record.Settings.OutboundProxyURL
 	}
+	if value.TurnstileClearSecret {
+		value.TurnstileSecretKey = ""
+	} else if value.TurnstileSecretKey == "" {
+		value.TurnstileSecretKey = record.Settings.TurnstileSecretKey
+	}
+	value.TurnstileClearSecret = false
+	value.TurnstileSecretConfigured = value.TurnstileSecretKey != ""
+	if value.TurnstileEnabled && (value.TurnstileSiteKey == "" || value.TurnstileSecretKey == "") {
+		return value, management.ErrInvalid
+	}
 	value.RetentionDays, value.BacklogWarningThreshold = 0, 0
 	value.Effective = s.defaultSettings().Effective
 	value.RestartRequired = s.defaultSettings().RestartRequired
@@ -424,7 +436,7 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms`, string(raw), now.UnixMilli()); err != nil {
 			return err
 		}
-		summary := `{"changed":["retention","runtime_metrics","queue","storage","timezone","outbound_policy","outbound_proxy_configured"]}`
+		summary := `{"changed":["retention","runtime_metrics","queue","storage","timezone","outbound_policy","outbound_proxy_configured","turnstile"]}`
 		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'settings.update','settings','system',?,?,?,?)`, actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
 		return err
 	})

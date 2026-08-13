@@ -67,6 +67,11 @@ export interface SettingsData {
   use_outbound_proxy: boolean;
   outbound_proxy_configured: boolean;
   outbound_proxy_url?: string;
+  turnstile_enabled: boolean;
+  turnstile_site_key?: string;
+  turnstile_secret_key?: string;
+  turnstile_secret_configured: boolean;
+  turnstile_clear_secret?: boolean;
   effective: string[];
   restart_required: string[];
 }

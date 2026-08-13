@@ -134,12 +134,23 @@ type Settings struct {
 	AllowPrivateWebhook          bool     `json:"allow_private_webhook_targets"`
 	UseOutboundProxy             bool     `json:"use_outbound_proxy"`
 	OutboundProxyConfigured      bool     `json:"outbound_proxy_configured"`
+	TurnstileEnabled             bool     `json:"turnstile_enabled"`
+	TurnstileSiteKey             string   `json:"turnstile_site_key,omitempty"`
+	TurnstileSecretKey           string   `json:"turnstile_secret_key,omitempty"`
+	TurnstileSecretConfigured    bool     `json:"turnstile_secret_configured"`
+	TurnstileClearSecret         bool     `json:"turnstile_clear_secret,omitempty"`
 	Effective                    []string `json:"effective"`
 	RestartRequired              []string `json:"restart_required"`
 	OutboundProxyURL             string   `json:"outbound_proxy_url,omitempty"`
 }
 
 type Actor struct{ ID, RequestID, IPAddress string }
+
+func (s Settings) Public() Settings {
+	s.TurnstileSecretKey = ""
+	s.TurnstileClearSecret = false
+	return s
+}
 
 type Store interface {
 	Messages(context.Context, ListOptions) (Page[Message], error)
@@ -311,6 +322,14 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
 			return Settings{}, ErrInvalid
 		}
+	}
+	value.TurnstileSiteKey = strings.TrimSpace(value.TurnstileSiteKey)
+	value.TurnstileSecretKey = strings.TrimSpace(value.TurnstileSecretKey)
+	if len(value.TurnstileSiteKey) > 256 || len(value.TurnstileSecretKey) > 256 {
+		return Settings{}, ErrInvalid
+	}
+	if value.TurnstileEnabled && (value.TurnstileSiteKey == "" || (!value.TurnstileSecretConfigured && value.TurnstileSecretKey == "")) {
+		return Settings{}, ErrInvalid
 	}
 	value.RetentionDays, value.BacklogWarningThreshold = 0, 0
 	s.settingsMu.Lock()

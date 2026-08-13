@@ -98,6 +98,31 @@ func TestManagementSettingsStoresProxyURLInPlaintext(t *testing.T) {
 	}
 }
 
+func TestManagementSettingsTurnstileSecretLifecycleAndAuditRedaction(t *testing.T) {
+	db := openTestDatabase(t)
+	store := ManagementStore{DB: db, Defaults: management.Settings{Timezone: "UTC"}}
+	base := management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, RuntimeSampleIntervalSeconds: 15, RuntimeHistoryRetentionHours: 168, MaxPendingDeliveries: 1000, MaxOpenDigestBuckets: 100, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10, Timezone: "UTC", TurnstileEnabled: true, TurnstileSiteKey: "site", TurnstileSecretKey: "super-secret"}
+	updated, err := store.UpdateSettings(context.Background(), base, management.Actor{ID: "admin"}, time.Now())
+	if err != nil || !updated.TurnstileSecretConfigured {
+		t.Fatalf("initial update = %+v, %v", updated, err)
+	}
+	base.TurnstileSecretKey = ""
+	kept, err := store.UpdateSettings(context.Background(), base, management.Actor{ID: "admin"}, time.Now())
+	if err != nil || kept.TurnstileSecretKey != "super-secret" {
+		t.Fatalf("kept secret = %+v, %v", kept, err)
+	}
+	base.TurnstileEnabled = false
+	base.TurnstileClearSecret = true
+	cleared, err := store.UpdateSettings(context.Background(), base, management.Actor{ID: "admin"}, time.Now())
+	if err != nil || cleared.TurnstileSecretConfigured || cleared.TurnstileSecretKey != "" {
+		t.Fatalf("cleared secret = %+v, %v", cleared, err)
+	}
+	var audit string
+	if err := db.Read.QueryRow(`SELECT summary_json FROM audit_logs WHERE action='settings.update' ORDER BY created_at_ms LIMIT 1`).Scan(&audit); err != nil || strings.Contains(audit, "super-secret") {
+		t.Fatalf("audit leaked secret: %v, %q", err, audit)
+	}
+}
+
 func TestManagementSettingsReadsStage11JSON(t *testing.T) {
 	db := openTestDatabase(t)
 	_, err := db.Write.Exec(`INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system','{"retention_days":14,"backlog_warning_threshold":1234,"timezone":"UTC","allow_private_webhook_targets":true}',1)`)

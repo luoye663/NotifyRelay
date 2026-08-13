@@ -27,6 +27,7 @@ import (
 	"github.com/yourname/notifyrelay/internal/queue"
 	"github.com/yourname/notifyrelay/internal/routing"
 	"github.com/yourname/notifyrelay/internal/templates"
+	"github.com/yourname/notifyrelay/internal/turnstile"
 )
 
 type Config struct {
@@ -50,6 +51,10 @@ type Handler struct {
 	sseBySession map[string]int
 	sseHeartbeat time.Duration
 	config       Config
+	turnstile    turnstileVerifier
+}
+type turnstileVerifier interface {
+	Verify(context.Context, string, string, string, string, string) (bool, error)
 }
 type Dependencies struct {
 	Routes      *routing.Service
@@ -64,7 +69,7 @@ type Dependencies struct {
 type sessionKey struct{}
 
 func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) *Handler {
-	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config, sseBySession: map[string]int{}, sseHeartbeat: 20 * time.Second}
+	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config, turnstile: turnstile.New(), sseBySession: map[string]int{}, sseHeartbeat: 20 * time.Second}
 	if len(dependencies) > 0 {
 		handler.routes = dependencies[0].Routes
 		handler.queue = dependencies[0].Queue
@@ -89,6 +94,7 @@ func (h *Handler) Routes() http.Handler {
 	r.Get("/setup/status", h.setupStatus)
 	r.Post("/setup", h.setup)
 	r.Post("/auth/login", h.login)
+	r.Get("/auth/login-config", h.loginConfig)
 	r.Group(func(r chi.Router) {
 		r.Use(h.requireSession)
 		r.Get("/auth/me", h.me)
@@ -188,6 +194,23 @@ func (h *Handler) Routes() http.Handler {
 	return r
 }
 
+func (h *Handler) loginConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	result := map[string]any{"turnstile_enabled": false, "turnstile_site_key": ""}
+	if h.management != nil {
+		settings, err := h.management.Settings(r.Context())
+		if err != nil {
+			internalError(w, r)
+			return
+		}
+		result["turnstile_enabled"] = settings.TurnstileEnabled
+		if settings.TurnstileEnabled {
+			result["turnstile_site_key"] = settings.TurnstileSiteKey
+		}
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
 func (h *Handler) providerTypes(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, map[string]any{"items": h.providers.Definitions()})
 }
@@ -269,11 +292,43 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
 		return
 	}
-	var request struct{ Username, Password string }
+	var request struct {
+		Username, Password string
+		TurnstileToken     string `json:"turnstile_token"`
+	}
 	if !decode(w, r, &request) {
 		return
 	}
-	user, credentials, err := h.auth.Login(r.Context(), request.Username, request.Password, h.client(r))
+	client := h.client(r)
+	if h.auth.LoginRateLimited(request.Username, client) {
+		apiError(w, r, http.StatusTooManyRequests, "LOGIN_LOCKED", "登录暂时锁定，请稍后重试")
+		return
+	}
+	if h.management != nil {
+		settings, err := h.management.Settings(r.Context())
+		if err != nil {
+			internalError(w, r)
+			return
+		}
+		if settings.TurnstileEnabled {
+			proxyURL := ""
+			if settings.UseOutboundProxy {
+				proxyURL = settings.OutboundProxyURL
+			}
+			valid, verifyErr := h.turnstile.Verify(r.Context(), request.TurnstileToken, settings.TurnstileSecretKey, client.IPAddress, appmiddleware.RequestHostname(r), proxyURL)
+			if verifyErr != nil {
+				_ = h.auth.RecordSecurityAudit(r.Context(), "auth.login.turnstile_failed", "admin_user", "", client, map[string]any{"reason": "verification_unavailable"})
+				apiError(w, r, http.StatusServiceUnavailable, "TURNSTILE_UNAVAILABLE", "人机验证服务暂不可用，请稍后重试")
+				return
+			}
+			if !valid {
+				_ = h.auth.RecordSecurityAudit(r.Context(), "auth.login.turnstile_failed", "admin_user", "", client, map[string]any{"reason": "invalid_challenge"})
+				apiError(w, r, http.StatusUnauthorized, "TURNSTILE_INVALID", "人机验证无效，请重新验证")
+				return
+			}
+		}
+	}
+	user, credentials, err := h.auth.Login(r.Context(), request.Username, request.Password, client)
 	if err != nil {
 		if errors.Is(err, auth.ErrLoginLocked) {
 			apiError(w, r, http.StatusTooManyRequests, "LOGIN_LOCKED", "登录暂时锁定，请稍后重试")

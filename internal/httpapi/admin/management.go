@@ -137,7 +137,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 		managementError(w, r, err)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, item)
+	response.JSON(w, r, http.StatusOK, item.Public())
 }
 func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	var item management.Settings
@@ -151,7 +151,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		managementError(w, r, err)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, updated)
+	response.JSON(w, r, http.StatusOK, updated.Public())
 }
 
 func managementError(w http.ResponseWriter, r *http.Request, err error) {
