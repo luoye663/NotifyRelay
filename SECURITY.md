@@ -22,9 +22,7 @@ Security fixes are made on the current `v1` development line and the latest rele
 
 ## Network Deployment
 
-Terminate TLS at NotifyRelay or at a controlled reverse proxy. Plain HTTP does not receive HSTS and must not be exposed to untrusted networks. Configure `APP_PUBLIC_BASE_URL` to the exact external HTTPS origin when a reverse proxy is used.
-
-Forwarded client IP and protocol headers are ignored by default. Add only immediate, operator-controlled proxy IP addresses or CIDRs to `APP_TRUSTED_PROXIES`. NotifyRelay walks `X-Forwarded-For` from the trusted edge toward the client; do not trust a broad application or user network range.
+Terminate TLS at NotifyRelay or at a controlled reverse proxy. Plain HTTP does not receive HSTS and must not be exposed to untrusted networks. NotifyRelay accepts a valid single-value `X-Forwarded-Proto` for HTTPS detection and a single-IP `X-Forwarded-For` for the client address. The proxy must overwrite these headers, and network controls must prevent untrusted clients from connecting directly to the backend port. Chained, repeated, or malformed client-address headers fall back to the direct peer address.
 
 Generic webhook targets are DNS-resolved and every answer is checked before sending and again at direct dial. Redirect targets are checked on every hop, and sensitive headers are removed across origins. Private targets are disabled by default. Enabling them permits only loopback, RFC1918, and IPv6 ULA destinations; metadata, link-local, CGNAT, multicast, unspecified, and reserved ranges remain blocked.
 

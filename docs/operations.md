@@ -10,11 +10,11 @@
 
 ## Container Deployment
 
-`docker compose up -d` starts the GHCR image with the persistent `notifyrelay-data` named volume and publishes HTTP on host port 8080 by default. Set a random `APP_SETUP_TOKEN` before first setup and pin `NOTIFYRELAY_VERSION` to an exact production version. The Compose stack does not include TLS; put it behind an HTTPS reverse proxy or restrict the published port at the firewall. When using a reverse proxy, set `APP_PUBLIC_BASE_URL` and trust only its exact IP/CIDR in `APP_TRUSTED_PROXIES`.
+`docker compose up -d` starts the GHCR image with the persistent `notifyrelay-data` named volume and publishes HTTP on host loopback port 8080 by default. Set a random `APP_SETUP_TOKEN` before first setup and pin `NOTIFYRELAY_VERSION` to an exact production version. The Compose stack does not include TLS; put it behind a controlled same-host HTTPS reverse proxy and keep the backend port inaccessible to untrusted clients.
 
 The image runs as non-root UID/GID `65532`. A named volume is initialized with usable ownership by the image runtime. For a host bind mount, create an empty local directory, assign it to `65532:65532`, and restrict access before startup. Never place the active database on NFS or a shared multi-writer volume, and never run two NotifyRelay containers against one data directory.
 
-The container health check runs `notifyd doctor --data-dir /data`; `/healthz` remains the process liveness endpoint and `/readyz` is the traffic readiness endpoint. Trust forwarding headers only from the exact reverse-proxy IP/CIDR. Do not expose port 8080 directly to the public internet without an HTTPS ingress and appropriate network controls.
+The container health check runs `notifyd doctor --data-dir /data`; `/healthz` remains the process liveness endpoint and `/readyz` is the traffic readiness endpoint. NotifyRelay accepts a valid single-value `X-Forwarded-Proto` and a single-IP `X-Forwarded-For`, so the reverse proxy must overwrite both headers. Do not expose port 8080 directly to the public internet.
 
 ## Upgrades
 

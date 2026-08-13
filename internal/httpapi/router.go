@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/netip"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/NotifyRelay/internal/auth"
@@ -34,10 +33,8 @@ type Readiness interface {
 }
 
 type Config struct {
-	BindLoopback   bool
-	SetupToken     string
-	TrustedProxies []netip.Prefix
-	PublicBaseURL  string
+	BindLoopback bool
+	SetupToken   string
 }
 
 type Dependencies struct {
@@ -54,7 +51,7 @@ type Dependencies struct {
 
 func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, readiness Readiness, authService *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) http.Handler {
 	router := chi.NewRouter()
-	router.Use(appmiddleware.Security(appmiddleware.SecurityConfig{TrustedProxies: config.TrustedProxies, PublicBaseURL: config.PublicBaseURL}))
+	router.Use(appmiddleware.Security())
 	router.Use(appmiddleware.RequestID(generator, logger))
 	router.Use(appmiddleware.Recoverer(logger))
 	router.Use(appmiddleware.AccessLog(logger, timeSource))

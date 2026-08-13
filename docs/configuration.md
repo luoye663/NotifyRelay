@@ -10,10 +10,8 @@ NotifyRelay reads process configuration when `notifyd serve` starts. Command-lin
 | `APP_DATA_DIR` | `--data-dir` | `./data` | Directory containing the database, WAL/SHM, backups, and generated master key. |
 | `APP_LOG_LEVEL` | `--log-level` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `APP_LOG_FORMAT` | `--log-format` | `json` | Only structured JSON is supported. |
-| `APP_PUBLIC_BASE_URL` | `--public-base-url` | empty | Public HTTP(S) origin, with no path, query, credentials, or fragment. Set this behind a reverse proxy. |
 | `APP_MASTER_KEY` | `--master-key` | generated file | Base64-encoded 32-byte key. Prefer the restricted `/data/master.key` file or a secret manager. |
 | `APP_SETUP_TOKEN` | `--setup-token` | empty | Required for first setup when binding beyond loopback. Generate a unique random value and remove it after setup. |
-| `APP_TRUSTED_PROXIES` | `--trusted-proxies` | empty | Comma-separated proxy IPs/CIDRs allowed to supply forwarding headers. Use the narrowest possible networks. |
 | `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | IANA timezone used by templates and initial UI settings. Timezone data is embedded in the binary. |
 | `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | Allows webhook targets resolving to private/special IP space. Keep disabled unless the network boundary is controlled. |
 
@@ -45,7 +43,7 @@ Storage thresholds activate ingest protection and readiness failure; they are no
 
 ## Container Setup
 
-Start with `.env.example`, set a freshly generated `APP_SETUP_TOKEN`, pin `NOTIFYRELAY_VERSION`, and set the exact HTTPS `APP_PUBLIC_BASE_URL` when a reverse proxy is used. The Compose file uses a named volume and publishes port 8080 directly; it does not include TLS. Set `APP_TRUSTED_PROXIES` only to the actual proxy addresses.
+Start with `.env.example`, set a freshly generated `APP_SETUP_TOKEN`, and pin `NOTIFYRELAY_VERSION`. The Compose file uses a named volume and publishes port 8080 on the host loopback address for a same-host proxy; it does not include TLS. Place it behind a controlled HTTPS proxy and prevent untrusted clients from connecting directly to the backend port. The proxy must overwrite `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For`; the last header must contain one client IP rather than a proxy chain.
 
 ## Cloudflare Turnstile
 

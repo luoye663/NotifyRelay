@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -63,7 +62,7 @@ func testHandler(t *testing.T, config Config) http.Handler {
 		t.Fatal(err)
 	}
 	routeService := routing.NewService(routeStore, routeRegistry, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
-	return appmiddleware.Security(appmiddleware.SecurityConfig{})(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
+	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -132,12 +131,8 @@ func TestLoopbackAndOriginSetupRules(t *testing.T) {
 	}
 }
 
-func TestSecureCookieOnlyTrustsConfiguredProxy(t *testing.T) {
-	network, err := netip.ParsePrefix("127.0.0.0/8")
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := testHandlerWithSecurity(t, Config{BindLoopback: false, SetupToken: "setup-token"}, appmiddleware.SecurityConfig{TrustedProxies: []netip.Prefix{network}})
+func TestSecureCookieUsesForwardedHTTPS(t *testing.T) {
+	handler := testHandlerWithSecurity(t, Config{BindLoopback: false, SetupToken: "setup-token"})
 	created := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery","setupToken":"setup-token"}`, "127.0.0.1:1234", map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.8"})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("proxied setup status = %d: %s", created.Code, created.Body.String())
@@ -149,16 +144,15 @@ func TestSecureCookieOnlyTrustsConfiguredProxy(t *testing.T) {
 	}
 }
 
-func TestPublicHTTPSRejectsDowngradeWithoutCookies(t *testing.T) {
-	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	handler := testHandlerWithSecurity(t, Config{BindLoopback: false, SetupToken: "setup-token"}, appmiddleware.SecurityConfig{TrustedProxies: trusted, PublicBaseURL: "https://public.test"})
+func TestForwardedHTTPSOriginAndCookieSecurity(t *testing.T) {
+	handler := testHandlerWithSecurity(t, Config{BindLoopback: false, SetupToken: "setup-token"})
 	body := `{"username":"admin","password":"correct horse battery","setupToken":"setup-token"}`
 	for _, test := range []struct {
 		name, remote, proto, origin string
 	}{
-		{"direct downgrade", "192.0.2.1:1", "", ""},
-		{"direct downgrade with Origin", "192.0.2.1:1", "", "https://public.test"},
-		{"untrusted XFP", "192.0.2.1:1", "https", "https://public.test"},
+		{"HTTP with HTTPS origin", "192.0.2.1:1", "", "https://public.test"},
+		{"HTTPS with HTTP origin", "192.0.2.1:1", "https", "http://public.test"},
+		{"invalid forwarded proto", "192.0.2.1:1", "javascript", "https://public.test"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			headers := map[string]string{}
@@ -227,7 +221,7 @@ func requestHost(handler http.Handler, method, path, body, remoteAddr, host stri
 	return recorder
 }
 
-func testHandlerWithSecurity(t *testing.T, config Config, securityConfig appmiddleware.SecurityConfig) http.Handler {
+func testHandlerWithSecurity(t *testing.T, config Config) http.Handler {
 	t.Helper()
 	database, err := sqlite.Open(context.Background(), t.TempDir())
 	if err != nil {
@@ -251,7 +245,7 @@ func testHandlerWithSecurity(t *testing.T, config Config, securityConfig appmidd
 		t.Fatal(err)
 	}
 	routeService := routing.NewService(routeStore, routeRegistry, timeSource, generator)
-	return appmiddleware.Security(securityConfig)(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
+	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
 }
 
 func TestProviderTypesRequireSession(t *testing.T) {

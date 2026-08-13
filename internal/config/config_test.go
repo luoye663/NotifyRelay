@@ -86,19 +86,21 @@ func TestTimezoneEnvironmentAndValidation(t *testing.T) {
 	}
 }
 
-func TestTrustedProxyAndPublicOriginValidation(t *testing.T) {
-	cfg, err := Load([]string{"--trusted-proxies", "127.0.0.1,10.0.0.0/8,::ffff:192.0.2.1", "--public-base-url", "https://relay.example:8443"}, nil, io.Discard)
-	if err != nil || len(cfg.TrustedProxyNetworks()) != 3 {
-		t.Fatalf("valid security config: cfg=%+v err=%v", cfg, err)
-	}
-	for _, value := range []string{"bad", "10.0.0.0/99", "10.0.0.1/8", "fe80::1%eth0", "10.0.0.1,,127.0.0.1"} {
-		if _, err := Load([]string{"--trusted-proxies", value}, nil, io.Discard); err == nil {
-			t.Fatalf("trusted proxy %q was accepted", value)
+func TestRemovedProxyEnvironmentIsIgnoredAndFlagsAreRejected(t *testing.T) {
+	lookup := func(key string) (string, bool) {
+		values := map[string]string{
+			"APP_PUBLIC_BASE_URL": "not a URL",
+			"APP_TRUSTED_PROXIES": "not a network",
 		}
+		value, ok := values[key]
+		return value, ok
 	}
-	for _, value := range []string{"https://user@example.com", "https://example.com/path", "https://example.com?token=x", "https://example.com:99999", "https://example.com,evil.test", "https://-invalid.example"} {
-		if _, err := Load([]string{"--public-base-url", value}, nil, io.Discard); err == nil {
-			t.Fatalf("public base URL %q was accepted", value)
+	if _, err := Load(nil, lookup, io.Discard); err != nil {
+		t.Fatalf("removed environment variables should be ignored: %v", err)
+	}
+	for _, flag := range []string{"--public-base-url", "--trusted-proxies"} {
+		if _, err := Load([]string{flag, "value"}, nil, io.Discard); err == nil {
+			t.Fatalf("removed flag %q was accepted", flag)
 		}
 	}
 }

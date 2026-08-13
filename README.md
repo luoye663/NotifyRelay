@@ -31,7 +31,7 @@ sed "s|^APP_SETUP_TOKEN=.*$|APP_SETUP_TOKEN=${setup_token}|" .env.example > .env
 printf '首次初始化令牌：%s\n' "$setup_token"
 ```
 
-终端输出的值就是初始化页面需要填写的令牌。上述命令会覆盖现有 `.env`，只应在首次安装时执行；已有部署请直接编辑现有配置。启动前还应将 `.env` 中的 `APP_PUBLIC_BASE_URL` 改为浏览器实际访问的地址，例如 `https://notify.example.com`，不要保留示例域名。然后启动服务：
+终端输出的值就是初始化页面需要填写的令牌。上述命令会覆盖现有 `.env`，只应在首次安装时执行；已有部署请直接编辑现有配置。然后启动服务：
 
 ```bash
 docker compose pull
@@ -40,14 +40,14 @@ docker compose ps
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
-Compose 默认使用 `latest` 镜像并将服务公开到宿主机的 `8080` 端口。生产环境建议将 `NOTIFYRELAY_VERSION` 固定为明确版本（例如 `1.2.3`），升级时修改版本后执行：
+Compose 默认使用 `latest` 镜像并将服务发布到宿主机回环地址的 `8080` 端口，供同机反向代理访问。生产环境建议将 `NOTIFYRELAY_VERSION` 固定为明确版本（例如 `1.2.3`），升级时修改版本后执行：
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-镜像不提供 TLS。若端口可从公网访问，必须在服务前配置 HTTPS 反向代理或通过防火墙限制访问。使用反向代理时，将 `APP_PUBLIC_BASE_URL` 设置为实际 HTTPS 地址，并将 `APP_TRUSTED_PROXIES` 限制为反向代理的准确 IP 或 CIDR。修改这些环境变量后，执行 `docker compose up -d --force-recreate` 使其生效。
+镜像不提供 TLS。若服务需要通过公网访问，必须在服务前配置 HTTPS 反向代理，并通过监听地址或防火墙确保发布端口只能由该代理访问。NotifyRelay 会采用格式合法的转发协议和客户端地址头，因此不得将后端端口直接暴露到不可信网络。
 
 查看日志与停止服务：
 
@@ -69,7 +69,7 @@ docker run -d \
   --user 65532:65532 \
   --cap-drop ALL \
   --security-opt no-new-privileges:true \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -e APP_BIND=0.0.0.0:8080 \
   -e APP_DATA_DIR=/data \
   -e APP_SETUP_TOKEN='替换为随机令牌' \
@@ -152,23 +152,15 @@ NOTIFYRELAY_API_TARGET=http://127.0.0.1:8080 pnpm --dir web dev
 
 首次打开控制台时，填写管理员用户名和 12 至 128 个字符的密码。若服务监听在非本机回环地址，初始化页面还会要求填写启动时设置的 `APP_SETUP_TOKEN`。它是仅用于创建首个管理员的安装凭证，不是调用推送接口的 API 令牌。
 
-创建管理员前，请确认浏览器地址与 `APP_PUBLIC_BASE_URL` 的协议、域名和端口完全一致；该值只能是来源地址，不能包含路径、查询参数或片段。例如，通过 `https://notify.example.com:8443` 访问时，应配置：
-
-```dotenv
-APP_PUBLIC_BASE_URL=https://notify.example.com:8443
-```
-
-如果不使用反向代理，而是直接访问 `http://服务器IP:8080`，则应将 `APP_PUBLIC_BASE_URL` 设置为对应的 HTTP 地址，并保持 `APP_TRUSTED_PROXIES` 为空。不要配置域名后又通过服务器 IP、其他端口或不同协议打开初始化页面，否则创建管理员时会提示“请求来源不可信”；来源检查发生在初始化令牌校验之前。
-
-使用 Nginx 或其他 HTTPS 反向代理时，代理必须保留公开 Host，并传递原始协议和客户端地址。以 Nginx 为例：
+使用 Nginx 或其他 HTTPS 反向代理时，代理必须保留浏览器访问的 Host，并覆盖原始协议和客户端地址头。以单层 Nginx 代理为例：
 
 ```nginx
 proxy_set_header Host $http_host;
 proxy_set_header X-Forwarded-Proto $scheme;
-proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-For $remote_addr;
 ```
 
-同时将 `APP_TRUSTED_PROXIES` 设置为实际连接 NotifyRelay 的反向代理 IP 或准确 CIDR。不要直接照抄示例网段；Docker 部署可使用 `docker network inspect notifyrelay_default` 确认网络。修改配置后，Docker Compose 执行 `docker compose up -d --force-recreate`，systemd 部署执行 `sudo systemctl restart notifyrelay`。
+不要使用 `$proxy_add_x_forwarded_for`，也不要允许客户端绕过 Nginx 直连 NotifyRelay。后端只接受包含单个合法 IP 的 `X-Forwarded-For`；链式、重复或非法值会回退为直接连接地址。`Origin` 仍必须与转发后的协议及 Host 一致，否则初始化或登录会提示“请求来源不可信”。修改代理配置后先执行 `sudo nginx -t`，再重新加载 Nginx。
 
 创建成功后，使用该账户登录控制台，并从环境文件中删除 `APP_SETUP_TOKEN` 后重启服务。
 

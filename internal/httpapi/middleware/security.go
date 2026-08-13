@@ -11,40 +11,22 @@ import (
 )
 
 const (
-	maxForwardedBytes     = 1024
-	maxForwardedHops      = 16
 	contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; connect-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 )
 
-type SecurityConfig struct {
-	TrustedProxies []netip.Prefix
-	PublicBaseURL  string
-}
-
 type RequestSecurity struct {
-	ClientIP     string
-	Scheme       string
-	Host         string
-	valid        bool
-	publicScheme string
-	publicHost   string
+	ClientIP string
+	Scheme   string
+	Host     string
+	valid    bool
 }
 
 type requestSecurityKey struct{}
 
-func Security(config SecurityConfig) func(http.Handler) http.Handler {
-	publicScheme, publicHost := "", ""
-	if config.PublicBaseURL != "" {
-		parsed, _ := url.Parse(config.PublicBaseURL)
-		publicScheme = strings.ToLower(parsed.Scheme)
-		publicHost = canonicalAuthority(parsed.Host, publicScheme)
-	}
+func Security() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			security := resolveRequest(r, config.TrustedProxies)
-			if publicHost != "" {
-				security.publicScheme, security.publicHost = publicScheme, publicHost
-			}
+			security := resolveRequest(r)
 			ctx := context.WithValue(r.Context(), requestSecurityKey{}, security)
 			setSecurityHeaders(w.Header())
 			if security.Scheme == "https" {
@@ -88,12 +70,6 @@ func ValidSameOrigin(r *http.Request) bool {
 		return false
 	}
 	expectedScheme, expectedHost := security.Scheme, security.Host
-	if security.publicHost != "" {
-		expectedScheme, expectedHost = security.publicScheme, security.publicHost
-		if security.Scheme != expectedScheme || canonicalAuthority(r.Host, expectedScheme) != expectedHost {
-			return false
-		}
-	}
 	origins := r.Header.Values("Origin")
 	if len(origins) == 0 {
 		return !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site")
@@ -108,7 +84,7 @@ func ValidSameOrigin(r *http.Request) bool {
 	return strings.EqualFold(origin.Scheme, expectedScheme) && canonicalAuthority(origin.Host, origin.Scheme) == expectedHost
 }
 
-func resolveRequest(r *http.Request, trusted []netip.Prefix) RequestSecurity {
+func resolveRequest(r *http.Request) RequestSecurity {
 	remote, ok := parseRemote(r.RemoteAddr)
 	if !ok {
 		return RequestSecurity{}
@@ -118,53 +94,23 @@ func resolveRequest(r *http.Request, trusted []netip.Prefix) RequestSecurity {
 		scheme = "https"
 	}
 	result := RequestSecurity{ClientIP: remote.String(), Scheme: scheme, valid: true}
-	if !contains(trusted, remote) {
-		result.Host = canonicalAuthority(r.Host, result.Scheme)
-		result.valid = result.Host != ""
-		return result
-	}
-	if forwarded, valid := forwardedClient(r.Header.Values("X-Forwarded-For"), remote, trusted); valid {
+	if forwarded, valid := forwardedClient(r.Header.Values("X-Forwarded-For")); valid {
 		result.ClientIP = forwarded.String()
-	} else if len(r.Header.Values("X-Forwarded-For")) != 0 {
-		result.Host = canonicalAuthority(r.Host, result.Scheme)
-		result.valid = result.Host != ""
-		return result
 	}
 	if proto, valid := forwardedProto(r.Header.Values("X-Forwarded-Proto")); valid {
 		result.Scheme = proto
-	} else if len(r.Header.Values("X-Forwarded-Proto")) != 0 {
-		result.Host = canonicalAuthority(r.Host, result.Scheme)
-		result.valid = result.Host != ""
-		return result
 	}
 	result.Host = canonicalAuthority(r.Host, result.Scheme)
 	result.valid = result.Host != ""
 	return result
 }
 
-func forwardedClient(values []string, remote netip.Addr, trusted []netip.Prefix) (netip.Addr, bool) {
-	if len(values) == 0 {
-		return remote, true
+func forwardedClient(values []string) (netip.Addr, bool) {
+	if len(values) != 1 || strings.Contains(values[0], ",") {
+		return netip.Addr{}, false
 	}
-	if len(values) != 1 || len(values[0]) > maxForwardedBytes {
-		return remote, false
-	}
-	parts := strings.Split(values[0], ",")
-	if len(parts) == 0 || len(parts) > maxForwardedHops {
-		return remote, false
-	}
-	current := remote
-	for index := len(parts) - 1; index >= 0; index-- {
-		if !contains(trusted, current) {
-			return current, true
-		}
-		candidate, err := netip.ParseAddr(strings.TrimSpace(parts[index]))
-		if err != nil || candidate.Zone() != "" {
-			return remote, false
-		}
-		current = candidate.Unmap()
-	}
-	return current, true
+	address, err := netip.ParseAddr(strings.TrimSpace(values[0]))
+	return address.Unmap(), err == nil && address.Zone() == ""
 }
 
 func forwardedProto(values []string) (string, bool) {
@@ -185,16 +131,6 @@ func parseRemote(value string) (netip.Addr, bool) {
 	}
 	address, err := netip.ParseAddr(strings.Trim(host, "[]"))
 	return address.Unmap(), err == nil && address.Zone() == ""
-}
-
-func contains(prefixes []netip.Prefix, address netip.Addr) bool {
-	address = address.Unmap()
-	for _, prefix := range prefixes {
-		if prefix.Contains(address) {
-			return true
-		}
-	}
-	return false
 }
 
 func canonicalAuthority(authority, scheme string) string {

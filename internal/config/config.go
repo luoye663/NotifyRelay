@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -26,10 +24,8 @@ type Config struct {
 	DataDir                    string
 	LogLevel                   string
 	LogFormat                  string
-	PublicBaseURL              string
 	MasterKey                  string
 	SetupToken                 string
-	TrustedProxies             string
 	Timezone                   string
 	AllowPrivateWebhookTargets bool
 }
@@ -44,25 +40,6 @@ func (c Config) BindIsLoopback() bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-func (c Config) TrustedProxyNetworks() []netip.Prefix {
-	var result []netip.Prefix
-	for _, value := range strings.Split(c.TrustedProxies, ",") {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if address, err := netip.ParseAddr(value); err == nil && address.Zone() == "" {
-			address = address.Unmap()
-			result = append(result, netip.PrefixFrom(address, address.BitLen()))
-			continue
-		}
-		if network, err := netip.ParsePrefix(value); err == nil && network.Addr().Zone() == "" {
-			result = append(result, network.Masked())
-		}
-	}
-	return result
 }
 
 type LookupEnv func(string) (string, bool)
@@ -107,10 +84,8 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 		{"data-dir"},
 		{"log-level"},
 		{"log-format"},
-		{"public-base-url"},
 		{"master-key"},
 		{"setup-token"},
-		{"trusted-proxies"},
 		{"timezone"},
 	} {
 		value := ""
@@ -128,8 +103,7 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	destinations := map[string]*string{
 		"bind": &cfg.Bind, "data-dir": &cfg.DataDir,
 		"log-level": &cfg.LogLevel, "log-format": &cfg.LogFormat,
-		"public-base-url": &cfg.PublicBaseURL, "master-key": &cfg.MasterKey,
-		"setup-token": &cfg.SetupToken, "trusted-proxies": &cfg.TrustedProxies,
+		"master-key": &cfg.MasterKey, "setup-token": &cfg.SetupToken,
 		"timezone": &cfg.Timezone,
 	}
 	privateFlagSet := false
@@ -162,10 +136,8 @@ func applyEnvironment(cfg *Config, lookup LookupEnv) *FieldError {
 		{"APP_DATA_DIR", &cfg.DataDir},
 		{"APP_LOG_LEVEL", &cfg.LogLevel},
 		{"APP_LOG_FORMAT", &cfg.LogFormat},
-		{"APP_PUBLIC_BASE_URL", &cfg.PublicBaseURL},
 		{"APP_MASTER_KEY", &cfg.MasterKey},
 		{"APP_SETUP_TOKEN", &cfg.SetupToken},
-		{"APP_TRUSTED_PROXIES", &cfg.TrustedProxies},
 		{"APP_TIMEZONE", &cfg.Timezone},
 	} {
 		if value, ok := lookup(item.name); ok {
@@ -205,87 +177,11 @@ func (c Config) Validate() error {
 	if c.LogFormat != "json" {
 		errors = append(errors, FieldError{"log_format", "must be json"})
 	}
-	if c.PublicBaseURL != "" {
-		parsed, parseErr := url.Parse(c.PublicBaseURL)
-		if parseErr != nil || !parsed.IsAbs() || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" || canonicalAuthority(parsed.Host, parsed.Scheme) == "" {
-			errors = append(errors, FieldError{"public_base_url", "must be an absolute http or https origin without credentials, path, query, or fragment"})
-		}
-	}
 	if _, err := time.LoadLocation(c.Timezone); err != nil {
 		errors = append(errors, FieldError{"timezone", "must name a valid IANA time zone"})
-	}
-	for _, proxy := range strings.Split(c.TrustedProxies, ",") {
-		proxy = strings.TrimSpace(proxy)
-		if proxy == "" {
-			if strings.TrimSpace(c.TrustedProxies) != "" {
-				errors = append(errors, FieldError{"trusted_proxies", "must not contain empty entries"})
-			}
-			continue
-		}
-		if address, err := netip.ParseAddr(proxy); err != nil || address.Zone() != "" {
-			if prefix, prefixErr := netip.ParsePrefix(proxy); prefixErr != nil || prefix.Addr().Zone() != "" || prefix != prefix.Masked() {
-				errors = append(errors, FieldError{"trusted_proxies", fmt.Sprintf("%q is not an IP address or CIDR", proxy)})
-			}
-		}
 	}
 	if len(errors) != 0 {
 		return errors
 	}
 	return nil
-}
-
-func canonicalAuthority(authority, scheme string) string {
-	if strings.ContainsAny(authority, "\x00\r\n\t /@") {
-		return ""
-	}
-	host, port := authority, ""
-	if strings.HasPrefix(authority, "[") || strings.Count(authority, ":") == 1 {
-		var err error
-		host, port, err = net.SplitHostPort(authority)
-		if err != nil {
-			return ""
-		}
-	}
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if host == "" {
-		return ""
-	}
-	if address, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
-		host = address.Unmap().String()
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
-	} else if !validDNSHost(host) {
-		return ""
-	}
-	if port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return ""
-		}
-		if (scheme == "http" && n == 80) || (scheme == "https" && n == 443) {
-			port = ""
-		}
-	}
-	if port != "" {
-		return host + ":" + port
-	}
-	return host
-}
-
-func validDNSHost(host string) bool {
-	if len(host) > 253 || strings.Contains(host, ":") {
-		return false
-	}
-	for _, label := range strings.Split(host, ".") {
-		if len(label) < 1 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, char := range label {
-			if !((char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '-') {
-				return false
-			}
-		}
-	}
-	return true
 }
