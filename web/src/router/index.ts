@@ -1,15 +1,16 @@
 import { createRouter, createWebHistory } from "vue-router";
-import DashboardPage from "../pages/dashboard/DashboardPage.vue";
-import NewChannelPage from "../pages/channels/NewChannelPage.vue";
-import TemplatesPage from "../pages/templates/TemplatesPage.vue";
-import RoutesPage from "../pages/routes/RoutesPage.vue";
-import TokensPage from "../pages/tokens/TokensPage.vue";
-import MessagesPage from "../pages/messages/MessagesPage.vue";
-import DeliveriesPage from "../pages/deliveries/DeliveriesPage.vue";
-import DigestsPage from "../pages/digests/DigestsPage.vue";
-import SettingsPage from "../pages/settings/SettingsPage.vue";
-import AuditPage from "../pages/audit/AuditPage.vue";
-import NotFoundPage from "../pages/NotFoundPage.vue";
+
+const DashboardPage = () => import("../pages/dashboard/DashboardPage.vue");
+const NewChannelPage = () => import("../pages/channels/NewChannelPage.vue");
+const TemplatesPage = () => import("../pages/templates/TemplatesPage.vue");
+const RoutesPage = () => import("../pages/routes/RoutesPage.vue");
+const TokensPage = () => import("../pages/tokens/TokensPage.vue");
+const MessagesPage = () => import("../pages/messages/MessagesPage.vue");
+const DeliveriesPage = () => import("../pages/deliveries/DeliveriesPage.vue");
+const DigestsPage = () => import("../pages/digests/DigestsPage.vue");
+const SettingsPage = () => import("../pages/settings/SettingsPage.vue");
+const AuditPage = () => import("../pages/audit/AuditPage.vue");
+const NotFoundPage = () => import("../pages/NotFoundPage.vue");
 
 export const router = createRouter({
   history: createWebHistory(),
