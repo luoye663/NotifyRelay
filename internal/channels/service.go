@@ -97,12 +97,28 @@ type TestEntry struct {
 	CreatedAt                                                   time.Time
 }
 
+type QueueSummary struct {
+	PendingRetryCount int `json:"pending_retry_count"`
+	ProcessingCount   int `json:"processing_count"`
+	TestPendingCount  int `json:"test_pending_count"`
+}
+
+type DisableResult struct {
+	Updated         bool   `json:"updated"`
+	PendingPolicy   string `json:"pending_policy"`
+	CancelledCount  int    `json:"cancelled_count"`
+	RetainedCount   int    `json:"retained_count"`
+	ProcessingCount int    `json:"processing_count"`
+}
+
 type Store interface {
 	List(context.Context) ([]Channel, error)
 	Get(context.Context, string) (Channel, error)
 	Create(context.Context, Channel, Audit) error
 	Update(context.Context, Channel, bool, Audit) error
 	SetEnabled(context.Context, string, bool, time.Time, Audit) error
+	QueueSummary(context.Context, string) (QueueSummary, error)
+	Disable(context.Context, string, string, time.Time, Audit) (DisableResult, error)
 	Archive(context.Context, string, time.Time, Audit) error
 	CreateTest(context.Context, TestEntry, Audit) error
 }
@@ -323,8 +339,29 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput, acto
 func (s *Service) Enable(ctx context.Context, id string, actor Actor) error {
 	return s.setEnabled(ctx, id, true, actor)
 }
-func (s *Service) Disable(ctx context.Context, id string, actor Actor) error {
-	return s.setEnabled(ctx, id, false, actor)
+func (s *Service) QueueSummary(ctx context.Context, id string) (QueueSummary, error) {
+	return s.store.QueueSummary(ctx, id)
+}
+func (s *Service) Disable(ctx context.Context, id, pendingPolicy string, actor Actor) (DisableResult, error) {
+	if pendingPolicy == "" {
+		pendingPolicy = "cancel"
+	}
+	if pendingPolicy != "cancel" && pendingPolicy != "retain" {
+		return DisableResult{}, ErrInvalid
+	}
+	now := s.clock.Now()
+	audit, err := s.audit(actor, "channel.disable", id, []string{"enabled", "pending_policy"}, now)
+	if err != nil {
+		return DisableResult{}, err
+	}
+	result, err := s.store.Disable(ctx, id, pendingPolicy, now, audit)
+	if err != nil {
+		return DisableResult{}, err
+	}
+	if err := s.changed(ctx); err != nil {
+		return DisableResult{}, err
+	}
+	return result, nil
 }
 func (s *Service) setEnabled(ctx context.Context, id string, enabled bool, actor Actor) error {
 	now := s.clock.Now()

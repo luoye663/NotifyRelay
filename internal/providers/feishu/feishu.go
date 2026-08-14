@@ -163,9 +163,7 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 		}
 		result := failure(robotutil.HTTPCode(response.Status), response.Status, robotutil.RetryableHTTP(response.Status))
 		result.ResponseExcerpt = response.Excerpt
-		if response.Status == 429 {
-			result.RetryAfter = retryAfter(response.Header, p.now())
-		}
+		result.RetryAfter = retryAfter(response.Header, p.now())
 		return result
 	}
 	if response.Oversized {

@@ -12,6 +12,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
 func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {
@@ -115,7 +116,7 @@ func TestRecoverExpiredMarksAttemptAbandonedAndEventuallyDead(t *testing.T) {
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim: %v %+v", err, claimed)
 	}
-	count, err := store.RecoverExpired(context.Background(), now.Add(2*time.Minute), 10, func(int) time.Duration { return time.Second })
+	count, err := store.RecoverExpired(context.Background(), now.Add(2*time.Minute), 10, func(int, retrypolicy.Policy) time.Duration { return time.Second })
 	if err != nil || count != 1 {
 		t.Fatalf("recover = %d, %v", count, err)
 	}
@@ -130,7 +131,7 @@ func TestRecoverExpiredMarksAttemptAbandonedAndEventuallyDead(t *testing.T) {
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("reclaim: %v %+v", err, claimed)
 	}
-	count, err = store.RecoverExpired(context.Background(), now.Add(5*time.Minute), 10, func(int) time.Duration { return time.Second })
+	count, err = store.RecoverExpired(context.Background(), now.Add(5*time.Minute), 10, func(int, retrypolicy.Policy) time.Duration { return time.Second })
 	if err != nil || count != 1 {
 		t.Fatalf("second recover = %d, %v", count, err)
 	}
@@ -245,7 +246,7 @@ func TestRecoverExpiredCancelsMessageThatExpiredWhileProcessing(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("claim: %v %+v", err, items)
 	}
-	count, err := store.RecoverExpired(context.Background(), now.Add(2*time.Minute), 10, func(int) time.Duration { return time.Second })
+	count, err := store.RecoverExpired(context.Background(), now.Add(2*time.Minute), 10, func(int, retrypolicy.Policy) time.Duration { return time.Second })
 	if err != nil || count != 1 {
 		t.Fatalf("recover: %d %v", count, err)
 	}

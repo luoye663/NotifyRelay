@@ -23,6 +23,20 @@ export interface Channel {
   archived_at: string | null;
 }
 
+export interface ChannelQueueSummary {
+  pending_retry_count: number;
+  processing_count: number;
+  test_pending_count: number;
+}
+
+export interface DisableResult {
+  updated: boolean;
+  pending_policy: "cancel" | "retain";
+  cancelled_count: number;
+  retained_count: number;
+  processing_count: number;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return apiRequest<T>(`/channels${path}`, init);
 }
@@ -49,6 +63,17 @@ export function channelAction(
   return request<Record<string, unknown>>(`/${id}/${action}`, {
     method: "POST",
     body: "{}",
+  });
+}
+
+export function channelQueueSummary(id: string) {
+  return request<ChannelQueueSummary>(`/${id}/queue-summary`);
+}
+
+export function disableChannel(id: string, pendingPolicy: "cancel" | "retain") {
+  return request<DisableResult>(`/${id}/disable`, {
+    method: "POST",
+    body: JSON.stringify({ pending_policy: pendingPolicy }),
   });
 }
 import { apiRequest } from "../api/client";

@@ -210,12 +210,10 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 	retryable := status == 408 || status == 425 || status == 429 || status >= 500
 	code := telegramCode(status)
 	sendResult := providers.SendResult{Retryable: retryable, HTTPStatus: status, ProviderCode: code, ResponseExcerpt: outbound.RedactExcerpt([]byte(envelope.Description), token), Err: errors.New("Telegram API rejected the request")}
-	if status == 429 {
-		if envelope.Parameters.RetryAfter > 0 {
-			sendResult.RetryAfter = min(time.Duration(envelope.Parameters.RetryAfter)*time.Second, outbound.MaxRetryAfter)
-		} else {
-			sendResult.RetryAfter = outbound.ParseRetryAfter(response.Header.Get("Retry-After"), p.now())
-		}
+	if envelope.Parameters.RetryAfter > 0 {
+		sendResult.RetryAfter = min(time.Duration(envelope.Parameters.RetryAfter)*time.Second, outbound.MaxRetryAfter)
+	} else {
+		sendResult.RetryAfter = outbound.ParseRetryAfter(response.Header.Get("Retry-After"), p.now())
 	}
 	return sendResult
 }

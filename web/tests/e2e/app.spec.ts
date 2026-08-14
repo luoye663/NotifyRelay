@@ -24,6 +24,44 @@ test("completes setup and reaches the authenticated console", async ({
   page,
 }, testInfo) => {
   const channels: Array<Record<string, unknown>> = [];
+  const settings = {
+    completed_days: 30,
+    dead_days: 90,
+    audit_days: 180,
+    runtime_sample_interval_seconds: 15,
+    runtime_history_retention_hours: 168,
+    max_pending_deliveries: 100000,
+    max_open_digest_buckets: 10000,
+    max_database_bytes: 1073741824,
+    min_free_disk_bytes: 104857600,
+    min_free_disk_percent: 10,
+    timezone: "Asia/Shanghai",
+    allow_private_webhook_targets: false,
+    use_outbound_proxy: false,
+    outbound_proxy_configured: false,
+    turnstile_enabled: false,
+    turnstile_secret_configured: false,
+    effective: ["retry_policy"],
+    restart_required: [],
+    retry_policy: {
+      backoff_seconds: [1, 5, 30, 120, 600, 1800, 3600, 3600],
+      jitter_percent: 30,
+      retry_network_errors: true,
+      retry_timeouts: true,
+      retry_response_read_errors: true,
+      retry_http_status_ranges: [
+        { from: 408, to: 408 },
+        { from: 425, to: 425 },
+        { from: 429, to: 429 },
+        { from: 500, to: 599 },
+      ],
+      respect_retry_after: true,
+      max_retry_after_seconds: 86400,
+      circuit_breaker_enabled: true,
+      circuit_failure_threshold: 5,
+      circuit_block_seconds: [30, 60, 120, 300, 900],
+    },
+  };
   const builtinTemplate = {
     id: "builtin.generic.json",
     name: "Generic JSON",
@@ -231,12 +269,37 @@ test("completes setup and reaches the authenticated console", async ({
       });
       return;
     }
+    if (path.match(/\/channels\/[^/]+\/queue-summary$/)) {
+      await route.fulfill({
+        json: {
+          data: {
+            pending_retry_count: 0,
+            processing_count: 0,
+            test_pending_count: 0,
+          },
+          request_id: "e2e-queue-summary",
+        },
+      });
+      return;
+    }
     const channelAction = path.match(/\/channels\/([^/]+)\/(enable|disable)$/);
     if (channelAction && route.request().method() === "POST") {
       const channel = channels.find((item) => item.id === channelAction[1]);
       if (channel) channel.enabled = channelAction[2] === "enable";
       await route.fulfill({
-        json: { data: {}, request_id: `e2e-${channelAction[2]}` },
+        json: {
+          data:
+            channelAction[2] === "disable"
+              ? {
+                  updated: true,
+                  pending_policy: "cancel",
+                  cancelled_count: 0,
+                  retained_count: 0,
+                  processing_count: 0,
+                }
+              : {},
+          request_id: `e2e-${channelAction[2]}`,
+        },
       });
       return;
     }
@@ -281,6 +344,18 @@ test("completes setup and reaches the authenticated console", async ({
           },
           request_id: "e2e-preview",
         },
+      });
+      return;
+    }
+    if (path.endsWith("/settings")) {
+      await route.fulfill({
+        json: { data: settings, request_id: "e2e-settings" },
+      });
+      return;
+    }
+    if (path.endsWith("/backups") && route.request().method() === "GET") {
+      await route.fulfill({
+        json: { data: { items: [] }, request_id: "e2e-backups" },
       });
       return;
     }
@@ -467,7 +542,7 @@ test("completes setup and reaches the authenticated console", async ({
       return Math.abs(nameHeight - providerHeight);
     })
     .toBeLessThanOrEqual(1);
-  await expect(page.locator(".form-section")).toHaveCount(4);
+  await expect(page.locator(".form-section")).toHaveCount(5);
   await page.getByRole("button", { name: "添加键值对" }).click();
   await page.getByLabel("认证方式").selectOption("bearer");
   await expect(page.getByLabel("Bearer Token")).toBeVisible();
@@ -505,6 +580,8 @@ test("completes setup and reaches the authenticated console", async ({
   );
   await expect(channelSwitch).toHaveAttribute("aria-checked", "true");
   await channelSwitch.click();
+  await expect(page.getByText("取消待发送任务")).toBeVisible();
+  await page.getByRole("button", { name: "确认停用" }).click();
   await expect(channelSwitch).toHaveAttribute("aria-checked", "false");
   if (process.env.CAPTURE_SCREENSHOTS) {
     await page.screenshot({
@@ -552,6 +629,19 @@ test("completes setup and reaches the authenticated console", async ({
   if (process.env.CAPTURE_SCREENSHOTS) {
     await page.screenshot({
       path: `/tmp/opencode/notifyrelay-template-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+  }
+  if (await menu.isVisible()) await menu.click();
+  await page.getByRole("link", { name: "系统设置" }).click();
+  await expect(page.getByRole("heading", { name: "系统设置" })).toBeVisible();
+  await page.getByRole("link", { name: "重试与熔断" }).click();
+  await expect(page.getByLabel("逐次退避秒数")).toBeVisible();
+  await expect(page.getByLabel("熔断阻塞秒数")).toBeVisible();
+  await expectMainControlsFit(page);
+  if (process.env.CAPTURE_SCREENSHOTS) {
+    await page.screenshot({
+      path: `/tmp/opencode/notifyrelay-retry-settings-${testInfo.project.name}.png`,
       fullPage: true,
     });
   }

@@ -30,12 +30,13 @@ type IngestStore struct {
 func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing.Target, error) {
 	result := make([]routing.Target, 0, len(ids))
 	for _, id := range ids {
-		row := s.DB.Read.QueryRowContext(ctx, `SELECT c.id,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.archived_at_ms,mt.id,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.variable_definitions_json,mt.version,mt.enabled,mt.archived_at_ms FROM channels c JOIN message_templates mt ON mt.id=(SELECT id FROM message_templates WHERE provider_type=c.provider_type AND enabled=1 AND archived_at_ms IS NULL ORDER BY is_builtin DESC,created_at_ms,id LIMIT 1) WHERE c.id=? AND c.archived_at_ms IS NULL`, id)
+		row := s.DB.Read.QueryRowContext(ctx, `SELECT c.id,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,mt.id,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.variable_definitions_json,mt.version,mt.enabled,mt.archived_at_ms FROM channels c JOIN message_templates mt ON mt.id=(SELECT id FROM message_templates WHERE provider_type=c.provider_type AND enabled=1 AND archived_at_ms IS NULL ORDER BY is_builtin DESC,created_at_ms,id LIMIT 1) WHERE c.id=? AND c.archived_at_ms IS NULL`, id)
 		var target routing.Target
 		var archived, templateArchived sql.NullInt64
+		var channelEnabled int
 		var extra, definitions string
 		var templateEnabled int
-		if err := row.Scan(&target.Channel.ID, &target.Channel.Name, &target.Channel.ProviderType, &target.Channel.ConfigJSON, &target.Channel.ConfigVersion, &target.Channel.MaxAttempts, &archived, &target.Template.ID, &target.Template.ProviderType, &target.Template.Draft.Format, &target.Template.Draft.SubjectTemplate, &target.Template.Draft.TitleTemplate, &target.Template.Draft.BodyTemplate, &extra, &definitions, &target.Template.Version, &templateEnabled, &templateArchived); errors.Is(err, sql.ErrNoRows) {
+		if err := row.Scan(&target.Channel.ID, &target.Channel.Name, &target.Channel.ProviderType, &target.Channel.ConfigJSON, &target.Channel.ConfigVersion, &target.Channel.MaxAttempts, &channelEnabled, &archived, &target.Template.ID, &target.Template.ProviderType, &target.Template.Draft.Format, &target.Template.Draft.SubjectTemplate, &target.Template.Draft.TitleTemplate, &target.Template.Draft.BodyTemplate, &extra, &definitions, &target.Template.Version, &templateEnabled, &templateArchived); errors.Is(err, sql.ErrNoRows) {
 			continue
 		} else if err != nil {
 			return nil, err
@@ -49,6 +50,7 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 		target.AggregateMaxItems = 100
 		target.AggregateOverflow = "count_only"
 		target.Channel.Archived = archived.Valid
+		target.Channel.Enabled = channelEnabled == 1
 		target.Template.Enabled = templateEnabled == 1
 		target.Template.Archived = templateArchived.Valid
 		target.Template.Draft.ExtraTemplateFields = map[string]string{}
@@ -138,7 +140,7 @@ func prepareIngestStatements(ctx context.Context, tx *sql.Tx) (*ingestStatements
 		result.message, err = tx.PrepareContext(ctx, `INSERT INTO messages(id,api_token_id,request_id,source,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	}
 	if err == nil {
-		result.delivery, err = tx.PrepareContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,'normal',?,?,?,?, 'pending',?,?,?,?,?,?,?)`)
+		result.delivery, err = tx.PrepareContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) VALUES(?,?,?,?,'normal',?,?,?,?, 'pending',?,?,?,?,?,?,?,(SELECT id FROM retry_policies WHERE active=1))`)
 	}
 	if err != nil {
 		result.close()
@@ -205,6 +207,9 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return ingest.Result{}, err
 			}
+		}
+		if err := filterDisabledTargets(ctx, tx, &message, command.Auth.RejectIfNoRoute); err != nil {
+			return ingest.Result{}, err
 		}
 		if pending+len(message.Deliveries) > maxPending {
 			return ingest.Result{}, ingest.ErrProtected
@@ -282,6 +287,62 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 		result.Messages = append(result.Messages, ingest.MessageResult{MessageID: message.ID, Status: message.Status, DeliveryCount: len(message.Deliveries), DigestTargetCount: len(message.Digests)})
 	}
 	return result, nil
+}
+
+func filterDisabledTargets(ctx context.Context, tx *sql.Tx, message *ingest.PreparedMessage, rejectIfNoRoute bool) error {
+	enabled := map[string]bool{}
+	check := func(target routing.Target) (bool, error) {
+		value, exists := enabled[target.ChannelID]
+		if !exists {
+			var flag int
+			err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL`, target.ChannelID).Scan(&flag)
+			if errors.Is(err, sql.ErrNoRows) {
+				value = false
+			} else if err != nil {
+				return false, err
+			} else {
+				value = flag == 1
+			}
+			enabled[target.ChannelID] = value
+		}
+		if !value && target.Direct {
+			return false, ingest.ErrChannelDisabled
+		}
+		return value, nil
+	}
+	deliveries := message.Deliveries[:0]
+	for _, delivery := range message.Deliveries {
+		keep, err := check(delivery.Target)
+		if err != nil {
+			return err
+		}
+		if keep {
+			deliveries = append(deliveries, delivery)
+		}
+	}
+	message.Deliveries = deliveries
+	digests := message.Digests[:0]
+	for _, digest := range message.Digests {
+		keep, err := check(digest.Target)
+		if err != nil {
+			return err
+		}
+		if keep {
+			digests = append(digests, digest)
+		}
+	}
+	message.Digests = digests
+	switch {
+	case len(deliveries) > 0:
+		message.Status = "routed"
+	case len(digests) > 0:
+		message.Status = "aggregated"
+	case rejectIfNoRoute:
+		return ingest.ErrNoRoute
+	default:
+		message.Status = "no_route"
+	}
+	return nil
 }
 
 func (s IngestStore) Status(ctx context.Context, tokenID, messageID string) (ingest.MessageStatus, error) {

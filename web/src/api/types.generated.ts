@@ -388,6 +388,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/v1/channels/{id}/queue-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getChannelQueueSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/v1/deliveries": {
         parameters: {
             query?: never;
@@ -1044,8 +1060,25 @@ export interface components {
             turnstile_secret_key?: string;
             readonly turnstile_secret_configured?: boolean;
             turnstile_clear_secret?: boolean;
+            retry_policy: components["schemas"]["RetryPolicy"];
             effective?: string[];
             restart_required?: string[];
+        };
+        RetryPolicy: {
+            backoff_seconds: number[];
+            jitter_percent: number;
+            retry_network_errors: boolean;
+            retry_timeouts: boolean;
+            retry_response_read_errors: boolean;
+            retry_http_status_ranges: {
+                from: number;
+                to: number;
+            }[];
+            respect_retry_after: boolean;
+            max_retry_after_seconds: number;
+            circuit_breaker_enabled: boolean;
+            circuit_failure_threshold: number;
+            circuit_block_seconds: number[];
         };
         RuntimeMetricSample: {
             /** Format: date-time */
@@ -1374,6 +1407,17 @@ export interface components {
                     max_concurrency?: number;
                     timeout_ms?: number;
                     max_attempts?: number;
+                };
+            };
+        };
+        ChannelDisable: {
+            content: {
+                "application/json": {
+                    /**
+                     * @default cancel
+                     * @enum {string}
+                     */
+                    pending_policy?: "cancel" | "retain";
                 };
             };
         };
@@ -1775,9 +1819,10 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: components["requestBodies"]["ChannelDisable"];
         responses: {
             200: components["responses"]["Success"];
+            409: components["responses"]["Error"];
         };
     };
     archiveChannel: {
@@ -1830,6 +1875,21 @@ export interface operations {
         };
     };
     getChannelHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getChannelQueueSummary: {
         parameters: {
             query?: never;
             header?: never;
@@ -2571,6 +2631,9 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["Success"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["Error"];
+            503: components["responses"]["Error"];
         };
     };
     getOwnMessage: {

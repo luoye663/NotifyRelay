@@ -11,6 +11,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
 type QueueStore struct{ DB *Database }
@@ -50,7 +51,7 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 		if !enabled {
 			due = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_test_due WHERE d.channel_id=? AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)) ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?`
 		}
-		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,first_attempt_at_ms=coalesce(first_attempt_at_ms,?),updated_at_ms=? WHERE id IN (`+due+`) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,first_attempt_at_ms`, owner, millis(leaseUntil), millis(now), millis(now), channelID, millis(now), millis(now), limit)
+		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,first_attempt_at_ms=coalesce(first_attempt_at_ms,?),updated_at_ms=? WHERE id IN (`+due+`) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,first_attempt_at_ms,retry_policy_id`, owner, millis(leaseUntil), millis(now), millis(now), channelID, millis(now), millis(now), limit)
 		if err != nil {
 			return err
 		}
@@ -58,7 +59,7 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 		for rows.Next() {
 			var item queue.ClaimedDelivery
 			var lease, started int64
-			if err := rows.Scan(&item.ID, &item.MessageID, &item.ChannelID, &item.Kind, &item.ProviderType, &item.PayloadJSON, &item.LeaseToken, &item.AttemptNo, &item.MaxAttempts, &lease, &started); err != nil {
+			if err := rows.Scan(&item.ID, &item.MessageID, &item.ChannelID, &item.Kind, &item.ProviderType, &item.PayloadJSON, &item.LeaseToken, &item.AttemptNo, &item.MaxAttempts, &lease, &started, &item.RetryPolicyID); err != nil {
 				return err
 			}
 			item.LeaseUntil, item.StartedAt = fromMillis(lease), fromMillis(started)
@@ -66,6 +67,27 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 		}
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		policies := map[string]retrypolicy.Policy{}
+		for index := range items {
+			policy, exists := policies[items[index].RetryPolicyID]
+			if !exists {
+				var raw string
+				if err := tx.QueryRowContext(ctx, `SELECT policy_json FROM retry_policies WHERE id=?`, items[index].RetryPolicyID).Scan(&raw); err != nil {
+					return err
+				}
+				if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+					return err
+				}
+				if err := policy.Validate(); err != nil {
+					return err
+				}
+				policies[items[index].RetryPolicyID] = policy
+			}
+			items[index].RetryPolicy = policy
 		}
 		for _, item := range items {
 			attemptID := fmt.Sprintf("%s:%d", item.ID, item.AttemptNo)
@@ -132,10 +154,10 @@ func (s QueueStore) Complete(ctx context.Context, item queue.Completion) (bool, 
 	return updated, err
 }
 
-func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int, backoff func(int) time.Duration) (int, error) {
+func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int, backoff func(int, retrypolicy.Policy) time.Duration) (int, error) {
 	count := 0
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT d.id,d.attempt_count,d.max_attempts,d.lease_token,CASE WHEN m.expires_at_ms IS NOT NULL AND m.expires_at_ms<=? THEN 1 ELSE 0 END FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE d.status='processing' AND d.lease_until_ms<? ORDER BY d.lease_until_ms LIMIT ?`, millis(now), millis(now), limit)
+		rows, err := tx.QueryContext(ctx, `SELECT d.id,d.attempt_count,d.max_attempts,d.lease_token,CASE WHEN m.expires_at_ms IS NOT NULL AND m.expires_at_ms<=? THEN 1 ELSE 0 END,rp.policy_json FROM deliveries d JOIN messages m ON m.id=d.message_id JOIN retry_policies rp ON rp.id=d.retry_policy_id WHERE d.status='processing' AND d.lease_until_ms<? ORDER BY d.lease_until_ms LIMIT ?`, millis(now), millis(now), limit)
 		if err != nil {
 			return err
 		}
@@ -144,11 +166,19 @@ func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int
 			id, token    string
 			attempt, max int
 			expired      bool
+			policy       retrypolicy.Policy
 		}
 		items := []expired{}
 		for rows.Next() {
 			var i expired
-			if err := rows.Scan(&i.id, &i.attempt, &i.max, &i.token, &i.expired); err != nil {
+			var raw string
+			if err := rows.Scan(&i.id, &i.attempt, &i.max, &i.token, &i.expired, &raw); err != nil {
+				return err
+			}
+			if err := json.Unmarshal([]byte(raw), &i.policy); err != nil {
+				return err
+			}
+			if err := i.policy.Validate(); err != nil {
 				return err
 			}
 			items = append(items, i)
@@ -158,7 +188,7 @@ func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int
 		}
 		for _, i := range items {
 			status := "retry"
-			available := millis(now.Add(backoff(i.attempt)))
+			available := millis(now.Add(backoff(i.attempt, i.policy)))
 			var completed any
 			errorCode, errorMessage := "LEASE_EXPIRED", "delivery lease expired"
 			if i.expired {
@@ -350,13 +380,13 @@ func requireDead(ctx context.Context, tx *sql.Tx, id string) error {
 	return nil
 }
 
-const deliverySelect = `SELECT d.id,d.message_id,d.channel_id,d.channel_name_snapshot,d.provider_type_snapshot,d.kind,d.status,coalesce(d.replay_of_delivery_id,''),d.priority,d.attempt_count,d.max_attempts,d.available_at_ms,d.lease_until_ms,d.first_attempt_at_ms,d.completed_at_ms,coalesce(d.provider_message_id,''),coalesce(d.last_error_code,''),coalesce(d.last_error_message,''),d.last_http_status,d.created_at_ms,d.updated_at_ms FROM deliveries d`
+const deliverySelect = `SELECT d.id,d.message_id,d.channel_id,d.channel_name_snapshot,d.provider_type_snapshot,d.kind,d.status,coalesce(d.replay_of_delivery_id,''),d.priority,d.attempt_count,d.max_attempts,d.retry_policy_id,d.available_at_ms,d.lease_until_ms,d.first_attempt_at_ms,d.completed_at_ms,coalesce(d.provider_message_id,''),coalesce(d.last_error_code,''),coalesce(d.last_error_message,''),d.last_http_status,d.created_at_ms,d.updated_at_ms FROM deliveries d`
 
 func scanDelivery(row scanner) (queue.Delivery, error) {
 	var d queue.Delivery
 	var available, created, updated int64
 	var lease, first, completed, httpStatus sql.NullInt64
-	err := row.Scan(&d.ID, &d.MessageID, &d.ChannelID, &d.ChannelName, &d.ProviderType, &d.Kind, &d.Status, &d.ReplayOfDeliveryID, &d.Priority, &d.AttemptCount, &d.MaxAttempts, &available, &lease, &first, &completed, &d.ProviderMessageID, &d.LastErrorCode, &d.LastErrorMessage, &httpStatus, &created, &updated)
+	err := row.Scan(&d.ID, &d.MessageID, &d.ChannelID, &d.ChannelName, &d.ProviderType, &d.Kind, &d.Status, &d.ReplayOfDeliveryID, &d.Priority, &d.AttemptCount, &d.MaxAttempts, &d.RetryPolicyID, &available, &lease, &first, &completed, &d.ProviderMessageID, &d.LastErrorCode, &d.LastErrorMessage, &httpStatus, &created, &updated)
 	if err != nil {
 		return d, err
 	}
@@ -413,7 +443,7 @@ func cancelOne(ctx context.Context, tx *sql.Tx, id string, actor queue.Actor, no
 	return reconcileMessage(ctx, tx, id, millis(now))
 }
 func replayOne(ctx context.Context, tx *sql.Tx, id, newID string, actor queue.Actor, now time.Time) error {
-	result, err := tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,replay_of_delivery_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,dedup_key,attempt_count,max_attempts,available_at_ms,created_at_ms,updated_at_ms) SELECT ?,d.message_id,d.channel_id,d.template_id,d.kind,d.id,c.name,c.provider_type,c.config_version,d.template_version,'pending',d.priority,d.rendered_payload_json,d.payload_hash,d.dedup_key,0,c.max_attempts,?,?,? FROM deliveries d JOIN channels c ON c.id=d.channel_id WHERE d.id=? AND d.status='dead' AND c.archived_at_ms IS NULL`, newID, millis(now), millis(now), millis(now), id)
+	result, err := tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,replay_of_delivery_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,dedup_key,attempt_count,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) SELECT ?,d.message_id,d.channel_id,d.template_id,d.kind,d.id,c.name,c.provider_type,c.config_version,d.template_version,'pending',d.priority,d.rendered_payload_json,d.payload_hash,d.dedup_key,0,c.max_attempts,?,?,?,rp.id FROM deliveries d JOIN channels c ON c.id=d.channel_id CROSS JOIN retry_policies rp WHERE d.id=? AND d.status='dead' AND c.archived_at_ms IS NULL AND rp.active=1`, newID, millis(now), millis(now), millis(now), id)
 	if err != nil {
 		return err
 	}

@@ -104,6 +104,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/channels", h.listChannels)
 		r.Get("/channels/{id}", h.getChannel)
 		r.Get("/channels/{id}/health", h.channelHealth)
+		r.Get("/channels/{id}/queue-summary", h.channelQueueSummary)
 		r.Get("/templates", h.listTemplates)
 		r.Get("/templates/{id}", h.getTemplate)
 		if h.routes != nil {

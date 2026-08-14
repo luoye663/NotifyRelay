@@ -230,6 +230,12 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 				return result
 			}
 			targets = append(targets, direct...)
+			for _, target := range direct {
+				if !target.Channel.Enabled {
+					result.Err = ErrChannelDisabled
+					return result
+				}
+			}
 			if command.Options.AlsoApplyRoutes {
 				if !hasScope(command.Auth, "messages:send:routes-and-direct") {
 					result.Err = ErrPermission

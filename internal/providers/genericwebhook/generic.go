@@ -233,9 +233,7 @@ func (p Provider) Send(ctx context.Context, value any, payload providers.Rendere
 	}
 	retryable := response.StatusCode == 408 || response.StatusCode == 425 || response.StatusCode == 429 || response.StatusCode >= 500
 	result := providers.SendResult{Retryable: retryable, HTTPStatus: response.StatusCode, ProviderCode: statusCode(response.StatusCode), ResponseExcerpt: excerpt, Err: outbound.Errorf(statusCode(response.StatusCode))}
-	if response.StatusCode == 429 {
-		result.RetryAfter = outbound.ParseRetryAfter(response.Header.Get("Retry-After"), p.now())
-	}
+	result.RetryAfter = outbound.ParseRetryAfter(response.Header.Get("Retry-After"), p.now())
 	return result
 }
 

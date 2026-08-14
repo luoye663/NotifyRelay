@@ -430,6 +430,12 @@ watch(
               <code>{{ selected.message_id }}</code>
             </dd>
           </div>
+          <div>
+            <dt>重试策略</dt>
+            <dd>
+              <code>{{ selected.retry_policy_id }}</code>
+            </dd>
+          </div>
         </dl>
         <div
           v-if="selected.last_error_code || selected.last_error_message"

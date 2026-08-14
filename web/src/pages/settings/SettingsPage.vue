@@ -8,6 +8,7 @@ import {
 } from "../../api/management";
 import { formatBytes, formatDate } from "../../utils/date";
 import SecretInput from "../../components/SecretInput.vue";
+import { confirmAction } from "../../utils/confirm";
 const model = ref<SettingsData>();
 const backups = ref<BackupItem[]>([]);
 const loading = ref(true);
@@ -18,6 +19,7 @@ const operationDialogOpen = ref(false);
 const pendingOperation = ref<"checkpoint" | "integrity-check" | "backup">();
 const error = ref("");
 const notice = ref("");
+const initialRetryPolicy = ref("");
 
 async function load() {
   try {
@@ -25,6 +27,7 @@ async function load() {
       managementAPI.settings(),
       managementAPI.backups().then((value) => value.items),
     ]);
+    initialRetryPolicy.value = JSON.stringify(model.value.retry_policy);
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "无法加载设置";
   } finally {
@@ -33,16 +36,56 @@ async function load() {
 }
 async function save() {
   if (!model.value) return;
+  const retryChanged =
+    JSON.stringify(model.value.retry_policy) !== initialRetryPolicy.value;
+  if (
+    retryChanged &&
+    !(await confirmAction(
+      "重试策略仅对保存后创建的投递生效，现有任务继续使用原策略。",
+      {
+        title: "保存重试策略",
+        confirmButtonText: "保存设置",
+        type: "info",
+      },
+    ))
+  )
+    return;
   busy.value = true;
   error.value = "";
   try {
     model.value = await managementAPI.updateSettings(model.value);
+    initialRetryPolicy.value = JSON.stringify(model.value.retry_policy);
     notice.value = "设置已保存";
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "设置校验失败";
   } finally {
     busy.value = false;
   }
+}
+
+function appendDuration(field: "backoff_seconds" | "circuit_block_seconds") {
+  if (!model.value) return;
+  const values = model.value.retry_policy[field];
+  values.push(values.at(-1) ?? 1);
+}
+
+function removeDuration(
+  field: "backoff_seconds" | "circuit_block_seconds",
+  index: number,
+) {
+  if (!model.value || model.value.retry_policy[field].length <= 1) return;
+  model.value.retry_policy[field].splice(index, 1);
+}
+
+function appendStatusRange() {
+  model.value?.retry_policy.retry_http_status_ranges.push({
+    from: 500,
+    to: 599,
+  });
+}
+
+function removeStatusRange(index: number) {
+  model.value?.retry_policy.retry_http_status_ranges.splice(index, 1);
 }
 const operationLabels = {
   checkpoint: "执行检查点",
@@ -105,12 +148,13 @@ onMounted(load);
         <nav>
           <a href="#retention-settings">保留策略</a>
           <a href="#capacity-settings">队列与存储</a>
+          <a href="#retry-settings">重试与熔断</a>
           <a href="#runtime-settings">运行环境</a>
           <a href="#login-security-settings">登录安全</a>
           <a href="#maintenance-settings">维护与备份</a>
         </nav>
       </aside>
-      <main class="settings-content">
+      <div class="settings-content">
         <div class="settings-scroll-area">
           <form
             id="system-settings-form"
@@ -232,6 +276,223 @@ onMounted(load);
                 /></label>
               </div>
             </section>
+            <section id="retry-settings" class="retry-settings">
+              <h2>重试与熔断</h2>
+              <p class="section-help">
+                策略按投递创建时保存。修改后只影响新任务，已有任务不会重新排期。
+              </p>
+              <div class="retry-policy-group">
+                <div class="retry-policy-heading">
+                  <div>
+                    <strong>逐次退避</strong>
+                    <small>单位为秒；超过序列长度后重复最后一项。</small>
+                  </div>
+                  <button
+                    type="button"
+                    class="secondary"
+                    :disabled="model.retry_policy.backoff_seconds.length >= 32"
+                    @click="appendDuration('backoff_seconds')"
+                  >
+                    添加一次
+                  </button>
+                </div>
+                <div class="retry-sequence" aria-label="逐次退避秒数">
+                  <label
+                    v-for="(_, index) in model.retry_policy.backoff_seconds"
+                    :key="`backoff-${index}`"
+                  >
+                    <span>第 {{ index + 1 }} 次</span>
+                    <input
+                      v-model.number="model.retry_policy.backoff_seconds[index]"
+                      type="number"
+                      min="1"
+                      max="86400"
+                      required
+                    />
+                    <button
+                      type="button"
+                      class="sequence-remove"
+                      title="移除此退避"
+                      aria-label="移除此退避"
+                      :disabled="model.retry_policy.backoff_seconds.length <= 1"
+                      @click="removeDuration('backoff_seconds', index)"
+                    >
+                      <X />
+                    </button>
+                  </label>
+                </div>
+                <div class="field-grid">
+                  <label
+                    >随机抖动上限（%）<input
+                      v-model.number="model.retry_policy.jitter_percent"
+                      type="number"
+                      min="0"
+                      max="50"
+                      required
+                  /></label>
+                  <label class="check-row"
+                    ><input
+                      v-model="model.retry_policy.retry_network_errors"
+                      type="checkbox"
+                    />重试网络错误</label
+                  >
+                  <label class="check-row"
+                    ><input
+                      v-model="model.retry_policy.retry_timeouts"
+                      type="checkbox"
+                    />重试超时</label
+                  >
+                  <label class="check-row"
+                    ><input
+                      v-model="model.retry_policy.retry_response_read_errors"
+                      type="checkbox"
+                    />重试响应读取错误</label
+                  >
+                </div>
+              </div>
+              <div class="retry-policy-group">
+                <div class="retry-policy-heading">
+                  <div>
+                    <strong>HTTP 状态范围</strong>
+                    <small>400、401、403、404、422 始终视为永久失败。</small>
+                  </div>
+                  <button
+                    type="button"
+                    class="secondary"
+                    :disabled="
+                      model.retry_policy.retry_http_status_ranges.length >= 32
+                    "
+                    @click="appendStatusRange"
+                  >
+                    添加范围
+                  </button>
+                </div>
+                <div class="status-range-list">
+                  <div
+                    v-for="(_, index) in model.retry_policy
+                      .retry_http_status_ranges"
+                    :key="`status-${index}`"
+                  >
+                    <label
+                      >起始<input
+                        v-model.number="
+                          model.retry_policy.retry_http_status_ranges[index]
+                            .from
+                        "
+                        type="number"
+                        min="100"
+                        max="599"
+                        required
+                    /></label>
+                    <span>至</span>
+                    <label
+                      >结束<input
+                        v-model.number="
+                          model.retry_policy.retry_http_status_ranges[index].to
+                        "
+                        type="number"
+                        min="100"
+                        max="599"
+                        required
+                    /></label>
+                    <button
+                      type="button"
+                      class="sequence-remove"
+                      title="移除此范围"
+                      aria-label="移除此范围"
+                      @click="removeStatusRange(index)"
+                    >
+                      <X />
+                    </button>
+                  </div>
+                </div>
+                <div class="field-grid">
+                  <label class="check-row"
+                    ><input
+                      v-model="model.retry_policy.respect_retry_after"
+                      type="checkbox"
+                    />遵循 Retry-After</label
+                  >
+                  <label
+                    >Retry-After 上限（秒）<input
+                      v-model.number="
+                        model.retry_policy.max_retry_after_seconds
+                      "
+                      type="number"
+                      min="1"
+                      max="86400"
+                      :disabled="!model.retry_policy.respect_retry_after"
+                      required
+                  /></label>
+                </div>
+              </div>
+              <div class="retry-policy-group">
+                <div class="retry-policy-heading">
+                  <div>
+                    <strong>通道熔断</strong>
+                    <small>连续可重试失败达到阈值后，按序列阻塞通道。</small>
+                  </div>
+                  <label class="check-row compact-check"
+                    ><input
+                      v-model="model.retry_policy.circuit_breaker_enabled"
+                      type="checkbox"
+                    />启用</label
+                  >
+                </div>
+                <label class="retry-threshold"
+                  >失败阈值<input
+                    v-model.number="
+                      model.retry_policy.circuit_failure_threshold
+                    "
+                    type="number"
+                    min="1"
+                    max="100"
+                    :disabled="!model.retry_policy.circuit_breaker_enabled"
+                    required
+                /></label>
+                <div class="retry-sequence" aria-label="熔断阻塞秒数">
+                  <label
+                    v-for="(_, index) in model.retry_policy
+                      .circuit_block_seconds"
+                    :key="`circuit-${index}`"
+                  >
+                    <span>第 {{ index + 1 }} 级</span>
+                    <input
+                      v-model.number="
+                        model.retry_policy.circuit_block_seconds[index]
+                      "
+                      type="number"
+                      min="1"
+                      max="86400"
+                      :disabled="!model.retry_policy.circuit_breaker_enabled"
+                      required
+                    />
+                    <button
+                      type="button"
+                      class="sequence-remove"
+                      title="移除此熔断时长"
+                      aria-label="移除此熔断时长"
+                      :disabled="
+                        model.retry_policy.circuit_block_seconds.length <= 1
+                      "
+                      @click="removeDuration('circuit_block_seconds', index)"
+                    >
+                      <X />
+                    </button>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  class="secondary sequence-add"
+                  :disabled="
+                    model.retry_policy.circuit_block_seconds.length >= 16
+                  "
+                  @click="appendDuration('circuit_block_seconds')"
+                >
+                  添加熔断级别
+                </button>
+              </div>
+            </section>
             <section id="runtime-settings">
               <h2>运行环境</h2>
               <div class="field-grid">
@@ -321,7 +582,7 @@ onMounted(load);
             </button>
           </div>
         </div>
-      </main>
+      </div>
     </div>
     <el-dialog
       v-model="operationDialogOpen"

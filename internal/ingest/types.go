@@ -29,6 +29,7 @@ var (
 	ErrProtected           = errors.New("ingest protection active")
 	ErrDigestWindowClosed  = errors.New("digest window is no longer open")
 	ErrTemplateRender      = errors.New("template render failed")
+	ErrChannelDisabled     = errors.New("channel is disabled")
 )
 
 type MessageInput struct {

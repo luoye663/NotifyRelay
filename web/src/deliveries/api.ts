@@ -24,6 +24,7 @@ export interface Delivery {
   replay_of_delivery_id?: string;
   attempt_count: number;
   max_attempts: number;
+  retry_policy_id: string;
   available_at: string;
   completed_at?: string;
   last_error_code?: string;

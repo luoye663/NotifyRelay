@@ -100,6 +100,7 @@ describe("record pages", () => {
         status: "succeeded",
         attempt_count: 1,
         max_attempts: 3,
+        retry_policy_id: "legacy-v1",
         available_at: "2026-01-01T00:00:00Z",
       };
       vi.mocked(deliveryAPI.list).mockResolvedValue({

@@ -15,6 +15,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 	"github.com/luoye663/NotifyRelay/internal/templates"
@@ -142,6 +143,61 @@ func TestWriterRendersCustomVariablesFromTemplateSnapshots(t *testing.T) {
 	missing := submitResult(writer, token, []ingest.MessageInput{{Title: "missing", Content: "body", RouteKey: "immediate"}})
 	if !errors.Is(missing.Err, ingest.ErrTemplateRender) {
 		t.Fatalf("missing variable error=%v", missing.Err)
+	}
+}
+
+func TestDisabledChannelsAreSkippedAndRetryPolicyIsSnapshotted(t *testing.T) {
+	ctx := context.Background()
+	db, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	seedIngestFixtures(t, db, now)
+	registry := routing.NewRegistry(storage.RouteStore{DB: db})
+	if err := registry.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), 64)
+	defer writer.Close(ctx)
+	token := auth.APIToken{ID: "token", Scopes: []string{"messages:send", "messages:send:direct"}, AllowedChannelIDs: []string{"channel"}, RatePerSecond: 100, Burst: 100}
+	first := submit(t, writer, token, []ingest.MessageInput{{Content: "first", RouteKey: "immediate"}})
+	var firstPolicy string
+	if err := db.Read.QueryRow(`SELECT retry_policy_id FROM deliveries WHERE message_id=?`, first.Messages[0].MessageID).Scan(&firstPolicy); err != nil {
+		t.Fatal(err)
+	}
+	policy := retrypolicy.Default()
+	policy.BackoffSeconds = []int{2, 10}
+	if _, err := (storage.ManagementStore{DB: db}).UpdateSettings(ctx, management.Settings{RetryPolicy: policy}, management.Actor{}, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	second := submit(t, writer, token, []ingest.MessageInput{{Content: "second", RouteKey: "immediate"}})
+	var secondPolicy string
+	if err := db.Read.QueryRow(`SELECT retry_policy_id FROM deliveries WHERE message_id=?`, second.Messages[0].MessageID).Scan(&secondPolicy); err != nil {
+		t.Fatal(err)
+	}
+	if firstPolicy == secondPolicy {
+		t.Fatalf("policy was not snapshotted: %s", firstPolicy)
+	}
+	if _, err := db.Write.Exec(`UPDATE channels SET enabled=0 WHERE id='channel'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	routed := submit(t, writer, token, []ingest.MessageInput{{Content: "disabled route", RouteKey: "immediate"}})
+	if routed.Messages[0].Status != "no_route" || routed.Messages[0].DeliveryCount != 0 {
+		t.Fatalf("disabled route=%+v", routed)
+	}
+	direct := submitResult(writer, token, []ingest.MessageInput{{Content: "disabled direct", ChannelIDs: []string{"channel"}}})
+	if !errors.Is(direct.Err, ingest.ErrChannelDisabled) {
+		t.Fatalf("direct error=%v", direct.Err)
+	}
+	token.RejectIfNoRoute = true
+	rejected := submitResult(writer, token, []ingest.MessageInput{{Content: "disabled route", RouteKey: "immediate"}})
+	if !errors.Is(rejected.Err, ingest.ErrNoRoute) {
+		t.Fatalf("route error=%v", rejected.Err)
 	}
 }
 

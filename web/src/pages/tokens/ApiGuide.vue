@@ -257,7 +257,7 @@ async function copyCode(key: string, value: string) {
 
         <section class="api-doc-section">
           <div class="api-section-heading">
-            <h3>成功响应</h3>
+            <h3>{{ selected.id === "status" ? "查询响应" : "已接收响应" }}</h3>
             <button
               type="button"
               class="icon-button code-copy"
@@ -278,6 +278,13 @@ async function copyCode(key: string, value: string) {
         </section>
 
         <section v-if="selected.id !== 'status'" class="api-doc-section">
+          <aside class="direct-send-note">
+            <strong>异步接收</strong>
+            <p>
+              <code>202 Accepted</code>
+              只表示消息已经持久化并进入处理流程，不表示外部通道已经发送成功。
+            </p>
+          </aside>
           <h3>消息字段</h3>
           <div class="api-field-table">
             <div
@@ -324,7 +331,10 @@ async function copyCode(key: string, value: string) {
             <div>
               <code>403</code><span>令牌缺少所需权限或通道不在允许列表</span>
             </div>
-            <div><code>409</code><span>幂等键冲突或摘要窗口已关闭</span></div>
+            <div>
+              <code>409</code
+              ><span>幂等键冲突、摘要窗口已关闭或直接指定的通道已停用</span>
+            </div>
             <div><code>422</code><span>字段校验失败或没有匹配路由</span></div>
             <div>
               <code>429 / 503</code><span>按 Retry-After 响应头等待后重试</span>

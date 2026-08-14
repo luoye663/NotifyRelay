@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ArrowLeft, MoreHorizontal, Plus, Save } from "lucide-vue-next";
+import { ArrowLeft, MoreHorizontal, Plus, Save, X } from "lucide-vue-next";
 import DynamicForm from "../../components/DynamicForm.vue";
 import LifecycleBadge from "../../components/LifecycleBadge.vue";
 import {
   channelAction,
+  channelQueueSummary,
   createChannel,
+  disableChannel,
   listChannels,
   updateChannel,
   type Channel,
@@ -26,6 +28,11 @@ const healthFilter = ref(String(route.query.health ?? ""));
 const selectedType = ref("");
 const config = ref<Record<string, unknown>>({});
 const name = ref("");
+const ratePerSecond = ref(1);
+const burst = ref(1);
+const maxConcurrency = ref(1);
+const timeoutMS = ref(15000);
+const maxAttempts = ref(8);
 const editing = ref<Channel | null>(null);
 const clearSecretKeys = ref<string[]>([]);
 const mode = ref<"list" | "form">("list");
@@ -35,6 +42,14 @@ const error = ref("");
 const notice = ref("");
 const form = ref<InstanceType<typeof DynamicForm>>();
 const openMenuId = ref<string | null>(null);
+const disableDialogOpen = ref(false);
+const pendingDisable = ref<Channel>();
+const pendingPolicy = ref<"cancel" | "retain">("cancel");
+const disableSummary = ref({
+  pending_retry_count: 0,
+  processing_count: 0,
+  test_pending_count: 0,
+});
 const selected = computed(() =>
   providers.value.find((item) => item.type === selectedType.value),
 );
@@ -109,6 +124,11 @@ function edit(item: Channel) {
   editing.value = item;
   selectedType.value = item.provider_type;
   name.value = item.name;
+  ratePerSecond.value = item.rate_per_second;
+  burst.value = item.burst;
+  maxConcurrency.value = item.max_concurrency;
+  timeoutMS.value = item.timeout_ms;
+  maxAttempts.value = item.max_attempts;
   config.value = { ...item.config };
   clearSecretKeys.value = [];
   error.value = "";
@@ -117,6 +137,13 @@ function edit(item: Channel) {
 function selectProvider() {
   config.value = {};
   clearSecretKeys.value = [];
+  if (selected.value) {
+    ratePerSecond.value = selected.value.default_rate_limit.rate_per_second;
+    burst.value = selected.value.default_rate_limit.burst;
+    maxConcurrency.value = selected.value.default_rate_limit.max_concurrency;
+    timeoutMS.value = selected.value.default_timeout_ms;
+    maxAttempts.value = selected.value.default_max_attempts;
+  }
 }
 function toggleClear(key: string, clear: boolean) {
   clearSecretKeys.value = clear
@@ -141,6 +168,11 @@ async function save() {
       provider_type: selectedType.value,
       config: config.value,
       clear_secret_keys: clearSecretKeys.value,
+      rate_per_second: ratePerSecond.value,
+      burst: burst.value,
+      max_concurrency: maxConcurrency.value,
+      timeout_ms: timeoutMS.value,
+      max_attempts: maxAttempts.value,
     };
     if (editing.value) await updateChannel(editing.value.id, payload);
     else await createChannel(payload);
@@ -157,6 +189,10 @@ async function run(
   item: Channel,
   action: "enable" | "disable" | "archive" | "clone" | "test",
 ) {
+  if (action === "disable") {
+    await requestDisable(item);
+    return;
+  }
   if (
     action === "archive" &&
     !(await confirmAction(`归档“${item.name}”？引用该通道的目标将被禁用。`, {
@@ -177,6 +213,44 @@ async function run(
     await load();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "操作失败";
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function requestDisable(item: Channel) {
+  busy.value = true;
+  error.value = "";
+  try {
+    disableSummary.value = await channelQueueSummary(item.id);
+    pendingDisable.value = item;
+    pendingPolicy.value = "cancel";
+    disableDialogOpen.value = true;
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "无法读取通道积压";
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function confirmDisable() {
+  if (!pendingDisable.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const result = await disableChannel(
+      pendingDisable.value.id,
+      pendingPolicy.value,
+    );
+    notice.value =
+      pendingPolicy.value === "cancel"
+        ? `通道已停用，取消 ${result.cancelled_count} 个待发送任务`
+        : `通道已停用，保留 ${result.retained_count} 个待发送任务`;
+    disableDialogOpen.value = false;
+    pendingDisable.value = undefined;
+    await load();
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "停用失败";
   } finally {
     busy.value = false;
   }
@@ -408,6 +482,54 @@ async function run(
         :clear-secret-keys="clearSecretKeys"
         @toggle-secret-clear="toggleClear"
       />
+      <section v-if="selected" class="form-section channel-delivery-section">
+        <header>
+          <h2>投递策略</h2>
+          <p>控制此通道的发送速度、超时和最大尝试次数。</p>
+        </header>
+        <div class="field-grid">
+          <label
+            >每秒速率<input
+              v-model.number="ratePerSecond"
+              type="number"
+              min="0.01"
+              step="0.01"
+              required
+          /></label>
+          <label
+            >突发额度<input
+              v-model.number="burst"
+              type="number"
+              min="1"
+              required
+          /></label>
+          <label
+            >最大并发<input
+              v-model.number="maxConcurrency"
+              type="number"
+              min="1"
+              max="64"
+              required
+          /></label>
+          <label
+            >请求超时（毫秒）<input
+              v-model.number="timeoutMS"
+              type="number"
+              min="1000"
+              max="120000"
+              step="1000"
+              required
+          /></label>
+          <label
+            >最大尝试次数<input
+              v-model.number="maxAttempts"
+              type="number"
+              min="1"
+              max="32"
+              required
+          /></label>
+        </div>
+      </section>
       <footer class="form-actions channel-form-actions">
         <button
           class="secondary"
@@ -422,5 +544,79 @@ async function run(
         </button>
       </footer>
     </form>
+    <el-dialog
+      v-model="disableDialogOpen"
+      class="channel-disable-dialog"
+      width="520px"
+      align-center
+      destroy-on-close
+      :show-close="false"
+    >
+      <template #header>
+        <header class="dialog-heading">
+          <div>
+            <p class="eyebrow">投递控制</p>
+            <h2>停用 {{ pendingDisable?.name }}</h2>
+          </div>
+          <button
+            class="icon-button"
+            type="button"
+            title="关闭"
+            aria-label="关闭"
+            @click="disableDialogOpen = false"
+          >
+            <X />
+          </button>
+        </header>
+      </template>
+      <form class="channel-disable-form" @submit.prevent="confirmDisable">
+        <dl class="disable-queue-summary">
+          <div>
+            <dt>等待发送</dt>
+            <dd>{{ disableSummary.pending_retry_count }}</dd>
+          </div>
+          <div>
+            <dt>正在发送</dt>
+            <dd>{{ disableSummary.processing_count }}</dd>
+          </div>
+          <div>
+            <dt>测试任务</dt>
+            <dd>{{ disableSummary.test_pending_count }}</dd>
+          </div>
+        </dl>
+        <fieldset class="policy-choice">
+          <legend>如何处理等待发送的普通任务</legend>
+          <label>
+            <input v-model="pendingPolicy" type="radio" value="cancel" />
+            <span
+              ><strong>取消待发送任务</strong
+              ><small>推荐。避免恢复通道后补发已经过期的通知。</small></span
+            >
+          </label>
+          <label>
+            <input v-model="pendingPolicy" type="radio" value="retain" />
+            <span
+              ><strong>保留待发送任务</strong
+              ><small>重新启用后，这些历史通知会继续发送。</small></span
+            >
+          </label>
+        </fieldset>
+        <p v-if="disableSummary.processing_count" class="validation-note">
+          正在发送的任务不会被强制中断，将按当前结果完成。
+        </p>
+        <footer class="dialog-actions">
+          <button
+            type="button"
+            class="secondary"
+            @click="disableDialogOpen = false"
+          >
+            取消
+          </button>
+          <button class="danger-command" :disabled="busy">
+            {{ busy ? "处理中..." : "确认停用" }}
+          </button>
+        </footer>
+      </form>
+    </el-dialog>
   </section>
 </template>

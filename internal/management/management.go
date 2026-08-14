@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
 var (
@@ -118,30 +119,31 @@ type Dashboard struct {
 type Settings struct {
 	// RetentionDays and BacklogWarningThreshold only read stage-11 JSON and
 	// requests. New responses persist the explicit stage-12 fields below.
-	RetentionDays                int      `json:"retention_days,omitempty"`
-	BacklogWarningThreshold      int      `json:"backlog_warning_threshold,omitempty"`
-	CompletedDays                int      `json:"completed_days"`
-	DeadDays                     int      `json:"dead_days"`
-	AuditDays                    int      `json:"audit_days"`
-	RuntimeSampleIntervalSeconds int      `json:"runtime_sample_interval_seconds"`
-	RuntimeHistoryRetentionHours int      `json:"runtime_history_retention_hours"`
-	MaxPendingDeliveries         int      `json:"max_pending_deliveries"`
-	MaxOpenDigestBuckets         int      `json:"max_open_digest_buckets"`
-	MaxDatabaseBytes             int64    `json:"max_database_bytes"`
-	MinFreeDiskBytes             uint64   `json:"min_free_disk_bytes"`
-	MinFreeDiskPercent           float64  `json:"min_free_disk_percent"`
-	Timezone                     string   `json:"timezone"`
-	AllowPrivateWebhook          bool     `json:"allow_private_webhook_targets"`
-	UseOutboundProxy             bool     `json:"use_outbound_proxy"`
-	OutboundProxyConfigured      bool     `json:"outbound_proxy_configured"`
-	TurnstileEnabled             bool     `json:"turnstile_enabled"`
-	TurnstileSiteKey             string   `json:"turnstile_site_key,omitempty"`
-	TurnstileSecretKey           string   `json:"turnstile_secret_key,omitempty"`
-	TurnstileSecretConfigured    bool     `json:"turnstile_secret_configured"`
-	TurnstileClearSecret         bool     `json:"turnstile_clear_secret,omitempty"`
-	Effective                    []string `json:"effective"`
-	RestartRequired              []string `json:"restart_required"`
-	OutboundProxyURL             string   `json:"outbound_proxy_url,omitempty"`
+	RetentionDays                int                `json:"retention_days,omitempty"`
+	BacklogWarningThreshold      int                `json:"backlog_warning_threshold,omitempty"`
+	CompletedDays                int                `json:"completed_days"`
+	DeadDays                     int                `json:"dead_days"`
+	AuditDays                    int                `json:"audit_days"`
+	RuntimeSampleIntervalSeconds int                `json:"runtime_sample_interval_seconds"`
+	RuntimeHistoryRetentionHours int                `json:"runtime_history_retention_hours"`
+	MaxPendingDeliveries         int                `json:"max_pending_deliveries"`
+	MaxOpenDigestBuckets         int                `json:"max_open_digest_buckets"`
+	MaxDatabaseBytes             int64              `json:"max_database_bytes"`
+	MinFreeDiskBytes             uint64             `json:"min_free_disk_bytes"`
+	MinFreeDiskPercent           float64            `json:"min_free_disk_percent"`
+	Timezone                     string             `json:"timezone"`
+	AllowPrivateWebhook          bool               `json:"allow_private_webhook_targets"`
+	UseOutboundProxy             bool               `json:"use_outbound_proxy"`
+	OutboundProxyConfigured      bool               `json:"outbound_proxy_configured"`
+	TurnstileEnabled             bool               `json:"turnstile_enabled"`
+	TurnstileSiteKey             string             `json:"turnstile_site_key,omitempty"`
+	TurnstileSecretKey           string             `json:"turnstile_secret_key,omitempty"`
+	TurnstileSecretConfigured    bool               `json:"turnstile_secret_configured"`
+	TurnstileClearSecret         bool               `json:"turnstile_clear_secret,omitempty"`
+	Effective                    []string           `json:"effective"`
+	RestartRequired              []string           `json:"restart_required"`
+	OutboundProxyURL             string             `json:"outbound_proxy_url,omitempty"`
+	RetryPolicy                  retrypolicy.Policy `json:"retry_policy"`
 }
 
 type Actor struct{ ID, RequestID, IPAddress string }
@@ -280,6 +282,9 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return value, err
 }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
+	if value.RetryPolicy.IsZero() {
+		value.RetryPolicy = retrypolicy.Default()
+	}
 	if value.CompletedDays == 0 {
 		value.CompletedDays = value.RetentionDays
 	}
@@ -311,7 +316,7 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 		value.MinFreeDiskPercent = 10
 	}
 	maxRuntimeSamples := value.RuntimeHistoryRetentionHours * 3600 / value.RuntimeSampleIntervalSeconds
-	if value.CompletedDays < 1 || value.CompletedDays > 3650 || value.DeadDays < 1 || value.DeadDays > 3650 || value.AuditDays < 1 || value.AuditDays > 3650 || value.RuntimeSampleIntervalSeconds < 5 || value.RuntimeSampleIntervalSeconds > 300 || value.RuntimeHistoryRetentionHours < 1 || value.RuntimeHistoryRetentionHours > 720 || maxRuntimeSamples > 500000 || value.MaxPendingDeliveries < 100 || value.MaxPendingDeliveries > 10000000 || value.MaxOpenDigestBuckets < 1 || value.MaxOpenDigestBuckets > 1000000 || value.MaxDatabaseBytes < 1<<20 || value.MinFreeDiskBytes < 1<<20 || value.MinFreeDiskPercent <= 0 || value.MinFreeDiskPercent > 100 {
+	if value.CompletedDays < 1 || value.CompletedDays > 3650 || value.DeadDays < 1 || value.DeadDays > 3650 || value.AuditDays < 1 || value.AuditDays > 3650 || value.RuntimeSampleIntervalSeconds < 5 || value.RuntimeSampleIntervalSeconds > 300 || value.RuntimeHistoryRetentionHours < 1 || value.RuntimeHistoryRetentionHours > 720 || maxRuntimeSamples > 500000 || value.MaxPendingDeliveries < 100 || value.MaxPendingDeliveries > 10000000 || value.MaxOpenDigestBuckets < 1 || value.MaxOpenDigestBuckets > 1000000 || value.MaxDatabaseBytes < 1<<20 || value.MinFreeDiskBytes < 1<<20 || value.MinFreeDiskPercent <= 0 || value.MinFreeDiskPercent > 100 || value.RetryPolicy.Validate() != nil {
 		return Settings{}, ErrInvalid
 	}
 	if _, err := time.LoadLocation(value.Timezone); err != nil {

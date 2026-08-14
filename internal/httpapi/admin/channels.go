@@ -83,7 +83,18 @@ func (h *Handler) enableChannel(w http.ResponseWriter, r *http.Request) {
 	h.channelAction(w, r, h.channels.Enable)
 }
 func (h *Handler) disableChannel(w http.ResponseWriter, r *http.Request) {
-	h.channelAction(w, r, h.channels.Disable)
+	var request struct {
+		PendingPolicy string `json:"pending_policy"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	result, err := h.channels.Disable(r.Context(), chi.URLParam(r, "id"), request.PendingPolicy, h.channelActor(r))
+	if err != nil {
+		h.channelError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
 }
 func (h *Handler) archiveChannel(w http.ResponseWriter, r *http.Request) {
 	h.channelAction(w, r, h.channels.Archive)
@@ -122,6 +133,15 @@ func (h *Handler) channelHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.JSON(w, r, http.StatusOK, health)
+}
+
+func (h *Handler) channelQueueSummary(w http.ResponseWriter, r *http.Request) {
+	item, err := h.channels.QueueSummary(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		h.channelError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
 }
 
 func (h *Handler) channelActor(r *http.Request) channels.Actor {

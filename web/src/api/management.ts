@@ -74,6 +74,26 @@ export interface SettingsData {
   turnstile_clear_secret?: boolean;
   effective: string[];
   restart_required: string[];
+  retry_policy: RetryPolicy;
+}
+
+export interface RetryStatusRange {
+  from: number;
+  to: number;
+}
+
+export interface RetryPolicy {
+  backoff_seconds: number[];
+  jitter_percent: number;
+  retry_network_errors: boolean;
+  retry_timeouts: boolean;
+  retry_response_read_errors: boolean;
+  retry_http_status_ranges: RetryStatusRange[];
+  respect_retry_after: boolean;
+  max_retry_after_seconds: number;
+  circuit_breaker_enabled: boolean;
+  circuit_failure_threshold: number;
+  circuit_block_seconds: number[];
 }
 export interface BackupItem {
   name: string;

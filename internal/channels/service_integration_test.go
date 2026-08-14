@@ -253,6 +253,58 @@ func TestTestEntryIsPendingAndDoesNotCallProvider(t *testing.T) {
 	assertCount(t, db.Read, "delivery_attempts", 0)
 }
 
+func TestDisableCancelsOrRetainsPendingNormalDeliveries(t *testing.T) {
+	for _, policy := range []string{"cancel", "retain"} {
+		t.Run(policy, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFixture(t)
+			item, err := f.service.Create(ctx, telegramInput("alerts", "secret-token", "chat"), f.actor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.service.Enable(ctx, item.ID, f.actor); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UnixMilli()
+			if _, err := f.db.Write.Exec(`INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('disable-message','request','body','routed',?,?,?)`, now, now, now); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range []struct{ id, kind, status string }{{"pending", "normal", "pending"}, {"retry", "normal", "retry"}, {"processing", "normal", "processing"}, {"test", "test", "pending"}} {
+				_, err := f.db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,'disable-message',?,?,?,?,1,?,'{}','hash',3,?,?,?)`, value.id, item.ID, value.kind, item.Name, item.ProviderType, value.status, now, now, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			summary, err := f.service.QueueSummary(ctx, item.ID)
+			if err != nil || summary.PendingRetryCount != 2 || summary.ProcessingCount != 1 || summary.TestPendingCount != 1 {
+				t.Fatalf("summary=%+v err=%v", summary, err)
+			}
+			result, err := f.service.Disable(ctx, item.ID, policy, f.actor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStatus, wantCancelled, wantRetained := "cancelled", 2, 0
+			if policy == "retain" {
+				wantStatus, wantCancelled, wantRetained = "pending", 0, 2
+			}
+			var pendingStatus, retryStatus, processingStatus, testStatus string
+			if err := f.db.Read.QueryRow(`SELECT
+				(SELECT status FROM deliveries WHERE id='pending'),
+				(SELECT status FROM deliveries WHERE id='retry'),
+				(SELECT status FROM deliveries WHERE id='processing'),
+				(SELECT status FROM deliveries WHERE id='test')`).Scan(&pendingStatus, &retryStatus, &processingStatus, &testStatus); err != nil {
+				t.Fatal(err)
+			}
+			if pendingStatus != wantStatus || (policy == "cancel" && retryStatus != wantStatus) || (policy == "retain" && retryStatus != "retry") || processingStatus != "processing" || testStatus != "pending" {
+				t.Fatalf("statuses=%s,%s,%s,%s", pendingStatus, retryStatus, processingStatus, testStatus)
+			}
+			if result.CancelledCount != wantCancelled || result.RetainedCount != wantRetained || result.ProcessingCount != 1 {
+				t.Fatalf("result=%+v", result)
+			}
+		})
+	}
+}
+
 func assertCount(t *testing.T, db *sql.DB, table string, want int) {
 	t.Helper()
 	var got int

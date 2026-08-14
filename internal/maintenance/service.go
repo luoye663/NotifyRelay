@@ -264,6 +264,9 @@ ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, completedBefore, deadBefore, complet
 	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at_ms<?`, now.AddDate(0, 0, -settings.AuditDays).UnixMilli()); err != nil {
 		return total, err
 	}
+	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM retry_policies WHERE active=0 AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.retry_policy_id=retry_policies.id)`); err != nil {
+		return total, err
+	}
 	_, err = s.db.Write.ExecContext(ctx, `DELETE FROM admin_sessions WHERE expires_at_ms<=?`, now.UnixMilli())
 	return total, err
 }

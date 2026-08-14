@@ -234,6 +234,8 @@ func writeIngestError(w http.ResponseWriter, r *http.Request, err error) {
 		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "消息参数不合法", map[string]string{"message": err.Error()})
 	case errors.Is(err, ingest.ErrPermission):
 		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "直接通道权限不足", nil)
+	case errors.Is(err, ingest.ErrChannelDisabled):
+		response.Error(w, r, http.StatusConflict, "CHANNEL_DISABLED", "指定的通知通道已停用", nil)
 	case errors.Is(err, ingest.ErrIdempotencyConflict):
 		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_KEY_CONFLICT", "幂等键已用于不同请求", nil)
 	case errors.Is(err, ingest.ErrNoRoute):

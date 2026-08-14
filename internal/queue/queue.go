@@ -23,6 +23,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 )
 
@@ -45,9 +46,10 @@ type Channel struct {
 }
 
 type ClaimedDelivery struct {
-	ID, MessageID, ChannelID, Kind, ProviderType, PayloadJSON, LeaseToken string
-	AttemptNo, MaxAttempts                                                int
-	LeaseUntil, StartedAt                                                 time.Time
+	ID, MessageID, ChannelID, Kind, ProviderType, PayloadJSON, LeaseToken, RetryPolicyID string
+	AttemptNo, MaxAttempts                                                               int
+	LeaseUntil, StartedAt                                                                time.Time
+	RetryPolicy                                                                          retrypolicy.Policy
 }
 
 type Completion struct {
@@ -89,6 +91,7 @@ type Delivery struct {
 	Priority           int        `json:"priority"`
 	AttemptCount       int        `json:"attempt_count"`
 	MaxAttempts        int        `json:"max_attempts"`
+	RetryPolicyID      string     `json:"retry_policy_id"`
 	AvailableAt        time.Time  `json:"available_at"`
 	LeaseUntil         *time.Time `json:"lease_until,omitempty"`
 	FirstAttemptAt     *time.Time `json:"first_attempt_at,omitempty"`
@@ -121,7 +124,7 @@ type Store interface {
 	ListChannels(context.Context) ([]Channel, error)
 	ClaimDue(context.Context, string, string, int, time.Time, time.Time) ([]ClaimedDelivery, error)
 	Complete(context.Context, Completion) (bool, error)
-	RecoverExpired(context.Context, time.Time, int, func(int) time.Duration) (int, error)
+	RecoverExpired(context.Context, time.Time, int, func(int, retrypolicy.Policy) time.Duration) (int, error)
 	List(context.Context, ListOptions) (Page, error)
 	Get(context.Context, string) (Delivery, error)
 	Cancel(context.Context, string, Actor, time.Time) error
@@ -133,25 +136,26 @@ type Store interface {
 type Jitter func(time.Duration) time.Duration
 
 type Manager struct {
-	store       Store
-	providers   *providers.Registry
-	secrets     *secrets.Manager
-	clock       clock.Clock
-	ids         ids.Generator
-	logger      *slog.Logger
-	jitter      Jitter
-	owner       string
-	ctx         context.Context
-	cancel      context.CancelFunc
-	workCtx     context.Context
-	workCancel  context.CancelFunc
-	mu          sync.Mutex
-	runtimes    map[string]*runtime
-	schedulers  sync.WaitGroup
-	workers     sync.WaitGroup
-	running     atomic.Bool
-	onCompleted func(Completion)
-	metrics     *observability.Metrics
+	store        Store
+	providers    *providers.Registry
+	secrets      *secrets.Manager
+	clock        clock.Clock
+	ids          ids.Generator
+	logger       *slog.Logger
+	jitter       Jitter
+	customJitter bool
+	owner        string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	workCtx      context.Context
+	workCancel   context.CancelFunc
+	mu           sync.Mutex
+	runtimes     map[string]*runtime
+	schedulers   sync.WaitGroup
+	workers      sync.WaitGroup
+	running      atomic.Bool
+	onCompleted  func(Completion)
+	metrics      *observability.Metrics
 }
 
 type runtime struct {
@@ -171,14 +175,15 @@ type runtimeHealth struct {
 }
 
 func NewManager(store Store, registry *providers.Registry, manager *secrets.Manager, timeSource clock.Clock, generator ids.Generator, logger *slog.Logger, jitter Jitter) *Manager {
+	customJitter := jitter != nil
 	if jitter == nil {
-		jitter = randomJitter
+		jitter = func(value time.Duration) time.Duration { return value }
 	}
 	owner, err := randomToken()
 	if err != nil {
 		owner = fmt.Sprintf("worker-%d", time.Now().UnixNano())
 	}
-	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, owner: owner, runtimes: map[string]*runtime{}}
+	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}}
 }
 
 func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = callback }
@@ -285,7 +290,11 @@ func (m *Manager) recoveryLoop() {
 }
 
 func (r *runtime) run(ctx context.Context) {
-	ticker := time.NewTicker(50 * time.Millisecond)
+	interval := 50 * time.Millisecond
+	if !r.channel.Enabled {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -344,7 +353,8 @@ func (r *runtime) work(item ClaimedDelivery) {
 	r.completionMu.Lock()
 	defer r.completionMu.Unlock()
 	now := r.manager.clock.Now()
-	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: result.Retryable}
+	retryable := r.retryable(result, item.RetryPolicy)
+	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
 	r.mu.Lock()
 	candidate := runtimeHealth{failures: r.failures, retryableFailures: r.retryableFailures, circuitLevel: r.circuitLevel, lastSuccessPersist: r.lastSuccessPersist}
 	r.mu.Unlock()
@@ -358,7 +368,7 @@ func (r *runtime) work(item ClaimedDelivery) {
 			candidate.lastSuccessPersist = now
 		}
 		candidate.failures, candidate.retryableFailures, candidate.circuitLevel = 0, 0, 0
-	} else if !result.Retryable || item.AttemptNo >= item.MaxAttempts {
+	} else if !retryable || item.AttemptNo >= item.MaxAttempts {
 		completion.Outcome = "permanent_failure"
 		if result.HTTPStatus == 401 || result.HTTPStatus == 403 {
 			completion.HealthStatus = "error"
@@ -367,7 +377,7 @@ func (r *runtime) work(item ClaimedDelivery) {
 		}
 		candidate.failures++
 		completion.ConsecutiveFailures = candidate.failures
-		if result.Retryable {
+		if retryable {
 			candidate.retryableFailures++
 		} else {
 			candidate.retryableFailures = 0
@@ -375,30 +385,31 @@ func (r *runtime) work(item ClaimedDelivery) {
 		if result.HTTPStatus == 401 || result.HTTPStatus == 403 {
 			completion.BlockedUntil = now.Add(30 * time.Second)
 		}
-		if result.HTTPStatus == 429 && result.RetryAfter > 0 {
-			completion.BlockedUntil = now.Add(result.RetryAfter)
+		if item.RetryPolicy.RespectRetryAfter && result.RetryAfter > 0 {
+			delay := min(result.RetryAfter, time.Duration(item.RetryPolicy.MaxRetryAfterSeconds)*time.Second)
+			completion.BlockedUntil = now.Add(delay)
 		}
-		if candidate.retryableFailures >= 5 {
+		if item.RetryPolicy.CircuitBreakerEnabled && candidate.retryableFailures >= item.RetryPolicy.CircuitFailureThreshold {
 			var block time.Duration
-			block, candidate.circuitLevel = nextCircuitBlock(candidate.circuitLevel)
+			block, candidate.circuitLevel = nextCircuitBlock(item.RetryPolicy, candidate.circuitLevel)
 			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(block))
 		}
 	} else {
 		completion.Outcome, completion.HealthStatus = "retry", "degraded"
-		delay := r.manager.backoff(item.AttemptNo)
-		if result.HTTPStatus == 429 && result.RetryAfter > 0 {
-			delay = result.RetryAfter
+		delay := r.manager.backoff(item.AttemptNo, item.RetryPolicy)
+		if item.RetryPolicy.RespectRetryAfter && result.RetryAfter > 0 {
+			delay = min(result.RetryAfter, time.Duration(item.RetryPolicy.MaxRetryAfterSeconds)*time.Second)
 		}
 		completion.RetryAfter, completion.AvailableAt = now.Add(delay), now.Add(delay)
 		candidate.failures++
 		candidate.retryableFailures++
 		completion.ConsecutiveFailures = candidate.failures
-		if result.HTTPStatus == 429 {
+		if item.RetryPolicy.RespectRetryAfter && result.RetryAfter > 0 {
 			completion.BlockedUntil = now.Add(delay)
 		}
-		if candidate.retryableFailures >= 5 {
+		if item.RetryPolicy.CircuitBreakerEnabled && candidate.retryableFailures >= item.RetryPolicy.CircuitFailureThreshold {
 			var block time.Duration
-			block, candidate.circuitLevel = nextCircuitBlock(candidate.circuitLevel)
+			block, candidate.circuitLevel = nextCircuitBlock(item.RetryPolicy, candidate.circuitLevel)
 			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(block))
 		}
 	}
@@ -444,9 +455,9 @@ func retryReason(result providers.SendResult) string {
 	}
 }
 
-func nextCircuitBlock(level int) (time.Duration, int) {
-	blocks := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
-	return blocks[min(level, len(blocks)-1)], level + 1
+func nextCircuitBlock(policy retrypolicy.Policy, level int) (time.Duration, int) {
+	seconds := policy.CircuitBlockSeconds[min(level, len(policy.CircuitBlockSeconds)-1)]
+	return time.Duration(seconds) * time.Second, level + 1
 }
 
 func later(left, right time.Time) time.Time {
@@ -484,24 +495,48 @@ func (r *runtime) send(item ClaimedDelivery) providers.SendResult {
 	return provider.Send(ctx, config, providers.RenderedPayload{Value: payload})
 }
 
-func (m *Manager) backoff(attempt int) time.Duration {
-	values := []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour, time.Hour}
+func (m *Manager) backoff(attempt int, policy retrypolicy.Policy) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
-	if attempt > len(values) {
-		attempt = len(values)
+	if attempt > len(policy.BackoffSeconds) {
+		attempt = len(policy.BackoffSeconds)
 	}
-	return m.jitter(values[attempt-1])
+	base := time.Duration(policy.BackoffSeconds[attempt-1]) * time.Second
+	if m.customJitter {
+		return m.jitter(base)
+	}
+	return randomJitter(base, policy.JitterPercent)
 }
 
-func randomJitter(base time.Duration) time.Duration {
+func randomJitter(base time.Duration, percent int) time.Duration {
+	if percent <= 0 {
+		return base
+	}
 	var value [2]byte
 	if _, err := rand.Read(value[:]); err != nil {
 		return base
 	}
 	fraction := float64(uint16(value[0])<<8|uint16(value[1])) / float64(math.MaxUint16)
-	return base + time.Duration(float64(base)*0.3*fraction)
+	return base + time.Duration(float64(base)*float64(percent)/100*fraction)
+}
+
+func (r *runtime) retryable(result providers.SendResult, policy retrypolicy.Policy) bool {
+	switch result.ProviderCode {
+	case "NETWORK_ERROR":
+		return policy.RetryNetworkErrors
+	case "TIMEOUT", "CONTEXT_DONE":
+		return policy.RetryTimeouts
+	case "RESPONSE_READ_FAILED":
+		return policy.RetryResponseReadErrors
+	}
+	if strings.HasSuffix(result.ProviderCode, "_IO_ERROR") {
+		return policy.RetryNetworkErrors
+	}
+	if r.channel.ProviderType != "smtp" && result.HTTPStatus != 0 && (result.HTTPStatus < 200 || result.HTTPStatus >= 300) {
+		return policy.RetriesHTTPStatus(result.HTTPStatus)
+	}
+	return result.Retryable
 }
 
 func randomToken() (string, error) {

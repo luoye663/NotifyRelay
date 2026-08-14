@@ -120,7 +120,7 @@ func (s DigestStore) Complete(ctx context.Context, claim digest.Claim, output di
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,'system',?,?,?,?,'pending',?,?,?,?,?,?,?)`, output.DeliveryID, output.MessageID, output.ChannelID, output.TemplateID, output.ChannelName, output.ProviderType, output.ChannelConfigVersion, output.TemplateVersion, output.Priority, output.PayloadJSON, output.PayloadHash, output.MaxAttempts, millis(output.CreatedAt), millis(output.CreatedAt), millis(output.CreatedAt))
+		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) VALUES(?,?,?,?,'system',?,?,?,?,'pending',?,?,?,?,?,?,?,(SELECT id FROM retry_policies WHERE active=1))`, output.DeliveryID, output.MessageID, output.ChannelID, output.TemplateID, output.ChannelName, output.ProviderType, output.ChannelConfigVersion, output.TemplateVersion, output.Priority, output.PayloadJSON, output.PayloadHash, output.MaxAttempts, millis(output.CreatedAt), millis(output.CreatedAt), millis(output.CreatedAt))
 		if err != nil {
 			return err
 		}

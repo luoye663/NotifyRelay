@@ -55,7 +55,7 @@ type ChannelSnapshot struct {
 	ConfigJSON             string
 	ConfigVersion          int
 	MaxAttempts            int
-	Archived               bool
+	Enabled, Archived      bool
 }
 
 type TemplateSnapshot struct {

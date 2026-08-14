@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/operations"
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 )
 
@@ -322,7 +325,10 @@ func (s ManagementStore) defaultSettings() management.Settings {
 	if result.Timezone == "" {
 		result.Timezone = "UTC"
 	}
-	result.Effective = []string{"completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent"}
+	if result.RetryPolicy.IsZero() {
+		result.RetryPolicy = retrypolicy.Default()
+	}
+	result.Effective = []string{"completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent", "retry_policy"}
 	result.Effective = append(result.Effective, "turnstile_enabled", "turnstile_site_key", "turnstile_secret_configured")
 	result.RestartRequired = []string{}
 	return result
@@ -365,6 +371,11 @@ func (s ManagementStore) Settings(ctx context.Context) (management.Settings, err
 		return management.Settings{}, err
 	}
 	result := record.Settings
+	if policy, policyErr := activeRetryPolicy(ctx, s.DB.Read); policyErr != nil {
+		return management.Settings{}, policyErr
+	} else {
+		result.RetryPolicy = policy
+	}
 	result.OutboundProxyConfigured = result.OutboundProxyURL != "" || record.ProxyCiphertext != ""
 	result.TurnstileSecretConfigured = result.TurnstileSecretKey != ""
 	result.RetentionDays, result.BacklogWarningThreshold = 0, 0
@@ -381,6 +392,11 @@ func (s ManagementStore) RuntimeSettings(ctx context.Context) (management.Settin
 		return management.Settings{}, err
 	}
 	result := record.Settings
+	if policy, policyErr := activeRetryPolicy(ctx, s.DB.Read); policyErr != nil {
+		return management.Settings{}, policyErr
+	} else {
+		result.RetryPolicy = policy
+	}
 	if result.OutboundProxyURL == "" && record.ProxyCiphertext != "" {
 		if s.Secrets == nil {
 			return management.Settings{}, errors.New("settings secret manager unavailable")
@@ -399,6 +415,9 @@ func (s ManagementStore) RuntimeSettings(ctx context.Context) (management.Settin
 	return result, nil
 }
 func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Settings, actor management.Actor, now time.Time) (management.Settings, error) {
+	if value.RetryPolicy.IsZero() {
+		value.RetryPolicy = retrypolicy.Default()
+	}
 	record, err := s.settingsRecord(ctx)
 	if err != nil {
 		return value, err
@@ -433,12 +452,50 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 		return value, err
 	}
 	err = WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		if _, err := activateRetryPolicy(ctx, tx, value.RetryPolicy, now); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms`, string(raw), now.UnixMilli()); err != nil {
 			return err
 		}
-		summary := `{"changed":["retention","runtime_metrics","queue","storage","timezone","outbound_policy","outbound_proxy_configured","turnstile"]}`
+		summary := `{"changed":["retention","runtime_metrics","queue","storage","timezone","outbound_policy","outbound_proxy_configured","turnstile","retry_policy"]}`
 		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'settings.update','settings','system',?,?,?,?)`, actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
 		return err
 	})
 	return value, err
+}
+
+func activeRetryPolicy(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (retrypolicy.Policy, error) {
+	var raw string
+	if err := db.QueryRowContext(ctx, `SELECT policy_json FROM retry_policies WHERE active=1`).Scan(&raw); err != nil {
+		return retrypolicy.Policy{}, err
+	}
+	var policy retrypolicy.Policy
+	if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+		return retrypolicy.Policy{}, err
+	}
+	return policy, policy.Validate()
+}
+
+func activateRetryPolicy(ctx context.Context, tx *sql.Tx, policy retrypolicy.Policy, now time.Time) (string, error) {
+	if err := policy.Validate(); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(policy)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(raw)
+	hash := hex.EncodeToString(digest[:])
+	if _, err = tx.ExecContext(ctx, `UPDATE retry_policies SET active=0 WHERE active=1 AND policy_hash<>?`, hash); err != nil {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO retry_policies(id,policy_json,policy_hash,active,created_at_ms) VALUES(?,?,?,?,?) ON CONFLICT(policy_hash) DO UPDATE SET active=1`, hash, string(raw), hash, 1, now.UnixMilli()); err != nil {
+		return "", err
+	}
+	var id string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM retry_policies WHERE policy_hash=?`, hash).Scan(&id)
+	return id, err
 }

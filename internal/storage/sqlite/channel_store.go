@@ -101,6 +101,88 @@ func (s ChannelStore) SetEnabled(ctx context.Context, id string, enabled bool, n
 	})
 }
 
+func (s ChannelStore) QueueSummary(ctx context.Context, id string) (channels.QueueSummary, error) {
+	var archived sql.NullInt64
+	var result channels.QueueSummary
+	err := s.DB.Read.QueryRowContext(ctx, `SELECT c.archived_at_ms,
+		count(CASE WHEN d.kind<>'test' AND d.status IN ('pending','retry') THEN 1 END),
+		count(CASE WHEN d.kind<>'test' AND d.status='processing' THEN 1 END),
+		count(CASE WHEN d.kind='test' AND d.status IN ('pending','retry') THEN 1 END)
+		FROM channels c LEFT JOIN deliveries d ON d.channel_id=c.id WHERE c.id=? GROUP BY c.id`, id).Scan(&archived, &result.PendingRetryCount, &result.ProcessingCount, &result.TestPendingCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, channels.ErrNotFound
+	}
+	if err != nil {
+		return result, err
+	}
+	if archived.Valid {
+		return result, channels.ErrArchived
+	}
+	return result, nil
+}
+
+func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, now time.Time, audit channels.Audit) (channels.DisableResult, error) {
+	result := channels.DisableResult{Updated: true, PendingPolicy: pendingPolicy}
+	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		updated, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=0,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, millis(now), id)
+		if err != nil {
+			return err
+		}
+		if affected, _ := updated.RowsAffected(); affected == 0 {
+			return channelStateError(ctx, tx, id)
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT
+			count(CASE WHEN kind<>'test' AND status IN ('pending','retry') THEN 1 END),
+			count(CASE WHEN kind<>'test' AND status='processing' THEN 1 END)
+			FROM deliveries WHERE channel_id=?`, id).Scan(&result.RetainedCount, &result.ProcessingCount); err != nil {
+			return err
+		}
+		if pendingPolicy == "cancel" && result.RetainedCount > 0 {
+			rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code='CHANNEL_DISABLED',last_error_message='channel disabled by administrator',updated_at_ms=? WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry') RETURNING id`, millis(now), millis(now), id)
+			if err != nil {
+				return err
+			}
+			ids := []string{}
+			for rows.Next() {
+				var deliveryID string
+				if err := rows.Scan(&deliveryID); err != nil {
+					rows.Close()
+					return err
+				}
+				ids = append(ids, deliveryID)
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			for _, deliveryID := range ids {
+				if err := reconcileMessage(ctx, tx, deliveryID, millis(now)); err != nil {
+					return err
+				}
+			}
+			result.CancelledCount, result.RetainedCount = len(ids), 0
+		}
+		audit.Summary["pending_policy"] = pendingPolicy
+		audit.Summary["cancelled_count"] = result.CancelledCount
+		audit.Summary["retained_count"] = result.RetainedCount
+		audit.Summary["processing_count"] = result.ProcessingCount
+		return insertChannelAudit(ctx, tx, audit)
+	})
+	return result, err
+}
+
+func channelStateError(ctx context.Context, tx *sql.Tx, id string) error {
+	var archived sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT archived_at_ms FROM channels WHERE id=?`, id).Scan(&archived); errors.Is(err, sql.ErrNoRows) {
+		return channels.ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if archived.Valid {
+		return channels.ErrArchived
+	}
+	return channels.ErrNotFound
+}
+
 func (s ChannelStore) Archive(ctx context.Context, id string, now time.Time, audit channels.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=0,archived_at_ms=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, millis(now), millis(now), id)
@@ -114,6 +196,28 @@ func (s ChannelStore) Archive(ctx context.Context, id string, now time.Time, aud
 		if _, err := tx.ExecContext(ctx, `UPDATE routing_rule_targets SET enabled=0,updated_at_ms=? WHERE channel_id=? AND enabled=1`, millis(now), id); err != nil {
 			return err
 		}
+		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code='CHANNEL_ARCHIVED',last_error_message='channel archived by administrator',updated_at_ms=? WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry') RETURNING id`, millis(now), millis(now), id)
+		if err != nil {
+			return err
+		}
+		ids := []string{}
+		for rows.Next() {
+			var deliveryID string
+			if err := rows.Scan(&deliveryID); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, deliveryID)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, deliveryID := range ids {
+			if err := reconcileMessage(ctx, tx, deliveryID, millis(now)); err != nil {
+				return err
+			}
+		}
+		audit.Summary["cancelled_count"] = len(ids)
 		return insertChannelAudit(ctx, tx, audit)
 	})
 }
@@ -132,7 +236,7 @@ func (s ChannelStore) CreateTest(ctx context.Context, item channels.TestEntry, a
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,'test',?,?,?,'pending',?,?,?,?,?,?)`, item.DeliveryID, item.MessageID, item.ChannelID, item.ChannelName, item.ProviderType, item.ConfigVersion, item.PayloadJSON, item.PayloadHash, item.MaxAttempts, millis(item.CreatedAt), millis(item.CreatedAt), millis(item.CreatedAt))
+		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) VALUES(?,?,?,'test',?,?,?,'pending',?,?,?,?,?,?,(SELECT id FROM retry_policies WHERE active=1))`, item.DeliveryID, item.MessageID, item.ChannelID, item.ChannelName, item.ProviderType, item.ConfigVersion, item.PayloadJSON, item.PayloadHash, item.MaxAttempts, millis(item.CreatedAt), millis(item.CreatedAt), millis(item.CreatedAt))
 		if err != nil {
 			return err
 		}
