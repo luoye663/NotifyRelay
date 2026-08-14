@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, MoreHorizontal, Plus, Save } from "lucide-vue-next";
 import DynamicForm from "../../components/DynamicForm.vue";
+import LifecycleBadge from "../../components/LifecycleBadge.vue";
 import {
   channelAction,
   createChannel,
@@ -271,10 +272,22 @@ async function run(
         <article
           v-for="item in filteredChannels"
           :key="item.id"
-          class="channel-row"
+          :class="[
+            'channel-row',
+            'lifecycle-row',
+            item.archived_at
+              ? 'is-archived'
+              : item.enabled
+                ? 'is-enabled'
+                : 'is-disabled',
+          ]"
         >
           <div class="channel-main">
-            <span :class="['status-dot', item.health.status]"></span>
+            <span
+              :class="['status-dot', item.health.status]"
+              :title="`健康状态：${displayStatus(item.health.status)}`"
+              aria-hidden="true"
+            ></span>
             <div>
               <strong>{{ item.name }}</strong
               ><small
@@ -284,10 +297,21 @@ async function run(
               >
             </div>
           </div>
-          <span class="sr-only">{{ displayStatus(item.health.status) }}</span>
-          <span :class="['channel-state', { archived: item.archived_at }]">{{
-            item.archived_at ? "已归档" : item.enabled ? "已启用" : "已禁用"
-          }}</span>
+          <span class="sr-only"
+            >健康状态：{{ displayStatus(item.health.status) }}</span
+          >
+          <LifecycleBadge
+            :state="
+              item.archived_at
+                ? 'archived'
+                : item.enabled
+                  ? 'enabled'
+                  : 'disabled'
+            "
+            :label="
+              item.archived_at ? '已归档' : item.enabled ? '已启用' : '已禁用'
+            "
+          />
           <div class="row-actions">
             <button
               class="secondary"
@@ -304,21 +328,16 @@ async function run(
               测试
             </button>
             <button
-              v-if="item.enabled"
-              class="secondary"
-              :disabled="busy || !!item.archived_at"
-              @click="run(item, 'disable')"
-            >
-              禁用
-            </button>
-            <button
-              v-else
-              class="secondary"
-              :disabled="busy || !!item.archived_at"
-              @click="run(item, 'enable')"
-            >
-              启用
-            </button>
+              v-if="!item.archived_at"
+              class="lifecycle-switch"
+              type="button"
+              role="switch"
+              :aria-checked="item.enabled"
+              :aria-label="`${item.enabled ? '禁用' : '启用'}通道 ${item.name}`"
+              :title="item.enabled ? '暂停通道投递' : '启用通道投递'"
+              :disabled="busy"
+              @click="run(item, item.enabled ? 'disable' : 'enable')"
+            ></button>
             <details
               class="row-menu"
               :open="openMenuId === item.id"

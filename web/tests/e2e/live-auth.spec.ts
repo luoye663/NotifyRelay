@@ -154,7 +154,7 @@ test("live service login, session recovery, token and logout", async ({
   const digestChannel = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` });
-  await digestChannel.getByRole("button", { name: "启用" }).click();
+  await digestChannel.getByRole("switch").click();
   const digestSetup = await page.evaluate(async (project) => {
     const csrf = decodeURIComponent(
       document.cookie
@@ -449,7 +449,7 @@ test("live service login, session recovery, token and logout", async ({
   await page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` })
-    .getByRole("button", { name: "禁用" })
+    .getByRole("switch")
     .click();
   const retryChannel = page
     .locator(".channel-row")
@@ -521,9 +521,9 @@ test("live service login, session recovery, token and logout", async ({
   const editedAfterDelivery = page
     .locator(".channel-row")
     .filter({ hasText: `fake-edited-${testInfo.project.name}` });
-  await editedAfterDelivery.getByRole("button", { name: "启用" }).click();
+  await editedAfterDelivery.getByRole("switch").click();
   await expect(editedAfterDelivery).toContainText("已启用");
-  await editedAfterDelivery.getByRole("button", { name: "禁用" }).click();
+  await editedAfterDelivery.getByRole("switch").click();
   await expect(editedAfterDelivery).toContainText("已禁用");
   await editedAfterDelivery.getByRole("button", { name: "归档" }).click();
   await page

@@ -29,6 +29,7 @@ import {
   type VariableDefinition,
 } from "../../templates/api";
 import { confirmAction } from "../../utils/confirm";
+import LifecycleBadge from "../../components/LifecycleBadge.vue";
 
 type SampleMessage = {
   id: string;
@@ -665,7 +666,16 @@ async function refreshPreview() {
         <article
           v-for="item in visibleItems"
           :key="item.id"
-          class="template-table-row template-row"
+          :class="[
+            'template-table-row',
+            'template-row',
+            'lifecycle-row',
+            item.archived_at
+              ? 'is-archived'
+              : item.enabled
+                ? 'is-enabled'
+                : 'is-disabled',
+          ]"
         >
           <div class="template-identity">
             <strong>{{ item.name }}</strong
@@ -677,9 +687,18 @@ async function refreshPreview() {
             }}</span
             ><small>{{ item.provider_type }}</small>
           </div>
-          <span :class="['template-state', { archived: item.archived_at }]">{{
-            item.archived_at ? "已归档" : item.enabled ? "已启用" : "已停用"
-          }}</span>
+          <LifecycleBadge
+            :state="
+              item.archived_at
+                ? 'archived'
+                : item.enabled
+                  ? 'enabled'
+                  : 'disabled'
+            "
+            :label="
+              item.archived_at ? '已归档' : item.enabled ? '已启用' : '已停用'
+            "
+          />
           <span class="template-reference">{{ item.reference_count }}</span>
           <div class="template-icon-actions">
             <button

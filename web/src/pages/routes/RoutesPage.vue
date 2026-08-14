@@ -19,6 +19,7 @@ import {
 } from "../../routes/api";
 import { useAuthStore } from "../../stores/auth";
 import { confirmAction } from "../../utils/confirm";
+import LifecycleBadge from "../../components/LifecycleBadge.vue";
 
 type MatchGroup = "all" | "any" | "none";
 
@@ -533,7 +534,12 @@ async function runPreview() {
         <article
           v-for="(item, index) in items"
           :key="item.id"
-          class="channel-row route-row"
+          :class="[
+            'channel-row',
+            'route-row',
+            'lifecycle-row',
+            item.enabled ? 'is-enabled' : 'is-disabled',
+          ]"
         >
           <div class="channel-main">
             <div>
@@ -544,9 +550,10 @@ async function runPreview() {
               >
             </div>
           </div>
-          <span class="channel-state">{{
-            item.enabled ? "已启用" : "已停用"
-          }}</span>
+          <LifecycleBadge
+            :state="item.enabled ? 'enabled' : 'disabled'"
+            :label="item.enabled ? '已启用' : '已停用'"
+          />
           <div class="row-actions">
             <button
               class="icon-button"

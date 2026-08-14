@@ -17,6 +17,7 @@ import { confirmAction } from "../../utils/confirm";
 import ApiGuide from "./ApiGuide.vue";
 import TokenFormDialog from "./TokenFormDialog.vue";
 import TokenSecretDialog from "./TokenSecretDialog.vue";
+import LifecycleBadge from "../../components/LifecycleBadge.vue";
 
 type TokenStatus = "active" | "disabled" | "expired" | "revoked";
 
@@ -46,6 +47,13 @@ function tokenStatus(item: APIToken): TokenStatus {
   if (item.expires_at && new Date(item.expires_at).getTime() <= Date.now())
     return "expired";
   return item.enabled ? "active" : "disabled";
+}
+
+function tokenLifecycleState(
+  item: APIToken,
+): "enabled" | "disabled" | "expired" | "revoked" {
+  const status = tokenStatus(item);
+  return status === "active" ? "enabled" : status;
 }
 
 const counts = computed(() => ({
@@ -263,7 +271,11 @@ onMounted(load);
           v-for="item in filteredItems"
           v-else
           :key="item.id"
-          class="token-list-row"
+          :class="[
+            'token-list-row',
+            'lifecycle-row',
+            `is-${tokenLifecycleState(item)}`,
+          ]"
         >
           <div class="token-identity">
             <strong>{{ item.name }}</strong>
@@ -289,9 +301,10 @@ onMounted(load);
               }}</small
             >
           </div>
-          <span :class="['token-status', tokenStatus(item)]">
-            {{ statusLabels[tokenStatus(item)] }}
-          </span>
+          <LifecycleBadge
+            :state="tokenLifecycleState(item)"
+            :label="statusLabels[tokenStatus(item)]"
+          />
           <div class="token-actions">
             <button
               type="button"

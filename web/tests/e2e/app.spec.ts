@@ -80,6 +80,22 @@ test("completes setup and reaches the authenticated console", async ({
                       title: "行为",
                       fields: [
                         {
+                          key: "bot_token",
+                          label: "Bot Token",
+                          type: "secret",
+                          required: false,
+                          secret: true,
+                          write_only: true,
+                        },
+                        {
+                          key: "chat_id",
+                          label: "Chat ID",
+                          type: "text",
+                          required: false,
+                          secret: false,
+                          write_only: false,
+                        },
+                        {
                           key: "mode",
                           label: "结果",
                           type: "select",
@@ -202,7 +218,9 @@ test("completes setup and reaches the authenticated console", async ({
         timeout_ms: 15000,
         max_attempts: 3,
         health: { status: "unknown" },
-        secrets: {},
+        secrets: {
+          bot_token: { is_set: true, masked: "********" },
+        },
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         archived_at: null,
@@ -210,6 +228,15 @@ test("completes setup and reaches the authenticated console", async ({
       await route.fulfill({
         status: 201,
         json: { data: channels[0], request_id: "e2e-create-channel" },
+      });
+      return;
+    }
+    const channelAction = path.match(/\/channels\/([^/]+)\/(enable|disable)$/);
+    if (channelAction && route.request().method() === "POST") {
+      const channel = channels.find((item) => item.id === channelAction[1]);
+      if (channel) channel.enabled = channelAction[2] === "enable";
+      await route.fulfill({
+        json: { data: {}, request_id: `e2e-${channelAction[2]}` },
       });
       return;
     }
@@ -464,13 +491,46 @@ test("completes setup and reaches the authenticated console", async ({
   await page.getByLabel("通道名称").fill("fake channel");
   await page.getByLabel("服务提供方").selectOption("fake");
   await page.getByRole("button", { name: "保存通道" }).click();
-  await expect(page.locator(".channel-row")).toContainText("fake channel");
-  await page
-    .locator(".channel-row")
-    .getByRole("button", { name: "编辑" })
-    .click();
+  const channelRow = page.locator(".channel-row").filter({
+    hasText: "fake channel",
+  });
+  const channelSwitch = channelRow.getByRole("switch");
+  await expect(channelRow.locator(".lifecycle-badge.is-disabled")).toHaveText(
+    "已禁用",
+  );
+  await expect(channelSwitch).toHaveAttribute("aria-checked", "false");
+  await channelSwitch.click();
+  await expect(channelRow.locator(".lifecycle-badge.is-enabled")).toHaveText(
+    "已启用",
+  );
+  await expect(channelSwitch).toHaveAttribute("aria-checked", "true");
+  await channelSwitch.click();
+  await expect(channelSwitch).toHaveAttribute("aria-checked", "false");
+  if (process.env.CAPTURE_SCREENSHOTS) {
+    await page.screenshot({
+      path: `/tmp/notifyrelay-channel-list-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+  }
+  await channelRow.getByRole("button", { name: "编辑" }).click();
   await expect(page.getByRole("heading", { name: "编辑通道" })).toBeVisible();
   await expect(page.getByLabel("服务提供方")).toBeDisabled();
+  if ((page.viewportSize()?.width ?? 0) > 760) {
+    const fieldTopDifference = await page.evaluate(() => {
+      const botToken = document.querySelector<HTMLInputElement>(
+        'input[id$="-behavior-bot_token"]',
+      );
+      const chatID = document.querySelector<HTMLInputElement>(
+        'input[id$="-behavior-chat_id"]',
+      );
+      if (!botToken || !chatID) return Number.POSITIVE_INFINITY;
+      return Math.abs(
+        botToken.getBoundingClientRect().top -
+          chatID.getBoundingClientRect().top,
+      );
+    });
+    expect(fieldTopDifference).toBeLessThanOrEqual(1);
+  }
   await expectMainControlsFit(page);
   await page.getByRole("button", { name: "取消" }).click();
   await expect(page.locator(".channel-row")).toContainText("fake channel");
