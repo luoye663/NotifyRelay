@@ -34,7 +34,14 @@ function token(overrides: Partial<APIToken> = {}): APIToken {
 
 function mountPage() {
   return mount(TokensPage, {
-    global: { stubs: { Teleport: true } },
+    global: {
+      stubs: {
+        Teleport: true,
+        ElDialog: {
+          template: '<div><slot name="header" /><slot /></div>',
+        },
+      },
+    },
   });
 }
 
@@ -71,6 +78,13 @@ describe("TokensPage", () => {
     expect(wrapper.text()).toContain("/api/v1/messages");
     expect(wrapper.text()).toContain("API Token 认证");
     expect(wrapper.text()).toContain("/api/v1/push");
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("发起调用"))!
+      .trigger("click");
+    expect(wrapper.text()).toContain("API 调试");
+    expect(wrapper.text()).toContain("请求内容");
+    expect(wrapper.text()).toContain("响应内容");
   });
 
   it("submits only writable fields when editing", async () => {

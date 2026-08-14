@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Check, Copy, ExternalLink } from "lucide-vue-next";
+import { Check, Copy, ExternalLink, SquareTerminal } from "lucide-vue-next";
+import ApiCallDialog, { type APICallEndpoint } from "./ApiCallDialog.vue";
 
 type EndpointID = "simple-post" | "simple-get" | "single" | "batch" | "status";
+type GuideEndpoint = APICallEndpoint & {
+  scope: string;
+  description: string;
+  curl: string;
+  response: string;
+};
 
 const baseURL =
   globalThis.location?.origin ?? "https://notifyrelay.example.com";
 const selectedID = ref<EndpointID>("simple-post");
 const copied = ref("");
-const endpoints = [
+const callEndpoint = ref<APICallEndpoint | null>(null);
+const endpoints: GuideEndpoint[] = [
   {
     id: "simple-post" as const,
     method: "POST",
@@ -16,6 +24,9 @@ const endpoints = [
     name: "简化推送",
     scope: "messages:send",
     description: "使用 URL 编码表单提交标题、正文和路由键，持久化后返回 202。",
+    payloadKind: "form" as const,
+    defaultPayload:
+      "title=部署完成&content=api-v1+已成功发布。&route_key=operations",
     curl: `curl --request POST '${baseURL}/api/v1/push' \\
   --data-urlencode "token=\${NOTIFYRELAY_TOKEN}" \\
   --data-urlencode 'title=部署完成' \\
@@ -40,6 +51,9 @@ const endpoints = [
     scope: "messages:send",
     description:
       "通过 query 参数提交简化消息，适用于只能发起 GET 请求的调用方。",
+    payloadKind: "form" as const,
+    defaultPayload:
+      "title=节点恢复&content=worker-03+已恢复健康检查&route_key=infrastructure",
     curl: `curl --get '${baseURL}/api/v1/push' \\
   --data-urlencode "token=\${NOTIFYRELAY_TOKEN}" \\
   --data-urlencode 'title=节点恢复' \\
@@ -63,6 +77,17 @@ const endpoints = [
     name: "发送单条消息",
     scope: "messages:send",
     description: "接收一条消息，完成持久化和路由计算后返回 202。",
+    payloadKind: "json" as const,
+    defaultPayload: `{
+  "title": "部署完成",
+  "content": "**api-v1** 已成功发布。",
+  "content_format": "markdown",
+  "level": "success",
+  "source": "deploy",
+  "route_key": "operations",
+  "tags": ["production", "deploy"],
+  "metadata": {"version": "v1.4.0"}
+}`,
     curl: `curl --request POST '${baseURL}/api/v1/messages' \\
   --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\
   --header 'Content-Type: application/json' \\
@@ -95,6 +120,19 @@ const endpoints = [
     name: "批量发送消息",
     scope: "messages:send",
     description: "在一个原子事务中提交 1 到 500 条消息，任一条失败则全部回滚。",
+    payloadKind: "json" as const,
+    defaultPayload: `{
+  "atomic": true,
+  "messages": [
+    {
+      "title": "节点离线",
+      "content": "worker-03 未响应健康检查",
+      "level": "error",
+      "source": "monitor",
+      "route_key": "infrastructure"
+    }
+  ]
+}`,
     curl: `curl --request POST '${baseURL}/api/v1/messages/batch' \\
   --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\
   --header 'Content-Type: application/json' \\
@@ -136,6 +174,8 @@ const endpoints = [
     name: "查询消息状态",
     scope: "messages:read:self",
     description: "查询当前令牌创建的消息。其他令牌创建的消息不会被暴露。",
+    payloadKind: "none" as const,
+    defaultPayload: "",
     curl: `curl --request GET "${baseURL}/api/v1/messages/\${MESSAGE_ID}" \\
   --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}"`,
     response: `{
@@ -229,6 +269,16 @@ async function copyCode(key: string, value: string) {
               {{ selected.method }}
             </span>
             <h2>{{ selected.name }}</h2>
+            <button
+              type="button"
+              class="secondary endpoint-call-button"
+              @click="callEndpoint = selected"
+            >
+              <span class="endpoint-call-icon" aria-hidden="true"
+                ><SquareTerminal
+              /></span>
+              <span>发起调用</span>
+            </button>
           </div>
           <code class="endpoint-path">{{ selected.path }}</code>
           <p>{{ selected.description }}</p>
@@ -343,5 +393,10 @@ async function copyCode(key: string, value: string) {
         </section>
       </article>
     </div>
+    <ApiCallDialog
+      v-if="callEndpoint"
+      :endpoint="callEndpoint"
+      @close="callEndpoint = null"
+    />
   </div>
 </template>
