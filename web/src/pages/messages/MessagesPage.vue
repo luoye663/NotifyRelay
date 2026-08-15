@@ -49,6 +49,12 @@ const detailVisible = computed({
     if (!visible) selected.value = undefined;
   },
 });
+function truncateContent(value = "", maxLength = 80) {
+  const characters = Array.from(value.trim());
+  return characters.length > maxLength
+    ? `${characters.slice(0, maxLength).join("")}...`
+    : characters.join("");
+}
 async function load() {
   loading.value = true;
   try {
@@ -217,6 +223,7 @@ useEventInvalidation(load);
       <div class="records-head message-records-head" role="row">
         <span role="columnheader">级别</span
         ><span role="columnheader">消息</span
+        ><span role="columnheader">消息内容</span
         ><span role="columnheader">来源</span
         ><span role="columnheader">状态</span
         ><span role="columnheader">接入时间</span
@@ -238,6 +245,12 @@ useEventInvalidation(load);
         ><strong data-label="消息" role="cell">{{
           item.title || "(无标题)"
         }}</strong
+        ><span
+          class="message-content-preview"
+          data-label="消息内容"
+          role="cell"
+          :title="item.content || undefined"
+          >{{ truncateContent(item.content) || "-" }}</span
         ><span data-label="来源" role="cell">{{ item.source || "-" }}</span
         ><span
           :class="['token-status', 'record-status', `status-${item.status}`]"

@@ -117,7 +117,9 @@ export const managementAPI = {
   runtimeDashboard: (range: RuntimeRange) =>
     apiRequest<RuntimeDashboardData>(`/dashboard/runtime${toQuery({ range })}`),
   messages: (filters: Record<string, string>) =>
-    apiRequest<Page<MessageItem>>(`/messages${toQuery(filters)}`),
+    apiRequest<Page<MessageItem>>(
+      `/messages${toQuery({ ...filters, limit: 20 })}`,
+    ),
   message: (id: string) =>
     apiRequest<MessageItem>(`/messages/${encodeURIComponent(id)}`),
   cancelMessage: (id: string) =>
@@ -126,7 +128,9 @@ export const managementAPI = {
       body: "{}",
     }),
   audit: (filters: Record<string, string>) =>
-    apiRequest<Page<AuditItem>>(`/audit-logs${toQuery(filters)}`),
+    apiRequest<Page<AuditItem>>(
+      `/audit-logs${toQuery({ ...filters, limit: 20 })}`,
+    ),
   settings: () => apiRequest<SettingsData>("/settings"),
   updateSettings: (value: SettingsData) =>
     apiRequest<SettingsData>("/settings", {

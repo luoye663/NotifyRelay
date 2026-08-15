@@ -64,6 +64,48 @@ const errorGroups = computed(() =>
 );
 let fallbackTimer = 0;
 
+function truncateText(value = "", maxLength = 48) {
+  const characters = Array.from(value.trim());
+  return characters.length > maxLength
+    ? `${characters.slice(0, maxLength).join("")}...`
+    : characters.join("");
+}
+
+function resultLabel(item: Delivery) {
+  if (item.last_http_status) return `HTTP ${item.last_http_status}`;
+  if (item.last_error_code) return item.last_error_code;
+  return (
+    {
+      succeeded: "发送成功",
+      pending: "等待发送",
+      processing: "正在发送",
+      retry: "等待重试",
+      cancelled: "已取消",
+      skipped: "已跳过",
+      dead: "投递失败",
+    }[item.status] ?? "-"
+  );
+}
+
+function resultDetail(item: Delivery) {
+  const parts = [];
+  if (item.last_http_status && item.last_error_code)
+    parts.push(item.last_error_code);
+  if (item.last_error_message) parts.push(item.last_error_message);
+  return truncateText(parts.join(" · "));
+}
+
+function keyTime(item: Delivery) {
+  if (item.completed_at) return { label: "完成", value: item.completed_at };
+  if (item.status === "retry")
+    return { label: "下次重试", value: item.available_at };
+  if (item.status === "pending")
+    return { label: "计划发送", value: item.available_at };
+  if (item.first_attempt_at)
+    return { label: "首次尝试", value: item.first_attempt_at };
+  return { label: "创建", value: item.created_at || item.available_at };
+}
+
 async function load() {
   try {
     const page = await deliveryAPI.list(mode.value === "dead", filters.value);
@@ -294,9 +336,20 @@ watch(
       </button>
     </div>
     <div class="records-list delivery-list" role="table" :aria-busy="loading">
-      <div class="records-head delivery-records-head" role="row">
+      <div
+        :class="[
+          'records-head',
+          'delivery-records-head',
+          { 'is-selectable': mode === 'dead' },
+        ]"
+        role="row"
+      >
+        <span v-if="mode === 'dead'" aria-hidden="true"></span>
         <span role="columnheader">通道与提供方</span
         ><span role="columnheader">状态</span
+        ><span role="columnheader">最近结果</span
+        ><span role="columnheader">关键时间</span
+        ><span role="columnheader">消息 ID</span
         ><span role="columnheader">操作</span>
       </div>
       <p v-if="loading" class="empty-list">正在加载投递任务...</p>
@@ -339,6 +392,33 @@ watch(
           data-label="状态"
           role="cell"
           >{{ displayStatus(item.status) }}</span
+        >
+        <div class="delivery-result" data-label="最近结果" role="cell">
+          <div>
+            <strong>{{ resultLabel(item) }}</strong>
+            <small
+              v-if="resultDetail(item)"
+              :title="
+                [item.last_error_code, item.last_error_message]
+                  .filter(Boolean)
+                  .join(' · ')
+              "
+              >{{ resultDetail(item) }}</small
+            >
+          </div>
+        </div>
+        <div class="delivery-time" data-label="关键时间" role="cell">
+          <div>
+            <small>{{ keyTime(item).label }}</small>
+            <time>{{ formatDate(keyTime(item).value) }}</time>
+          </div>
+        </div>
+        <code
+          class="delivery-message-id"
+          data-label="消息 ID"
+          role="cell"
+          :title="item.message_id"
+          >{{ item.message_id }}</code
         >
         <div class="row-actions" role="cell" @click.stop @keydown.stop>
           <button

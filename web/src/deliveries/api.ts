@@ -26,7 +26,10 @@ export interface Delivery {
   max_attempts: number;
   retry_policy_id: string;
   available_at: string;
+  first_attempt_at?: string;
   completed_at?: string;
+  created_at: string;
+  updated_at: string;
   last_error_code?: string;
   last_error_message?: string;
   last_http_status?: number;
@@ -40,7 +43,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const deliveryAPI = {
   list: (dead = false, filters: Record<string, string> = {}) =>
     request<{ items: Delivery[]; next_cursor?: string }>(
-      `${dead ? "/dead-letters" : "/deliveries"}${toQuery(filters)}`,
+      `${dead ? "/dead-letters" : "/deliveries"}${toQuery({ ...filters, limit: 20 })}`,
     ),
   get: (id: string) => request<Delivery>(`/deliveries/${id}`),
   action: (id: string, action: "retry-now" | "replay" | "cancel") =>

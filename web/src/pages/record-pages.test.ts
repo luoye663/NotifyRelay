@@ -102,6 +102,8 @@ describe("record pages", () => {
         max_attempts: 3,
         retry_policy_id: "legacy-v1",
         available_at: "2026-01-01T00:00:00Z",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
       };
       vi.mocked(deliveryAPI.list).mockResolvedValue({
         items: [item],
@@ -121,6 +123,74 @@ describe("record pages", () => {
       wrapper.unmount();
     },
   );
+
+  it("shows an 80-character message content preview", async () => {
+    const content = `${"内".repeat(80)}尾部`;
+    vi.mocked(managementAPI.messages).mockResolvedValue({
+      items: [
+        {
+          id: "message-1",
+          request_id: "request-1",
+          source: "monitor",
+          route_key: "ops",
+          title: "CPU 使用率过高",
+          content,
+          content_format: "text",
+          level: "critical",
+          status: "routed",
+          tags: [],
+          metadata: {},
+          matched_rules: [],
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+
+    const { wrapper } = await mountPage("/messages", MessagesPage);
+    await flushPromises();
+
+    const preview = wrapper.get(".message-content-preview");
+    expect(preview.text()).toBe(`${"内".repeat(80)}...`);
+    expect(preview.attributes("title")).toBe(content);
+    wrapper.unmount();
+  });
+
+  it("shows delivery result, key time, and message ID columns", async () => {
+    vi.mocked(deliveryAPI.list).mockResolvedValue({
+      items: [
+        {
+          id: "delivery-1",
+          message_id: "message-1",
+          channel_id: "channel-1",
+          channel_name: "Ops",
+          provider_type: "webhook",
+          kind: "immediate",
+          status: "dead",
+          attempt_count: 3,
+          max_attempts: 3,
+          retry_policy_id: "default",
+          available_at: "2026-01-01T00:00:00Z",
+          completed_at: "2026-01-01T00:05:00Z",
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:05:00Z",
+          last_http_status: 500,
+          last_error_code: "HTTP_500",
+          last_error_message: "server error",
+        },
+      ],
+    });
+
+    const { wrapper } = await mountPage("/deliveries", DeliveriesPage);
+    await flushPromises();
+
+    expect(wrapper.get(".delivery-result").text()).toContain("HTTP 500");
+    expect(wrapper.get(".delivery-result").text()).toContain("HTTP_500");
+    expect(wrapper.get(".delivery-time").text()).toContain("完成");
+    expect(wrapper.get(".delivery-message-id").text()).toBe("message-1");
+    expect(wrapper.findAll('[role="columnheader"]')).toHaveLength(6);
+    wrapper.unmount();
+  });
 
   it("updates the digest filter through Vue Router and preserves other query", async () => {
     vi.mocked(digestAPI.list).mockResolvedValue({ items: [] });
