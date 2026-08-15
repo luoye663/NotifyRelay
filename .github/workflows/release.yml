@@ -45,14 +45,17 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const { data } = await github.rest.actions.listWorkflowRunsForWorkflow({
-              owner,
-              repo,
-              workflow_id: "ci.yml",
-              head_sha: context.sha,
-              event: "push",
-              per_page: 100,
-            });
+            const { data } = await github.request(
+              "GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs",
+              {
+                owner,
+                repo,
+                workflow_id: "ci.yml",
+                head_sha: context.sha,
+                event: "push",
+                per_page: 100,
+              },
+            );
             const runs = data.workflow_runs
               .filter((run) => run.head_branch === "main")
               .sort((left, right) =>
