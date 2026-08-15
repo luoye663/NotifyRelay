@@ -4,12 +4,12 @@ import "time"
 
 func DefaultTemplates(now time.Time) []Template {
 	items := []Template{
-		{ID: "builtin.telegram.html", Name: "Telegram HTML", ProviderType: "telegram", Draft: Draft{Format: "html", BodyTemplate: `<b>{{ escapeHTML .Title }}</b>\n{{ escapeHTML .Content }}`}},
-		{ID: "builtin.telegram.markdown-v2", Name: "Telegram MarkdownV2", ProviderType: "telegram", Draft: Draft{Format: "markdown_v2", BodyTemplate: `*{{ escapeMarkdownV2 .Title }}*\n{{ escapeMarkdownV2 .Content }}`}},
-		{ID: "builtin.smtp.text", Name: "SMTP Text", ProviderType: "smtp", Draft: Draft{Format: "text", SubjectTemplate: `{{ .Title }}`, BodyTemplate: `{{ .Content }}\n\nSource: {{ .Source }}`}},
+		{ID: "builtin.telegram.html", Name: "Telegram HTML", ProviderType: "telegram", Draft: Draft{Format: "html", BodyTemplate: "<b>{{ escapeHTML .Title }}</b>\n{{ escapeHTML .Content }}"}},
+		{ID: "builtin.telegram.markdown-v2", Name: "Telegram MarkdownV2", ProviderType: "telegram", Draft: Draft{Format: "markdown_v2", BodyTemplate: "*{{ escapeMarkdownV2 .Title }}*\n{{ escapeMarkdownV2 .Content }}"}},
+		{ID: "builtin.smtp.text", Name: "SMTP Text", ProviderType: "smtp", Draft: Draft{Format: "text", SubjectTemplate: `{{ .Title }}`, BodyTemplate: "{{ .Content }}\n\nSource: {{ .Source }}"}},
 		{ID: "builtin.smtp.html", Name: "SMTP HTML", ProviderType: "smtp", Draft: Draft{Format: "html", SubjectTemplate: `{{ .Title }}`, BodyTemplate: `<h2>{{ .Title }}</h2><p>{{ .Content }}</p>`}},
 		{ID: "builtin.dingtalk.markdown", Name: "DingTalk Markdown", ProviderType: "dingtalk_robot", Draft: Draft{Format: "markdown", TitleTemplate: `{{ .Title }}`, BodyTemplate: "## {{ .Title }}\n\n{{ .Content }}"}},
-		{ID: "builtin.feishu.text", Name: "Feishu Text", ProviderType: "feishu_robot", Draft: Draft{Format: "text", BodyTemplate: `{{ .Title }}\n{{ .Content }}`}},
+		{ID: "builtin.feishu.text", Name: "Feishu Text", ProviderType: "feishu_robot", Draft: Draft{Format: "text", BodyTemplate: "{{ .Title }}\n{{ .Content }}"}},
 		{ID: "builtin.feishu.post", Name: "Feishu Post", ProviderType: "feishu_robot", Draft: Draft{Format: "post", BodyTemplate: `{"title":{{ json .Title }},"content":[[{"tag":"text","text":{{ json .Content }}}]]}`}},
 		{ID: "builtin.feishu.card", Name: "Feishu Card", ProviderType: "feishu_robot", Draft: Draft{Format: "card", BodyTemplate: `{"header":{"title":{"tag":"plain_text","content":{{ json .Title }}}},"elements":[{"tag":"div","text":{"tag":"plain_text","content":{{ json .Content }}}}]}`}},
 		{ID: "builtin.wecom.markdown", Name: "WeCom Markdown", ProviderType: "wecom_robot", Draft: Draft{Format: "markdown", BodyTemplate: "## {{ .Title }}\n{{ .Content }}"}},
@@ -23,14 +23,15 @@ Omitted: {{ .DroppedCount }}{{ range .Items }}
 	}
 	for index := range items {
 		items[index].Version = 1
+		switch items[index].ID {
+		case "builtin.telegram.html", "builtin.telegram.markdown-v2", "builtin.smtp.text", "builtin.feishu.text", "builtin.digest.summary":
+			items[index].Version = 2
+		}
 		items[index].Enabled = true
 		items[index].IsBuiltin = true
 		items[index].CreatedAt = now
 		items[index].UpdatedAt = now
 		items[index].Draft.ExtraTemplateFields = map[string]string{}
-		if items[index].ID == "builtin.digest.summary" {
-			items[index].Version = 2
-		}
 	}
 	return items
 }

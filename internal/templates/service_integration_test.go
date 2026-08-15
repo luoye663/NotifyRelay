@@ -47,6 +47,9 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 	if _, err := db.Write.ExecContext(ctx, `UPDATE message_templates SET version=1,body_template='legacy digest' WHERE id='builtin.digest.summary'`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Write.ExecContext(ctx, `UPDATE message_templates SET version=1,body_template='legacy telegram' WHERE id='builtin.telegram.markdown-v2'`); err != nil {
+		t.Fatal(err)
+	}
 	if err := service.Seed(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +61,11 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 	var digestBody string
 	if err := db.Read.QueryRowContext(ctx, `SELECT version,body_template FROM message_templates WHERE id='builtin.digest.summary'`).Scan(&digestVersion, &digestBody); err != nil || digestVersion != 2 || !strings.Contains(digestBody, "Window:") {
 		t.Fatalf("digest default version=%d body=%q err=%v", digestVersion, digestBody, err)
+	}
+	var telegramVersion int
+	var telegramBody string
+	if err := db.Read.QueryRowContext(ctx, `SELECT version,body_template FROM message_templates WHERE id='builtin.telegram.markdown-v2'`).Scan(&telegramVersion, &telegramBody); err != nil || telegramVersion != 2 || strings.Contains(telegramBody, `\n`) || !strings.Contains(telegramBody, "\n") {
+		t.Fatalf("telegram default version=%d body=%q err=%v", telegramVersion, telegramBody, err)
 	}
 	clone, err := service.Clone(ctx, "builtin.generic.json", templates.Actor{ID: "admin"})
 	if err != nil {

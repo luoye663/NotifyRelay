@@ -159,3 +159,23 @@ func TestDefaultDigestIncludesAllCounts(t *testing.T) {
 		t.Fatalf("default digest output=%q err=%v", output.Body, err)
 	}
 }
+
+func TestDefaultTemplatesRenderNewlines(t *testing.T) {
+	expected := map[string]string{
+		"builtin.telegram.html":        "<b>Database latency high</b>\np95 latency exceeded 800ms",
+		"builtin.telegram.markdown-v2": "*Database latency high*\np95 latency exceeded 800ms",
+		"builtin.smtp.text":            "p95 latency exceeded 800ms\n\nSource: monitoring",
+		"builtin.feishu.text":          "Database latency high\np95 latency exceeded 800ms",
+	}
+	engine := NewEngine(time.UTC)
+	for _, item := range DefaultTemplates(time.Unix(0, 0)) {
+		want, ok := expected[item.ID]
+		if !ok {
+			continue
+		}
+		output, err := engine.Render(item.ID, item.Version, item.Draft, SampleMessage())
+		if err != nil || output.Body != want {
+			t.Errorf("template %s output=%q err=%v, want %q", item.ID, output.Body, err, want)
+		}
+	}
+}
