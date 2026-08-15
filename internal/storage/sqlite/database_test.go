@@ -233,6 +233,98 @@ func TestMigrationFailureRollsBack(t *testing.T) {
 	}
 }
 
+func TestRetryPolicyMigrationUpgradesExistingDeliveries(t *testing.T) {
+	ctx := context.Background()
+	database, err := Connect(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer database.Close()
+
+	files := fstest.MapFS{}
+	items, err := migrationFiles(embeddedMigrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.version > 5 {
+			continue
+		}
+		script, err := fs.ReadFile(embeddedMigrations(), item.filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[item.filename] = &fstest.MapFile{Data: script}
+	}
+	if err := migrateFS(ctx, database.Write, fs.FS(files)); err != nil {
+		t.Fatalf("migrate through 0005: %v", err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('channel','channel','fake',1,1,1,1)`,
+		`INSERT INTO messages(id,request_id,content,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('message','request','body',1,1,1)`,
+		`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES('existing','message','channel','channel','fake',1,'pending','{}','hash',1,1,1,1)`,
+	} {
+		if _, err := database.Write.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("prepare old database: %v", err)
+		}
+	}
+
+	if err := Migrate(ctx, database.Write); err != nil {
+		t.Fatalf("apply 0006: %v", err)
+	}
+	var policyID string
+	if err := database.Write.QueryRowContext(ctx, `SELECT retry_policy_id FROM deliveries WHERE id='existing'`).Scan(&policyID); err != nil {
+		t.Fatal(err)
+	}
+	if policyID != "legacy-v1" {
+		t.Fatalf("existing retry_policy_id = %q, want legacy-v1", policyID)
+	}
+	if _, err := database.Write.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES('defaulted','message','channel','channel','fake',1,'pending','{}','hash',1,1,1,1)`); err != nil {
+		t.Fatalf("insert with default retry policy: %v", err)
+	}
+	if err := database.Write.QueryRowContext(ctx, `SELECT retry_policy_id FROM deliveries WHERE id='defaulted'`).Scan(&policyID); err != nil {
+		t.Fatal(err)
+	}
+	if policyID != "legacy-v1" {
+		t.Fatalf("default retry_policy_id = %q, want legacy-v1", policyID)
+	}
+	if _, err := database.Write.ExecContext(ctx, `UPDATE deliveries SET retry_policy_id=NULL WHERE id='existing'`); err == nil || !strings.Contains(err.Error(), "NOT NULL") {
+		t.Fatalf("NULL retry policy error = %v", err)
+	}
+	if _, err := database.Write.ExecContext(ctx, `UPDATE deliveries SET retry_policy_id='missing' WHERE id='existing'`); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY") {
+		t.Fatalf("invalid retry policy error = %v", err)
+	}
+}
+
+func TestMigrationForeignKeyViolationRollsBackAndRestoresEnforcement(t *testing.T) {
+	ctx := context.Background()
+	database, err := Connect(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer database.Close()
+	files := fstest.MapFS{
+		"0001_base.sql": &fstest.MapFile{Data: []byte(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at_ms INTEGER NOT NULL) STRICT; CREATE TABLE parents (id INTEGER PRIMARY KEY);`)},
+		"0002_bad.sql":  &fstest.MapFile{Data: []byte(`CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parents(id)); INSERT INTO children(id,parent_id) VALUES(1,99);`)},
+	}
+	if err := migrateFS(ctx, database.Write, fs.FS(files)); err == nil || !strings.Contains(err.Error(), "foreign key violation") {
+		t.Fatalf("migrateFS() error = %v, want foreign key violation", err)
+	}
+	var tableCount, versionCount, foreignKeys int
+	if err := database.Write.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='children'`).Scan(&tableCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Write.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations WHERE version=2`).Scan(&versionCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Write.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
+		t.Fatal(err)
+	}
+	if tableCount != 0 || versionCount != 0 || foreignKeys != 1 {
+		t.Fatalf("rollback state: table=%d version=%d foreign_keys=%d", tableCount, versionCount, foreignKeys)
+	}
+}
+
 func TestFTSTriggersSynchronizeInsertUpdateDelete(t *testing.T) {
 	ctx := context.Background()
 	database := openTestDatabase(t)

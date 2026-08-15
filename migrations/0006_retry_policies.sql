@@ -18,6 +18,8 @@ VALUES (
     0
 );
 
+-- The migration runner temporarily disables enforcement on its dedicated
+-- connection so older SQLite versions accept this non-NULL REFERENCES column.
 ALTER TABLE deliveries ADD COLUMN retry_policy_id TEXT NOT NULL
     DEFAULT 'legacy-v1' REFERENCES retry_policies(id);
 

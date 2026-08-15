@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -24,7 +25,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	return migrateFS(ctx, db, embeddedMigrations())
 }
 
-func migrateFS(ctx context.Context, db *sql.DB, files fs.FS) error {
+func migrateFS(ctx context.Context, db *sql.DB, files fs.FS) (resultErr error) {
 	items, err := migrationFiles(files)
 	if err != nil {
 		return err
@@ -42,16 +43,44 @@ func migrateFS(ctx context.Context, db *sql.DB, files fs.FS) error {
 			return fmt.Errorf("database contains unknown migration version %d", version)
 		}
 	}
+	var pending []migrationFile
 	for _, item := range items {
-		if applied[item.version] {
-			continue
+		if !applied[item.version] {
+			pending = append(pending, item)
 		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer func() {
+		resultErr = errors.Join(resultErr, conn.Close())
+	}()
+	if err := setForeignKeys(ctx, conn, false); err != nil {
+		return fmt.Errorf("disable foreign keys for migrations: %w", err)
+	}
+	defer func() {
+		restoreCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := setForeignKeys(restoreCtx, conn, true); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("restore foreign keys after migrations: %w", err))
+		}
+	}()
+
+	for _, item := range pending {
 		script, err := fs.ReadFile(files, item.filename)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", item.filename, err)
 		}
-		err = WithTx(ctx, db, func(tx *sql.Tx) error {
+		err = withConnTx(ctx, conn, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, string(script)); err != nil {
+				return err
+			}
+			if err := checkForeignKeys(ctx, tx); err != nil {
 				return err
 			}
 			_, err := tx.ExecContext(ctx,
@@ -64,6 +93,65 @@ func migrateFS(ctx context.Context, db *sql.DB, files fs.FS) error {
 		}
 	}
 	return nil
+}
+
+func setForeignKeys(ctx context.Context, conn *sql.Conn, enabled bool) error {
+	value := 0
+	pragma := "PRAGMA foreign_keys = OFF"
+	if enabled {
+		value = 1
+		pragma = "PRAGMA foreign_keys = ON"
+	}
+	if _, err := conn.ExecContext(ctx, pragma); err != nil {
+		return err
+	}
+	var actual int
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&actual); err != nil {
+		return err
+	}
+	if actual != value {
+		return fmt.Errorf("foreign_keys is %d, want %d", actual, value)
+	}
+	return nil
+}
+
+func withConnTx(ctx context.Context, conn *sql.Conn, fn func(*sql.Tx) error) (err error) {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	err = tx.Commit()
+	return err
+}
+
+func checkForeignKeys(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return rows.Err()
+	}
+	var table, parent string
+	var rowID sql.NullInt64
+	var foreignKeyID int
+	if err := rows.Scan(&table, &rowID, &parent, &foreignKeyID); err != nil {
+		return err
+	}
+	row := "without rowid"
+	if rowID.Valid {
+		row = fmt.Sprintf("rowid %d", rowID.Int64)
+	}
+	return fmt.Errorf("foreign key violation in table %s (%s), parent %s, constraint %d", table, row, parent, foreignKeyID)
 }
 
 func Status(ctx context.Context, db *sql.DB) ([]MigrationStatus, error) {
