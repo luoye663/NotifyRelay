@@ -21,6 +21,9 @@ env:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       build_time: ${{ steps.version.outputs.build_time }}
@@ -37,6 +40,34 @@ jobs:
           fi
           echo "version=$tag" >> "$GITHUB_OUTPUT"
           echo "build_time=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+      - name: Verify CI passed for this commit
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const { data } = await github.rest.actions.listWorkflowRunsForWorkflow({
+              owner,
+              repo,
+              workflow_id: "ci.yml",
+              head_sha: context.sha,
+              event: "push",
+              per_page: 100,
+            });
+            const runs = data.workflow_runs
+              .filter((run) => run.head_branch === "main")
+              .sort((left, right) =>
+                Date.parse(right.created_at) - Date.parse(left.created_at),
+              );
+            const run = runs[0];
+            if (!run) {
+              throw new Error(`No main-branch CI run found for ${context.sha}`);
+            }
+            if (run.status !== "completed" || run.conclusion !== "success") {
+              throw new Error(
+                `Latest CI run for ${context.sha} is ${run.status}/${run.conclusion ?? "pending"}: ${run.html_url}`,
+              );
+            }
+            core.info(`Verified successful CI run: ${run.html_url}`);
 
   binary:
     needs: validate
@@ -60,22 +91,17 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - name: Install frontend dependencies
+      - name: Build frontend
         run: |
           pnpm --version
           pnpm --dir=web install --frozen-lockfile
-      - name: Test and build
+          pnpm --dir=web run build
+      - name: Build release archive
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           BUILD_TIME: ${{ needs.validate.outputs.build_time }}
         run: |
           set -euo pipefail
-          go test ./...
-          go vet ./...
-          pnpm --dir=web run lint
-          pnpm --dir=web run test --run
-          pnpm --dir=web run api:check
-          pnpm --dir=web run build
           mkdir -p release/package
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
             -ldflags "-s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=${VERSION} -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=${GITHUB_SHA} -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
@@ -101,7 +127,7 @@ jobs:
             release/SHA256SUMS
 
   image:
-    needs: [validate, binary]
+    needs: validate
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -141,8 +167,8 @@ jobs:
             VERSION=${{ needs.validate.outputs.version }}
             COMMIT=${{ github.sha }}
             BUILD_TIME=${{ needs.validate.outputs.build_time }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=notifyrelay-image
+          cache-to: type=gha,mode=max,scope=notifyrelay-image
       - name: Attest container image
         if: ${{ github.event.repository.visibility == 'public' }}
         uses: actions/attest@v4
