@@ -1,12 +1,16 @@
 name: Release
+run-name: Release ${{ inputs.version }}
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (vX.Y.Z)
+        required: true
+        type: string
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -27,24 +31,35 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       build_time: ${{ steps.version.outputs.build_time }}
+      target_sha: ${{ steps.version.outputs.target_sha }}
     steps:
       - name: Validate release tag
         id: version
         shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "Releases must be started from the main branch" >&2
+            exit 1
+          fi
+          tag="$VERSION_INPUT"
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Invalid release tag: $tag (expected vX.Y.Z)" >&2
             exit 1
           fi
           echo "version=$tag" >> "$GITHUB_OUTPUT"
           echo "build_time=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+          echo "target_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - name: Verify CI passed for this commit
         uses: actions/github-script@v8
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         with:
           script: |
             const { owner, repo } = context.repo;
+            const version = process.env.VERSION;
             const { data } = await github.request(
               "GET /repos/{owner}/{repo}/actions/workflows/{workflow_id}/runs",
               {
@@ -72,6 +87,43 @@ jobs:
             }
             core.info(`Verified successful CI run: ${run.html_url}`);
 
+            let tagCommit = null;
+            try {
+              await github.request(
+                "GET /repos/{owner}/{repo}/git/ref/{ref}",
+                { owner, repo, ref: `tags/${version}` },
+              );
+              const commitResponse = await github.request(
+                "GET /repos/{owner}/{repo}/commits/{ref}",
+                { owner, repo, ref: version },
+              );
+              tagCommit = commitResponse.data;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            if (tagCommit && tagCommit.sha !== context.sha) {
+              throw new Error(
+                `${version} already points to ${tagCommit.sha}, not ${context.sha}`,
+              );
+            }
+
+            const releases = await github.paginate(
+              "GET /repos/{owner}/{repo}/releases",
+              { owner, repo, per_page: 100 },
+            );
+            const release = releases.find((item) => item.tag_name === version);
+            if (release && !release.draft) {
+              throw new Error(`${version} is already published: ${release.html_url}`);
+            }
+            if (release && release.target_commitish !== context.sha) {
+              throw new Error(
+                `Draft ${version} targets ${release.target_commitish}, not ${context.sha}`,
+              );
+            }
+            if (release) {
+              core.info(`Reusing draft release: ${release.html_url}`);
+            }
+
   binary:
     needs: validate
     runs-on: ubuntu-latest
@@ -81,6 +133,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.target_sha }}
       - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -102,12 +156,13 @@ jobs:
       - name: Build release archive
         env:
           VERSION: ${{ needs.validate.outputs.version }}
+          COMMIT: ${{ needs.validate.outputs.target_sha }}
           BUILD_TIME: ${{ needs.validate.outputs.build_time }}
         run: |
           set -euo pipefail
           mkdir -p release/package
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
-            -ldflags "-s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=${VERSION} -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=${GITHUB_SHA} -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+            -ldflags "-s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=${VERSION} -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=${COMMIT} -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
             -o release/package/notifyd ./cmd/notifyd
           cp packaging/notifyrelay.service release/package/notifyrelay.service
           tar -C release/package -czf release/notifyrelay_linux_amd64.tar.gz notifyd notifyrelay.service
@@ -139,6 +194,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.target_sha }}
       - uses: docker/setup-buildx-action@v4
       - name: Log in to GHCR
         uses: docker/login-action@v4
@@ -152,10 +209,10 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=semver,pattern={{raw}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,pattern={{raw}},value=${{ needs.validate.outputs.version }}
+            type=semver,pattern={{version}},value=${{ needs.validate.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.validate.outputs.version }}
+            type=semver,pattern={{major}},value=${{ needs.validate.outputs.version }}
             type=raw,value=latest
       - name: Build and push image
         id: push
@@ -168,7 +225,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ needs.validate.outputs.version }}
-            COMMIT=${{ github.sha }}
+            COMMIT=${{ needs.validate.outputs.target_sha }}
             BUILD_TIME=${{ needs.validate.outputs.build_time }}
           cache-from: type=gha,scope=notifyrelay-image
           cache-to: type=gha,mode=max,scope=notifyrelay-image
@@ -181,7 +238,7 @@ jobs:
           push-to-registry: true
 
   release:
-    needs: [binary, image]
+    needs: [validate, binary, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -192,8 +249,10 @@ jobs:
           name: release-assets
           path: release
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.validate.outputs.version }}
+          target_commitish: ${{ needs.validate.outputs.target_sha }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
