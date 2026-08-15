@@ -18,9 +18,9 @@ describe("record list limits", () => {
   });
 
   it("requests 20 records for every paginated management list", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
-      successfulResponse(),
-    );
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(successfulResponse());
     vi.stubGlobal("fetch", fetchMock);
 
     await managementAPI.messages({ status: "routed" });
@@ -37,9 +37,9 @@ describe("record list limits", () => {
   });
 
   it("does not allow a caller to override the 20-record limit", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
-      successfulResponse(),
-    );
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(successfulResponse());
     vi.stubGlobal("fetch", fetchMock);
 
     await managementAPI.messages({ limit: "200" });
