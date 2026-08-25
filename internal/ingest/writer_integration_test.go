@@ -37,12 +37,32 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	}
 	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), 64)
 	defer writer.Close(ctx)
+	committed := make(chan struct {
+		channels []string
+		digest   bool
+	}, 16)
+	writer.SetOnCommitted(func(channels []string, digest bool) {
+		committed <- struct {
+			channels []string
+			digest   bool
+		}{channels: channels, digest: digest}
+	})
 	token := auth.APIToken{ID: "token", Scopes: []string{"messages:send", "messages:read:self", "messages:send:direct", "messages:send:routes-and-direct"}, AllowedChannelIDs: []string{"channel"}, RatePerSecond: 10000, Burst: 10000}
 	first := submit(t, writer, token, []ingest.MessageInput{{Title: "first", Content: "body", RouteKey: "immediate", IdempotencyKey: "same"}})
+	wake := <-committed
+	if len(wake.channels) != 1 || wake.channels[0] != "channel" || wake.digest {
+		t.Fatalf("immediate commit wake = %#v", wake)
+	}
 	second := submit(t, writer, token, []ingest.MessageInput{{Title: "first", Content: "body", RouteKey: "immediate", IdempotencyKey: "same"}})
 	if first.Messages[0].MessageID != second.Messages[0].MessageID || !second.Messages[0].Deduplicated {
 		t.Fatalf("dedup results: %#v %#v", first, second)
 	}
+	select {
+	case wake := <-committed:
+		t.Fatalf("deduplicated command emitted wake = %#v", wake)
+	default:
+	}
+	writer.SetOnCommitted(nil)
 	direct := submit(t, writer, token, []ingest.MessageInput{{Title: "direct", Content: "body", ChannelIDs: []string{"channel"}}})
 	if direct.Messages[0].DeliveryCount != 1 {
 		t.Fatalf("direct result = %#v", direct)

@@ -100,6 +100,8 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		}
 	})
 	queueService := queue.NewService(queueStore, timeSource, generator)
+	queueService.SetOnChange(queueManager.Wake)
+	channelService.SetOnTestEnqueued(func(channelID string) { queueManager.Wake(channelID) })
 	application.queue = queueManager
 	templateEngine := templates.NewEngine(templateLocation)
 	application.templateEngine = templateEngine
@@ -111,7 +113,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestStore := storage.DigestStore{DB: db}
 	application.digest = digest.NewFlusher(digestStore, templateEngine, providerRegistry, timeSource, generator, logger)
 	application.digest.SetMetrics(metrics)
+	application.digest.SetOnOutput(func(channelID string) { queueManager.Wake(channelID) })
 	digestService := digest.NewService(digestStore, timeSource)
+	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
@@ -133,6 +137,12 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	templateService.SetOnChange(routeRegistry.Reload)
 	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
 	application.ingest.SetMetrics(metrics)
+	application.ingest.SetOnCommitted(func(channelIDs []string, digestChanged bool) {
+		queueManager.Wake(channelIDs...)
+		if digestChanged {
+			application.digest.Notify()
+		}
+	})
 	application.server = &http.Server{
 		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
 		ReadHeaderTimeout: 10 * time.Second,

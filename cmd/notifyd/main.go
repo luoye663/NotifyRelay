@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"runtime/pprof"
@@ -37,7 +38,7 @@ func main() {
 
 func execute(ctx context.Context, args []string, stdout, stderr io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 {
-		return errors.New("usage: notifyd <serve|version|doctor|migrate|backup>")
+		return errors.New("usage: notifyd <serve|healthcheck|version|doctor|migrate|backup>")
 	}
 	switch args[0] {
 	case "serve":
@@ -49,6 +50,8 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 		info := buildinfo.Current()
 		_, err := fmt.Fprintf(stdout, "notifyd %s\ncommit: %s\nbuild time: %s\nGo: %s\nSQLite: %s\n", info.Version, info.Commit, info.BuildTime, info.GoVersion, info.SQLite)
 		return err
+	case "healthcheck":
+		return runHealthcheck(ctx, args[1:], stderr)
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr)
 	case "migrate":
@@ -58,6 +61,36 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func runHealthcheck(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	url := fs.String("url", "http://127.0.0.1:8080/healthz", "")
+	timeout := fs.Duration("timeout", 2*time.Second, "")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *timeout <= 0 {
+		return errors.New("usage: notifyd healthcheck [--url URL] [--timeout DURATION]")
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, *url, nil)
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: unexpected HTTP status %d", response.StatusCode)
+	}
+	return nil
 }
 
 func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) error {

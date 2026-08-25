@@ -76,6 +76,56 @@ func TestFlusherCreatesExactlyOneSystemDeliveryAndQueueSendsIt(t *testing.T) {
 	}
 }
 
+func TestIdleFlusherDoesNotPoll(t *testing.T) {
+	_, baseStore, now := digestFixture(t, 0)
+	store := &countingClaimStore{Store: baseStore}
+	flusher := digest.NewFlusher(store, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := flusher.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = flusher.Close(ctx)
+	})
+	time.Sleep(600 * time.Millisecond)
+	store.mu.Lock()
+	claims := store.claims
+	store.mu.Unlock()
+	if claims != 0 {
+		t.Fatalf("idle flusher ClaimDue calls = %d, want 0", claims)
+	}
+}
+
+func TestDigestNextActionUsesWindowAndLease(t *testing.T) {
+	db, store, now := digestFixture(t, 1)
+	action, ok, err := store.NextAction(context.Background())
+	if err != nil || !ok || action.Recover || !action.At.Equal(now.Add(-5*time.Second).Add(digest.ClaimGrace)) {
+		t.Fatalf("open NextAction = %+v,%v,%v", action, ok, err)
+	}
+	lease := now.Add(30 * time.Second)
+	if _, err := db.Write.Exec(`UPDATE digest_buckets SET status='processing',lease_until_ms=?`, lease.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	action, ok, err = store.NextAction(context.Background())
+	if err != nil || !ok || !action.Recover || !action.At.Equal(lease) {
+		t.Fatalf("lease NextAction = %+v,%v,%v", action, ok, err)
+	}
+}
+
+type countingClaimStore struct {
+	digest.Store
+	mu     sync.Mutex
+	claims int
+}
+
+func (s *countingClaimStore) ClaimDue(ctx context.Context, owner string, limit int, now, leaseUntil time.Time) ([]digest.Claim, error) {
+	s.mu.Lock()
+	s.claims++
+	s.mu.Unlock()
+	return s.Store.ClaimDue(ctx, owner, limit, now, leaseUntil)
+}
+
 func TestClaimLimitRecoveryAndStaleCompletion(t *testing.T) {
 	db, store, now := digestFixture(t, 55)
 	claims, err := store.ClaimDue(context.Background(), "owner", digest.ClaimLimit, now, now.Add(time.Second))

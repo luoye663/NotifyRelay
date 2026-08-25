@@ -29,20 +29,22 @@ type Store interface {
 }
 
 type Writer struct {
-	store     Store
-	routes    *routing.Registry
-	templates *templates.Engine
-	providers *providers.Registry
-	clock     clock.Clock
-	ids       ids.Generator
-	queue     chan Command
-	mu        sync.Mutex
-	accepting bool
-	done      chan struct{}
-	metrics   *observability.Metrics
+	store       Store
+	routes      *routing.Registry
+	templates   *templates.Engine
+	providers   *providers.Registry
+	clock       clock.Clock
+	ids         ids.Generator
+	queue       chan Command
+	mu          sync.Mutex
+	accepting   bool
+	done        chan struct{}
+	metrics     *observability.Metrics
+	onCommitted func([]string, bool)
 }
 
-func (w *Writer) SetMetrics(metrics *observability.Metrics) { w.metrics = metrics }
+func (w *Writer) SetMetrics(metrics *observability.Metrics)    { w.metrics = metrics }
+func (w *Writer) SetOnCommitted(callback func([]string, bool)) { w.onCommitted = callback }
 
 func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int) *Writer {
 	if capacity <= 0 || capacity > QueueCapacity {
@@ -167,6 +169,33 @@ func (w *Writer) process(commands []Command) {
 	started := time.Now()
 	results := w.store.Persist(context.Background(), prepared)
 	faultinject.Point("ingest")
+	channels := map[string]struct{}{}
+	digestChanged := false
+	for index, result := range results {
+		if result.Err != nil {
+			continue
+		}
+		committed := false
+		for _, message := range result.Messages {
+			committed = committed || !message.Deduplicated
+		}
+		if !committed {
+			continue
+		}
+		for _, message := range prepared[index].Messages {
+			for _, delivery := range message.Deliveries {
+				channels[delivery.Target.ChannelID] = struct{}{}
+			}
+			digestChanged = digestChanged || len(message.Digests) > 0
+		}
+	}
+	if w.onCommitted != nil && (len(channels) > 0 || digestChanged) {
+		ids := make([]string, 0, len(channels))
+		for id := range channels {
+			ids = append(ids, id)
+		}
+		w.onCommitted(ids, digestChanged)
+	}
 	if w.metrics != nil {
 		w.metrics.SQLiteWrite.Observe(time.Since(started).Seconds())
 		for index, result := range results {

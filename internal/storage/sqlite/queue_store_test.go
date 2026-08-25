@@ -60,6 +60,48 @@ func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {
 	}
 }
 
+func TestQueueScheduleQueriesCoverFutureExpiryBlockAndLease(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "future", "normal", true, 3, now)
+	future := now.Add(10 * time.Minute)
+	if _, err := db.Write.Exec(`UPDATE deliveries SET available_at_ms=? WHERE id='future'`, millis(future)); err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	next, ok, err := store.NextWake(context.Background(), "channel", now)
+	if err != nil || !ok || !next.Equal(future) {
+		t.Fatalf("future NextWake = %v,%v,%v", next, ok, err)
+	}
+	ids, err := store.DiscoverDue(context.Background(), now)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("early DiscoverDue = %v,%v", ids, err)
+	}
+	expires := now.Add(time.Minute)
+	if _, err := db.Write.Exec(`UPDATE messages SET expires_at_ms=? WHERE id='message-future'`, millis(expires)); err != nil {
+		t.Fatal(err)
+	}
+	next, ok, err = store.NextWake(context.Background(), "channel", now)
+	if err != nil || !ok || !next.Equal(expires) {
+		t.Fatalf("expiry NextWake = %v,%v,%v", next, ok, err)
+	}
+	ids, err = store.DiscoverDue(context.Background(), expires)
+	if err != nil || len(ids) != 1 || ids[0] != "channel" {
+		t.Fatalf("expired DiscoverDue = %v,%v", ids, err)
+	}
+
+	if _, err := db.Write.Exec(`UPDATE messages SET expires_at_ms=NULL WHERE id='message-future'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Write.Exec(`UPDATE deliveries SET status='processing',lease_until_ms=? WHERE id='future'`, millis(now.Add(30*time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	lease, ok, err := store.NextLeaseExpiry(context.Background())
+	if err != nil || !ok || !lease.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("NextLeaseExpiry = %v,%v,%v", lease, ok, err)
+	}
+}
+
 func TestClaimDueIsExclusiveAcrossOneHundredWorkersAndStaleCompletionIsIgnored(t *testing.T) {
 	db := openTestDatabase(t)
 	now := time.UnixMilli(1_800_000_000_000)

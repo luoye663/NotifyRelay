@@ -156,6 +156,7 @@ func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
 		for i := 0; i < 4; i++ {
 			seedRuntimeDelivery(t, db, "channel", fmt.Sprintf("valid-failure-%d", i), "normal", time.Now())
 		}
+		manager.Wake("channel")
 		for i := 0; i < 4; i++ {
 			waitStatus(t, db, fmt.Sprintf("valid-failure-%d", i), "retry")
 		}
@@ -174,6 +175,7 @@ func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			seedRuntimeDelivery(t, db, "channel", fmt.Sprintf("initial-failure-%d", i), "normal", time.Now())
 		}
+		manager.Wake("channel")
 		for i := 0; i < 2; i++ {
 			id := fmt.Sprintf("initial-failure-%d", i)
 			waitStatus(t, db, id, "retry")
@@ -183,6 +185,7 @@ func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
 		}
 		assertChannelFailures(t, db, 2, false)
 		seedRuntimeDelivery(t, db, "channel", "stale-success", "normal", time.Now())
+		manager.Wake("channel")
 		waitSignal(t, entered, "stale success Provider.Send")
 		if err := store.Store.Cancel(context.Background(), "stale-success", queue.Actor{}, time.Now()); err != nil {
 			t.Fatal(err)
@@ -190,24 +193,37 @@ func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
 		close(release)
 		waitSignal(t, store.staleDone, "stale success completion")
 		seedRuntimeDelivery(t, db, "channel", "final-failure", "normal", time.Now())
+		manager.Wake("channel")
 		waitStatus(t, db, "final-failure", "retry")
 		assertChannelFailures(t, db, 3, false)
 	})
 }
 
-func TestIdleSchedulerPreservesLowRateBurst(t *testing.T) {
+func TestIdleSchedulerWaitsForWakeAndPreservesLowRateBurst(t *testing.T) {
 	db := openQueueDB(t)
 	now := time.UnixMilli(1_800_000_000_000)
 	seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
 	if _, err := db.Write.Exec(`UPDATE channels SET rate_per_second=.25,burst=1,max_concurrency=1 WHERE id='channel'`); err != nil {
 		t.Fatal(err)
 	}
-	store := newClaimObservedStore(sqlite.QueueStore{DB: db}, 3)
+	store := newClaimObservedStore(sqlite.QueueStore{DB: db}, 1)
 	manager := newManagerWithStoreClock(t, store, successProvider(), clock.Fixed{Time: now})
 	startManager(t, manager)
-	waitSignal(t, store.emptyDone, "three empty scheduler polls")
+	waitSignal(t, store.emptyDone, "initial empty scheduler check")
+	time.Sleep(200 * time.Millisecond)
+	store.mu.Lock()
+	emptyBefore := store.emptyCount
+	store.mu.Unlock()
+	time.Sleep(200 * time.Millisecond)
+	store.mu.Lock()
+	emptyAfter := store.emptyCount
+	store.mu.Unlock()
+	if emptyAfter != emptyBefore {
+		t.Fatalf("idle scheduler continued polling: before=%d after=%d", emptyBefore, emptyAfter)
+	}
 	started := time.Now()
 	seedRuntimeDelivery(t, db, "channel", "after-idle", "normal", now)
+	manager.Wake("channel")
 	waitStatusWithin(t, db, "after-idle", "succeeded", 500*time.Millisecond)
 	if elapsed := time.Since(started); elapsed >= 500*time.Millisecond {
 		t.Fatalf("idle burst delivery took %v", elapsed)

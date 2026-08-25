@@ -40,6 +40,28 @@ func (s DigestStore) ClaimDue(ctx context.Context, owner string, limit int, now,
 	return items, err
 }
 
+func (s DigestStore) NextAction(ctx context.Context) (digest.Schedule, bool, error) {
+	var open, lease sql.NullInt64
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(window_end_ms) FROM digest_buckets INDEXED BY idx_digest_due WHERE status='open'`).Scan(&open); err != nil {
+		return digest.Schedule{}, false, err
+	}
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(lease_until_ms) FROM digest_buckets INDEXED BY idx_digest_lease WHERE status='processing'`).Scan(&lease); err != nil {
+		return digest.Schedule{}, false, err
+	}
+	var result digest.Schedule
+	if open.Valid {
+		result.At = fromMillis(open.Int64).Add(digest.ClaimGrace)
+	}
+	if lease.Valid {
+		leaseAt := fromMillis(lease.Int64)
+		if result.At.IsZero() || !result.At.Before(leaseAt) {
+			result.At = leaseAt
+			result.Recover = true
+		}
+	}
+	return result, !result.At.IsZero(), nil
+}
+
 func (s DigestStore) LoadClaim(ctx context.Context, claim digest.Claim) (digest.Work, error) {
 	var item digest.Work
 	var start, end int64

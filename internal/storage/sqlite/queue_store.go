@@ -100,6 +100,78 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 	return items, err
 }
 
+func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Time) (time.Time, bool, error) {
+	var enabled bool
+	var blocked sql.NullInt64
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT enabled,blocked_until_ms FROM channels WHERE id=? AND archived_at_ms IS NULL`, channelID).Scan(&enabled, &blocked); errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	} else if err != nil {
+		return time.Time{}, false, err
+	}
+	dueQuery := `SELECT min(d.available_at_ms) FROM deliveries d INDEXED BY idx_deliveries_channel_due WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))`
+	if !enabled {
+		dueQuery = `SELECT min(d.available_at_ms) FROM deliveries d INDEXED BY idx_deliveries_test_due WHERE d.channel_id=? AND d.kind='test' AND d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))`
+	}
+	var due, expiry sql.NullInt64
+	if err := s.DB.Read.QueryRowContext(ctx, dueQuery, channelID, millis(now)).Scan(&due); err != nil {
+		return time.Time{}, false, err
+	}
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(m.expires_at_ms) FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id WHERE m.expires_at_ms IS NOT NULL AND d.channel_id=? AND d.status IN ('pending','retry')`, channelID).Scan(&expiry); err != nil {
+		return time.Time{}, false, err
+	}
+	var next time.Time
+	if due.Valid {
+		dueMS := due.Int64
+		if blocked.Valid && blocked.Int64 > dueMS {
+			dueMS = blocked.Int64
+		}
+		next = fromMillis(dueMS)
+	}
+	if expiry.Valid {
+		value := fromMillis(expiry.Int64)
+		if next.IsZero() || value.Before(next) {
+			next = value
+		}
+	}
+	return next, !next.IsZero(), nil
+}
+
+func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, error) {
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT DISTINCT channel_id FROM (
+SELECT d.channel_id FROM deliveries d INDEXED BY idx_deliveries_due JOIN channels c ON c.id=d.channel_id JOIN messages m ON m.id=d.message_id
+WHERE c.archived_at_ms IS NULL AND c.enabled=1 AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)
+UNION ALL
+SELECT d.channel_id FROM deliveries d INDEXED BY idx_deliveries_test_due JOIN channels c ON c.id=d.channel_id JOIN messages m ON m.id=d.message_id
+WHERE c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)
+UNION ALL
+SELECT d.channel_id FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id JOIN channels c ON c.id=d.channel_id
+WHERE c.archived_at_ms IS NULL AND m.expires_at_ms<=? AND d.status IN ('pending','retry'))`, millis(now), millis(now), millis(now), millis(now), millis(now), millis(now), millis(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s QueueStore) NextLeaseExpiry(ctx context.Context) (time.Time, bool, error) {
+	var value sql.NullInt64
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(lease_until_ms) FROM deliveries INDEXED BY idx_deliveries_lease WHERE status='processing'`).Scan(&value); err != nil {
+		return time.Time{}, false, err
+	}
+	if !value.Valid {
+		return time.Time{}, false, nil
+	}
+	return fromMillis(value.Int64), true, nil
+}
+
 func (s QueueStore) Complete(ctx context.Context, item queue.Completion) (bool, error) {
 	updated := false
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {

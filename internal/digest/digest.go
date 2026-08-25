@@ -29,11 +29,9 @@ var (
 )
 
 const (
-	ClaimLimit       = 50
-	DefaultLease     = 30 * time.Second
-	DefaultInterval  = 250 * time.Millisecond
-	RecoveryInterval = 10 * time.Second
-	ClaimGrace       = time.Second
+	ClaimLimit   = 50
+	DefaultLease = 30 * time.Second
+	ClaimGrace   = time.Second
 )
 
 type Claim struct {
@@ -103,6 +101,7 @@ type Actor struct{ ID, RequestID, IPAddress string }
 
 type Store interface {
 	ClaimDue(context.Context, string, int, time.Time, time.Time) ([]Claim, error)
+	NextAction(context.Context) (Schedule, bool, error)
 	LoadClaim(context.Context, Claim) (Work, error)
 	Complete(context.Context, Claim, Output) (bool, error)
 	MarkError(context.Context, Claim, string, time.Time) (bool, error)
@@ -114,6 +113,11 @@ type Store interface {
 	Dashboard(context.Context) (Dashboard, error)
 }
 
+type Schedule struct {
+	At      time.Time
+	Recover bool
+}
+
 type Flusher struct {
 	store     Store
 	engine    *templates.Engine
@@ -122,7 +126,6 @@ type Flusher struct {
 	ids       ids.Generator
 	logger    *slog.Logger
 	owner     string
-	interval  time.Duration
 	lease     time.Duration
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -130,6 +133,8 @@ type Flusher struct {
 	done      chan struct{}
 	running   atomic.Bool
 	metrics   *observability.Metrics
+	wake      chan struct{}
+	onOutput  func(string)
 }
 
 func (f *Flusher) SetMetrics(metrics *observability.Metrics) { f.metrics = metrics }
@@ -139,7 +144,19 @@ func NewFlusher(store Store, engine *templates.Engine, registry *providers.Regis
 	if err != nil {
 		owner = fmt.Sprintf("digest-%d", time.Now().UnixNano())
 	}
-	return &Flusher{store: store, engine: engine, providers: registry, clock: timeSource, ids: generator, logger: logger, owner: owner, interval: DefaultInterval, lease: DefaultLease}
+	return &Flusher{store: store, engine: engine, providers: registry, clock: timeSource, ids: generator, logger: logger, owner: owner, lease: DefaultLease, wake: make(chan struct{}, 1)}
+}
+
+func (f *Flusher) SetOnOutput(callback func(string)) { f.onOutput = callback }
+
+func (f *Flusher) Notify() {
+	if f.metrics != nil {
+		f.metrics.SchedulerWakeups.WithLabelValues("digest", "notify").Inc()
+	}
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (f *Flusher) Start(ctx context.Context) error {
@@ -187,24 +204,99 @@ func (f *Flusher) run(ctx context.Context, done chan struct{}) {
 		close(done)
 		f.mu.Unlock()
 	}()
-	flushTicker := time.NewTicker(f.interval)
-	recoveryTicker := time.NewTicker(RecoveryInterval)
-	defer flushTicker.Stop()
-	defer recoveryTicker.Stop()
+	reconcile := time.NewTicker(time.Minute)
+	defer reconcile.Stop()
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	triggered := true
+	backoff := 100 * time.Millisecond
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
+		if triggered {
+			triggered = false
+			action, ok, err := f.store.NextAction(ctx)
+			if err != nil {
+				if f.metrics != nil {
+					f.metrics.SchedulerRuns.WithLabelValues("digest", "error").Inc()
+				}
+				if !contextEnded(ctx, err) {
+					f.logger.Error("digest schedule failed", "component", "digest", "error", err)
+				}
+				timer, timerC = resetDigestTimer(timer, backoff)
+				backoff = min(5*time.Second, backoff*2)
+			} else if !ok {
+				if f.metrics != nil {
+					f.metrics.SchedulerRuns.WithLabelValues("digest", "idle").Inc()
+				}
+				timerC = nil
+				backoff = 100 * time.Millisecond
+			} else if delay := action.At.Sub(f.clock.Now()); delay > 0 {
+				timer, timerC = resetDigestTimer(timer, delay)
+				backoff = 100 * time.Millisecond
+			} else {
+				if action.Recover {
+					if f.metrics != nil {
+						f.metrics.SchedulerRuns.WithLabelValues("digest", "recovery").Inc()
+					}
+					if _, err := f.store.RecoverExpired(ctx, f.clock.Now(), 1000); err != nil && !contextEnded(ctx, err) {
+						f.logger.Error("digest lease recovery failed", "component", "digest", "error", err)
+						timer, timerC = resetDigestTimer(timer, backoff)
+						backoff = min(5*time.Second, backoff*2)
+						continue
+					}
+				} else if _, err := f.FlushOnce(ctx); err != nil && !contextEnded(ctx, err) {
+					f.logger.Error("digest flush failed", "component", "digest", "error", err)
+					timer, timerC = resetDigestTimer(timer, backoff)
+					backoff = min(5*time.Second, backoff*2)
+					continue
+				} else if f.metrics != nil {
+					f.metrics.SchedulerRuns.WithLabelValues("digest", "work").Inc()
+				}
+				backoff = 100 * time.Millisecond
+				triggered = true
+				continue
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-flushTicker.C:
-			if _, err := f.FlushOnce(ctx); err != nil && !contextEnded(ctx, err) {
-				f.logger.Error("digest flush failed", "component", "digest", "error", err)
+		case <-f.wake:
+			triggered = true
+		case <-timerC:
+			timerC = nil
+			if f.metrics != nil {
+				f.metrics.SchedulerWakeups.WithLabelValues("digest", "timer").Inc()
 			}
-		case <-recoveryTicker.C:
-			if _, err := f.store.RecoverExpired(ctx, f.clock.Now(), 1000); err != nil && !contextEnded(ctx, err) {
-				f.logger.Error("digest lease recovery failed", "component", "digest", "error", err)
+			triggered = true
+		case <-reconcile.C:
+			if f.metrics != nil {
+				f.metrics.SchedulerWakeups.WithLabelValues("digest", "reconcile").Inc()
 			}
+			triggered = true
 		}
 	}
+}
+
+func resetDigestTimer(timer *time.Timer, delay time.Duration) (*time.Timer, <-chan time.Time) {
+	if delay < 0 {
+		delay = 0
+	}
+	if timer == nil {
+		timer = time.NewTimer(delay)
+		return timer, timer.C
+	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(delay)
+	return timer, timer.C
 }
 
 func (f *Flusher) FlushOnce(ctx context.Context) (int, error) {
@@ -292,6 +384,9 @@ func (f *Flusher) process(ctx context.Context, claim Claim) error {
 	if f.metrics != nil {
 		f.metrics.DigestMessages.Add(float64(work.ItemCount))
 	}
+	if f.onOutput != nil {
+		f.onOutput(work.Channel.ID)
+	}
 	return nil
 }
 
@@ -344,9 +439,12 @@ func randomToken() (string, error) {
 }
 
 type Service struct {
-	store Store
-	clock clock.Clock
+	store    Store
+	clock    clock.Clock
+	onChange func()
 }
+
+func (s *Service) SetOnChange(callback func()) { s.onChange = callback }
 
 func NewService(store Store, timeSource clock.Clock) *Service {
 	return &Service{store: store, clock: timeSource}
@@ -362,9 +460,21 @@ func (s *Service) List(ctx context.Context, status string, limit int) ([]Bucket,
 }
 func (s *Service) Get(ctx context.Context, id string) (Bucket, error) { return s.store.Get(ctx, id) }
 func (s *Service) Close(ctx context.Context, id string, actor Actor) error {
-	return s.store.Close(ctx, id, actor, s.clock.Now())
+	if err := s.store.Close(ctx, id, actor, s.clock.Now()); err != nil {
+		return err
+	}
+	if s.onChange != nil {
+		s.onChange()
+	}
+	return nil
 }
 func (s *Service) Retry(ctx context.Context, id string, actor Actor) error {
-	return s.store.Retry(ctx, id, actor, s.clock.Now())
+	if err := s.store.Retry(ctx, id, actor, s.clock.Now()); err != nil {
+		return err
+	}
+	if s.onChange != nil {
+		s.onChange()
+	}
+	return nil
 }
 func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) { return s.store.Dashboard(ctx) }

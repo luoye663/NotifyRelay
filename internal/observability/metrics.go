@@ -29,6 +29,8 @@ type Metrics struct {
 	WALBytes         prometheus.Gauge
 	DiskFree         prometheus.Gauge
 	SSEConnections   prometheus.Gauge
+	SchedulerWakeups *prometheus.CounterVec
+	SchedulerRuns    *prometheus.CounterVec
 }
 
 func NewMetrics() *Metrics {
@@ -52,7 +54,9 @@ func NewMetrics() *Metrics {
 	m.WALBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_wal_bytes", Help: "SQLite WAL bytes."})
 	m.DiskFree = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_disk_free_bytes", Help: "Free bytes on the data filesystem."})
 	m.SSEConnections = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_sse_connections", Help: "Current SSE connections."})
-	m.Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}), m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueuePending, m.QueueOldest, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.SQLiteWrite, m.SQLiteBusy, m.DBBytes, m.WALBytes, m.DiskFree, m.SSEConnections)
+	m.SchedulerWakeups = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_scheduler_wakeups_total", Help: "Scheduler wakeups by component and bounded reason."}, []string{"component", "reason"})
+	m.SchedulerRuns = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_scheduler_runs_total", Help: "Scheduler runs by component and bounded outcome."}, []string{"component", "outcome"})
+	m.Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}), m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueuePending, m.QueueOldest, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.SQLiteWrite, m.SQLiteBusy, m.DBBytes, m.WALBytes, m.DiskFree, m.SSEConnections, m.SchedulerWakeups, m.SchedulerRuns)
 	// Vector families need one bounded zero-valued series to be visible before
 	// the first channel or provider is configured.
 	m.Deliveries.WithLabelValues("none", "none").Add(0)
@@ -61,6 +65,10 @@ func NewMetrics() *Metrics {
 	m.QueuePending.WithLabelValues("none").Set(0)
 	m.QueueOldest.WithLabelValues("none").Set(0)
 	m.ChannelBlocked.WithLabelValues("none").Set(0)
+	for _, component := range []string{"queue", "digest"} {
+		m.SchedulerWakeups.WithLabelValues(component, "notify").Add(0)
+		m.SchedulerRuns.WithLabelValues(component, "idle").Add(0)
+	}
 	return m
 }
 

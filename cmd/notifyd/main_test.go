@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +29,30 @@ func TestVersion(t *testing.T) {
 		if !strings.Contains(stdout.String(), expected) {
 			t.Fatalf("version output %q does not contain %q", stdout.String(), expected)
 		}
+	}
+}
+
+func TestHealthcheck(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	if err := execute(context.Background(), []string{"healthcheck", "--url", server.URL + "/healthz", "--timeout", "1s"}, &bytes.Buffer{}, &bytes.Buffer{}, nil); err != nil {
+		t.Fatalf("healthcheck error = %v", err)
+	}
+}
+
+func TestHealthcheckRejectsUnhealthyStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	err := execute(context.Background(), []string{"healthcheck", "--url", server.URL}, &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("healthcheck error = %v", err)
 	}
 }
 

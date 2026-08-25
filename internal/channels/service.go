@@ -124,15 +124,17 @@ type Store interface {
 }
 
 type Service struct {
-	store     Store
-	providers *providers.Registry
-	secrets   *secrets.Manager
-	clock     clock.Clock
-	ids       ids.Generator
-	onChange  func(context.Context) error
+	store          Store
+	providers      *providers.Registry
+	secrets        *secrets.Manager
+	clock          clock.Clock
+	ids            ids.Generator
+	onChange       func(context.Context) error
+	onTestEnqueued func(string)
 }
 
 func (s *Service) SetOnChange(callback func(context.Context) error) { s.onChange = callback }
+func (s *Service) SetOnTestEnqueued(callback func(string))          { s.onTestEnqueued = callback }
 func (s *Service) changed(ctx context.Context) error {
 	if s.onChange != nil {
 		return s.onChange(ctx)
@@ -501,6 +503,9 @@ func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, err
 	audit.Summary["delivery_id"] = deliveryID
 	if err := s.store.CreateTest(ctx, entry, audit); err != nil {
 		return "", err
+	}
+	if s.onTestEnqueued != nil {
+		s.onTestEnqueued(item.ID)
 	}
 	return deliveryID, nil
 }

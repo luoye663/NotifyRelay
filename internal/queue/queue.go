@@ -123,6 +123,9 @@ type Page struct {
 type Store interface {
 	ListChannels(context.Context) ([]Channel, error)
 	ClaimDue(context.Context, string, string, int, time.Time, time.Time) ([]ClaimedDelivery, error)
+	NextWake(context.Context, string, time.Time) (time.Time, bool, error)
+	DiscoverDue(context.Context, time.Time) ([]string, error)
+	NextLeaseExpiry(context.Context) (time.Time, bool, error)
 	Complete(context.Context, Completion) (bool, error)
 	RecoverExpired(context.Context, time.Time, int, func(int, retrypolicy.Policy) time.Duration) (int, error)
 	List(context.Context, ListOptions) (Page, error)
@@ -153,7 +156,9 @@ type Manager struct {
 	runtimes     map[string]*runtime
 	schedulers   sync.WaitGroup
 	workers      sync.WaitGroup
+	maintenance  sync.WaitGroup
 	running      atomic.Bool
+	leaseWake    chan struct{}
 	onCompleted  func(Completion)
 	metrics      *observability.Metrics
 }
@@ -167,6 +172,7 @@ type runtime struct {
 	completionMu                                        sync.Mutex
 	inflight, failures, retryableFailures, circuitLevel int
 	lastSuccessPersist                                  time.Time
+	wake                                                chan struct{}
 }
 
 type runtimeHealth struct {
@@ -183,7 +189,7 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	if err != nil {
 		owner = fmt.Sprintf("worker-%d", time.Now().UnixNano())
 	}
-	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}}
+	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1)}
 }
 
 func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = callback }
@@ -213,7 +219,8 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.workCancel()
 		return err
 	}
-	go m.recoveryLoop()
+	m.maintenance.Add(1)
+	go func() { defer m.maintenance.Done(); m.maintenanceLoop() }()
 	return nil
 }
 
@@ -236,7 +243,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	m.runtimes = make(map[string]*runtime, len(channels))
 	for _, channel := range channels {
 		rctx, cancel := context.WithCancel(m.ctx)
-		r := &runtime{channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), failures: channel.ConsecutiveFailures}
+		r := &runtime{channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), failures: channel.ConsecutiveFailures, wake: make(chan struct{}, 1)}
 		m.runtimes[channel.ID] = r
 		m.schedulers.Add(1)
 		go func() { defer m.schedulers.Done(); r.run(rctx) }()
@@ -259,6 +266,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 	m.schedulers.Wait()
+	m.maintenance.Wait()
 	done := make(chan struct{})
 	go func() { m.workers.Wait(); close(done) }()
 	select {
@@ -272,42 +280,138 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 }
 
-func (m *Manager) recoveryLoop() {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
+func (m *Manager) Wake(channelIDs ...string) {
+	if m.metrics != nil && len(channelIDs) > 0 {
+		m.metrics.SchedulerWakeups.WithLabelValues("queue", "notify").Inc()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.running.Load() {
+		return
+	}
+	for _, id := range channelIDs {
+		if r := m.runtimes[id]; r != nil {
+			r.notify()
+		}
+	}
+}
+
+func (m *Manager) wakeAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.runtimes {
+		r.notify()
+	}
+}
+
+func (m *Manager) signalLeaseChange() {
+	select {
+	case m.leaseWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) maintenanceLoop() {
+	reconcile := time.NewTicker(time.Minute)
+	defer reconcile.Stop()
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	resetLeaseTimer := func() {
+		if timer != nil && !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		next, ok, err := m.store.NextLeaseExpiry(m.ctx)
+		if err != nil {
+			m.logger.Error("delivery lease schedule failed", "component", "queue", "error", err)
+			next, ok = m.clock.Now().Add(5*time.Second), true
+		}
+		if !ok {
+			timerC = nil
+			return
+		}
+		delay := max(time.Duration(0), next.Sub(m.clock.Now()))
+		if timer == nil {
+			timer = time.NewTimer(delay)
+		} else {
+			timer.Reset(delay)
+		}
+		timerC = timer.C
+	}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	resetLeaseTimer()
 	for {
 		select {
 		case <-m.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-m.leaseWake:
+			resetLeaseTimer()
+		case <-timerC:
+			if m.metrics != nil {
+				m.metrics.SchedulerWakeups.WithLabelValues("queue", "recovery").Inc()
+			}
 			if count, err := m.store.RecoverExpired(m.ctx, m.clock.Now(), 1000, m.backoff); err != nil {
 				m.logger.Error("delivery lease recovery failed", "component", "queue", "error", err)
 			} else if count > 0 {
 				m.logger.Warn("expired delivery leases recovered", "component", "queue", "count", count)
+				m.wakeAll()
 			}
+			resetLeaseTimer()
+		case <-reconcile.C:
+			if m.metrics != nil {
+				m.metrics.SchedulerWakeups.WithLabelValues("queue", "reconcile").Inc()
+			}
+			ids, err := m.store.DiscoverDue(m.ctx, m.clock.Now())
+			if err != nil {
+				m.logger.Error("delivery reconciliation failed", "component", "queue", "error", err)
+				continue
+			}
+			m.Wake(ids...)
 		}
 	}
 }
 
 func (r *runtime) run(ctx context.Context) {
-	interval := 50 * time.Millisecond
-	if !r.channel.Enabled {
-		interval = time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
 		}
+	}()
+	backoff := 100 * time.Millisecond
+	immediate := true
+	for {
+		if !immediate {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.wake:
+				timerC = nil
+			case <-timerC:
+				timerC = nil
+				if r.manager.metrics != nil {
+					r.manager.metrics.SchedulerWakeups.WithLabelValues("queue", "timer").Inc()
+				}
+			}
+		}
+		immediate = false
 		r.mu.Lock()
 		capacity := r.channel.MaxConcurrency - r.inflight
 		now := r.manager.clock.Now()
 		allowed := r.limiter.take(now, capacity)
+		tokenDelay := r.limiter.untilToken(now)
 		r.mu.Unlock()
 		if allowed <= 0 {
+			if capacity > 0 {
+				timer, timerC = resetTimer(timer, tokenDelay)
+			}
 			continue
 		}
 		lease := time.Duration(r.channel.TimeoutMS)*time.Millisecond + 30*time.Second
@@ -326,11 +430,24 @@ func (r *runtime) run(ctx context.Context) {
 		r.limiter.refund(unused)
 		r.mu.Unlock()
 		if err != nil {
+			if r.manager.metrics != nil {
+				r.manager.metrics.SchedulerRuns.WithLabelValues("queue", "error").Inc()
+			}
 			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 				return
 			}
 			r.manager.logger.Error("delivery claim failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
+			timer, timerC = resetTimer(timer, backoff)
+			backoff = min(5*time.Second, backoff*2)
 			continue
+		}
+		backoff = 100 * time.Millisecond
+		if r.manager.metrics != nil {
+			outcome := "idle"
+			if len(items) > 0 {
+				outcome = "work"
+			}
+			r.manager.metrics.SchedulerRuns.WithLabelValues("queue", outcome).Inc()
 		}
 		if len(items) > 0 {
 			faultinject.Point("claim")
@@ -342,12 +459,60 @@ func (r *runtime) run(ctx context.Context) {
 			r.manager.workers.Add(1)
 			go r.work(item)
 		}
+		if len(items) > 0 {
+			r.manager.signalLeaseChange()
+			immediate = true
+			continue
+		}
+		next, ok, err := r.manager.store.NextWake(ctx, r.channel.ID, now)
+		if err != nil {
+			r.manager.logger.Error("delivery schedule failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
+			timer, timerC = resetTimer(timer, backoff)
+			backoff = min(5*time.Second, backoff*2)
+			continue
+		}
+		if ok {
+			timer, timerC = resetTimer(timer, max(time.Duration(0), next.Sub(now)))
+		} else {
+			timerC = nil
+		}
 	}
+}
+
+func (r *runtime) notify() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+func resetTimer(timer *time.Timer, delay time.Duration) (*time.Timer, <-chan time.Time) {
+	if delay < 0 {
+		delay = 0
+	}
+	if timer == nil {
+		timer = time.NewTimer(delay)
+		return timer, timer.C
+	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(delay)
+	return timer, timer.C
 }
 
 func (r *runtime) work(item ClaimedDelivery) {
 	defer r.manager.workers.Done()
-	defer func() { r.mu.Lock(); r.inflight--; r.mu.Unlock() }()
+	defer func() {
+		r.mu.Lock()
+		r.inflight--
+		r.mu.Unlock()
+		r.notify()
+		r.manager.signalLeaseChange()
+	}()
 	faultinject.Point("send")
 	result := r.send(item)
 	r.completionMu.Lock()
@@ -570,15 +735,26 @@ func (b *tokenBucket) refund(count int) {
 	}
 }
 
+func (b *tokenBucket) untilToken(now time.Time) time.Duration {
+	b.tokens = math.Min(b.burst, b.tokens+now.Sub(b.at).Seconds()*b.rate)
+	b.at = now
+	if b.tokens >= 1 || b.rate <= 0 {
+		return 0
+	}
+	return time.Duration(math.Ceil((1 - b.tokens) / b.rate * float64(time.Second)))
+}
+
 type Service struct {
-	store Store
-	clock clock.Clock
-	ids   ids.Generator
+	store    Store
+	clock    clock.Clock
+	ids      ids.Generator
+	onChange func(...string)
 }
 
 func NewService(store Store, timeSource clock.Clock, generator ids.Generator) *Service {
 	return &Service{store: store, clock: timeSource, ids: generator}
 }
+func (s *Service) SetOnChange(callback func(...string)) { s.onChange = callback }
 func (s *Service) List(ctx context.Context, options ListOptions) (Page, error) {
 	if options.Limit == 0 {
 		options.Limit = 50
@@ -595,18 +771,54 @@ func (s *Service) Cancel(ctx context.Context, id string, actor Actor) error {
 	return s.store.Cancel(ctx, id, actor, s.clock.Now())
 }
 func (s *Service) RetryNow(ctx context.Context, id string, actor Actor) error {
-	return s.store.RetryNow(ctx, id, actor, s.clock.Now())
+	item, err := s.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.store.RetryNow(ctx, id, actor, s.clock.Now()); err != nil {
+		return err
+	}
+	if s.onChange != nil {
+		s.onChange(item.ChannelID)
+	}
+	return nil
 }
 func (s *Service) Replay(ctx context.Context, id string, actor Actor) (string, error) {
+	item, err := s.store.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
 	newID, err := s.ids.New()
 	if err != nil {
 		return "", err
 	}
-	return s.store.Replay(ctx, id, actor, s.clock.Now(), newID)
+	created, err := s.store.Replay(ctx, id, actor, s.clock.Now(), newID)
+	if err == nil && s.onChange != nil {
+		s.onChange(item.ChannelID)
+	}
+	return created, err
 }
 func (s *Service) Batch(ctx context.Context, ids []string, replay bool, actor Actor) ([]string, error) {
 	if len(ids) < 1 || len(ids) > 100 {
 		return nil, ErrInvalid
 	}
-	return s.store.Batch(ctx, ids, replay, actor, s.clock.Now(), s.ids.New)
+	channels := map[string]struct{}{}
+	if replay {
+		for _, id := range ids {
+			item, err := s.store.Get(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			channels[item.ChannelID] = struct{}{}
+		}
+	}
+	created, err := s.store.Batch(ctx, ids, replay, actor, s.clock.Now(), s.ids.New)
+	if err == nil && replay && s.onChange != nil {
+		channelIDs := make([]string, 0, len(channels))
+		for id := range channels {
+			channelIDs = append(channelIDs, id)
+		}
+		s.onChange(channelIDs...)
+	}
+	return created, err
 }
