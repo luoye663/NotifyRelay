@@ -1,6 +1,7 @@
 html {
   color-scheme: light;
   background: var(--nr-canvas);
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -248,7 +249,7 @@ textarea {
   top: 0;
   height: 60px;
   z-index: 8;
-  padding: 0 24px;
+  padding: 0 28px;
   border-bottom: 1px solid var(--nr-line);
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(10px);
@@ -269,8 +270,36 @@ textarea {
   font-size: 13px;
 }
 
+.admin-topbar .account {
+  gap: 8px;
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--nr-line);
+  border-radius: 999px;
+  background: var(--nr-surface-raised);
+  font-size: 13px;
+}
+
 .account-avatar {
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
+}
+
+.admin-topbar .logout-button {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  flex-basis: 30px;
+  border-color: transparent;
+  border-radius: 50%;
+  color: var(--nr-muted);
+  background: transparent;
+}
+
+.admin-topbar .logout-button:hover:not(:disabled) {
+  border-color: transparent;
+  color: var(--nr-fault);
+  background: #fff1ef;
 }
 
 .admin-content {
@@ -284,19 +313,14 @@ textarea {
 .admin-content > .channel-editor-workspace,
 .admin-content > .route-workspace,
 .admin-content > .token-workspace {
-  width: min(1280px, calc(100% - 48px));
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 28px 0 56px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 24px 28px 48px;
 }
 
 .admin-content > .channel-editor-workspace {
-  max-width: 1040px;
-}
-
-.template-workspace,
-.route-workspace {
-  max-width: 1360px;
+  max-width: 1120px;
 }
 
 .page-heading,
@@ -419,6 +443,19 @@ textarea {
   background: var(--nr-surface-muted);
   font-family: var(--nr-mono);
   font-size: 11px;
+}
+
+.delivery-records-head > span:last-child,
+.digest-records-head > span:last-child,
+.template-table-head > span:last-child,
+.token-list-header > span:last-child {
+  text-align: right;
+}
+
+.template-icon-actions,
+.token-actions,
+.channel-row .row-actions {
+  justify-content: flex-end;
 }
 
 .channel-row,
@@ -1021,8 +1058,13 @@ textarea {
 .route-editor-grid {
   display: grid;
   grid-template-columns: minmax(560px, 1.2fr) minmax(360px, 0.8fr);
-  align-items: start;
+  align-items: stretch;
   gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--nr-line);
+  border-radius: var(--nr-radius-lg);
+  background: var(--nr-surface);
+  box-shadow: var(--nr-shadow-sm);
 }
 
 .route-form,
@@ -1031,20 +1073,22 @@ textarea {
 }
 
 .route-form {
-  padding-right: 28px;
+  padding: 24px 28px;
   border: 0;
-  background: transparent;
+  background: var(--nr-surface);
 }
 
 .route-preview-pane {
   position: sticky;
   top: 76px;
   display: grid;
+  align-content: start;
   gap: 28px;
   max-height: calc(100vh - 92px);
   overflow-y: auto;
-  padding-left: 28px;
+  padding: 24px 24px 28px;
   border-left: 1px solid var(--nr-line);
+  background: var(--nr-surface-raised);
   scrollbar-color: var(--nr-line-strong) transparent;
 }
 
@@ -1689,13 +1733,18 @@ textarea {
 }
 
 @media (max-width: 1180px) {
+  .admin-topbar {
+    padding-inline: 20px;
+  }
+
   .page-workspace,
   .admin-content > .channel-workspace,
   .admin-content > .template-workspace,
   .admin-content > .channel-editor-workspace,
   .admin-content > .route-workspace,
   .admin-content > .token-workspace {
-    width: min(100% - 40px, 1080px);
+    width: 100%;
+    padding-inline: 20px;
   }
 
   .template-editor,
@@ -1713,9 +1762,8 @@ textarea {
   .route-preview-pane {
     position: static;
     max-height: none;
-    margin-top: 40px;
-    padding-left: 0;
     border-left: 0;
+    border-top: 1px solid var(--nr-line);
   }
 }
 
@@ -1737,7 +1785,7 @@ textarea {
   }
 
   .admin-topbar {
-    padding-inline: 12px;
+    padding-inline: 14px;
   }
 
   .page-workspace,
@@ -1746,8 +1794,8 @@ textarea {
   .admin-content > .channel-editor-workspace,
   .admin-content > .route-workspace,
   .admin-content > .token-workspace {
-    width: calc(100% - 28px);
-    padding-top: 22px;
+    width: 100%;
+    padding: 20px 14px 40px;
   }
 
   .metric-band {
