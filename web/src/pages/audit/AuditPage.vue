@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { X } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { managementAPI, type AuditItem } from "../../api/management";
@@ -41,16 +41,23 @@ const hasFilters = computed(() =>
     toLocal.value,
   ),
 );
+let listController: globalThis.AbortController | undefined;
 async function load() {
+  listController?.abort();
+  const controller = new globalThis.AbortController();
+  listController = controller;
   loading.value = true;
   try {
-    const page = await managementAPI.audit(filters.value);
+    const page = await managementAPI.audit(filters.value, controller.signal);
+    if (controller.signal.aborted) return;
     items.value = page.items;
     next.value = page.next_cursor ?? "";
     error.value = "";
   } catch (reason) {
+    if (controller.signal.aborted) return;
     error.value = reason instanceof Error ? reason.message : "无法加载审计日志";
   } finally {
+    if (listController === controller) listController = undefined;
     loading.value = false;
   }
 }
@@ -99,6 +106,7 @@ async function back() {
   await apply(false);
 }
 onMounted(load);
+onBeforeUnmount(() => listController?.abort());
 </script>
 <template>
   <section class="page-workspace">

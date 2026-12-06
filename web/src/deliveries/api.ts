@@ -41,11 +41,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const deliveryAPI = {
-  list: (dead = false, filters: Record<string, string> = {}) =>
+  list: (
+    dead = false,
+    filters: Record<string, string> = {},
+    signal?: AbortSignal,
+  ) =>
     request<{ items: Delivery[]; next_cursor?: string }>(
       `${dead ? "/dead-letters" : "/deliveries"}${toQuery({ ...filters, limit: 20 })}`,
+      signal ? { signal } : undefined,
     ),
-  get: (id: string) => request<Delivery>(`/deliveries/${id}`),
+  get: (id: string, signal?: AbortSignal) =>
+    request<Delivery>(`/deliveries/${id}`, signal ? { signal } : undefined),
   action: (id: string, action: "retry-now" | "replay" | "cancel") =>
     request<Record<string, unknown>>(`/deliveries/${id}/${action}`, {
       method: "POST",

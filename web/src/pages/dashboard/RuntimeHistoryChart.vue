@@ -22,8 +22,59 @@ const props = defineProps<{ samples: RuntimeMetricSample[] }>();
 const element = ref<globalThis.HTMLDivElement>();
 let chart: ECharts | undefined;
 let observer: globalThis.ResizeObserver | undefined;
+let resizeFrame = 0;
 
-function option(): EChartsCoreOption {
+function seriesData() {
+  const rss: Array<[string, number]> = [];
+  const heap: Array<[string, number]> = [];
+  const gc: Array<[string, number]> = [];
+  for (const sample of props.samples) {
+    rss.push([
+      sample.sampled_at,
+      Number((sample.memory_rss_bytes / 1024 / 1024).toFixed(2)),
+    ]);
+    heap.push([
+      sample.sampled_at,
+      Number((sample.memory_heap_bytes / 1024 / 1024).toFixed(2)),
+    ]);
+    gc.push([
+      sample.sampled_at,
+      Number((sample.gc_pause_ns / 1_000_000).toFixed(3)),
+    ]);
+  }
+  return [
+    {
+      name: "RSS 内存 (MiB)",
+      type: "line",
+      showSymbol: false,
+      connectNulls: true,
+      lineStyle: { width: 2, color: "#2e7a61" },
+      itemStyle: { color: "#2e7a61" },
+      data: rss,
+    },
+    {
+      name: "Go 堆 (MiB)",
+      type: "line",
+      showSymbol: false,
+      connectNulls: true,
+      lineStyle: { width: 2, color: "#3974a8" },
+      itemStyle: { color: "#3974a8" },
+      data: heap,
+    },
+    {
+      name: "GC 暂停 (ms)",
+      type: "line",
+      yAxisIndex: 1,
+      showSymbol: false,
+      connectNulls: true,
+      lineStyle: { width: 2, color: "#b46a32" },
+      itemStyle: { color: "#b46a32" },
+      data: gc,
+    },
+  ];
+}
+
+function baseOption(): EChartsCoreOption {
   return {
     animationDuration: 250,
     grid: { top: 62, right: 46, bottom: 28, left: 50 },
@@ -57,61 +108,39 @@ function option(): EChartsCoreOption {
         splitLine: { show: false },
       },
     ],
-    series: [
-      {
-        name: "RSS 内存 (MiB)",
-        type: "line",
-        showSymbol: false,
-        connectNulls: true,
-        lineStyle: { width: 2, color: "#2e7a61" },
-        itemStyle: { color: "#2e7a61" },
-        data: props.samples.map((sample) => [
-          sample.sampled_at,
-          Number((sample.memory_rss_bytes / 1024 / 1024).toFixed(2)),
-        ]),
-      },
-      {
-        name: "Go 堆 (MiB)",
-        type: "line",
-        showSymbol: false,
-        connectNulls: true,
-        lineStyle: { width: 2, color: "#3974a8" },
-        itemStyle: { color: "#3974a8" },
-        data: props.samples.map((sample) => [
-          sample.sampled_at,
-          Number((sample.memory_heap_bytes / 1024 / 1024).toFixed(2)),
-        ]),
-      },
-      {
-        name: "GC 暂停 (ms)",
-        type: "line",
-        yAxisIndex: 1,
-        showSymbol: false,
-        connectNulls: true,
-        lineStyle: { width: 2, color: "#b46a32" },
-        itemStyle: { color: "#b46a32" },
-        data: props.samples.map((sample) => [
-          sample.sampled_at,
-          Number((sample.gc_pause_ns / 1_000_000).toFixed(3)),
-        ]),
-      },
-    ],
+    series: seriesData(),
   };
 }
 
-function render() {
-  chart?.setOption(option(), true);
+function updateSeries() {
+  chart?.setOption({ series: seriesData() });
+}
+
+function scheduleResize() {
+  if (resizeFrame) return;
+  if (typeof globalThis.requestAnimationFrame === "function") {
+    resizeFrame = globalThis.requestAnimationFrame(() => {
+      resizeFrame = 0;
+      chart?.resize();
+    });
+  } else {
+    chart?.resize();
+  }
 }
 
 onMounted(() => {
   if (!element.value) return;
   chart = init(element.value);
-  render();
-  observer = new globalThis.ResizeObserver(() => chart?.resize());
+  chart.setOption(baseOption());
+  observer = new globalThis.ResizeObserver(scheduleResize);
   observer.observe(element.value);
 });
-watch(() => props.samples, render);
+watch(() => props.samples, updateSeries);
 onBeforeUnmount(() => {
+  if (resizeFrame && typeof globalThis.cancelAnimationFrame === "function") {
+    globalThis.cancelAnimationFrame(resizeFrame);
+    resizeFrame = 0;
+  }
   observer?.disconnect();
   chart?.dispose();
 });

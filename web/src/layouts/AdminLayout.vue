@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-vue-next";
 import { useAuthStore } from "../stores/auth";
+import { isRouteLoading, prefetchRoute } from "../router";
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -202,6 +203,8 @@ onBeforeUnmount(() => {
             :key="to"
             :to="to"
             :title="open ? undefined : label"
+            @mouseenter="prefetchRoute(to)"
+            @focus="prefetchRoute(to)"
             @click="selectNavigation"
             ><span class="nav-port"><component :is="icon" /></span
             ><span v-if="open">{{ label }}</span></RouterLink
@@ -220,6 +223,12 @@ onBeforeUnmount(() => {
       @click="closeMobileNavigation"
     ></button>
     <div class="admin-main">
+      <div
+        v-if="isRouteLoading"
+        class="route-progress-bar"
+        role="progressbar"
+        aria-label="页面加载中"
+      ></div>
       <header class="admin-topbar">
         <button
           v-if="!open"

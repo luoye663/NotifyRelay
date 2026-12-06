@@ -78,9 +78,15 @@ export const routeAPI = {
       method: "POST",
       body: JSON.stringify(message),
     }),
-  preview: (csrf: string, rule: Route, message: Record<string, unknown>) =>
+  preview: (
+    csrf: string,
+    rule: Route,
+    message: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) =>
     call<RoutePreview>("/routes/preview", csrf, {
       method: "POST",
       body: JSON.stringify({ rule, message }),
+      ...(signal ? { signal } : {}),
     }),
 };

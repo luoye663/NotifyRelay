@@ -3,9 +3,12 @@ package webui
 
 import (
 	"bytes"
+	"compress/gzip"
 	"embed"
 	"io/fs"
+	"mime"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,6 +27,37 @@ func Handler() http.Handler {
 	return NewHandler(root)
 }
 
+func isCompressibleAsset(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".js", ".mjs", ".css", ".html", ".svg", ".json", ".txt", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func acceptsGzip(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+}
+
+func serveBytes(w http.ResponseWriter, r *http.Request, name string, data []byte) {
+	if contentType := mime.TypeByExtension(filepath.Ext(name)); contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	if r.Method == http.MethodGet && isCompressibleAsset(name) && acceptsGzip(r) && len(data) >= 512 {
+		var compressed bytes.Buffer
+		gz := gzip.NewWriter(&compressed)
+		if _, err := gz.Write(data); err == nil && gz.Close() == nil {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Add("Vary", "Accept-Encoding")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(compressed.Bytes())
+			return
+		}
+	}
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
+}
+
 // NewHandler constructs a handler from an asset filesystem for tests.
 func NewHandler(root fs.FS) http.Handler {
 	server := http.FileServer(http.FS(root))
@@ -40,6 +74,15 @@ func NewHandler(root fs.FS) http.Handler {
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path != "" {
 			if info, err := fs.Stat(root, path); err == nil && !info.IsDir() {
+				if strings.HasPrefix(path, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else if path == "index.html" {
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				if data, readErr := fs.ReadFile(root, path); readErr == nil && isCompressibleAsset(path) {
+					serveBytes(w, r, path, data)
+					return
+				}
 				server.ServeHTTP(w, r)
 				return
 			}
@@ -48,6 +91,7 @@ func NewHandler(root fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
+		w.Header().Set("Cache-Control", "no-cache")
+		serveBytes(w, r, "index.html", index)
 	})
 }

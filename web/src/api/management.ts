@@ -113,23 +113,32 @@ export interface AuditItem {
 }
 
 export const managementAPI = {
-  dashboard: () => apiRequest<DashboardData>("/dashboard"),
-  runtimeDashboard: (range: RuntimeRange) =>
-    apiRequest<RuntimeDashboardData>(`/dashboard/runtime${toQuery({ range })}`),
-  messages: (filters: Record<string, string>) =>
+  dashboard: (signal?: AbortSignal) =>
+    apiRequest<DashboardData>("/dashboard", signal ? { signal } : {}),
+  runtimeDashboard: (range: RuntimeRange, signal?: AbortSignal) =>
+    apiRequest<RuntimeDashboardData>(
+      `/dashboard/runtime${toQuery({ range })}`,
+      signal ? { signal } : {},
+    ),
+  messages: (filters: Record<string, string>, signal?: AbortSignal) =>
     apiRequest<Page<MessageItem>>(
       `/messages${toQuery({ ...filters, limit: 20 })}`,
+      signal ? { signal } : {},
     ),
-  message: (id: string) =>
-    apiRequest<MessageItem>(`/messages/${encodeURIComponent(id)}`),
+  message: (id: string, signal?: AbortSignal) =>
+    apiRequest<MessageItem>(
+      `/messages/${encodeURIComponent(id)}`,
+      signal ? { signal } : {},
+    ),
   cancelMessage: (id: string) =>
     apiRequest(`/messages/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
       body: "{}",
     }),
-  audit: (filters: Record<string, string>) =>
+  audit: (filters: Record<string, string>, signal?: AbortSignal) =>
     apiRequest<Page<AuditItem>>(
       `/audit-logs${toQuery({ ...filters, limit: 20 })}`,
+      signal ? { signal } : {},
     ),
   settings: () => apiRequest<SettingsData>("/settings"),
   updateSettings: (value: SettingsData) =>

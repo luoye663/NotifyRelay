@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { X } from "lucide-vue-next";
 import { useRoute, useRouter } from "vue-router";
 import { managementAPI, type MessageItem } from "../../api/management";
@@ -16,10 +16,13 @@ const route = useRoute(),
 const items = ref<MessageItem[]>([]),
   selected = ref<MessageItem>(),
   loading = ref(true),
+  detailLoading = ref(false),
   error = ref(""),
   detailError = ref(""),
   next = ref(""),
   previous = ref<string[]>([]);
+let listController: globalThis.AbortController | undefined;
+let detailController: globalThis.AbortController | undefined;
 const filters = ref({
   q: String(route.query.q ?? ""),
   status: String(route.query.status ?? ""),
@@ -46,7 +49,11 @@ const hasFilters = computed(() =>
 const detailVisible = computed({
   get: () => Boolean(selected.value),
   set: (visible: boolean) => {
-    if (!visible) selected.value = undefined;
+    if (!visible) {
+      detailController?.abort();
+      detailLoading.value = false;
+      selected.value = undefined;
+    }
   },
 });
 function truncateContent(value = "", maxLength = 80) {
@@ -55,16 +62,22 @@ function truncateContent(value = "", maxLength = 80) {
     ? `${characters.slice(0, maxLength).join("")}...`
     : characters.join("");
 }
-async function load() {
-  loading.value = true;
+async function load(showLoading = true) {
+  listController?.abort();
+  const controller = new globalThis.AbortController();
+  listController = controller;
+  if (showLoading) loading.value = true;
   try {
-    const page = await managementAPI.messages(filters.value);
+    const page = await managementAPI.messages(filters.value, controller.signal);
+    if (controller.signal.aborted) return;
     items.value = page.items;
     next.value = page.next_cursor ?? "";
     error.value = "";
   } catch (reason) {
+    if (controller.signal.aborted) return;
     error.value = reason instanceof Error ? reason.message : "无法加载消息";
   } finally {
+    if (listController === controller) listController = undefined;
     loading.value = false;
   }
 }
@@ -115,12 +128,25 @@ async function prevPage() {
   await apply(false);
 }
 async function inspect(item: MessageItem) {
+  detailController?.abort();
+  const controller = new globalThis.AbortController();
+  detailController = controller;
   detailError.value = "";
+  selected.value = item;
+  detailLoading.value = true;
   try {
-    selected.value = await managementAPI.message(item.id);
+    const detail = await managementAPI.message(item.id, controller.signal);
+    if (controller.signal.aborted) return;
+    selected.value = detail;
   } catch (reason) {
+    if (controller.signal.aborted) return;
     detailError.value =
       reason instanceof Error ? reason.message : "无法加载消息详情";
+  } finally {
+    if (detailController === controller) {
+      detailController = undefined;
+      detailLoading.value = false;
+    }
   }
 }
 async function cancel() {
@@ -144,8 +170,15 @@ async function cancel() {
     error.value = reason instanceof Error ? reason.message : "取消失败";
   }
 }
-onMounted(load);
-useEventInvalidation(load);
+onMounted(() => load(true));
+onBeforeUnmount(() => {
+  listController?.abort();
+  detailController?.abort();
+});
+useEventInvalidation(() => load(false), {
+  events: ["delivery.updated", "queue.stats.updated"],
+  refreshOnInitialOpen: false,
+});
 </script>
 <template>
   <section class="page-workspace messages-workspace">
@@ -322,7 +355,13 @@ useEventInvalidation(load);
           </div>
         </dl>
         <h3>关联投递</h3>
-        <div class="data-list">
+        <div class="data-list" :aria-busy="detailLoading">
+          <p
+            v-if="detailLoading && !selected.deliveries?.length"
+            class="empty-list"
+          >
+            正在加载关联投递...
+          </p>
           <div
             v-for="delivery in selected.deliveries"
             :key="String(delivery.id)"
@@ -335,7 +374,10 @@ useEventInvalidation(load);
               >{{ displayStatus(String(delivery.status)) }}</span
             >
           </div>
-          <p v-if="!selected.deliveries?.length" class="empty-list">
+          <p
+            v-if="!detailLoading && !selected.deliveries?.length"
+            class="empty-list"
+          >
             无直接投递
           </p>
         </div>

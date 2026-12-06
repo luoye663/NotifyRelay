@@ -23,13 +23,19 @@ class FakeEventSource {
 }
 
 let currentRefresh = () => Promise.resolve();
+let currentOptions: {
+  debounceMS?: number;
+  random?: () => number;
+  events?: readonly string[];
+  refreshOnInitialOpen?: boolean;
+} = {
+  debounceMS: 150,
+  random: () => 0.5,
+};
 const EventHost = defineComponent({
   setup() {
     return {
-      connected: useEventInvalidation(currentRefresh, {
-        debounceMS: 150,
-        random: () => 0.5,
-      }),
+      connected: useEventInvalidation(currentRefresh, currentOptions),
     };
   },
   template: "<span>{{ connected }}</span>",
@@ -40,6 +46,7 @@ describe("useEventInvalidation", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     FakeEventSource.instances = [];
+    currentOptions = { debounceMS: 150, random: () => 0.5 };
   });
 
   it("coalesces a burst and runs only one dirty follow-up", async () => {
@@ -98,5 +105,34 @@ describe("useEventInvalidation", () => {
     expect(refresh).toHaveBeenCalledTimes(2);
     expect(FakeEventSource.instances).toHaveLength(2);
     expect(second.closed).toBe(true);
+  });
+
+  it("skips initial open refresh when refreshOnInitialOpen is false and filters events", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const refresh = vi.fn(async () => {});
+    currentRefresh = refresh;
+    currentOptions = {
+      debounceMS: 100,
+      random: () => 0.5,
+      events: ["delivery.updated"],
+      refreshOnInitialOpen: false,
+    };
+
+    const wrapper = mount(EventHost);
+    const first = FakeEventSource.instances[0]!;
+    first.onopen?.();
+    await Promise.resolve();
+    expect(refresh).toHaveBeenCalledTimes(0);
+    expect(first.listeners.has("delivery.updated")).toBe(true);
+    expect(first.listeners.has("queue.stats.updated")).toBe(false);
+
+    first.onerror?.();
+    await vi.advanceTimersByTimeAsync(500);
+    const second = FakeEventSource.instances[1]!;
+    second.onopen?.();
+    await Promise.resolve();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 });

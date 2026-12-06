@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, MoreHorizontal, Plus, Save, X } from "lucide-vue-next";
 import DynamicForm from "../../components/DynamicForm.vue";
@@ -43,6 +43,8 @@ const notice = ref("");
 const form = ref<InstanceType<typeof DynamicForm>>();
 const openMenuId = ref<string | null>(null);
 const disableDialogOpen = ref(false);
+const disableLoading = ref(false);
+const disableError = ref("");
 const pendingDisable = ref<Channel>();
 const pendingPolicy = ref<"cancel" | "retain">("cancel");
 const disableSummary = ref({
@@ -50,6 +52,7 @@ const disableSummary = ref({
   processing_count: 0,
   test_pending_count: 0,
 });
+let disableController: globalThis.AbortController | undefined;
 const selected = computed(() =>
   providers.value.find((item) => item.type === selectedType.value),
 );
@@ -80,6 +83,7 @@ const hasFilters = computed(() =>
 );
 
 onMounted(load);
+onBeforeUnmount(() => disableController?.abort());
 async function load() {
   loading.value = true;
   error.value = "";
@@ -92,6 +96,13 @@ async function load() {
     error.value = reason instanceof Error ? reason.message : "无法加载通道";
   } finally {
     loading.value = false;
+  }
+}
+async function reloadChannels() {
+  try {
+    channels.value = await listChannels();
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "无法加载通道";
   }
 }
 async function applyFilters() {
@@ -178,7 +189,7 @@ async function save() {
     else await createChannel(payload);
     notice.value = editing.value ? "通道已更新" : "通道已创建，默认保持禁用";
     mode.value = "list";
-    await load();
+    await reloadChannels();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "保存失败";
   } finally {
@@ -210,7 +221,7 @@ async function run(
       action === "test"
         ? `测试任务已进入队列：${String(result.delivery_id)}`
         : "操作已完成";
-    await load();
+    await reloadChannels();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "操作失败";
   } finally {
@@ -218,18 +229,41 @@ async function run(
   }
 }
 
+function closeDisableDialog() {
+  disableController?.abort();
+  disableLoading.value = false;
+  disableError.value = "";
+  disableDialogOpen.value = false;
+}
+
 async function requestDisable(item: Channel) {
-  busy.value = true;
+  disableController?.abort();
+  const controller = new globalThis.AbortController();
+  disableController = controller;
   error.value = "";
+  disableError.value = "";
+  pendingDisable.value = item;
+  pendingPolicy.value = "cancel";
+  disableSummary.value = {
+    pending_retry_count: 0,
+    processing_count: 0,
+    test_pending_count: 0,
+  };
+  disableLoading.value = true;
+  disableDialogOpen.value = true;
   try {
-    disableSummary.value = await channelQueueSummary(item.id);
-    pendingDisable.value = item;
-    pendingPolicy.value = "cancel";
-    disableDialogOpen.value = true;
+    const summary = await channelQueueSummary(item.id, controller.signal);
+    if (controller.signal.aborted) return;
+    disableSummary.value = summary;
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : "无法读取通道积压";
+    if (controller.signal.aborted) return;
+    disableError.value =
+      reason instanceof Error ? reason.message : "无法读取通道积压";
   } finally {
-    busy.value = false;
+    if (disableController === controller) {
+      disableController = undefined;
+      disableLoading.value = false;
+    }
   }
 }
 
@@ -248,7 +282,7 @@ async function confirmDisable() {
         : `通道已停用，保留 ${result.retained_count} 个待发送任务`;
     disableDialogOpen.value = false;
     pendingDisable.value = undefined;
-    await load();
+    await reloadChannels();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "停用失败";
   } finally {
@@ -551,6 +585,7 @@ async function confirmDisable() {
       align-center
       destroy-on-close
       :show-close="false"
+      @close="closeDisableDialog"
     >
       <template #header>
         <header class="dialog-heading">
@@ -563,25 +598,34 @@ async function confirmDisable() {
             type="button"
             title="关闭"
             aria-label="关闭"
-            @click="disableDialogOpen = false"
+            @click="closeDisableDialog"
           >
             <X />
           </button>
         </header>
       </template>
       <form class="channel-disable-form" @submit.prevent="confirmDisable">
-        <dl class="disable-queue-summary">
+        <p v-if="disableError" class="form-error" role="alert">
+          {{ disableError }}
+        </p>
+        <dl class="disable-queue-summary" :aria-busy="disableLoading">
           <div>
             <dt>等待发送</dt>
-            <dd>{{ disableSummary.pending_retry_count }}</dd>
+            <dd>
+              {{ disableLoading ? "..." : disableSummary.pending_retry_count }}
+            </dd>
           </div>
           <div>
             <dt>正在发送</dt>
-            <dd>{{ disableSummary.processing_count }}</dd>
+            <dd>
+              {{ disableLoading ? "..." : disableSummary.processing_count }}
+            </dd>
           </div>
           <div>
             <dt>测试任务</dt>
-            <dd>{{ disableSummary.test_pending_count }}</dd>
+            <dd>
+              {{ disableLoading ? "..." : disableSummary.test_pending_count }}
+            </dd>
           </div>
         </dl>
         <fieldset class="policy-choice">
@@ -605,14 +649,10 @@ async function confirmDisable() {
           正在发送的任务不会被强制中断，将按当前结果完成。
         </p>
         <footer class="dialog-actions">
-          <button
-            type="button"
-            class="secondary"
-            @click="disableDialogOpen = false"
-          >
+          <button type="button" class="secondary" @click="closeDisableDialog">
             取消
           </button>
-          <button class="danger-command" :disabled="busy">
+          <button class="danger-command" :disabled="busy || disableLoading">
             {{ busy ? "处理中..." : "确认停用" }}
           </button>
         </footer>

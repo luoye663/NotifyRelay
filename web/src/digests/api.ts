@@ -38,11 +38,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const digestAPI = {
-  list: (status = "") =>
+  list: (status = "", signal?: AbortSignal) =>
     request<{ items: DigestBucket[] }>(
       `/digest-buckets${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+      signal ? { signal } : undefined,
     ),
-  get: (id: string) => request<DigestBucket>(`/digest-buckets/${id}`),
+  get: (id: string, signal?: AbortSignal) =>
+    request<DigestBucket>(
+      `/digest-buckets/${id}`,
+      signal ? { signal } : undefined,
+    ),
   action: (id: string, action: "close" | "retry") =>
     request<Record<string, boolean>>(`/digest-buckets/${id}/${action}`, {
       method: "POST",

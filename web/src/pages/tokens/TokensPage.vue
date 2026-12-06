@@ -94,6 +94,16 @@ async function load(showLoading = true) {
   }
 }
 
+async function reloadTokens() {
+  try {
+    items.value = (await tokenAPI.list()).items;
+    loadError.value = "";
+  } catch (reason) {
+    loadError.value =
+      reason instanceof Error ? reason.message : "无法加载访问令牌";
+  }
+}
+
 function openCreate() {
   editing.value = null;
   formError.value = "";
@@ -128,7 +138,7 @@ async function save(input: TokenInput) {
     }
     formOpen.value = false;
     editing.value = null;
-    await load(false);
+    await reloadTokens();
   } catch (reason) {
     formError.value = reason instanceof Error ? reason.message : "保存令牌失败";
   } finally {
@@ -151,7 +161,7 @@ async function rotate(item: APIToken) {
   try {
     secret.value = (await tokenAPI.rotate(item.id)).token;
     notice.value = `已轮换“${item.name}”`;
-    await load(false);
+    await reloadTokens();
   } catch (reason) {
     loadError.value = reason instanceof Error ? reason.message : "轮换令牌失败";
   } finally {
@@ -174,7 +184,7 @@ async function revoke(item: APIToken) {
   try {
     await tokenAPI.revoke(item.id);
     notice.value = `已撤销“${item.name}”`;
-    await load(false);
+    await reloadTokens();
   } catch (reason) {
     loadError.value = reason instanceof Error ? reason.message : "撤销令牌失败";
   } finally {

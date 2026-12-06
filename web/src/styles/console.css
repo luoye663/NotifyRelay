@@ -2113,3 +2113,30 @@ textarea {
     transition: none;
   }
 }
+
+.route-progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 9999;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--accent, #2e7a61) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: route-progress-slide 1s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes route-progress-slide {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}

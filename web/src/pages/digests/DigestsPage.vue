@@ -16,24 +16,57 @@ const items = ref<DigestBucket[]>([]);
 const selected = ref<DigestBucket | null>(null);
 const busy = ref(false);
 const loading = ref(true);
+const detailLoading = ref(false);
 const error = ref("");
 const detailError = ref("");
 const detailVisible = computed({
   get: () => selected.value !== null,
   set: (visible: boolean) => {
-    if (!visible) selected.value = null;
+    if (!visible) {
+      detailController?.abort();
+      detailLoading.value = false;
+      selected.value = null;
+    }
   },
 });
 let timer = 0;
+let mounted = false;
+let listController: globalThis.AbortController | undefined;
+let detailController: globalThis.AbortController | undefined;
 
 async function load() {
-  error.value = "";
+  listController?.abort();
+  const controller = new globalThis.AbortController();
+  listController = controller;
   try {
-    items.value = (await digestAPI.list(status.value)).items;
+    const result = await digestAPI.list(status.value, controller.signal);
+    if (controller.signal.aborted) return;
+    items.value = result.items;
+    error.value = "";
   } catch (reason) {
+    if (controller.signal.aborted) return;
     error.value = reason instanceof Error ? reason.message : "无法加载摘要桶";
   } finally {
+    if (listController === controller) listController = undefined;
     loading.value = false;
+  }
+}
+
+function schedulePoll() {
+  globalThis.clearTimeout(timer);
+  if (!mounted || globalThis.document?.hidden) return;
+  timer = globalThis.setTimeout(async () => {
+    if (!mounted || globalThis.document?.hidden) return;
+    await load();
+    schedulePoll();
+  }, 3000);
+}
+
+function handleVisibilityChange() {
+  if (globalThis.document?.hidden) {
+    globalThis.clearTimeout(timer);
+  } else if (mounted) {
+    void load().then(schedulePoll);
   }
 }
 
@@ -53,12 +86,25 @@ async function clearFilter() {
 }
 
 async function inspect(item: DigestBucket) {
+  detailController?.abort();
+  const controller = new globalThis.AbortController();
+  detailController = controller;
   detailError.value = "";
+  selected.value = item;
+  detailLoading.value = true;
   try {
-    selected.value = await digestAPI.get(item.id);
+    const detail = await digestAPI.get(item.id, controller.signal);
+    if (controller.signal.aborted) return;
+    selected.value = detail;
   } catch (reason) {
+    if (controller.signal.aborted) return;
     detailError.value =
       reason instanceof Error ? reason.message : "无法加载摘要桶详情";
+  } finally {
+    if (detailController === controller) {
+      detailController = undefined;
+      detailLoading.value = false;
+    }
   }
 }
 
@@ -86,10 +132,24 @@ async function act(item: DigestBucket, action: "close" | "retry") {
 }
 
 onMounted(async () => {
+  mounted = true;
+  globalThis.document?.addEventListener(
+    "visibilitychange",
+    handleVisibilityChange,
+  );
   await load();
-  timer = globalThis.setInterval(load, 1000);
+  schedulePoll();
 });
-onBeforeUnmount(() => globalThis.clearInterval(timer));
+onBeforeUnmount(() => {
+  mounted = false;
+  globalThis.document?.removeEventListener(
+    "visibilitychange",
+    handleVisibilityChange,
+  );
+  globalThis.clearTimeout(timer);
+  listController?.abort();
+  detailController?.abort();
+});
 </script>
 
 <template>
@@ -227,7 +287,10 @@ onBeforeUnmount(() => globalThis.clearInterval(timer));
         <p v-if="selected.output_delivery_id">
           <strong>输出投递：</strong>{{ selected.output_delivery_id }}
         </p>
-        <ol class="digest-samples">
+        <p v-if="detailLoading && !selected.items?.length" class="empty-list">
+          正在加载样本消息...
+        </p>
+        <ol v-else class="digest-samples">
           <li v-for="sample in selected.items" :key="sample.id">
             <strong>{{ sample.title || "(无标题)" }}</strong>
             <p>{{ sample.content }}</p>

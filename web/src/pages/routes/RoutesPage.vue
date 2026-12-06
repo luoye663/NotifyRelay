@@ -72,6 +72,7 @@ const metadataRows = ref<MetadataRow[]>(metadataRowsFor({ service: "api" }));
 let nextMetadataID = metadataRows.value.length + 1;
 let previewTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
 let previewRequest = 0;
+let previewController: globalThis.AbortController | undefined;
 
 const conditionFields = [
   ["route_key", "路由键"],
@@ -106,7 +107,10 @@ const messageJSON = computed(() => JSON.stringify(messagePayload(), null, 2));
 const previewRule = computed(() => preview.value?.rules[0] ?? null);
 
 onMounted(load);
-onBeforeUnmount(() => globalThis.clearTimeout(previewTimer));
+onBeforeUnmount(() => {
+  globalThis.clearTimeout(previewTimer);
+  previewController?.abort();
+});
 watch(
   [draft, message, metadataRows],
   () => {
@@ -264,6 +268,14 @@ async function load() {
     error.value = reason instanceof Error ? reason.message : "无法加载路由规则";
   } finally {
     loading.value = false;
+  }
+}
+
+async function reloadRoutes() {
+  try {
+    items.value = (await routeAPI.list(auth.csrfToken)).items;
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "无法加载路由规则";
   }
 }
 
@@ -429,7 +441,7 @@ async function save() {
     if (payload.id) await routeAPI.update(auth.csrfToken, payload.id, payload);
     else await routeAPI.create(auth.csrfToken, payload);
     mode.value = "list";
-    await load();
+    await reloadRoutes();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "保存失败";
   } finally {
@@ -451,7 +463,7 @@ async function remove(item: Route) {
   error.value = "";
   try {
     await routeAPI.remove(auth.csrfToken, item.id);
-    await load();
+    await reloadRoutes();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "删除失败";
   } finally {
@@ -462,8 +474,10 @@ async function remove(item: Route) {
 async function move(index: number, offset: number) {
   const next = index + offset;
   if (next < 0 || next >= items.value.length) return;
+  const previousItems = [...items.value];
   const copy = [...items.value];
   [copy[index], copy[next]] = [copy[next]!, copy[index]!];
+  items.value = copy;
   busy.value = true;
   error.value = "";
   try {
@@ -471,8 +485,9 @@ async function move(index: number, offset: number) {
       auth.csrfToken,
       copy.map((item) => item.id!).filter(Boolean),
     );
-    await load();
+    await reloadRoutes();
   } catch (reason) {
+    items.value = previousItems;
     error.value = reason instanceof Error ? reason.message : "排序失败";
   } finally {
     busy.value = false;
@@ -480,28 +495,36 @@ async function move(index: number, offset: number) {
 }
 
 async function runPreview() {
+  previewController?.abort();
   const validationError = validate();
   const requestID = ++previewRequest;
   previewError.value = validationError;
   if (validationError) {
     preview.value = null;
+    previewLoading.value = false;
     return;
   }
+  const controller = new globalThis.AbortController();
+  previewController = controller;
   previewLoading.value = true;
   try {
     const result = await routeAPI.preview(
       auth.csrfToken,
       routePayload(),
       messagePayload(),
+      controller.signal,
     );
-    if (requestID === previewRequest) preview.value = result;
+    if (requestID === previewRequest && !controller.signal.aborted) {
+      preview.value = result;
+    }
   } catch (reason) {
-    if (requestID === previewRequest) {
+    if (requestID === previewRequest && !controller.signal.aborted) {
       preview.value = null;
       previewError.value =
         reason instanceof Error ? reason.message : "预览失败";
     }
   } finally {
+    if (previewController === controller) previewController = undefined;
     if (requestID === previewRequest) previewLoading.value = false;
   }
 }

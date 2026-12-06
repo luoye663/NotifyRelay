@@ -58,11 +58,17 @@ describe("DashboardPage", () => {
     expect(wrapper.text()).toContain("12.5%");
     expect(wrapper.text()).toContain("64.0 MiB");
     expect(wrapper.text()).toContain("Go 堆 32.0 MiB");
-    expect(mocks.runtimeDashboard).toHaveBeenCalledWith("1h");
+    expect(mocks.runtimeDashboard).toHaveBeenCalledWith(
+      "1h",
+      expect.any(globalThis.AbortSignal),
+    );
 
     await wrapper.findAll(".range-control button")[1]!.trigger("click");
     await flushPromises();
-    expect(mocks.runtimeDashboard).toHaveBeenLastCalledWith("6h");
+    expect(mocks.runtimeDashboard).toHaveBeenLastCalledWith(
+      "6h",
+      expect.any(globalThis.AbortSignal),
+    );
     wrapper.unmount();
   });
 });

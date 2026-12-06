@@ -118,7 +118,10 @@ describe("record pages", () => {
       await wrapper.get(".delivery-row").trigger("click");
       await flushPromises();
 
-      expect(deliveryAPI.get).toHaveBeenCalledWith("delivery-1");
+      expect(deliveryAPI.get).toHaveBeenCalledWith(
+        "delivery-1",
+        expect.any(globalThis.AbortSignal),
+      );
       expect(wrapper.find(".row-actions button").exists()).toBe(false);
       wrapper.unmount();
     },
@@ -205,7 +208,10 @@ describe("record pages", () => {
     await flushPromises();
 
     expect(router.currentRoute.value.query).toEqual({ source: "ops" });
-    expect(digestAPI.list).toHaveBeenLastCalledWith("");
+    expect(digestAPI.list).toHaveBeenLastCalledWith(
+      "",
+      expect.any(globalThis.AbortSignal),
+    );
     wrapper.unmount();
   });
 

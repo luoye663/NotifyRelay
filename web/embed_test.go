@@ -45,3 +45,31 @@ func TestHandlerDoesNotFallbackUnsafeMethods(t *testing.T) {
 		t.Fatalf("POST response = %d %q", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestHandlerSetsCacheHeadersAndGzipForAssets(t *testing.T) {
+	largeJS := strings.Repeat("console.log('notifyrelay');\n", 40)
+	handler := NewHandler(fstest.MapFS{
+		"index.html":          {Data: []byte("<html>notifyrelay</html>")},
+		"assets/app-abc12.js": {Data: []byte(largeJS)},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/assets/app-abc12.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET asset = %d", rec.Code)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Fatalf("asset Cache-Control = %q", got)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("asset Content-Encoding = %q, want gzip", got)
+	}
+
+	indexRec := httptest.NewRecorder()
+	handler.ServeHTTP(indexRec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
+	if got := indexRec.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("index Cache-Control = %q, want no-cache", got)
+	}
+}

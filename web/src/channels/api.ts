@@ -66,8 +66,11 @@ export function channelAction(
   });
 }
 
-export function channelQueueSummary(id: string) {
-  return request<ChannelQueueSummary>(`/${id}/queue-summary`);
+export function channelQueueSummary(id: string, signal?: AbortSignal) {
+  return request<ChannelQueueSummary>(
+    `/${id}/queue-summary`,
+    signal ? { signal } : undefined,
+  );
 }
 
 export function disableChannel(id: string, pendingPolicy: "cancel" | "retain") {

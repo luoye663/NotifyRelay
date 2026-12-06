@@ -30,36 +30,62 @@ const ranges: Array<{ value: RuntimeRange; label: string }> = [
 let runtimeTimer: number | undefined;
 let mounted = false;
 let runtimeRequest = 0;
+let runtimeController: globalThis.AbortController | undefined;
+let dashboardController: globalThis.AbortController | undefined;
 async function load() {
+  dashboardController?.abort();
+  const controller = new globalThis.AbortController();
+  dashboardController = controller;
   try {
-    data.value = await managementAPI.dashboard();
+    data.value = await managementAPI.dashboard(controller.signal);
     error.value = "";
   } catch (reason) {
+    if (controller.signal.aborted) return;
     error.value = reason instanceof Error ? reason.message : "无法加载概览数据";
   } finally {
+    if (dashboardController === controller) dashboardController = undefined;
     loading.value = false;
   }
 }
+function scheduleRuntime() {
+  globalThis.clearTimeout(runtimeTimer);
+  if (!mounted || globalThis.document?.hidden) return;
+  const seconds = runtimeData.value?.sample_interval_seconds ?? 15;
+  runtimeTimer = globalThis.setTimeout(
+    () => void loadRuntime(),
+    Math.max(5, seconds) * 1000,
+  );
+}
 async function loadRuntime() {
   globalThis.clearTimeout(runtimeTimer);
+  runtimeController?.abort();
+  const controller = new globalThis.AbortController();
+  runtimeController = controller;
   const request = ++runtimeRequest;
   try {
-    const result = await managementAPI.runtimeDashboard(runtimeRange.value);
-    if (request !== runtimeRequest) return;
+    const result = await managementAPI.runtimeDashboard(
+      runtimeRange.value,
+      controller.signal,
+    );
+    if (request !== runtimeRequest || controller.signal.aborted) return;
     runtimeData.value = result;
     runtimeError.value = "";
   } catch (reason) {
-    if (request !== runtimeRequest) return;
+    if (request !== runtimeRequest || controller.signal.aborted) return;
     runtimeError.value =
       reason instanceof Error ? reason.message : "无法加载运行指标";
   } finally {
+    if (runtimeController === controller) runtimeController = undefined;
     if (mounted && request === runtimeRequest) {
-      const seconds = runtimeData.value?.sample_interval_seconds ?? 15;
-      runtimeTimer = globalThis.setTimeout(
-        loadRuntime,
-        Math.max(5, seconds) * 1000,
-      );
+      scheduleRuntime();
     }
+  }
+}
+function handleVisibilityChange() {
+  if (globalThis.document?.hidden) {
+    globalThis.clearTimeout(runtimeTimer);
+  } else if (mounted) {
+    void loadRuntime();
   }
 }
 function selectRuntimeRange(value: RuntimeRange) {
@@ -69,14 +95,24 @@ function selectRuntimeRange(value: RuntimeRange) {
 }
 onMounted(() => {
   mounted = true;
+  globalThis.document?.addEventListener(
+    "visibilitychange",
+    handleVisibilityChange,
+  );
   load();
   loadRuntime();
 });
 onBeforeUnmount(() => {
   mounted = false;
+  globalThis.document?.removeEventListener(
+    "visibilitychange",
+    handleVisibilityChange,
+  );
   globalThis.clearTimeout(runtimeTimer);
+  runtimeController?.abort();
+  dashboardController?.abort();
 });
-const connected = useEventInvalidation(load);
+const connected = useEventInvalidation(load, { refreshOnInitialOpen: false });
 </script>
 <template>
   <section class="page-workspace">

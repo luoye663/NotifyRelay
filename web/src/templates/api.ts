@@ -75,20 +75,23 @@ export function templateAction(id: string, action: "clone" | "archive") {
 export function deleteTemplate(id: string) {
   return request<{ deleted: boolean }>(`/${id}`, { method: "DELETE" });
 }
-export function analyzeTemplate(draft: TemplateDraft) {
+export function analyzeTemplate(draft: TemplateDraft, signal?: AbortSignal) {
   return request<{ variables: string[] }>("/analyze", {
     method: "POST",
     body: JSON.stringify(draft),
+    ...(signal ? { signal } : {}),
   });
 }
 export function previewTemplate(
   providerType: string,
   draft: TemplateDraft,
   message: Record<string, unknown>,
+  signal?: AbortSignal,
 ) {
   return request<PreviewResult>("/preview", {
     method: "POST",
     body: JSON.stringify({ provider_type: providerType, draft, message }),
+    ...(signal ? { signal } : {}),
   });
 }
 import { apiRequest } from "../api/client";

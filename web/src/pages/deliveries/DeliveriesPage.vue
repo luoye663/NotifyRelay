@@ -24,6 +24,7 @@ const selected = ref<Delivery | null>(null);
 const checked = ref<string[]>([]);
 const busy = ref(false);
 const loading = ref(true);
+const detailLoading = ref(false);
 const error = ref("");
 const detailError = ref("");
 const nextCursor = ref("");
@@ -50,7 +51,11 @@ const hasFilters = computed(() =>
 const detailVisible = computed({
   get: () => selected.value !== null,
   set: (visible: boolean) => {
-    if (!visible) selected.value = null;
+    if (!visible) {
+      detailController?.abort();
+      detailLoading.value = false;
+      selected.value = null;
+    }
   },
 });
 const errorGroups = computed(() =>
@@ -63,6 +68,9 @@ const errorGroups = computed(() =>
   ),
 );
 let fallbackTimer = 0;
+let mounted = false;
+let listController: globalThis.AbortController | undefined;
+let detailController: globalThis.AbortController | undefined;
 
 function truncateText(value = "", maxLength = 48) {
   const characters = Array.from(value.trim());
@@ -106,17 +114,53 @@ function keyTime(item: Delivery) {
   return { label: "创建", value: item.created_at || item.available_at };
 }
 
-async function load() {
+async function load(showLoading = false) {
+  listController?.abort();
+  const controller = new globalThis.AbortController();
+  listController = controller;
+  if (showLoading) loading.value = true;
   try {
-    const page = await deliveryAPI.list(mode.value === "dead", filters.value);
+    const page = await deliveryAPI.list(
+      mode.value === "dead",
+      filters.value,
+      controller.signal,
+    );
+    if (controller.signal.aborted) return;
     items.value = page.items;
     nextCursor.value = page.next_cursor ?? "";
-    if (selected.value)
-      selected.value = await deliveryAPI.get(selected.value.id);
+    error.value = "";
+    if (
+      selected.value &&
+      ["pending", "processing", "retry"].includes(selected.value.status)
+    ) {
+      const currentID = selected.value.id;
+      const detail = await deliveryAPI.get(currentID, controller.signal);
+      if (!controller.signal.aborted && selected.value?.id === currentID) {
+        selected.value = detail;
+      }
+    }
   } catch (reason) {
+    if (controller.signal.aborted) return;
     error.value = reason instanceof Error ? reason.message : "无法加载投递任务";
   } finally {
+    if (listController === controller) listController = undefined;
     loading.value = false;
+  }
+}
+function scheduleFallback() {
+  globalThis.clearTimeout(fallbackTimer);
+  if (!mounted || connected.value || globalThis.document?.hidden) return;
+  fallbackTimer = globalThis.setTimeout(async () => {
+    if (!mounted || connected.value || globalThis.document?.hidden) return;
+    await load(false);
+    scheduleFallback();
+  }, 5000);
+}
+function handleVisibilityChange() {
+  if (globalThis.document?.hidden) {
+    globalThis.clearTimeout(fallbackTimer);
+  } else if (mounted && !connected.value) {
+    void load(false).then(scheduleFallback);
   }
 }
 async function switchMode(value: "all" | "dead") {
@@ -137,12 +181,15 @@ async function apply(reset = true) {
     filters.value.cursor = "";
     previous.value = [];
   }
+  const before = route.fullPath;
   await router.replace({
     query: Object.fromEntries(
       Object.entries(filters.value).filter(([, value]) => value),
     ),
   });
-  await load();
+  if (route.fullPath === before) {
+    await load(true);
+  }
 }
 async function clearFilters() {
   filters.value = {
@@ -167,12 +214,25 @@ async function previousPage() {
   await apply(false);
 }
 async function inspect(item: Delivery) {
+  detailController?.abort();
+  const controller = new globalThis.AbortController();
+  detailController = controller;
   detailError.value = "";
+  selected.value = item;
+  detailLoading.value = true;
   try {
-    selected.value = await deliveryAPI.get(item.id);
+    const detail = await deliveryAPI.get(item.id, controller.signal);
+    if (controller.signal.aborted) return;
+    selected.value = detail;
   } catch (reason) {
+    if (controller.signal.aborted) return;
     detailError.value =
       reason instanceof Error ? reason.message : "无法加载投递详情";
+  } finally {
+    if (detailController === controller) {
+      detailController = undefined;
+      detailLoading.value = false;
+    }
   }
 }
 async function act(item: Delivery, action: "retry-now" | "replay" | "cancel") {
@@ -231,16 +291,40 @@ function toggle(id: string, value: boolean) {
     ? [...new Set([...checked.value, id])]
     : checked.value.filter((item) => item !== id);
 }
-onMounted(async () => {
-  await load();
-  fallbackTimer = globalThis.setInterval(load, 2000);
+const connected =
+  useEventInvalidation(() => load(false), {
+    events: ["delivery.updated", "channel.test.updated"],
+    refreshOnInitialOpen: false,
+  }) ?? ref(false);
+watch(connected, (isConnected) => {
+  if (isConnected) globalThis.clearTimeout(fallbackTimer);
+  else scheduleFallback();
 });
-onBeforeUnmount(() => globalThis.clearInterval(fallbackTimer));
-useEventInvalidation(load);
+onMounted(async () => {
+  mounted = true;
+  globalThis.document?.addEventListener(
+    "visibilitychange",
+    handleVisibilityChange,
+  );
+  await load(true);
+  scheduleFallback();
+});
+onBeforeUnmount(() => {
+  mounted = false;
+  globalThis.document?.removeEventListener(
+    "visibilitychange",
+    handleVisibilityChange,
+  );
+  globalThis.clearTimeout(fallbackTimer);
+  listController?.abort();
+  detailController?.abort();
+});
 watch(
   () => route.fullPath,
   async () => {
     mode.value = route.path === "/dead-letters" ? "dead" : props.initialMode;
+    detailController?.abort();
+    detailLoading.value = false;
     selected.value = null;
     checked.value = [];
     filters.value = {
@@ -254,7 +338,7 @@ watch(
     fromLocal.value = datetimeLocalFromMillis(filters.value.from_ms);
     toLocal.value = datetimeLocalFromMillis(filters.value.to_ms);
     previous.value = [];
-    await load();
+    await load(true);
   },
 );
 </script>
@@ -525,7 +609,13 @@ watch(
           <p>{{ selected.last_error_message }}</p>
         </div>
         <h3>尝试记录</h3>
-        <div class="records-list attempt-list">
+        <div class="records-list attempt-list" :aria-busy="detailLoading">
+          <p
+            v-if="detailLoading && !selected.attempts?.length"
+            class="empty-list"
+          >
+            正在加载尝试记录...
+          </p>
           <article
             v-for="attempt in selected.attempts"
             :key="attempt.id"
@@ -549,7 +639,10 @@ watch(
               >{{ attempt.provider_code }} {{ attempt.error_message }}</small
             >
           </article>
-          <p v-if="!selected.attempts?.length" class="empty-list">
+          <p
+            v-if="!detailLoading && !selected.attempts?.length"
+            class="empty-list"
+          >
             暂无尝试记录
           </p>
         </div>

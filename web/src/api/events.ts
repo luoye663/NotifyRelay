@@ -3,7 +3,16 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 interface EventInvalidationOptions {
   debounceMS?: number;
   random?: () => number;
+  events?: readonly string[];
+  refreshOnInitialOpen?: boolean;
 }
+
+const DEFAULT_EVENTS = [
+  "channel.test.updated",
+  "delivery.updated",
+  "queue.stats.updated",
+  "system.warning",
+] as const;
 
 export function useEventInvalidation(
   refresh: () => void | Promise<void>,
@@ -12,17 +21,24 @@ export function useEventInvalidation(
   const connected = ref(false);
   const debounceMS = options.debounceMS ?? 150;
   const random = options.random ?? Math.random;
+  const eventTypes = options.events ?? DEFAULT_EVENTS;
+  const refreshOnInitialOpen = options.refreshOnInitialOpen ?? true;
   let source: EventSource | undefined;
   let reconnectTimer = 0;
   let debounceTimer = 0;
   let attempt = 0;
+  let hasOpened = false;
   let stopped = false;
   let running = false;
   let dirty = false;
 
+  const isHidden = () =>
+    typeof globalThis.document !== "undefined" &&
+    globalThis.document.hidden === true;
+
   const runRefresh = async () => {
     debounceTimer = 0;
-    if (stopped || running || !dirty) return;
+    if (stopped || running || !dirty || isHidden()) return;
     dirty = false;
     running = true;
     try {
@@ -31,7 +47,7 @@ export function useEventInvalidation(
       running = false;
       if (stopped) {
         dirty = false;
-      } else if (dirty) {
+      } else if (dirty && !isHidden()) {
         void runRefresh();
       }
     }
@@ -40,13 +56,19 @@ export function useEventInvalidation(
   const invalidate = (immediate = false) => {
     if (stopped) return;
     dirty = true;
-    if (running) return;
+    if (running || isHidden()) return;
     if (immediate) {
       globalThis.clearTimeout(debounceTimer);
       debounceTimer = 0;
       void runRefresh();
     } else if (!debounceTimer) {
       debounceTimer = globalThis.setTimeout(runRefresh, debounceMS);
+    }
+  };
+
+  const handleVisibilityChange = () => {
+    if (!isHidden() && dirty && !running && !stopped) {
+      invalidate(true);
     }
   };
 
@@ -58,16 +80,15 @@ export function useEventInvalidation(
     source = current;
     current.onopen = () => {
       if (stopped || source !== current) return;
+      const isReconnect = hasOpened;
+      hasOpened = true;
       connected.value = true;
       attempt = 0;
-      invalidate(true);
+      if (isReconnect || refreshOnInitialOpen) {
+        invalidate(true);
+      }
     };
-    for (const type of [
-      "channel.test.updated",
-      "delivery.updated",
-      "queue.stats.updated",
-      "system.warning",
-    ])
+    for (const type of eventTypes)
       current.addEventListener(type, () => invalidate());
     current.onerror = () => {
       if (stopped || source !== current) return;
@@ -83,11 +104,21 @@ export function useEventInvalidation(
     };
   };
 
-  onMounted(connect);
+  onMounted(() => {
+    globalThis.document?.addEventListener(
+      "visibilitychange",
+      handleVisibilityChange,
+    );
+    connect();
+  });
   onBeforeUnmount(() => {
     stopped = true;
     dirty = false;
     connected.value = false;
+    globalThis.document?.removeEventListener(
+      "visibilitychange",
+      handleVisibilityChange,
+    );
     source?.close();
     source = undefined;
     globalThis.clearTimeout(reconnectTimer);

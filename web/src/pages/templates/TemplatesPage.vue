@@ -79,6 +79,9 @@ const draft = ref<TemplateDraft>(emptyDraft());
 let previewTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
 let analyzeTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
 let analyzeSequence = 0;
+let previewSequence = 0;
+let analyzeController: globalThis.AbortController | undefined;
+let previewController: globalThis.AbortController | undefined;
 
 const providerTypes = computed(() =>
   providers.value.length
@@ -134,6 +137,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   globalThis.clearTimeout(previewTimer);
   globalThis.clearTimeout(analyzeTimer);
+  analyzeController?.abort();
+  previewController?.abort();
 });
 watch(
   () => [
@@ -235,6 +240,13 @@ async function load() {
     loading.value = false;
   }
 }
+async function reloadTemplates() {
+  try {
+    items.value = await listTemplates();
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : "无法加载模板";
+  }
+}
 function populateDraft(item?: MessageTemplate) {
   editing.value = item ?? null;
   const defaultProvider = providers.value[0]?.type ?? "fake";
@@ -312,7 +324,7 @@ async function save() {
     else await createTemplate(draft.value);
     notice.value = editing.value ? "模板已更新" : "模板已创建";
     mode.value = "list";
-    await load();
+    await reloadTemplates();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "保存失败";
   } finally {
@@ -338,7 +350,7 @@ async function action(item: MessageTemplate, name: "clone" | "archive") {
     const result = await templateAction(item.id, name);
     notice.value = name === "clone" ? "模板已克隆，可编辑副本" : "模板已归档";
     if (name === "archive") statusFilter.value = "archived";
-    await load();
+    await reloadTemplates();
     if (name === "clone" && "id" in result) {
       await setSource("custom");
       edit(result);
@@ -367,7 +379,7 @@ async function remove(item: MessageTemplate) {
   try {
     await deleteTemplate(item.id);
     notice.value = "模板已永久删除";
-    await load();
+    await reloadTemplates();
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "删除失败";
   } finally {
@@ -381,12 +393,15 @@ function scheduleAnalyze() {
   analyzeTimer = globalThis.setTimeout(() => void runAnalyze(), 250);
 }
 async function runAnalyze() {
+  analyzeController?.abort();
+  const controller = new globalThis.AbortController();
+  analyzeController = controller;
   const sequence = ++analyzeSequence;
   analyzing.value = true;
   analyzeError.value = "";
   try {
-    const result = await analyzeTemplate(draft.value);
-    if (sequence !== analyzeSequence) return;
+    const result = await analyzeTemplate(draft.value, controller.signal);
+    if (sequence !== analyzeSequence || controller.signal.aborted) return;
     const current = new Map(
       draft.value.variable_definitions.map((value) => [value.name, value]),
     );
@@ -401,7 +416,7 @@ async function runAnalyze() {
     );
     initializeVariableValues();
   } catch (reason) {
-    if (sequence !== analyzeSequence) return;
+    if (sequence !== analyzeSequence || controller.signal.aborted) return;
     analyzeError.value =
       reason instanceof APIError && reason.status === 405
         ? "当前后端尚未加载模板变量接口，请重启 NotifyRelay 后端"
@@ -411,6 +426,7 @@ async function runAnalyze() {
     preview.value = null;
     previewError.value = "";
   } finally {
+    if (analyzeController === controller) analyzeController = undefined;
     if (sequence === analyzeSequence) analyzing.value = false;
   }
 }
@@ -506,19 +522,32 @@ function parseSampleJSON(): SampleMessage {
 }
 async function runPreview() {
   if (analyzing.value || analyzeError.value) return;
+  previewController?.abort();
+  const controller = new globalThis.AbortController();
+  previewController = controller;
+  const sequence = ++previewSequence;
   previewError.value = "";
   try {
     let message = sample.value;
     if (sampleMode.value === "json") message = parseSampleJSON();
     else normalizeDefaults();
-    preview.value = await previewTemplate(
+    const result = await previewTemplate(
       draft.value.provider_type,
       draft.value,
       message as unknown as Record<string, unknown>,
+      controller.signal,
     );
+    if (sequence === previewSequence && !controller.signal.aborted) {
+      preview.value = result;
+    }
   } catch (reason) {
-    preview.value = null;
-    previewError.value = reason instanceof Error ? reason.message : "预览失败";
+    if (sequence === previewSequence && !controller.signal.aborted) {
+      preview.value = null;
+      previewError.value =
+        reason instanceof Error ? reason.message : "预览失败";
+    }
+  } finally {
+    if (previewController === controller) previewController = undefined;
   }
 }
 async function refreshPreview() {

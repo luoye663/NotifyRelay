@@ -36,14 +36,17 @@ export const useAuthStore = defineStore("auth", () => {
       setupAvailable.value = status.available;
       setupRequiresToken.value = status.requires_token;
       if (!status.available) {
-        await refreshLoginConfig();
-        try {
-          const current = await apiRequest<{ user: AdminUser }>("/auth/me");
-          user.value = current.user;
-          csrfToken.value = "cookie";
-        } catch {
-          user.value = null;
-        }
+        await Promise.all([
+          refreshLoginConfig(),
+          apiRequest<{ user: AdminUser }>("/auth/me")
+            .then((current) => {
+              user.value = current.user;
+              csrfToken.value = "cookie";
+            })
+            .catch(() => {
+              user.value = null;
+            }),
+        ]);
       }
     } finally {
       loading.value = false;
