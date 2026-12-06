@@ -348,7 +348,13 @@
 .digest-detail-dialog .el-dialog__body,
 .audit-detail-dialog .el-dialog__body,
 .maintenance-dialog .el-dialog__header,
-.maintenance-dialog .el-dialog__body {
+.maintenance-dialog .el-dialog__body,
+.api-call-dialog .el-dialog__header,
+.api-call-dialog .el-dialog__body,
+.token-form-dialog .el-dialog__header,
+.token-form-dialog .el-dialog__body,
+.token-secret-dialog .el-dialog__header,
+.token-secret-dialog .el-dialog__body {
   margin: 0;
   padding: 0;
 }
