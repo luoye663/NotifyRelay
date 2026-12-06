@@ -58,10 +58,10 @@ build: web-build ## Build release binaries with embedded web assets and checksum
 	sha256sum dist/notifyd dist/notifyload dist/notifybench > dist/SHA256SUMS
 
 run-api: ## Start the Go API development server
-	go run ./cmd/notifyd serve --bind 127.0.0.1:8080 --data-dir ./data
+	go run ./cmd/notifyd serve --bind 127.0.0.1:26548 --data-dir ./data
 
-web-dev: ## Start the Vite development server
-	NOTIFYRELAY_API_TARGET=http://127.0.0.1:8080 pnpm --dir=web run dev
+run-web: ## Start the Vite development server
+	NOTIFYRELAY_API_TARGET=http://127.0.0.1:26548 pnpm --dir=web run dev
 
 docker-build: ## Build the production container
 	docker build --build-arg VERSION='$(VERSION)' --build-arg COMMIT='$(COMMIT)' --build-arg BUILD_TIME='$(BUILD_TIME)' -t notifyrelay:dev .
