@@ -17,9 +17,34 @@ const operationBusy = ref("");
 const password = ref("");
 const operationDialogOpen = ref(false);
 const pendingOperation = ref<"checkpoint" | "integrity-check" | "backup">();
+const operationError = ref("");
 const error = ref("");
 const notice = ref("");
 const initialRetryPolicy = ref("");
+const activeSection = ref("retention-settings");
+const scrollArea = ref<HTMLElement>();
+const sectionOrder = [
+  "retention-settings",
+  "login-security-settings",
+  "capacity-settings",
+  "retry-settings",
+  "runtime-settings",
+  "maintenance-settings",
+] as const;
+
+function handleScroll() {
+  const container = scrollArea.value;
+  if (!container) return;
+  const top = container.getBoundingClientRect().top + 48;
+  let current: string = sectionOrder[0];
+  for (const id of sectionOrder) {
+    const el = container.querySelector<HTMLElement>(`#${id}`);
+    if (el && el.getBoundingClientRect().top <= top) {
+      current = id;
+    }
+  }
+  activeSection.value = current;
+}
 
 async function load() {
   try {
@@ -95,16 +120,18 @@ const operationLabels = {
 function requestOperation(action: "checkpoint" | "integrity-check" | "backup") {
   pendingOperation.value = action;
   password.value = "";
+  operationError.value = "";
   operationDialogOpen.value = true;
 }
 async function operate() {
   const action = pendingOperation.value;
   if (!action) return;
   if (!password.value) {
-    error.value = "请输入管理员密码";
+    operationError.value = "请输入管理员密码";
     return;
   }
   operationBusy.value = action;
+  operationError.value = "";
   error.value = "";
   try {
     const grant = await managementAPI.reauth(password.value);
@@ -123,7 +150,8 @@ async function operate() {
     operationDialogOpen.value = false;
     pendingOperation.value = undefined;
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : "维护操作失败";
+    operationError.value =
+      reason instanceof Error ? reason.message : "维护操作失败";
   } finally {
     operationBusy.value = "";
   }
@@ -141,21 +169,64 @@ onMounted(load);
     </header>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <p v-if="notice" class="success-note" role="status">{{ notice }}</p>
-    <div v-if="loading" class="empty-list">正在加载...</div>
+    <div v-if="loading" class="skeleton-panel" aria-busy="true">
+      <span class="sr-only">正在加载...</span>
+      <div class="skeleton-line skeleton-title"></div>
+      <div class="skeleton-grid">
+        <div class="skeleton-block"></div>
+        <div class="skeleton-block"></div>
+        <div class="skeleton-block"></div>
+        <div class="skeleton-block"></div>
+      </div>
+    </div>
     <div v-else-if="model" class="settings-layout">
       <aside class="settings-index" aria-label="设置分区">
         <strong>设置分区</strong>
         <nav>
-          <a href="#retention-settings">保留策略</a>
-          <a href="#capacity-settings">队列与存储</a>
-          <a href="#retry-settings">重试与熔断</a>
-          <a href="#runtime-settings">运行环境</a>
-          <a href="#login-security-settings">登录安全</a>
-          <a href="#maintenance-settings">维护与备份</a>
+          <a
+            href="#retention-settings"
+            :class="{ active: activeSection === 'retention-settings' }"
+            @click="activeSection = 'retention-settings'"
+            >保留策略</a
+          >
+          <a
+            href="#login-security-settings"
+            :class="{ active: activeSection === 'login-security-settings' }"
+            @click="activeSection = 'login-security-settings'"
+            >登录安全</a
+          >
+          <a
+            href="#capacity-settings"
+            :class="{ active: activeSection === 'capacity-settings' }"
+            @click="activeSection = 'capacity-settings'"
+            >队列与存储</a
+          >
+          <a
+            href="#retry-settings"
+            :class="{ active: activeSection === 'retry-settings' }"
+            @click="activeSection = 'retry-settings'"
+            >重试与熔断</a
+          >
+          <a
+            href="#runtime-settings"
+            :class="{ active: activeSection === 'runtime-settings' }"
+            @click="activeSection = 'runtime-settings'"
+            >运行环境</a
+          >
+          <a
+            href="#maintenance-settings"
+            :class="{ active: activeSection === 'maintenance-settings' }"
+            @click="activeSection = 'maintenance-settings'"
+            >维护与备份</a
+          >
         </nav>
       </aside>
       <div class="settings-content">
-        <div class="settings-scroll-area">
+        <div
+          ref="scrollArea"
+          class="settings-scroll-area"
+          @scroll.passive="handleScroll"
+        >
           <form
             id="system-settings-form"
             class="settings-form"
@@ -617,6 +688,9 @@ onMounted(load);
       </template>
       <form class="maintenance-confirm" @submit.prevent="operate">
         <p>此操作会访问或修改实例存储，请重新验证管理员身份。</p>
+        <p v-if="operationError" class="form-error" role="alert">
+          {{ operationError }}
+        </p>
         <label
           >管理员密码<input
             v-model="password"

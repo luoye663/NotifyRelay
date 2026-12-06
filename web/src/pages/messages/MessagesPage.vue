@@ -190,56 +190,67 @@ useEventInvalidation(() => load(false), {
       </div>
     </header>
     <form class="filter-bar" @submit.prevent="apply()">
-      <input
-        v-model="filters.q"
-        maxlength="200"
-        placeholder="搜索标题、正文或来源"
-        aria-label="全文搜索"
-      /><select v-model="filters.status" aria-label="状态">
-        <option value="">全部状态</option>
-        <option
-          v-for="s in [
-            'accepted',
-            'routed',
-            'aggregated',
-            'no_route',
-            'completed',
-            'partial',
-            'failed',
-            'cancelled',
-          ]"
-          :key="s"
-        >
-          {{ displayStatus(s) }}
-        </option></select
-      ><select v-model="filters.level" aria-label="级别">
-        <option value="">全部级别</option>
-        <option
-          v-for="s in [
-            'debug',
-            'info',
-            'success',
-            'warning',
-            'error',
-            'critical',
-          ]"
-          :key="s"
-        >
-          {{ displayStatus(s) }}
-        </option></select
-      ><input
-        v-model="filters.source"
-        placeholder="来源"
-        aria-label="来源"
-      /><input
-        v-model="filters.route_key"
-        placeholder="路由键"
-        aria-label="路由键"
-      /><label
-        >开始时间<input v-model="fromLocal" type="datetime-local" /></label
-      ><label>结束时间<input v-model="toLocal" type="datetime-local" /></label
-      ><button class="primary">筛选</button
-      ><button
+      <label
+        >关键词<input
+          v-model="filters.q"
+          maxlength="200"
+          placeholder="标题、正文或来源"
+          aria-label="全文搜索"
+      /></label>
+      <label
+        >状态<select v-model="filters.status" aria-label="状态">
+          <option value="">全部状态</option>
+          <option
+            v-for="s in [
+              'accepted',
+              'routed',
+              'aggregated',
+              'no_route',
+              'completed',
+              'partial',
+              'failed',
+              'cancelled',
+            ]"
+            :key="s"
+          >
+            {{ displayStatus(s) }}
+          </option>
+        </select></label
+      >
+      <label
+        >级别<select v-model="filters.level" aria-label="级别">
+          <option value="">全部级别</option>
+          <option
+            v-for="s in [
+              'debug',
+              'info',
+              'success',
+              'warning',
+              'error',
+              'critical',
+            ]"
+            :key="s"
+          >
+            {{ displayStatus(s) }}
+          </option>
+        </select></label
+      >
+      <label
+        >来源<input
+          v-model="filters.source"
+          placeholder="来源"
+          aria-label="来源"
+      /></label>
+      <label
+        >路由键<input
+          v-model="filters.route_key"
+          placeholder="路由键"
+          aria-label="路由键"
+      /></label>
+      <label>开始时间<input v-model="fromLocal" type="datetime-local" /></label>
+      <label>结束时间<input v-model="toLocal" type="datetime-local" /></label>
+      <button class="primary">筛选</button>
+      <button
         v-if="hasFilters"
         type="button"
         class="secondary"
@@ -262,7 +273,17 @@ useEventInvalidation(() => load(false), {
         ><span role="columnheader">接入时间</span
         ><span role="columnheader">消息 ID</span>
       </div>
-      <p v-if="!loading && !items.length" class="empty-list">没有匹配消息</p>
+      <div v-if="loading && !items.length" class="skeleton-rows">
+        <span class="sr-only">正在加载消息...</span>
+        <div v-for="n in 5" :key="n" class="skeleton-row">
+          <div class="skeleton-line skeleton-badge"></div>
+          <div class="skeleton-line skeleton-wide"></div>
+          <div class="skeleton-line skeleton-short"></div>
+        </div>
+      </div>
+      <p v-else-if="!loading && !items.length" class="empty-list">
+        没有匹配消息
+      </p>
       <button
         v-for="item in items"
         :key="item.id"

@@ -149,7 +149,17 @@ onBeforeUnmount(() => listController?.abort());
         ><span role="columnheader">请求</span
         ><span role="columnheader">摘要</span>
       </div>
-      <p v-if="!loading && !items.length" class="empty-list">暂无审计记录</p>
+      <div v-if="loading && !items.length" class="skeleton-rows">
+        <span class="sr-only">正在加载审计记录...</span>
+        <div v-for="n in 5" :key="n" class="skeleton-row">
+          <div class="skeleton-line skeleton-short"></div>
+          <div class="skeleton-line skeleton-wide"></div>
+          <div class="skeleton-line skeleton-short"></div>
+        </div>
+      </div>
+      <p v-else-if="!loading && !items.length" class="empty-list">
+        暂无审计记录
+      </p>
       <div
         v-for="item in items"
         :key="item.id"

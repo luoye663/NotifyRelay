@@ -130,7 +130,19 @@ const connected = useEventInvalidation(load, { refreshOnInitialOpen: false });
     <p v-if="data?.storage_protected" class="form-error" role="alert">
       存储保护已启用：{{ data.storage_protection_reason }}
     </p>
-    <div v-if="loading" class="empty-list">正在加载...</div>
+    <div v-if="loading" class="skeleton-dashboard" aria-busy="true">
+      <span class="sr-only">正在加载...</span>
+      <div class="skeleton-metric-band">
+        <div v-for="n in 7" :key="n" class="skeleton-metric-cell">
+          <div class="skeleton-line skeleton-short"></div>
+          <div class="skeleton-line skeleton-value"></div>
+        </div>
+      </div>
+      <div class="skeleton-chart-card">
+        <div class="skeleton-line skeleton-title"></div>
+        <div class="skeleton-chart-area"></div>
+      </div>
+    </div>
     <template v-else-if="data"
       ><div class="metric-band" aria-label="消息链路核心指标">
         <div class="metric-primary metric-ingest">

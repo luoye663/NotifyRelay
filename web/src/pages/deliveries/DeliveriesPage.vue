@@ -436,7 +436,14 @@ watch(
         ><span role="columnheader">消息 ID</span
         ><span role="columnheader">操作</span>
       </div>
-      <p v-if="loading" class="empty-list">正在加载投递任务...</p>
+      <div v-if="loading" class="skeleton-rows">
+        <span class="sr-only">正在加载投递任务...</span>
+        <div v-for="n in 5" :key="n" class="skeleton-row">
+          <div class="skeleton-line skeleton-wide"></div>
+          <div class="skeleton-line skeleton-badge"></div>
+          <div class="skeleton-line skeleton-short"></div>
+        </div>
+      </div>
       <p v-else-if="!items.length" class="empty-list">暂无投递任务</p>
       <article
         v-for="item in items"

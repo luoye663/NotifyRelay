@@ -191,7 +191,13 @@ onBeforeUnmount(() => {
         ><span role="columnheader">状态与计数</span
         ><span role="columnheader">操作</span>
       </div>
-      <p v-if="loading" class="empty-list">正在加载摘要桶...</p>
+      <div v-if="loading" class="skeleton-rows">
+        <span class="sr-only">正在加载摘要桶...</span>
+        <div v-for="n in 4" :key="n" class="skeleton-row">
+          <div class="skeleton-line skeleton-wide"></div>
+          <div class="skeleton-line skeleton-short"></div>
+        </div>
+      </div>
       <p v-else-if="!items.length" class="empty-list">暂无摘要桶</p>
       <article
         v-for="item in items"
