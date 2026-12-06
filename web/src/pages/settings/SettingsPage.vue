@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { DatabaseBackup, Gauge, ScanSearch, X } from "lucide-vue-next";
 import {
   managementAPI,
@@ -9,6 +9,8 @@ import {
 import { formatBytes, formatDate } from "../../utils/date";
 import SecretInput from "../../components/SecretInput.vue";
 import { confirmAction } from "../../utils/confirm";
+import { useToast } from "../../composables/useToast";
+const toast = useToast();
 const model = ref<SettingsData>();
 const backups = ref<BackupItem[]>([]);
 const loading = ref(true);
@@ -20,6 +22,9 @@ const pendingOperation = ref<"checkpoint" | "integrity-check" | "backup">();
 const operationError = ref("");
 const error = ref("");
 const notice = ref("");
+watch(notice, (value) => {
+  if (value) toast.success(value);
+});
 const initialRetryPolicy = ref("");
 const activeSection = ref("retention-settings");
 const scrollArea = ref<HTMLElement>();

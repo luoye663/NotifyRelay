@@ -30,6 +30,7 @@ import {
 } from "../../templates/api";
 import { confirmAction } from "../../utils/confirm";
 import LifecycleBadge from "../../components/LifecycleBadge.vue";
+import { useToast } from "../../composables/useToast";
 
 type SampleMessage = {
   id: string;
@@ -66,6 +67,10 @@ const loading = ref(true);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
+const toast = useToast();
+watch(notice, (value) => {
+  if (value) toast.success(value);
+});
 const preview = ref<PreviewResult | null>(null);
 const previewError = ref("");
 const analyzeError = ref("");

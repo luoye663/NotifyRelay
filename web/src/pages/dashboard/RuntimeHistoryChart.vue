@@ -9,6 +9,7 @@ import {
 import { init, use, type ECharts, type EChartsCoreOption } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import type { RuntimeMetricSample } from "../../api/management";
+import { useTheme } from "../../composables/useTheme";
 
 use([
   LineChart,
@@ -19,6 +20,7 @@ use([
 ]);
 
 const props = defineProps<{ samples: RuntimeMetricSample[] }>();
+const { resolvedTheme } = useTheme();
 const element = ref<globalThis.HTMLDivElement>();
 let chart: ECharts | undefined;
 let observer: globalThis.ResizeObserver | undefined;
@@ -75,6 +77,11 @@ function seriesData() {
 }
 
 function baseOption(): EChartsCoreOption {
+  const dark = resolvedTheme.value === "dark";
+  const textColor = dark ? "#9fb0a7" : "#68766f";
+  const legendColor = dark ? "#c8d5ce" : "#526159";
+  const axisLineColor = dark ? "#314039" : "#b9c7c0";
+  const splitLineColor = dark ? "#23302a" : "#e6ece9";
   return {
     animationDuration: 250,
     grid: { top: 62, right: 46, bottom: 28, left: 50 },
@@ -83,28 +90,31 @@ function baseOption(): EChartsCoreOption {
       left: 0,
       itemWidth: 18,
       itemHeight: 2,
-      textStyle: { color: "#526159", fontSize: 12 },
+      textStyle: { color: legendColor, fontSize: 12 },
     },
     tooltip: {
       trigger: "axis",
+      backgroundColor: dark ? "#1c2621" : "#ffffff",
+      borderColor: dark ? "#34443c" : "#d8dfda",
+      textStyle: { color: dark ? "#e7efea" : "#17201c" },
     },
     xAxis: {
       type: "time",
-      axisLine: { lineStyle: { color: "#b9c7c0" } },
-      axisLabel: { color: "#68766f", hideOverlap: true },
+      axisLine: { lineStyle: { color: axisLineColor } },
+      axisLabel: { color: textColor, hideOverlap: true },
       splitLine: { show: false },
     },
     yAxis: [
       {
         type: "value",
         min: 0,
-        axisLabel: { color: "#68766f" },
-        splitLine: { lineStyle: { color: "#e6ece9" } },
+        axisLabel: { color: textColor },
+        splitLine: { lineStyle: { color: splitLineColor } },
       },
       {
         type: "value",
         min: 0,
-        axisLabel: { color: "#68766f" },
+        axisLabel: { color: textColor },
         splitLine: { show: false },
       },
     ],
@@ -136,6 +146,9 @@ onMounted(() => {
   observer.observe(element.value);
 });
 watch(() => props.samples, updateSeries);
+watch(resolvedTheme, () => {
+  chart?.setOption(baseOption());
+});
 onBeforeUnmount(() => {
   if (resizeFrame && typeof globalThis.cancelAnimationFrame === "function") {
     globalThis.cancelAnimationFrame(resizeFrame);

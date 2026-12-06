@@ -4,6 +4,7 @@ import LoginPage from "./pages/auth/LoginPage.vue";
 import SetupPage from "./pages/auth/SetupPage.vue";
 import { useAuthStore } from "./stores/auth";
 import AdminLayout from "./layouts/AdminLayout.vue";
+import ToastHost from "./components/ToastHost.vue";
 
 const auth = useAuthStore();
 const busy = ref(false);
@@ -64,4 +65,5 @@ async function run(action: () => Promise<void>) {
     </section>
   </main>
   <AdminLayout v-else />
+  <ToastHost />
 </template>

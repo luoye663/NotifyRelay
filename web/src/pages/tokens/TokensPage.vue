@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import {
   Ban,
   BookOpen,
@@ -19,6 +19,7 @@ import ApiGuide from "./ApiGuide.vue";
 import TokenFormDialog from "./TokenFormDialog.vue";
 import TokenSecretDialog from "./TokenSecretDialog.vue";
 import LifecycleBadge from "../../components/LifecycleBadge.vue";
+import { useToast } from "../../composables/useToast";
 
 type TokenStatus = "active" | "disabled" | "expired" | "revoked";
 
@@ -33,6 +34,10 @@ const operationBusy = ref(false);
 const formError = ref("");
 const actionError = ref("");
 const notice = ref("");
+const toast = useToast();
+watch(notice, (value) => {
+  if (value) toast.success(value);
+});
 const formOpen = ref(false);
 const editing = ref<APIToken | null>(null);
 const secret = ref("");

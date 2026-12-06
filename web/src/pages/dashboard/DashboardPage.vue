@@ -143,45 +143,52 @@ const connected = useEventInvalidation(load, { refreshOnInitialOpen: false });
         <div class="skeleton-chart-area"></div>
       </div>
     </div>
-    <template v-else-if="data"
-      ><div class="metric-band" aria-label="消息链路核心指标">
-        <div class="metric-primary metric-ingest">
-          <span>1 小时接入</span><strong>{{ data.ingest["1h"] }}</strong>
-          <small>条消息进入中继</small>
+    <template v-else-if="data">
+      <div class="dashboard-metrics">
+        <div
+          class="metric-band metric-band-traffic"
+          aria-label="消息链路核心指标"
+        >
+          <div class="metric-primary metric-ingest">
+            <span>1 小时接入</span><strong>{{ data.ingest["1h"] }}</strong>
+            <small>条消息进入中继</small>
+          </div>
+          <div class="metric-primary">
+            <span>24 小时接入</span><strong>{{ data.ingest["24h"] }}</strong>
+            <small>过去一天累计</small>
+          </div>
+          <div :class="['metric-pending', { 'is-alert': data.pending > 0 }]">
+            <span>队列积压</span><strong>{{ data.pending }}</strong
+            ><small>{{ formatDate(data.oldest_pending_at) }}</small>
+          </div>
         </div>
-        <div class="metric-primary">
-          <span>24 小时接入</span><strong>{{ data.ingest["24h"] }}</strong>
-          <small>过去一天累计</small>
-        </div>
-        <div class="metric-pending">
-          <span>队列积压</span><strong>{{ data.pending }}</strong
-          ><small>{{ formatDate(data.oldest_pending_at) }}</small>
-        </div>
-        <div>
-          <span>数据库 / WAL</span
-          ><strong>{{ formatBytes(data.database_bytes) }}</strong
-          ><small>{{ formatBytes(data.wal_bytes) }} WAL</small>
-        </div>
-        <div>
-          <span>磁盘可用</span
-          ><strong>{{ formatBytes(data.disk_free_bytes) }}</strong>
-        </div>
-        <div>
-          <span>CPU 占用</span
-          ><strong v-if="runtimeData?.current"
-            >{{ runtimeData.current.cpu_percent.toFixed(1) }}%</strong
-          ><strong v-else>--</strong>
-        </div>
-        <div>
-          <span>内存占用</span
-          ><strong v-if="runtimeData?.current">{{
-            formatBytes(runtimeData.current.memory_rss_bytes)
-          }}</strong
-          ><strong v-else>--</strong
-          ><small v-if="runtimeData?.current"
-            >Go 堆
-            {{ formatBytes(runtimeData.current.memory_heap_bytes) }}</small
-          >
+        <div class="metric-band metric-band-system" aria-label="系统运行资源">
+          <div>
+            <span>数据库 / WAL</span
+            ><strong>{{ formatBytes(data.database_bytes) }}</strong
+            ><small>{{ formatBytes(data.wal_bytes) }} WAL</small>
+          </div>
+          <div>
+            <span>磁盘可用</span
+            ><strong>{{ formatBytes(data.disk_free_bytes) }}</strong>
+          </div>
+          <div>
+            <span>CPU 占用</span
+            ><strong v-if="runtimeData?.current"
+              >{{ runtimeData.current.cpu_percent.toFixed(1) }}%</strong
+            ><strong v-else>--</strong>
+          </div>
+          <div>
+            <span>内存占用</span
+            ><strong v-if="runtimeData?.current">{{
+              formatBytes(runtimeData.current.memory_rss_bytes)
+            }}</strong
+            ><strong v-else>--</strong
+            ><small v-if="runtimeData?.current"
+              >Go 堆
+              {{ formatBytes(runtimeData.current.memory_heap_bytes) }}</small
+            >
+          </div>
         </div>
       </div>
       <section class="runtime-chart-section control-section">

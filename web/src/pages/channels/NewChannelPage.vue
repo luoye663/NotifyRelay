@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, MoreHorizontal, Plus, Save, X } from "lucide-vue-next";
 import DynamicForm from "../../components/DynamicForm.vue";
 import LifecycleBadge from "../../components/LifecycleBadge.vue";
+import { useToast } from "../../composables/useToast";
 import {
   channelAction,
   channelQueueSummary,
@@ -40,6 +41,10 @@ const loading = ref(true);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
+const toast = useToast();
+watch(notice, (value) => {
+  if (value) toast.success(value);
+});
 const form = ref<InstanceType<typeof DynamicForm>>();
 const openMenuId = ref<string | null>(null);
 const disableDialogOpen = ref(false);

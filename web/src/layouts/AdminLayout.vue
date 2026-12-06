@@ -18,6 +18,8 @@ import {
   Gauge,
   Menu,
   MessageSquareText,
+  Monitor,
+  Moon,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -25,13 +27,16 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  Sun,
   X,
 } from "lucide-vue-next";
 import { useAuthStore } from "../stores/auth";
 import { isRouteLoading, prefetchRoute } from "../router";
+import { useTheme } from "../composables/useTheme";
 
 const auth = useAuthStore();
 const route = useRoute();
+const { mode: themeMode, label: themeLabel, cycleMode } = useTheme();
 const desktopQuery = globalThis.matchMedia?.("(min-width: 901px)");
 const desktop = ref(desktopQuery?.matches ?? true);
 const open = ref(desktop.value);
@@ -244,19 +249,32 @@ onBeforeUnmount(() => {
         <div class="topbar-context">
           <span>工作区</span><strong>{{ currentSection }}</strong>
         </div>
-        <div class="account">
-          <span class="account-avatar" aria-hidden="true">{{
-            auth.user?.username?.slice(0, 1).toUpperCase()
-          }}</span>
-          <span>{{ auth.user?.username }}</span
-          ><button
-            class="icon-button logout-button"
-            title="退出登录"
-            aria-label="退出登录"
-            @click="auth.logout"
+        <div class="topbar-actions">
+          <button
+            type="button"
+            class="icon-button theme-toggle"
+            :title="themeLabel"
+            :aria-label="themeLabel"
+            @click="cycleMode"
           >
-            <LogOut />
+            <Sun v-if="themeMode === 'light'" />
+            <Moon v-else-if="themeMode === 'dark'" />
+            <Monitor v-else />
           </button>
+          <div class="account">
+            <span class="account-avatar" aria-hidden="true">{{
+              auth.user?.username?.slice(0, 1).toUpperCase()
+            }}</span>
+            <span>{{ auth.user?.username }}</span
+            ><button
+              class="icon-button logout-button"
+              title="退出登录"
+              aria-label="退出登录"
+              @click="auth.logout"
+            >
+              <LogOut />
+            </button>
+          </div>
         </div>
       </header>
       <main id="main-content" class="admin-content" tabindex="-1">
