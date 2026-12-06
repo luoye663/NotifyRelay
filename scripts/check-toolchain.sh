@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-required_go="go1.26.6"
+required_go="go1.26.9"
 required_node_major="24"
 required_pnpm="11.5.1"
 
@@ -10,7 +10,7 @@ actual_node_major="$(node -p 'process.versions.node.split(".")[0]')"
 actual_pnpm="$(pnpm --version)"
 
 if [ "$actual_go" != "$required_go" ]; then
-  echo "Go 1.26.6 is required; found $actual_go" >&2
+  echo "Go 1.26.9 is required; found $actual_go" >&2
   exit 1
 fi
 

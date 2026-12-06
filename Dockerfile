@@ -8,7 +8,7 @@ RUN corepack enable && corepack prepare pnpm@11.5.1 --activate \
 COPY web/ ./
 RUN pnpm build
 
-FROM --platform=$BUILDPLATFORM golang:1.26.6 AS go-build
+FROM --platform=$BUILDPLATFORM golang:1.26.9 AS go-build
 WORKDIR /src
 ARG GOPROXY=https://proxy.golang.org|https://goproxy.cn|direct
 ENV GOPROXY=${GOPROXY}
