@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
 } from "lucide-vue-next";
 import { listChannels, type Channel } from "../../channels/api";
 import { tokenAPI, type APIToken, type TokenInput } from "../../tokens/api";
@@ -30,10 +31,18 @@ const loading = ref(true);
 const loadError = ref("");
 const operationBusy = ref(false);
 const formError = ref("");
+const actionError = ref("");
 const notice = ref("");
 const formOpen = ref(false);
 const editing = ref<APIToken | null>(null);
 const secret = ref("");
+
+const REVOKED_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
+
+function deleteAvailableAt(item: APIToken): number | null {
+  if (!item.revoked_at) return null;
+  return new Date(item.revoked_at).getTime() + REVOKED_DELETE_DELAY_MS;
+}
 
 const statusLabels: Record<TokenStatus, string> = {
   active: "使用中",
@@ -126,6 +135,7 @@ function closeForm() {
 async function save(input: TokenInput) {
   operationBusy.value = true;
   formError.value = "";
+  actionError.value = "";
   notice.value = "";
   try {
     if (editing.value) {
@@ -157,6 +167,7 @@ async function rotate(item: APIToken) {
     return;
   operationBusy.value = true;
   loadError.value = "";
+  actionError.value = "";
   notice.value = "";
   try {
     secret.value = (await tokenAPI.rotate(item.id)).token;
@@ -180,6 +191,7 @@ async function revoke(item: APIToken) {
     return;
   operationBusy.value = true;
   loadError.value = "";
+  actionError.value = "";
   notice.value = "";
   try {
     await tokenAPI.revoke(item.id);
@@ -187,6 +199,43 @@ async function revoke(item: APIToken) {
     await reloadTokens();
   } catch (reason) {
     loadError.value = reason instanceof Error ? reason.message : "撤销令牌失败";
+  } finally {
+    operationBusy.value = false;
+  }
+}
+
+async function remove(item: APIToken) {
+  actionError.value = "";
+  notice.value = "";
+  const availableAt = deleteAvailableAt(item);
+  if (availableAt === null) {
+    actionError.value = `仅已撤销的令牌可以删除`;
+    return;
+  }
+  if (Date.now() < availableAt) {
+    actionError.value = `“${item.name}”需在撤销满 24 小时后才能删除（预计 ${formatDate(new Date(availableAt).toISOString())} 后可删除）`;
+    return;
+  }
+  if (
+    !(await confirmAction(
+      `永久删除已撤销的令牌“${item.name}”？此操作不可恢复。`,
+      {
+        title: "删除访问令牌",
+        confirmButtonText: "删除令牌",
+        type: "error",
+      },
+    ))
+  )
+    return;
+  operationBusy.value = true;
+  loadError.value = "";
+  try {
+    await tokenAPI.remove(item.id);
+    notice.value = `已删除“${item.name}”`;
+    await reloadTokens();
+  } catch (reason) {
+    actionError.value =
+      reason instanceof Error ? reason.message : "删除令牌失败";
   } finally {
     operationBusy.value = false;
   }
@@ -266,6 +315,9 @@ onMounted(load);
       </div>
 
       <p v-if="notice" class="success-note" role="status">{{ notice }}</p>
+      <p v-if="actionError" class="form-error" role="alert">
+        {{ actionError }}
+      </p>
       <div v-if="loadError" class="load-error" role="alert">
         <p class="form-error">{{ loadError }}</p>
         <button class="secondary" @click="load()">重新加载</button>
@@ -337,14 +389,26 @@ onMounted(load);
               <RefreshCw />
             </button>
             <button
+              v-if="!item.revoked_at"
               type="button"
               class="icon-button danger-icon"
-              :disabled="operationBusy || Boolean(item.revoked_at)"
+              :disabled="operationBusy"
               :aria-label="`撤销 ${item.name}`"
               title="撤销令牌"
               @click="revoke(item)"
             >
               <Ban />
+            </button>
+            <button
+              v-else
+              type="button"
+              class="icon-button danger-icon"
+              :disabled="operationBusy"
+              :aria-label="`删除 ${item.name}`"
+              title="删除令牌（撤销满 24 小时后可删除）"
+              @click="remove(item)"
+            >
+              <Trash2 />
             </button>
           </div>
         </div>

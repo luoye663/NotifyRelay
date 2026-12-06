@@ -16,25 +16,28 @@ import (
 )
 
 const (
-	SessionCookieName = "notifyrelay_session"
-	CSRFCookieName    = "notifyrelay_csrf"
-	SessionAbsolute   = 12 * time.Hour
-	SessionIdle       = 2 * time.Hour
-	activityInterval  = time.Minute
-	lockDuration      = 5 * time.Minute
-	maxLoginFailures  = 5
-	maxFailureEntries = 10000
+	SessionCookieName       = "notifyrelay_session"
+	CSRFCookieName          = "notifyrelay_csrf"
+	SessionAbsolute         = 12 * time.Hour
+	SessionIdle             = 2 * time.Hour
+	RevokedTokenDeleteDelay = 24 * time.Hour
+	activityInterval        = time.Minute
+	lockDuration            = 5 * time.Minute
+	maxLoginFailures        = 5
+	maxFailureEntries       = 10000
 )
 
 var (
-	ErrSetupComplete      = errors.New("setup is already complete")
-	ErrInvalidCredentials = errors.New("invalid username or password")
-	ErrLoginLocked        = errors.New("login temporarily locked")
-	ErrUnauthorized       = errors.New("authentication required")
-	ErrCSRF               = errors.New("invalid CSRF token")
-	ErrNotFound           = errors.New("resource not found")
-	ErrTokenInvalid       = errors.New("invalid API token")
-	ErrScope              = errors.New("API token scope denied")
+	ErrSetupComplete       = errors.New("setup is already complete")
+	ErrInvalidCredentials  = errors.New("invalid username or password")
+	ErrLoginLocked         = errors.New("login temporarily locked")
+	ErrUnauthorized        = errors.New("authentication required")
+	ErrCSRF                = errors.New("invalid CSRF token")
+	ErrNotFound            = errors.New("resource not found")
+	ErrTokenInvalid        = errors.New("invalid API token")
+	ErrScope               = errors.New("API token scope denied")
+	ErrTokenNotRevoked     = errors.New("API token must be revoked before deletion")
+	ErrTokenDeleteCooldown = errors.New("revoked API token can only be deleted after 24 hours")
 )
 
 var ValidScopes = map[string]struct{}{
@@ -113,6 +116,7 @@ type Store interface {
 	UpdateAPIToken(context.Context, APIToken, Audit) error
 	RotateAPIToken(context.Context, APIToken, Audit) error
 	RevokeAPIToken(context.Context, string, Audit, time.Time) (bool, error)
+	DeleteAPIToken(context.Context, string, Audit, time.Time) error
 	APITokenByHash(context.Context, []byte) (APIToken, error)
 	TouchAPIToken(context.Context, string, time.Time) error
 }
@@ -565,6 +569,22 @@ func (s *Service) RevokeAPIToken(ctx context.Context, actor Session, id string, 
 		return false, err
 	}
 	return s.store.RevokeAPIToken(ctx, id, audit, now)
+}
+
+func (s *Service) DeleteAPIToken(ctx context.Context, actor Session, id string, client Client) error {
+	now := s.clock.Now()
+	audit, err := s.audit("admin", actor.UserID, "api_token.delete", "api_token", id, client, nil, now)
+	if err != nil {
+		return err
+	}
+	if err := s.store.DeleteAPIToken(ctx, id, audit, now.Add(-RevokedTokenDeleteDelay)); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.tokenActivity, id)
+	delete(s.tokenWrites, id)
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *Service) AuthenticateAPIToken(ctx context.Context, value string, requiredScopes ...string) (APIToken, error) {

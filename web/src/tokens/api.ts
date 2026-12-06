@@ -58,4 +58,8 @@ export const tokenAPI = {
       method: "POST",
       body: "{}",
     }),
+  remove: (id: string) =>
+    apiRequest<{ deleted: boolean }>(`/api-tokens/${id}`, {
+      method: "DELETE",
+    }),
 };

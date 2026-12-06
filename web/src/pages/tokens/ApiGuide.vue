@@ -3,7 +3,8 @@ import { computed, ref } from "vue";
 import { Check, Copy, ExternalLink, SquareTerminal } from "lucide-vue-next";
 import ApiCallDialog, { type APICallEndpoint } from "./ApiCallDialog.vue";
 
-type EndpointID = "simple-post" | "simple-get" | "single" | "batch" | "status";
+type EndpointID =
+  "simple-post" | "simple-get" | "single" | "single-text" | "batch" | "status";
 type GuideEndpoint = APICallEndpoint & {
   scope: string;
   description: string;
@@ -102,6 +103,32 @@ const endpoints: GuideEndpoint[] = [
     "tags": ["production", "deploy"],
     "metadata": {"version": "v1.4.0"}
   }'`,
+    response: `{
+  "data": {
+    "message_id": "01JZ...",
+    "status": "routed",
+    "delivery_count": 2,
+    "digest_target_count": 0,
+    "deduplicated": false
+  },
+  "request_id": "01JZ..."
+}`,
+  },
+  {
+    id: "single-text" as const,
+    method: "POST",
+    path: "/api/v1/messages",
+    name: "发送纯文本消息",
+    scope: "messages:send",
+    description:
+      "使用 Content-Type: text/plain 直接以请求体作为消息正文，无需 JSON 转义；标题、路由键等参数通过 URL 查询参数（或 X-* 请求头）传递。",
+    payloadKind: "text" as const,
+    defaultPayload: "api-v1 已成功发布。\n集群健康检查全部通过。",
+    curl: `curl --request POST '${baseURL}/api/v1/messages?title=%E9%83%A8%E7%BD%B2%E5%AE%8C%E6%88%90&route_key=operations&level=success&source=deploy&content_format=text' \\
+  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\
+  --header 'Content-Type: text/plain; charset=utf-8' \\
+  --header 'Idempotency-Key: deploy-production-v1.4.0' \\
+  --data-binary $'api-v1 已成功发布。\\n集群健康检查全部通过。'`,
     response: `{
   "data": {
     "message_id": "01JZ...",
@@ -213,6 +240,30 @@ const simpleMessageFields = [
   ["title", "string", "可选，最多 256 个字符"],
   ["content", "string", "必填且不能为空，最大 64 KiB"],
   ["route_key", "string", "可选，留空时使用令牌默认路由键"],
+];
+const plainTextMessageFields = [
+  ["Body", "text/plain", "必填且不能为空，原始请求体即消息正文，最大 64 KiB"],
+  [
+    "title / X-Title",
+    "query / header",
+    "可选，最多 256 个字符（中文推荐使用 URL 参数）",
+  ],
+  [
+    "route_key / X-Route-Key",
+    "query / header",
+    "可选，留空时使用令牌默认路由键",
+  ],
+  [
+    "level / X-Level",
+    "query / header",
+    "debug | info | success | warning | error | critical，默认 info",
+  ],
+  ["source / X-Source", "query / header", "可选，标识消息来源"],
+  [
+    "content_format / X-Content-Format",
+    "query / header",
+    "text | markdown，默认 text",
+  ],
 ];
 
 async function copyCode(key: string, value: string) {
@@ -340,7 +391,9 @@ async function copyCode(key: string, value: string) {
             <div
               v-for="field in selected.id.startsWith('simple')
                 ? simpleMessageFields
-                : messageFields"
+                : selected.id === 'single-text'
+                  ? plainTextMessageFields
+                  : messageFields"
               :key="field[0]"
             >
               <code>{{ field[0] }}</code

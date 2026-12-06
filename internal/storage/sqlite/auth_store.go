@@ -247,6 +247,34 @@ func (s AuthStore) RevokeAPIToken(ctx context.Context, id string, audit auth.Aud
 	})
 	return changed, err
 }
+func (s AuthStore) DeleteAPIToken(ctx context.Context, id string, audit auth.Audit, minRevokedBefore time.Time) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		var revokedAt sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT revoked_at_ms FROM api_tokens WHERE id=?`, id).Scan(&revokedAt); errors.Is(err, sql.ErrNoRows) {
+			return auth.ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if !revokedAt.Valid {
+			return auth.ErrTokenNotRevoked
+		}
+		if fromMillis(revokedAt.Int64).After(minRevokedBefore) {
+			return auth.ErrTokenDeleteCooldown
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET api_token_id=NULL WHERE api_token_id=?`, id); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE id=? AND revoked_at_ms IS NOT NULL`, id)
+		if err != nil {
+			return err
+		}
+		affected, _ := result.RowsAffected()
+		if affected == 0 {
+			return auth.ErrNotFound
+		}
+		return insertAudit(ctx, tx, audit)
+	})
+}
 func (s AuthStore) APITokenByHash(ctx context.Context, hash []byte) (auth.APIToken, error) {
 	row := s.DB.Read.QueryRowContext(ctx, apiTokenSelect+` WHERE token_hash=?`, hash)
 	item, err := scanAPIToken(row)

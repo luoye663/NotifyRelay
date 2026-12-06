@@ -367,6 +367,88 @@ func TestProtectedIngestReturnsExplicit503(t *testing.T) {
 	}
 }
 
+func TestPlainTextMessageIngest(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+
+	query := url.Values{
+		"title":          {"部署完成"},
+		"route_key":      {"immediate"},
+		"level":          {"warning"},
+		"source":         {"ci-pipeline"},
+		"content_format": {"markdown"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/messages?"+query.Encode(), strings.NewReader("**api-v1** 发布完成\n第二行日志"))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set("Idempotency-Key", "plain-text-1")
+	req.Header.Set("X-Title", "ignored-header-title")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("query plain text status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var title, content, format, level, source, routeKey string
+	if err := db.Read.QueryRow(`SELECT title,content,content_format,level,source,route_key FROM messages`).Scan(&title, &content, &format, &level, &source, &routeKey); err != nil {
+		t.Fatal(err)
+	}
+	if title != "部署完成" || content != "**api-v1** 发布完成\n第二行日志" || format != "markdown" || level != "warning" || source != "ci-pipeline" || routeKey != "immediate" {
+		t.Fatalf("persisted title=%q content=%q format=%q level=%q source=%q routeKey=%q", title, content, format, level, source, routeKey)
+	}
+
+	// Header fallback when query parameters are omitted
+	headerReq := httptest.NewRequest(http.MethodPost, "/messages", strings.NewReader("disk usage 92%"))
+	headerReq.Header.Set("Authorization", "Bearer "+token)
+	headerReq.Header.Set("Content-Type", "text/plain")
+	headerReq.Header.Set("X-Title", "Disk Alert")
+	headerReq.Header.Set("X-Route-Key", "immediate")
+	headerReq.Header.Set("X-Level", "error")
+	headerReq.Header.Set("X-Source", "node-exporter")
+	headerReq.Header.Set("X-Content-Format", "text")
+	headerRec := httptest.NewRecorder()
+	handler.ServeHTTP(headerRec, headerReq)
+	if headerRec.Code != http.StatusAccepted {
+		t.Fatalf("header plain text status=%d body=%s", headerRec.Code, headerRec.Body.String())
+	}
+	if err := db.Read.QueryRow(`SELECT title,content,content_format,level,source,route_key FROM messages ORDER BY rowid DESC LIMIT 1`).Scan(&title, &content, &format, &level, &source, &routeKey); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Disk Alert" || content != "disk usage 92%" || format != "text" || level != "error" || source != "node-exporter" || routeKey != "immediate" {
+		t.Fatalf("header persisted title=%q content=%q format=%q level=%q source=%q routeKey=%q", title, content, format, level, source, routeKey)
+	}
+}
+
+func TestPlainTextMessageValidationAndErrors(t *testing.T) {
+	handler, _, token := newHTTPIngestHarness(t, 1000)
+	tests := []struct {
+		name        string
+		path        string
+		contentType string
+		body        string
+		wantStatus  int
+		wantCode    string
+	}{
+		{name: "empty body", path: "/messages?route_key=immediate", contentType: "text/plain", body: "", wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
+		{name: "unknown query param", path: "/messages?foo=bar", contentType: "text/plain", body: "hello", wantStatus: http.StatusBadRequest, wantCode: "INVALID_QUERY"},
+		{name: "duplicate query param", path: "/messages?title=a&title=b", contentType: "text/plain", body: "hello", wantStatus: http.StatusBadRequest, wantCode: "INVALID_QUERY"},
+		{name: "invalid level", path: "/messages?level=fatal&route_key=immediate", contentType: "text/plain", body: "hello", wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
+		{name: "invalid content_format", path: "/messages?content_format=html&route_key=immediate", contentType: "text/plain", body: "hello", wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
+		{name: "unsupported media type", path: "/messages", contentType: "application/xml", body: "<msg/>", wantStatus: http.StatusUnsupportedMediaType, wantCode: "UNSUPPORTED_MEDIA_TYPE"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", test.contentType)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != test.wantStatus || !strings.Contains(rec.Body.String(), `"code":"`+test.wantCode+`"`) {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 type httpEmptyLoader struct{}
 
 func (httpEmptyLoader) LoadEnabled(context.Context) ([]routing.Rule, error) { return nil, nil }

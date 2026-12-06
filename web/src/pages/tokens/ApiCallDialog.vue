@@ -12,12 +12,18 @@ import {
 } from "lucide-vue-next";
 
 export type APICallEndpoint = {
-  id: "simple-post" | "simple-get" | "single" | "batch" | "status";
+  id:
+    | "simple-post"
+    | "simple-get"
+    | "single"
+    | "single-text"
+    | "batch"
+    | "status";
   method: "GET" | "POST";
   path: string;
   name: string;
   defaultPayload: string;
-  payloadKind: "form" | "json" | "none";
+  payloadKind: "form" | "json" | "text" | "none";
 };
 
 const props = defineProps<{ endpoint: APICallEndpoint }>();
@@ -31,6 +37,11 @@ type StoredParams = {
   messageID: string;
   idempotencyKey: string;
   alsoApplyRoutes: boolean;
+  title?: string;
+  routeKey?: string;
+  level?: string;
+  source?: string;
+  contentFormat?: string;
 };
 
 function storedToken() {
@@ -67,6 +78,12 @@ function storedParams(): StoredParams {
         typeof value.alsoApplyRoutes === "boolean"
           ? value.alsoApplyRoutes
           : defaults.alsoApplyRoutes,
+      title: typeof value.title === "string" ? value.title : "",
+      routeKey: typeof value.routeKey === "string" ? value.routeKey : "",
+      level: typeof value.level === "string" ? value.level : "",
+      source: typeof value.source === "string" ? value.source : "",
+      contentFormat:
+        typeof value.contentFormat === "string" ? value.contentFormat : "",
     };
   } catch {
     return defaults;
@@ -81,6 +98,11 @@ const payload = ref(initialParams.payload);
 const messageID = ref(initialParams.messageID);
 const idempotencyKey = ref(initialParams.idempotencyKey);
 const alsoApplyRoutes = ref(initialParams.alsoApplyRoutes);
+const title = ref(initialParams.title ?? "");
+const routeKey = ref(initialParams.routeKey ?? "");
+const level = ref(initialParams.level ?? "");
+const source = ref(initialParams.source ?? "");
+const contentFormat = ref(initialParams.contentFormat ?? "");
 const busy = ref(false);
 const error = ref("");
 const result = ref<{
@@ -97,10 +119,16 @@ let timer: number | undefined;
 const supportsRoutes = computed(
   () => props.endpoint.id === "single" || props.endpoint.id === "batch",
 );
-const supportsIdempotency = computed(() => props.endpoint.id === "single");
+const supportsIdempotency = computed(
+  () => props.endpoint.id === "single" || props.endpoint.id === "single-text",
+);
+const supportsPlainTextParams = computed(
+  () => props.endpoint.payloadKind === "text",
+);
 const payloadLabel = computed(() => {
   if (props.endpoint.id === "simple-get") return "查询参数";
   if (props.endpoint.payloadKind === "form") return "表单正文";
+  if (props.endpoint.payloadKind === "text") return "纯文本正文";
   return "JSON 正文";
 });
 
@@ -121,6 +149,13 @@ const requestURL = computed(() => {
       query.append(key, value),
     );
   }
+  if (supportsPlainTextParams.value) {
+    if (title.value) query.set("title", title.value);
+    if (routeKey.value.trim()) query.set("route_key", routeKey.value.trim());
+    if (level.value) query.set("level", level.value);
+    if (source.value.trim()) query.set("source", source.value.trim());
+    if (contentFormat.value) query.set("content_format", contentFormat.value);
+  }
   if (supportsRoutes.value && alsoApplyRoutes.value)
     query.set("also_apply_routes", "true");
   return `${resolvedPath.value}${query.size ? `?${query}` : ""}`;
@@ -133,6 +168,8 @@ const requestHeaders = computed(() => {
   ];
   if (props.endpoint.payloadKind === "json")
     headers.push("Content-Type: application/json");
+  if (props.endpoint.payloadKind === "text")
+    headers.push("Content-Type: text/plain; charset=utf-8");
   if (
     props.endpoint.payloadKind === "form" &&
     props.endpoint.id !== "simple-get"
@@ -175,15 +212,22 @@ function persistToken() {
 
 function persistParams() {
   try {
-    globalThis.sessionStorage?.setItem(
-      paramsStorageKey,
-      JSON.stringify({
-        payload: payload.value,
-        messageID: messageID.value,
-        idempotencyKey: idempotencyKey.value,
-        alsoApplyRoutes: alsoApplyRoutes.value,
-      } satisfies StoredParams),
-    );
+    const data: StoredParams = {
+      payload: payload.value,
+      messageID: messageID.value,
+      idempotencyKey: idempotencyKey.value,
+      alsoApplyRoutes: alsoApplyRoutes.value,
+      ...(supportsPlainTextParams.value
+        ? {
+            title: title.value,
+            routeKey: routeKey.value,
+            level: level.value,
+            source: source.value,
+            contentFormat: contentFormat.value,
+          }
+        : {}),
+    };
+    globalThis.sessionStorage?.setItem(paramsStorageKey, JSON.stringify(data));
   } catch {
     // Storage may be unavailable or full in privacy-restricted browser contexts.
   }
@@ -194,6 +238,11 @@ function resetParams() {
   messageID.value = "";
   idempotencyKey.value = "";
   alsoApplyRoutes.value = false;
+  title.value = "";
+  routeKey.value = "";
+  level.value = "";
+  source.value = "";
+  contentFormat.value = "";
   error.value = "";
   result.value = null;
   try {
@@ -241,6 +290,8 @@ function validate() {
     )
       return "表单只支持 title、content 和 route_key";
   }
+  if (props.endpoint.payloadKind === "text" && !payload.value)
+    return "纯文本正文不能为空";
   return "";
 }
 
@@ -261,6 +312,8 @@ async function send() {
     });
     if (props.endpoint.payloadKind === "json")
       headers.set("Content-Type", "application/json");
+    if (props.endpoint.payloadKind === "text")
+      headers.set("Content-Type", "text/plain; charset=utf-8");
     if (
       props.endpoint.payloadKind === "form" &&
       props.endpoint.id !== "simple-get"
@@ -322,9 +375,23 @@ function close() {
 }
 
 watch(token, persistToken, { flush: "sync" });
-watch([payload, messageID, idempotencyKey, alsoApplyRoutes], persistParams, {
-  flush: "sync",
-});
+watch(
+  [
+    payload,
+    messageID,
+    idempotencyKey,
+    alsoApplyRoutes,
+    title,
+    routeKey,
+    level,
+    source,
+    contentFormat,
+  ],
+  persistParams,
+  {
+    flush: "sync",
+  },
+);
 
 onBeforeUnmount(() => {
   controller?.abort();
@@ -420,6 +487,38 @@ onBeforeUnmount(() => {
         <label v-if="supportsIdempotency">
           <span>Idempotency-Key</span>
           <input v-model="idempotencyKey" placeholder="可选" />
+        </label>
+        <label v-if="supportsPlainTextParams">
+          <span>标题 (title)</span>
+          <input v-model="title" placeholder="可选，如：部署完成" />
+        </label>
+        <label v-if="supportsPlainTextParams">
+          <span>路由键 (route_key)</span>
+          <input v-model="routeKey" placeholder="可选，留空使用令牌默认" />
+        </label>
+        <label v-if="supportsPlainTextParams">
+          <span>级别 (level)</span>
+          <select v-model="level">
+            <option value="">默认 (info)</option>
+            <option value="debug">debug</option>
+            <option value="info">info</option>
+            <option value="success">success</option>
+            <option value="warning">warning</option>
+            <option value="error">error</option>
+            <option value="critical">critical</option>
+          </select>
+        </label>
+        <label v-if="supportsPlainTextParams">
+          <span>来源 (source)</span>
+          <input v-model="source" placeholder="可选，如：deploy" />
+        </label>
+        <label v-if="supportsPlainTextParams">
+          <span>正文格式 (content_format)</span>
+          <select v-model="contentFormat">
+            <option value="">默认 (text)</option>
+            <option value="text">text</option>
+            <option value="markdown">markdown</option>
+          </select>
         </label>
         <label v-if="supportsRoutes" class="check-row api-call-check">
           <input v-model="alsoApplyRoutes" type="checkbox" />同时应用路由

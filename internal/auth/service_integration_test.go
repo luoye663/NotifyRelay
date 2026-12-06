@@ -328,3 +328,49 @@ func TestAPITokenScopeMiddleware(t *testing.T) {
 		t.Fatalf("denied scope status = %d", recorder.Code)
 	}
 }
+
+func TestDeleteRevokedAPITokenAfter24Hours(t *testing.T) {
+	service, database, clock := newService(t)
+	ctx := context.Background()
+	_, credentials, err := service.Setup(ctx, "admin", "correct horse battery", auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, _, err := service.CreateAPIToken(ctx, credentials.Session, "cleanup-target", []string{"messages:send"}, nil, auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := clock.Now().UnixMilli()
+	if _, err := database.Write.ExecContext(ctx, `INSERT INTO messages(id,api_token_id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('msg-1',?,'req-1','hello','routed',?,?,?)`, item.ID, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteAPIToken(ctx, credentials.Session, item.ID, auth.Client{}); !errors.Is(err, auth.ErrTokenNotRevoked) {
+		t.Fatalf("delete active token err = %v, want ErrTokenNotRevoked", err)
+	}
+	if changed, err := service.RevokeAPIToken(ctx, credentials.Session, item.ID, auth.Client{}); err != nil || !changed {
+		t.Fatalf("RevokeAPIToken() = %v, %v", changed, err)
+	}
+	clock.Advance(24*time.Hour - time.Second)
+	if err := service.DeleteAPIToken(ctx, credentials.Session, item.ID, auth.Client{}); !errors.Is(err, auth.ErrTokenDeleteCooldown) {
+		t.Fatalf("delete before 24h err = %v, want ErrTokenDeleteCooldown", err)
+	}
+	clock.Advance(time.Second)
+	if err := service.DeleteAPIToken(ctx, credentials.Session, item.ID, auth.Client{RequestID: "token-delete"}); err != nil {
+		t.Fatalf("delete after 24h err = %v", err)
+	}
+	if err := service.DeleteAPIToken(ctx, credentials.Session, item.ID, auth.Client{}); !errors.Is(err, auth.ErrNotFound) {
+		t.Fatalf("delete already removed token err = %v, want ErrNotFound", err)
+	}
+	var tokenCount int
+	if err := database.Read.QueryRowContext(ctx, `SELECT count(*) FROM api_tokens WHERE id=?`, item.ID).Scan(&tokenCount); err != nil || tokenCount != 0 {
+		t.Fatalf("tokenCount=%d err=%v", tokenCount, err)
+	}
+	var messageTokenID *string
+	if err := database.Read.QueryRowContext(ctx, `SELECT api_token_id FROM messages WHERE id='msg-1'`).Scan(&messageTokenID); err != nil || messageTokenID != nil {
+		t.Fatalf("message api_token_id=%v err=%v", messageTokenID, err)
+	}
+	var auditCount int
+	if err := database.Read.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE action='api_token.delete' AND resource_id=?`, item.ID).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("auditCount=%d err=%v", auditCount, err)
+	}
+}

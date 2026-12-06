@@ -189,4 +189,56 @@ describe("ApiCallDialog", () => {
       sessionStorage.getItem("notifyrelay_api_debug_params:single"),
     ).toBeNull();
   });
+
+  it("sends a text/plain request with query parameters and raw body", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { message_id: "01JZTEXT", status: "routed" },
+          request_id: "request-text",
+        }),
+        {
+          status: 202,
+          statusText: "Accepted",
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wrapper = mountDialog({
+      id: "single-text",
+      method: "POST",
+      path: "/api/v1/messages",
+      name: "发送纯文本消息",
+      payloadKind: "text",
+      defaultPayload: "line 1\nline 2",
+    });
+
+    await wrapper
+      .get('input[placeholder="粘贴完整 API Token"]')
+      .setValue("nr_secret");
+    await wrapper
+      .get('input[placeholder="可选，如：部署完成"]')
+      .setValue("部署完成");
+    await wrapper
+      .get('input[placeholder="可选，留空使用令牌默认"]')
+      .setValue("operations");
+    await wrapper.findAll("select")[0]!.setValue("warning");
+    await wrapper.get('input[placeholder="可选，如：deploy"]').setValue("ci");
+    await wrapper.findAll("select")[1]!.setValue("markdown");
+    await wrapper.get('input[placeholder="可选"]').setValue("idem-text-1");
+    await wrapper.get("button.primary").trigger("click");
+    await flushPromises();
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      "/api/v1/messages?title=%E9%83%A8%E7%BD%B2%E5%AE%8C%E6%88%90&route_key=operations&level=warning&source=ci&content_format=markdown",
+    );
+    const headers = new globalThis.Headers(init.headers);
+    expect(headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+    expect(headers.get("Idempotency-Key")).toBe("idem-text-1");
+    expect(init.body).toBe("line 1\nline 2");
+  });
 });

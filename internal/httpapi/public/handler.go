@@ -141,8 +141,8 @@ func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request,
 }
 
 func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
-	var input ingest.MessageInput
-	if !decode(w, r, &input) {
+	input, ok := decodeMessage(w, r)
+	if !ok {
 		return
 	}
 	token, _ := auth.APITokenFromContext(r.Context())
@@ -156,6 +156,80 @@ func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
 	}
+}
+
+func decodeMessage(w http.ResponseWriter, r *http.Request) (ingest.MessageInput, bool) {
+	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if contentType == "" {
+		var input ingest.MessageInput
+		return input, decode(w, r, &input)
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		response.Error(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "仅支持 application/json 或 text/plain", nil)
+		return ingest.MessageInput{}, false
+	}
+	switch mediaType {
+	case "application/json":
+		var input ingest.MessageInput
+		return input, decode(w, r, &input)
+	case "text/plain":
+		return decodePlainTextMessage(w, r)
+	default:
+		response.Error(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "仅支持 application/json 或 text/plain", nil)
+		return ingest.MessageInput{}, false
+	}
+}
+
+func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.MessageInput, bool) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "查询参数不合法", nil)
+		return ingest.MessageInput{}, false
+	}
+	allowed := map[string]bool{
+		"title":             true,
+		"route_key":         true,
+		"level":             true,
+		"source":            true,
+		"content_format":    true,
+		"also_apply_routes": true,
+	}
+	for key, items := range values {
+		if !allowed[key] || len(items) != 1 {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "纯文本消息包含未知或重复查询参数", nil)
+			return ingest.MessageInput{}, false
+		}
+	}
+	body, readErr := io.ReadAll(r.Body)
+	if readErr != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(readErr, &tooLarge) {
+			response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "请求体过大", nil)
+		} else {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_BODY", "请求体读取失败", nil)
+		}
+		return ingest.MessageInput{}, false
+	}
+	content := string(body)
+	if content == "" {
+		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "消息参数不合法", map[string]string{"message": "content 不能为空"})
+		return ingest.MessageInput{}, false
+	}
+	paramOrHeader := func(queryKey, headerKey string) string {
+		if items, ok := values[queryKey]; ok && items[0] != "" {
+			return items[0]
+		}
+		return r.Header.Get(headerKey)
+	}
+	return ingest.MessageInput{
+		Title:         paramOrHeader("title", "X-Title"),
+		Content:       content,
+		ContentFormat: strings.TrimSpace(paramOrHeader("content_format", "X-Content-Format")),
+		Level:         strings.TrimSpace(paramOrHeader("level", "X-Level")),
+		Source:        strings.TrimSpace(paramOrHeader("source", "X-Source")),
+		RouteKey:      strings.TrimSpace(paramOrHeader("route_key", "X-Route-Key")),
+	}, true
 }
 func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
 	var request struct {

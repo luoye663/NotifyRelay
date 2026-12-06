@@ -196,4 +196,61 @@ describe("TokensPage", () => {
     expect(confirmAction).toHaveBeenCalledOnce();
     expect(revokeRequests).toBe(0);
   });
+
+  it("blocks deletion with a hint when a revoked token is within 24 hours", async () => {
+    let deleteRequests = 0;
+    const recentRevoked = new Date(
+      Date.now() - 2 * 60 * 60 * 1000,
+    ).toISOString();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/channels")) return response({ items: [] });
+        if (init?.method === "DELETE") deleteRequests += 1;
+        return response({
+          items: [token({ enabled: false, revoked_at: recentRevoked })],
+        });
+      }),
+    );
+
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.get('[aria-label="删除 生产环境部署"]').trigger("click");
+    await flushPromises();
+
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(deleteRequests).toBe(0);
+    expect(wrapper.text()).toContain("需在撤销满 24 小时后才能删除");
+  });
+
+  it("deletes a revoked token after 24 hours when confirmed", async () => {
+    let deleteRequests = 0;
+    confirmAction.mockResolvedValue(true);
+    const oldRevoked = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/channels")) return response({ items: [] });
+        if (init?.method === "DELETE") {
+          deleteRequests += 1;
+          return response({ deleted: true });
+        }
+        return response({
+          items:
+            deleteRequests > 0
+              ? []
+              : [token({ enabled: false, revoked_at: oldRevoked })],
+        });
+      }),
+    );
+
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.get('[aria-label="删除 生产环境部署"]').trigger("click");
+    await flushPromises();
+
+    expect(confirmAction).toHaveBeenCalledOnce();
+    expect(deleteRequests).toBe(1);
+    expect(wrapper.text()).toContain("已删除“生产环境部署”");
+  });
 });

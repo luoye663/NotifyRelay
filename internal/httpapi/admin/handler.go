@@ -144,6 +144,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Put("/api-tokens/{id}", h.updateToken)
 			r.Post("/api-tokens/{id}/rotate", h.rotateToken)
 			r.Post("/api-tokens/{id}/revoke", h.revokeToken)
+			r.Delete("/api-tokens/{id}", h.deleteToken)
 			r.Post("/channels", h.createChannel)
 			r.Put("/channels/{id}", h.updateChannel)
 			r.Post("/channels/{id}/enable", h.enableChannel)
@@ -486,6 +487,23 @@ func (h *Handler) revokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.JSON(w, r, http.StatusOK, map[string]bool{"revoked": true})
+}
+func (h *Handler) deleteToken(w http.ResponseWriter, r *http.Request) {
+	err := h.auth.DeleteAPIToken(r.Context(), currentSession(r), chi.URLParam(r, "id"), h.client(r))
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrNotFound):
+			apiError(w, r, http.StatusNotFound, "NOT_FOUND", "API Token 不存在")
+		case errors.Is(err, auth.ErrTokenNotRevoked):
+			apiError(w, r, http.StatusConflict, "TOKEN_NOT_REVOKED", "仅已撤销的 API Token 可以删除")
+		case errors.Is(err, auth.ErrTokenDeleteCooldown):
+			apiError(w, r, http.StatusConflict, "TOKEN_DELETE_COOLDOWN", "API Token 撤销满 24 小时后才能删除")
+		default:
+			internalError(w, r)
+		}
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 func (h *Handler) requireSession(next http.Handler) http.Handler {

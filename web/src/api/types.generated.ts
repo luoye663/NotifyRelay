@@ -190,7 +190,8 @@ export interface paths {
         get?: never;
         put: operations["updateAPIToken"];
         post?: never;
-        delete?: never;
+        /** @description Delete a revoked API token after at least 24 hours have elapsed since revocation. */
+        delete: operations["deleteAPIToken"];
         options?: never;
         head?: never;
         patch?: never;
@@ -973,6 +974,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Submit a message as application/json or text/plain. In text/plain mode, the raw request body is the message content, and title, route_key, level, source, and content_format may be supplied via URL query parameters (preferred) or X-Title, X-Route-Key, X-Level, X-Source, and X-Content-Format headers. */
         post: operations["ingestMessage"];
         delete?: never;
         options?: never;
@@ -1450,6 +1452,7 @@ export interface components {
         Message: {
             content: {
                 "application/json": components["schemas"]["MessageInput"];
+                "text/plain": string;
             };
         };
     };
@@ -1643,6 +1646,24 @@ export interface operations {
         requestBody: components["requestBodies"]["APIToken"];
         responses: {
             200: components["responses"]["Success"];
+        };
+    };
+    deleteAPIToken: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRF-Token": components["parameters"]["CSRF"];
+            };
+            path: {
+                id: components["parameters"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["Success"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     rotateAPIToken: {
@@ -2607,7 +2628,14 @@ export interface operations {
     };
     ingestMessage: {
         parameters: {
-            query?: never;
+            query?: {
+                title?: string;
+                route_key?: string;
+                level?: "debug" | "info" | "success" | "warning" | "error" | "critical";
+                source?: string;
+                content_format?: "text" | "markdown";
+                also_apply_routes?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2616,6 +2644,7 @@ export interface operations {
         responses: {
             202: components["responses"]["Success"];
             409: components["responses"]["Error"];
+            415: components["responses"]["Error"];
             422: components["responses"]["Error"];
             429: components["responses"]["Error"];
             503: components["responses"]["Error"];

@@ -32,7 +32,7 @@ curl --fail-with-body https://notifyrelay.example.com/api/v1/messages \
   --data '{"title":"Deploy complete","content":"api v1 is healthy","level":"success","source":"deploy","route_key":"operations"}'
 ```
 
-`POST /api/v1/messages` and `POST /api/v1/messages/batch` return `202` only after durable SQLite commit. Batch requests require `atomic: true` and 1-500 messages. A single request may use the `Idempotency-Key` header or body `idempotency_key`; reuse with different normalized content returns `409`. Direct `channel_ids` require direct-send scope and token allowlist permission. `also_apply_routes=true` requires the combined direct/routes scope.
+`POST /api/v1/messages` and `POST /api/v1/messages/batch` return `202` only after durable SQLite commit. `POST /api/v1/messages` also accepts `Content-Type: text/plain` (the raw body is used as non-empty `content`, while `title`, `route_key`, `level`, `source`, and `content_format` can be passed via URL query parameters or `X-Title` / `X-Route-Key` / `X-Level` / `X-Source` / `X-Content-Format` headers, with query parameters taking precedence). Batch requests require `atomic: true` and 1-500 messages. A single request may use the `Idempotency-Key` header or body `idempotency_key`; reuse with different normalized content returns `409`. Direct `channel_ids` require direct-send scope and token allowlist permission. `also_apply_routes=true` requires the combined direct/routes scope.
 
 For clients that only need the core fields, use the URL-encoded simple endpoint:
 

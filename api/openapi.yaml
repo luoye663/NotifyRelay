@@ -100,6 +100,16 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/APIToken" }
       responses:
         "200": { $ref: "#/components/responses/Success" }
+    delete:
+      operationId: deleteAPIToken
+      description: Delete a revoked API token after at least 24 hours have elapsed since revocation.
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/api-tokens/{id}/rotate:
     post:
       operationId: rotateAPIToken
@@ -742,11 +752,32 @@ paths:
   /api/v1/messages:
     post:
       operationId: ingestMessage
+      description: Submit a message as application/json or text/plain. In text/plain mode, the raw request body is the message content, and title, route_key, level, source, and content_format may be supplied via URL query parameters (preferred) or X-Title, X-Route-Key, X-Level, X-Source, and X-Content-Format headers.
       security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: title, in: query, schema: { type: string, maxLength: 256 } }
+        - {
+            name: route_key,
+            in: query,
+            schema: { type: string, maxLength: 256 },
+          }
+        - name: level
+          in: query
+          schema:
+            type: string
+            enum: [debug, info, success, warning, error, critical]
+        - { name: source, in: query, schema: { type: string, maxLength: 256 } }
+        - name: content_format
+          in: query
+          schema:
+            type: string
+            enum: [text, markdown]
+        - { name: also_apply_routes, in: query, schema: { type: boolean } }
       requestBody: { $ref: "#/components/requestBodies/Message" }
       responses:
         "202": { $ref: "#/components/responses/Success" }
         "409": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -991,6 +1022,11 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/MessageInput" }
+        text/plain:
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 65536
   schemas:
     SystemSettings:
       type: object
