@@ -1,0 +1,73 @@
+import { apiRequest } from "./client";
+
+export interface SecretState {
+  is_set: boolean;
+  masked: string;
+}
+
+export interface Channel {
+  id: string;
+  name: string;
+  provider_type: string;
+  provider_schema_version: number;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  config_version: number;
+  rate_per_second: number;
+  burst: number;
+  max_concurrency: number;
+  timeout_ms: number;
+  max_attempts: number;
+  health: { status: "unknown" | "healthy" | "degraded" | "error" };
+  secrets: Record<string, SecretState>;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+export interface ChannelQueueSummary {
+  pending_retry_count: number;
+  processing_count: number;
+  test_pending_count: number;
+}
+
+export interface DisableResult {
+  updated: boolean;
+  pending_policy: "cancel" | "retain";
+  cancelled_count: number;
+  retained_count: number;
+  processing_count: number;
+}
+
+export const channelAPI = {
+  list: () =>
+    apiRequest<{ items: Channel[] }>("/channels").then((r) => r.items),
+  create: (input: Record<string, unknown>) =>
+    apiRequest<Channel>("/channels", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  update: (id: string, input: Record<string, unknown>) =>
+    apiRequest<Channel>(`/channels/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  action: (
+    id: string,
+    action: "enable" | "disable" | "archive" | "clone" | "test",
+  ) =>
+    apiRequest<Record<string, unknown>>(`/channels/${id}/${action}`, {
+      method: "POST",
+      body: "{}",
+    }),
+  queueSummary: (id: string, signal?: AbortSignal) =>
+    apiRequest<ChannelQueueSummary>(
+      `/channels/${id}/queue-summary`,
+      signal ? { signal } : undefined,
+    ),
+  disable: (id: string, pendingPolicy: "cancel" | "retain") =>
+    apiRequest<DisableResult>(`/channels/${id}/disable`, {
+      method: "POST",
+      body: JSON.stringify({ pending_policy: pendingPolicy }),
+    }),
+};
