@@ -1,0 +1,1607 @@
+import * as React from "react";
+import { useSearchParams } from "react-router";
+import {
+  Archive,
+  ArrowLeft,
+  Copy,
+  Eye,
+  FileText,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { APIError } from "@/api/client";
+import { listProviderTypes, type ProviderDefinition } from "@/api/providers";
+import {
+  templateAPI,
+  type MessageTemplate,
+  type PreviewResult,
+  type TemplateDraft,
+  type VariableDefinition,
+} from "@/api/templates";
+import { useConfirm } from "@/contexts/confirm";
+import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  EmptyState,
+  ErrorAlert,
+  PageHeader,
+} from "@/components/shared/page-header";
+import { LifecycleBadge } from "@/components/shared/status-badge";
+
+type SampleMessage = {
+  id: string;
+  title: string;
+  content: string;
+  content_format: string;
+  level: string;
+  source: string;
+  route_key: string;
+  url: string;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  created_at: string;
+  scheduled_at: string;
+};
+
+type TemplateSource = "custom" | "builtin";
+
+const FORMAT_NAMES: Record<string, string> = {
+  text: "纯文本",
+  html: "HTML",
+  markdown: "Markdown",
+  markdown_v2: "MarkdownV2",
+  json: "JSON",
+  post: "飞书富文本",
+  card: "飞书卡片",
+  digest: "摘要",
+};
+
+const LEVELS = ["debug", "info", "success", "warning", "error", "critical"];
+
+function defaultSample(): SampleMessage {
+  return {
+    id: "preview-message",
+    title: "数据库延迟过高",
+    content: "p95 延迟超过 800ms",
+    content_format: "text",
+    level: "warning",
+    source: "monitoring",
+    route_key: "ops",
+    url: "https://example.invalid/incidents/42",
+    tags: ["env:prod", "service:api"],
+    metadata: { server: { name: "api-01" } },
+    created_at: "2026-08-01T00:00:00Z",
+    scheduled_at: "2026-08-01T00:00:00Z",
+  };
+}
+
+function emptyDraft(providerType = "fake"): TemplateDraft {
+  return {
+    name: "",
+    provider_type: providerType,
+    format: "text",
+    subject_template: "",
+    title_template: "{{ .Title }}",
+    body_template: "{{ .Content }}",
+    extra_template_fields: {},
+    variable_definitions: [],
+    enabled: true,
+  };
+}
+
+function zeroValue(type: VariableDefinition["type"]): unknown {
+  if (type === "number") return 0;
+  if (type === "boolean") return false;
+  if (type === "json") return null;
+  return "";
+}
+
+export function TemplatesPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const confirm = useConfirm();
+
+  const [items, setItems] = React.useState<MessageTemplate[]>([]);
+  const [providers, setProviders] = React.useState<ProviderDefinition[]>([]);
+  const [providerFilter, setProviderFilter] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<
+    "active" | "archived" | "all"
+  >("active");
+  const [searchText, setSearchText] = React.useState("");
+  const source: TemplateSource =
+    searchParams.get("source") === "builtin" ? "builtin" : "custom";
+
+  const [mode, setMode] = React.useState<"list" | "edit" | "builtin-preview">(
+    "list",
+  );
+  const [mobilePane, setMobilePane] = React.useState<"edit" | "preview">(
+    "edit",
+  );
+  const [editing, setEditing] = React.useState<MessageTemplate | null>(null);
+  const [draft, setDraft] = React.useState<TemplateDraft>(emptyDraft());
+  const [loading, setLoading] = React.useState(true);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  const [preview, setPreview] = React.useState<PreviewResult | null>(null);
+  const [previewError, setPreviewError] = React.useState("");
+  const [analyzeError, setAnalyzeError] = React.useState("");
+  const [analyzing, setAnalyzing] = React.useState(false);
+  const [sampleMode, setSampleMode] = React.useState<"form" | "json">("form");
+  const [sample, setSample] = React.useState<SampleMessage>(defaultSample);
+  const [sampleText, setSampleText] = React.useState(() =>
+    JSON.stringify(defaultSample(), null, 2),
+  );
+  const [customJSONValues, setCustomJSONValues] = React.useState<
+    Record<string, string>
+  >({});
+  const [defaultJSONValues, setDefaultJSONValues] = React.useState<
+    Record<string, string>
+  >({});
+
+  const analyzeControllerRef = React.useRef<AbortController | undefined>(
+    undefined,
+  );
+  const previewControllerRef = React.useRef<AbortController | undefined>(
+    undefined,
+  );
+  const analyzeSeqRef = React.useRef(0);
+  const previewSeqRef = React.useRef(0);
+
+  const isBuiltinPreview = mode === "builtin-preview";
+  const isWorkspace = mode !== "list";
+
+  const providerTypes = React.useMemo(
+    () =>
+      providers.length
+        ? providers
+        : [...new Set(items.map((item) => item.provider_type))].map(
+            (type) => ({ type, display_name: type }) as ProviderDefinition,
+          ),
+    [providers, items],
+  );
+
+  const supportedFormats = React.useMemo(() => {
+    if (draft.provider_type === "digest") return ["digest"];
+    const selectedProvider = providers.find(
+      (item) => item.type === draft.provider_type,
+    );
+    const formats = selectedProvider?.supported_formats ?? ["text"];
+    if (draft.provider_type === "feishu_robot") {
+      return [...new Set([...formats, "post", "card"])];
+    }
+    if (draft.provider_type === "telegram" && formats.includes("markdown")) {
+      return [...new Set([...formats, "markdown_v2"])];
+    }
+    return formats;
+  }, [providers, draft.provider_type]);
+
+  const load = React.useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [providerList, templateList] = await Promise.all([
+        listProviderTypes(),
+        templateAPI.list(),
+      ]);
+      setProviders(providerList);
+      setItems(templateList);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法加载模板");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const reloadTemplates = React.useCallback(async () => {
+    try {
+      setItems(await templateAPI.list());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法加载模板");
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load();
+    return () => {
+      analyzeControllerRef.current?.abort();
+      previewControllerRef.current?.abort();
+    };
+  }, [load]);
+
+  const setSource = (next: TemplateSource) => {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("source", next);
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const providerName = (type: string) =>
+    providers.find((item) => item.type === type)?.display_name ?? type;
+
+  const formatName = (format: string) => FORMAT_NAMES[format] ?? format;
+
+  const visibleItems = React.useMemo(() => {
+    const query = searchText.trim().toLowerCase();
+    return items.filter((item) => {
+      const sourceMatches =
+        source === "builtin" ? item.is_builtin : !item.is_builtin;
+      const statusMatches =
+        source === "builtin" ||
+        statusFilter === "all" ||
+        (statusFilter === "archived" ? !!item.archived_at : !item.archived_at);
+      return (
+        sourceMatches &&
+        statusMatches &&
+        (!providerFilter || item.provider_type === providerFilter) &&
+        (!query ||
+          item.name.toLowerCase().includes(query) ||
+          item.provider_type.toLowerCase().includes(query))
+      );
+    });
+  }, [items, source, statusFilter, providerFilter, searchText]);
+
+  const syncVariableValues = React.useCallback(
+    (
+      defs: VariableDefinition[],
+      baseSample: SampleMessage,
+      prevCustomJSON: Record<string, string>,
+      prevDefaultJSON: Record<string, string>,
+    ) => {
+      const nextMeta = { ...baseSample.metadata };
+      const nextCustomJSON = { ...prevCustomJSON };
+      const nextDefaultJSON = { ...prevDefaultJSON };
+      for (const def of defs) {
+        if (!(def.name in nextMeta)) {
+          nextMeta[def.name] = def.has_default
+            ? def.default
+            : zeroValue(def.type);
+        }
+        if (def.type === "json") {
+          if (!(def.name in nextCustomJSON)) {
+            nextCustomJSON[def.name] = JSON.stringify(
+              nextMeta[def.name] ?? null,
+              null,
+              2,
+            );
+          }
+          if (!(def.name in nextDefaultJSON)) {
+            nextDefaultJSON[def.name] = JSON.stringify(
+              def.default ?? null,
+              null,
+              2,
+            );
+          }
+        }
+      }
+      return {
+        nextSample: { ...baseSample, metadata: nextMeta },
+        nextCustomJSON,
+        nextDefaultJSON,
+      };
+    },
+    [],
+  );
+
+  const openEditor = (
+    item?: MessageTemplate,
+    nextMode: "edit" | "builtin-preview" = "edit",
+  ) => {
+    setEditing(item ?? null);
+    const defaultProvider = providers[0]?.type ?? "fake";
+    const initialDraft: TemplateDraft = item
+      ? {
+          name: item.name,
+          provider_type: item.provider_type,
+          format: item.format,
+          subject_template: item.subject_template,
+          title_template: item.title_template,
+          body_template: item.body_template,
+          extra_template_fields: { ...item.extra_template_fields },
+          variable_definitions: item.variable_definitions.map((v) => ({ ...v })),
+          enabled: item.enabled,
+        }
+      : (() => {
+          const d = emptyDraft(defaultProvider);
+          const p = providers.find((x) => x.type === defaultProvider);
+          if (p?.supported_formats?.[0]) d.format = p.supported_formats[0];
+          return d;
+        })();
+
+    const freshSample = defaultSample();
+    const { nextSample, nextCustomJSON, nextDefaultJSON } = syncVariableValues(
+      initialDraft.variable_definitions,
+      freshSample,
+      {},
+      {},
+    );
+
+    setDraft(initialDraft);
+    setSample(nextSample);
+    setSampleText(JSON.stringify(nextSample, null, 2));
+    setCustomJSONValues(nextCustomJSON);
+    setDefaultJSONValues(nextDefaultJSON);
+    setSampleMode("form");
+    setPreview(null);
+    setPreviewError("");
+    setAnalyzeError("");
+    setError("");
+    setMobilePane("edit");
+    setMode(nextMode);
+  };
+
+  const runAnalyze = React.useCallback(async (targetDraft: TemplateDraft) => {
+    analyzeControllerRef.current?.abort();
+    const controller = new AbortController();
+    analyzeControllerRef.current = controller;
+    const seq = ++analyzeSeqRef.current;
+    setAnalyzing(true);
+    setAnalyzeError("");
+    try {
+      const result = await templateAPI.analyze(targetDraft, controller.signal);
+      if (seq !== analyzeSeqRef.current || controller.signal.aborted) return false;
+      setDraft((prev) => {
+        const current = new Map(
+          prev.variable_definitions.map((v) => [v.name, v]),
+        );
+        const nextDefs: VariableDefinition[] = result.variables.map(
+          (name) =>
+            current.get(name) ?? {
+              name,
+              type: "text",
+              required: true,
+              has_default: false,
+            },
+        );
+        setSample((prevSample) => {
+          const nextMeta = { ...prevSample.metadata };
+          for (const def of nextDefs) {
+            if (!(def.name in nextMeta)) {
+              nextMeta[def.name] = def.has_default
+                ? def.default
+                : zeroValue(def.type);
+            }
+          }
+          return { ...prevSample, metadata: nextMeta };
+        });
+        return { ...prev, variable_definitions: nextDefs };
+      });
+      return true;
+    } catch (reason) {
+      if (seq !== analyzeSeqRef.current || controller.signal.aborted) return false;
+      setAnalyzeError(
+        reason instanceof APIError && reason.status === 405
+          ? "当前后端尚未加载模板变量接口，请重启 NotifyRelay 后端"
+          : reason instanceof Error
+            ? reason.message
+            : "无法分析模板变量",
+      );
+      setPreview(null);
+      setPreviewError("");
+      return false;
+    } finally {
+      if (analyzeControllerRef.current === controller) {
+        analyzeControllerRef.current = undefined;
+      }
+      if (seq === analyzeSeqRef.current) setAnalyzing(false);
+    }
+  }, []);
+
+  const buildNormalizedPayload = React.useCallback((): {
+    normalizedDraft: TemplateDraft;
+    message: SampleMessage;
+  } => {
+    const nextMeta = { ...sample.metadata };
+    const nextDefs = draft.variable_definitions.map((def) => {
+      const copy = { ...def };
+      if (copy.type === "json") {
+        nextMeta[copy.name] = JSON.parse(
+          customJSONValues[copy.name] || "null",
+        ) as unknown;
+        if (copy.has_default) {
+          copy.default = JSON.parse(
+            defaultJSONValues[copy.name] || "null",
+          ) as unknown;
+        }
+      }
+      if (!copy.has_default) delete copy.default;
+      return copy;
+    });
+
+    let message: SampleMessage = { ...sample, metadata: nextMeta };
+    if (sampleMode === "json") {
+      const parsed = JSON.parse(sampleText) as SampleMessage;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("示例消息必须是 JSON 对象");
+      }
+      if (!parsed.metadata || typeof parsed.metadata !== "object") {
+        parsed.metadata = {};
+      }
+      message = parsed;
+    }
+
+    return {
+      normalizedDraft: { ...draft, variable_definitions: nextDefs },
+      message,
+    };
+  }, [draft, sample, sampleMode, sampleText, customJSONValues, defaultJSONValues]);
+
+  const runPreview = React.useCallback(async () => {
+    if (analyzing || analyzeError) return;
+    previewControllerRef.current?.abort();
+    const controller = new AbortController();
+    previewControllerRef.current = controller;
+    const seq = ++previewSeqRef.current;
+    setPreviewError("");
+    try {
+      const { normalizedDraft, message } = buildNormalizedPayload();
+      const result = await templateAPI.preview(
+        normalizedDraft.provider_type,
+        normalizedDraft,
+        message as unknown as Record<string, unknown>,
+        controller.signal,
+      );
+      if (seq === previewSeqRef.current && !controller.signal.aborted) {
+        setPreview(result);
+      }
+    } catch (reason) {
+      if (seq === previewSeqRef.current && !controller.signal.aborted) {
+        setPreview(null);
+        setPreviewError(
+          reason instanceof Error ? reason.message : "预览失败",
+        );
+      }
+    } finally {
+      if (previewControllerRef.current === controller) {
+        previewControllerRef.current = undefined;
+      }
+    }
+  }, [analyzing, analyzeError, buildNormalizedPayload]);
+
+  const extraFieldsKey = JSON.stringify(draft.extra_template_fields);
+
+  // Debounced analyze when template bodies change in edit mode
+  React.useEffect(() => {
+    if (mode !== "edit") return;
+    const timer = window.setTimeout(() => {
+      void runAnalyze(draft);
+    }, 280);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    mode,
+    draft.subject_template,
+    draft.title_template,
+    draft.body_template,
+    extraFieldsKey,
+  ]);
+
+  // Debounced live preview
+  React.useEffect(() => {
+    if (!isWorkspace) return;
+    const timer = window.setTimeout(() => {
+      void runPreview();
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [isWorkspace, runPreview]);
+
+  const switchSampleMode = (next: "form" | "json") => {
+    if (next === sampleMode) return;
+    if (next === "json") {
+      try {
+        const { message } = buildNormalizedPayload();
+        setSampleText(JSON.stringify(message, null, 2));
+        setPreviewError("");
+      } catch {
+        setPreviewError("自定义 JSON 变量的值不合法");
+        return;
+      }
+    } else {
+      try {
+        const parsed = JSON.parse(sampleText) as SampleMessage;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("示例消息必须是 JSON 对象");
+        }
+        if (!parsed.metadata || typeof parsed.metadata !== "object") {
+          parsed.metadata = {};
+        }
+        const { nextSample, nextCustomJSON, nextDefaultJSON } =
+          syncVariableValues(
+            draft.variable_definitions,
+            parsed,
+            customJSONValues,
+            defaultJSONValues,
+          );
+        setSample(nextSample);
+        setCustomJSONValues(nextCustomJSON);
+        setDefaultJSONValues(nextDefaultJSON);
+        setPreviewError("");
+      } catch (reason) {
+        setPreviewError(
+          reason instanceof Error ? reason.message : "示例消息 JSON 不合法",
+        );
+        return;
+      }
+    }
+    setSampleMode(next);
+  };
+
+  const handleSave = async () => {
+    if (!draft.name.trim() || !draft.body_template) {
+      setError("名称和正文模板不能为空");
+      return;
+    }
+    if (analyzeError) {
+      setError("请先修正模板变量或语法错误");
+      return;
+    }
+    let normalizedDraft: TemplateDraft;
+    try {
+      normalizedDraft = buildNormalizedPayload().normalizedDraft;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "默认值不合法");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      if (editing) await templateAPI.update(editing.id, normalizedDraft);
+      else await templateAPI.create(normalizedDraft);
+      toast.success(editing ? "模板已更新" : "模板已创建");
+      setMode("list");
+      await reloadTemplates();
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "保存失败";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAction = async (
+    item: MessageTemplate,
+    name: "clone" | "archive",
+  ) => {
+    if (name === "archive") {
+      const ok = await confirm({
+        title: "归档模板",
+        description: `归档“${item.name}”？该模板将停止参与新的消息投递。`,
+        confirmText: "归档",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await templateAPI.action(item.id, name);
+      toast.success(name === "clone" ? "模板已克隆，可编辑副本" : "模板已归档");
+      if (name === "archive") setStatusFilter("archived");
+      await reloadTemplates();
+      if (name === "clone" && "id" in result) {
+        setSource("custom");
+        openEditor(result, "edit");
+      }
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "操作失败";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (item: MessageTemplate) => {
+    if (!item.can_delete) return;
+    const ok = await confirm({
+      title: "永久删除模板",
+      description: `永久删除“${item.name}”？此操作不可恢复，审计记录仍会保留。`,
+      confirmText: "永久删除",
+      destructive: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError("");
+    try {
+      await templateAPI.remove(item.id);
+      toast.success("模板已永久删除");
+      await reloadTemplates();
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "删除失败";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateVariableDef = (
+    name: string,
+    updater: (def: VariableDefinition) => VariableDefinition,
+  ) => {
+    setDraft((prev) => ({
+      ...prev,
+      variable_definitions: prev.variable_definitions.map((d) =>
+        d.name === name ? updater(d) : d,
+      ),
+    }));
+  };
+
+  const customCount = items.filter((i) => !i.is_builtin).length;
+  const builtinCount = items.filter((i) => i.is_builtin).length;
+
+  return (
+    <section className="space-y-6">
+      <PageHeader
+        eyebrow="编排 / 消息模板"
+        title={
+          mode === "list"
+            ? "消息模板"
+            : mode === "builtin-preview"
+              ? "预览内置模板"
+              : editing
+                ? "编辑模板"
+                : "新建模板"
+        }
+        description={
+          mode === "list"
+            ? "管理通知内容、格式与运行时 Go Template 变量。"
+            : mode === "builtin-preview"
+              ? "查看系统内置模板，并使用示例消息验证渲染结果。"
+              : "配置模板内容，实时验证示例消息输出。"
+        }
+        actions={
+          <>
+            {mode !== "list" && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setMode("list");
+                  setEditing(null);
+                  setError("");
+                  setPreviewError("");
+                }}
+              >
+                <ArrowLeft />
+                返回列表
+              </Button>
+            )}
+            {mode === "edit" && (
+              <Button disabled={busy} onClick={() => void handleSave()}>
+                {busy ? <Loader2 className="animate-spin" /> : <Save />}
+                {busy ? "保存中..." : "保存模板"}
+              </Button>
+            )}
+            {mode === "builtin-preview" && editing && (
+              <Button
+                disabled={busy}
+                onClick={() => void handleAction(editing, "clone")}
+              >
+                <Copy />
+                克隆并编辑
+              </Button>
+            )}
+            {mode === "list" && (
+              <Button onClick={() => openEditor(undefined, "edit")}>
+                <Plus />
+                新建模板
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      <ErrorAlert message={error} />
+
+      {mode === "list" ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Tabs
+              value={source}
+              onValueChange={(v) => setSource(v as TemplateSource)}
+            >
+              <TabsList>
+                <TabsTrigger value="custom">
+                  自定义模板
+                  <span className="ml-1 font-mono text-[11px] opacity-75 tabular-nums">
+                    {customCount}
+                  </span>
+                </TabsTrigger>
+                <TabsTrigger value="builtin">
+                  内置模板
+                  <span className="ml-1 font-mono text-[11px] opacity-75 tabular-nums">
+                    {builtinCount}
+                  </span>
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            {source === "custom" && (
+              <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-xs">
+                {(
+                  [
+                    ["active", "当前"],
+                    ["archived", "已归档"],
+                    ["all", "全部"],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setStatusFilter(val)}
+                    className={cn(
+                      "cursor-pointer rounded px-2.5 py-1 font-medium transition-colors",
+                      statusFilter === val
+                        ? "bg-card text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card p-3">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={searchText}
+                placeholder="搜索模板名称或提供方"
+                className="pl-8"
+                onChange={(e) => setSearchText(e.target.value)}
+              />
+            </div>
+            <div className="w-48">
+              <NativeSelect
+                aria-label="筛选提供方"
+                value={providerFilter}
+                onChange={(e) => setProviderFilter(e.target.value)}
+              >
+                <option value="">全部提供方</option>
+                {providerTypes.map((p) => (
+                  <option key={p.type} value={p.type}>
+                    {p.display_name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <span className="ml-auto font-mono text-xs text-muted-foreground tabular-nums">
+              {visibleItems.length} 个模板
+            </span>
+          </div>
+
+          {loading ? (
+            <div className="space-y-2.5">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-16 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : visibleItems.length === 0 ? (
+            <EmptyState
+              icon={<FileText className="size-4" />}
+              title={
+                source === "custom" && !searchText && !providerFilter
+                  ? "还没有自定义模板"
+                  : "没有符合条件的模板"
+              }
+              description={
+                source === "custom"
+                  ? "可以新建模板，或从内置模板克隆后按需调整。"
+                  : "尝试清除筛选条件。"
+              }
+              action={
+                source === "custom" && (
+                  <Button size="sm" onClick={() => openEditor(undefined, "edit")}>
+                    <Plus />
+                    新建模板
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-border bg-card">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2.5 font-medium">模板</th>
+                    <th className="px-4 py-2.5 font-medium">提供方</th>
+                    <th className="px-4 py-2.5 font-medium">状态</th>
+                    <th className="px-4 py-2.5 text-right font-medium">引用</th>
+                    <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {visibleItems.map((item) => {
+                    const archived = Boolean(item.archived_at);
+                    return (
+                      <tr
+                        key={item.id}
+                        className={cn(
+                          "transition-colors hover:bg-muted/35",
+                          archived && "opacity-65",
+                        )}
+                      >
+                        <td className="px-4 py-3">
+                          <p className="font-medium text-foreground">
+                            {item.name}
+                          </p>
+                          <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                            v{item.version} · {formatName(item.format)}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="text-xs font-medium text-foreground">
+                            {providerName(item.provider_type)}
+                          </p>
+                          <p className="font-mono text-[11px] text-muted-foreground">
+                            {item.provider_type}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <LifecycleBadge
+                            state={
+                              archived
+                                ? "archived"
+                                : item.enabled
+                                  ? "enabled"
+                                  : "disabled"
+                            }
+                            label={
+                              archived
+                                ? "已归档"
+                                : item.enabled
+                                  ? "已启用"
+                                  : "已停用"
+                            }
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs text-muted-foreground tabular-nums">
+                          {item.reference_count}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1">
+                            {item.is_builtin && (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                title="预览模板"
+                                aria-label="预览模板"
+                                disabled={busy}
+                                onClick={() =>
+                                  openEditor(item, "builtin-preview")
+                                }
+                              >
+                                <Eye />
+                              </Button>
+                            )}
+                            {!item.is_builtin && !archived && (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                title="编辑模板"
+                                aria-label="编辑模板"
+                                disabled={busy}
+                                onClick={() => openEditor(item, "edit")}
+                              >
+                                <Pencil />
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              title="克隆模板"
+                              aria-label="克隆模板"
+                              disabled={busy || archived}
+                              onClick={() => void handleAction(item, "clone")}
+                            >
+                              <Copy />
+                            </Button>
+                            {!item.is_builtin && !archived && (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                title="归档模板"
+                                aria-label="归档模板"
+                                disabled={busy}
+                                onClick={() => void handleAction(item, "archive")}
+                              >
+                                <Archive />
+                              </Button>
+                            )}
+                            {!item.is_builtin && archived && (
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                className="hover:text-rose-600 dark:hover:text-rose-400"
+                                title={
+                                  item.can_delete
+                                    ? "永久删除模板"
+                                    : `存在 ${item.deletion_reference_count} 条路由或历史引用，无法永久删除`
+                                }
+                                aria-label="永久删除模板"
+                                disabled={busy || !item.can_delete}
+                                onClick={() => void handleDelete(item)}
+                              >
+                                <Trash2 />
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Mobile pane toggle */}
+          <div className="flex rounded-md border border-border bg-muted/60 p-0.5 text-xs lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobilePane("edit")}
+              className={cn(
+                "flex-1 cursor-pointer rounded py-1.5 font-medium",
+                mobilePane === "edit"
+                  ? "bg-card text-foreground shadow-2xs"
+                  : "text-muted-foreground",
+              )}
+            >
+              {isBuiltinPreview ? "模板定义" : "编辑模板"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobilePane("preview")}
+              className={cn(
+                "flex-1 cursor-pointer rounded py-1.5 font-medium",
+                mobilePane === "preview"
+                  ? "bg-card text-foreground shadow-2xs"
+                  : "text-muted-foreground",
+              )}
+            >
+              实时预览
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+            {/* Left pane: template form */}
+            <div
+              className={cn(
+                "space-y-4",
+                mobilePane !== "edit" && "hidden lg:block",
+              )}
+            >
+              <Card>
+                <CardHeader>
+                  <CardTitle>基本信息</CardTitle>
+                  <CardDescription>
+                    提供方和格式决定模板最终生成的消息结构。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label htmlFor="tpl-name">模板名称 *</Label>
+                    <Input
+                      id="tpl-name"
+                      readOnly={isBuiltinPreview}
+                      maxLength={128}
+                      placeholder="例如：生产环境延迟告警"
+                      value={draft.name}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, name: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tpl-provider">服务提供方</Label>
+                    <NativeSelect
+                      id="tpl-provider"
+                      disabled={Boolean(editing) || isBuiltinPreview}
+                      value={draft.provider_type}
+                      onChange={(e) => {
+                        const nextProvider = e.target.value;
+                        const p = providers.find(
+                          (x) => x.type === nextProvider,
+                        );
+                        const nextFormats =
+                          nextProvider === "digest"
+                            ? ["digest"]
+                            : (p?.supported_formats ?? ["text"]);
+                        setDraft((prev) => ({
+                          ...prev,
+                          provider_type: nextProvider,
+                          format: nextFormats.includes(prev.format)
+                            ? prev.format
+                            : (nextFormats[0] ?? "text"),
+                        }));
+                      }}
+                    >
+                      {providerTypes.map((p) => (
+                        <option key={p.type} value={p.type}>
+                          {p.display_name}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tpl-format">消息格式</Label>
+                    <NativeSelect
+                      id="tpl-format"
+                      disabled={Boolean(editing) || isBuiltinPreview}
+                      value={draft.format}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, format: e.target.value }))
+                      }
+                    >
+                      {supportedFormats.map((f) => (
+                        <option key={f} value={f}>
+                          {formatName(f)}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div className="flex items-center justify-between rounded-md border border-border bg-muted/30 px-3 py-2.5 sm:col-span-2">
+                    <div>
+                      <p className="text-xs font-medium text-foreground">
+                        启用状态
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {draft.enabled ? "保存后可用于投递" : "暂不用于投递"}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={draft.enabled}
+                      disabled={isBuiltinPreview}
+                      onCheckedChange={(checked) =>
+                        setDraft((p) => ({ ...p, enabled: checked }))
+                      }
+                    />
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>模板内容</CardTitle>
+                  <CardDescription>
+                    使用 Go Template 语法组合消息字段和自定义变量。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tpl-subject">
+                      主题模板{" "}
+                      <span className="font-normal text-muted-foreground">
+                        （主要用于邮件主题，可留空）
+                      </span>
+                    </Label>
+                    <Input
+                      id="tpl-subject"
+                      readOnly={isBuiltinPreview}
+                      className="font-mono text-xs"
+                      placeholder="{{ .Title }}"
+                      value={draft.subject_template}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          subject_template: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tpl-title">
+                      标题模板{" "}
+                      <span className="font-normal text-muted-foreground">
+                        （支持标题的平台会使用此内容）
+                      </span>
+                    </Label>
+                    <Input
+                      id="tpl-title"
+                      readOnly={isBuiltinPreview}
+                      className="font-mono text-xs"
+                      placeholder="{{ .Title }}"
+                      value={draft.title_template}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          title_template: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="tpl-body">正文模板 *</Label>
+                    <Textarea
+                      id="tpl-body"
+                      readOnly={isBuiltinPreview}
+                      spellCheck={false}
+                      className="min-h-[220px] font-mono text-xs leading-relaxed"
+                      value={draft.body_template}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          body_template: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>自定义变量</CardTitle>
+                  <CardDescription>
+                    在模板中输入{" "}
+                    <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
+                      {"{{ .Content1 }}"}
+                    </code>{" "}
+                    后会自动识别并生成变量配置。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <ErrorAlert message={analyzeError} />
+                  {!analyzeError && draft.variable_definitions.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      当前模板只使用内置变量。
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {draft.variable_definitions.map((def) => (
+                        <div
+                          key={def.name}
+                          className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <code className="text-xs font-semibold text-foreground">
+                                .{def.name}
+                              </code>
+                              <p className="font-mono text-[11px] text-muted-foreground">
+                                metadata.{def.name}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-3">
+                              <div className="w-28">
+                                <NativeSelect
+                                  disabled={isBuiltinPreview}
+                                  value={def.type}
+                                  className="h-8 text-xs"
+                                  onChange={(e) => {
+                                    const nextType = e.target
+                                      .value as VariableDefinition["type"];
+                                    const z = zeroValue(nextType);
+                                    updateVariableDef(def.name, (d) => ({
+                                      ...d,
+                                      type: nextType,
+                                      default: d.has_default ? z : undefined,
+                                    }));
+                                    setSample((s) => ({
+                                      ...s,
+                                      metadata: { ...s.metadata, [def.name]: z },
+                                    }));
+                                    if (nextType === "json") {
+                                      setCustomJSONValues((p) => ({
+                                        ...p,
+                                        [def.name]: "null",
+                                      }));
+                                      setDefaultJSONValues((p) => ({
+                                        ...p,
+                                        [def.name]: "null",
+                                      }));
+                                    }
+                                  }}
+                                >
+                                  <option value="text">文本</option>
+                                  <option value="number">数字</option>
+                                  <option value="boolean">布尔值</option>
+                                  <option value="json">JSON</option>
+                                </NativeSelect>
+                              </div>
+                              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                                <Checkbox
+                                  checked={def.required}
+                                  disabled={isBuiltinPreview}
+                                  onCheckedChange={(checked) =>
+                                    updateVariableDef(def.name, (d) => ({
+                                      ...d,
+                                      required: checked === true,
+                                    }))
+                                  }
+                                />
+                                必填
+                              </label>
+                              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                                <Checkbox
+                                  checked={def.has_default}
+                                  disabled={isBuiltinPreview}
+                                  onCheckedChange={(checked) => {
+                                    const has = checked === true;
+                                    updateVariableDef(def.name, (d) => ({
+                                      ...d,
+                                      has_default: has,
+                                      default: has
+                                        ? zeroValue(d.type)
+                                        : undefined,
+                                    }));
+                                    if (has && def.type === "json") {
+                                      setDefaultJSONValues((p) => ({
+                                        ...p,
+                                        [def.name]: "null",
+                                      }));
+                                    }
+                                  }}
+                                />
+                                默认值
+                              </label>
+                            </div>
+                          </div>
+
+                          {def.has_default && (
+                            <div className="space-y-1">
+                              <Label className="text-[11px] text-muted-foreground">
+                                缺失时使用
+                              </Label>
+                              {def.type === "json" ? (
+                                <Textarea
+                                  readOnly={isBuiltinPreview}
+                                  className="min-h-[68px] font-mono text-xs"
+                                  value={defaultJSONValues[def.name] ?? "null"}
+                                  onChange={(e) =>
+                                    setDefaultJSONValues((p) => ({
+                                      ...p,
+                                      [def.name]: e.target.value,
+                                    }))
+                                  }
+                                />
+                              ) : def.type === "boolean" ? (
+                                <NativeSelect
+                                  disabled={isBuiltinPreview}
+                                  value={String(Boolean(def.default))}
+                                  onChange={(e) =>
+                                    updateVariableDef(def.name, (d) => ({
+                                      ...d,
+                                      default: e.target.value === "true",
+                                    }))
+                                  }
+                                >
+                                  <option value="true">true</option>
+                                  <option value="false">false</option>
+                                </NativeSelect>
+                              ) : (
+                                <Input
+                                  type={
+                                    def.type === "number" ? "number" : "text"
+                                  }
+                                  readOnly={isBuiltinPreview}
+                                  value={String(def.default ?? "")}
+                                  onChange={(e) =>
+                                    updateVariableDef(def.name, (d) => ({
+                                      ...d,
+                                      default:
+                                        def.type === "number"
+                                          ? Number(e.target.value)
+                                          : e.target.value,
+                                    }))
+                                  }
+                                />
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Right pane: live preview */}
+            <aside
+              className={cn(
+                "space-y-4",
+                mobilePane !== "preview" && "hidden lg:block",
+              )}
+            >
+              <Card className="sticky top-18">
+                <CardHeader className="flex flex-row items-start justify-between gap-2">
+                  <div>
+                    <CardTitle>实时预览</CardTitle>
+                    <CardDescription className="font-mono tabular-nums">
+                      {preview
+                        ? `${preview.character_length} 字符 · ${preview.byte_length} 字节`
+                        : "修改模板或示例自动渲染"}
+                    </CardDescription>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    title="刷新预览"
+                    aria-label="刷新预览"
+                    onClick={async () => {
+                      const ok =
+                        mode === "edit" ? await runAnalyze(draft) : true;
+                      if (ok) await runPreview();
+                    }}
+                  >
+                    <RefreshCw className={cn(analyzing && "animate-spin")} />
+                  </Button>
+                </CardHeader>
+
+                <CardContent className="space-y-4">
+                  <details className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+                    <summary className="cursor-pointer font-medium text-foreground">
+                      模板内置变量说明
+                    </summary>
+                    <div className="mt-2 space-y-1.5 text-muted-foreground">
+                      <p>
+                        <code>.Title</code> 标题 · <code>.Content</code> 正文 ·{" "}
+                        <code>.Level</code> 级别 · <code>.Source</code> 来源 ·{" "}
+                        <code>.RouteKey</code> 路由键 · <code>.URL</code> 链接
+                      </p>
+                      <p>
+                        自定义变量 <code>.Content1</code> 严格读取{" "}
+                        <code>metadata.Content1</code>。JSON 模板请使用{" "}
+                        <code>{"{{ json .Content1 }}"}</code>。
+                      </p>
+                    </div>
+                  </details>
+
+                  {/* Sample message editor */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold text-foreground">
+                        示例消息
+                      </h4>
+                      <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => switchSampleMode("form")}
+                          className={cn(
+                            "cursor-pointer rounded px-2 py-0.5 font-medium",
+                            sampleMode === "form"
+                              ? "bg-card text-foreground shadow-2xs"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          表单
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => switchSampleMode("json")}
+                          className={cn(
+                            "cursor-pointer rounded px-2 py-0.5 font-medium",
+                            sampleMode === "json"
+                              ? "bg-card text-foreground shadow-2xs"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          JSON
+                        </button>
+                      </div>
+                    </div>
+
+                    {sampleMode === "form" ? (
+                      <div className="space-y-2.5">
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">
+                            标题{" "}
+                            <code className="text-muted-foreground">.Title</code>
+                          </Label>
+                          <Input
+                            className="h-8 text-xs"
+                            value={sample.title}
+                            onChange={(e) =>
+                              setSample((s) => ({
+                                ...s,
+                                title: e.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">
+                            正文{" "}
+                            <code className="text-muted-foreground">
+                              .Content
+                            </code>
+                          </Label>
+                          <Textarea
+                            className="min-h-[64px] text-xs"
+                            value={sample.content}
+                            onChange={(e) =>
+                              setSample((s) => ({
+                                ...s,
+                                content: e.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <Label className="text-[11px]">级别</Label>
+                            <NativeSelect
+                              className="h-8 text-xs"
+                              value={sample.level}
+                              onChange={(e) =>
+                                setSample((s) => ({
+                                  ...s,
+                                  level: e.target.value,
+                                }))
+                              }
+                            >
+                              {LEVELS.map((l) => (
+                                <option key={l} value={l}>
+                                  {l}
+                                </option>
+                              ))}
+                            </NativeSelect>
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-[11px]">来源</Label>
+                            <Input
+                              className="h-8 text-xs"
+                              value={sample.source}
+                              onChange={(e) =>
+                                setSample((s) => ({
+                                  ...s,
+                                  source: e.target.value,
+                                }))
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">路由键</Label>
+                          <Input
+                            className="h-8 font-mono text-xs"
+                            value={sample.route_key}
+                            onChange={(e) =>
+                              setSample((s) => ({
+                                ...s,
+                                route_key: e.target.value,
+                              }))
+                            }
+                          />
+                        </div>
+
+                        {draft.variable_definitions.length > 0 && (
+                          <div className="space-y-2 border-t border-border pt-2.5">
+                            <p className="text-[11px] font-semibold text-muted-foreground">
+                              自定义变量值
+                            </p>
+                            {draft.variable_definitions.map((def) => (
+                              <div key={def.name} className="space-y-1">
+                                <Label className="font-mono text-[11px]">
+                                  metadata.{def.name}
+                                </Label>
+                                {def.type === "json" ? (
+                                  <Textarea
+                                    className="min-h-[60px] font-mono text-xs"
+                                    value={
+                                      customJSONValues[def.name] ?? "null"
+                                    }
+                                    onChange={(e) =>
+                                      setCustomJSONValues((p) => ({
+                                        ...p,
+                                        [def.name]: e.target.value,
+                                      }))
+                                    }
+                                  />
+                                ) : def.type === "boolean" ? (
+                                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                                    <Checkbox
+                                      checked={Boolean(
+                                        sample.metadata[def.name],
+                                      )}
+                                      onCheckedChange={(checked) =>
+                                        setSample((s) => ({
+                                          ...s,
+                                          metadata: {
+                                            ...s.metadata,
+                                            [def.name]: checked === true,
+                                          },
+                                        }))
+                                      }
+                                    />
+                                    <code className="text-xs">
+                                      {sample.metadata[def.name]
+                                        ? "true"
+                                        : "false"}
+                                    </code>
+                                  </label>
+                                ) : (
+                                  <Input
+                                    className="h-8 text-xs"
+                                    type={
+                                      def.type === "number" ? "number" : "text"
+                                    }
+                                    value={String(
+                                      sample.metadata[def.name] ?? "",
+                                    )}
+                                    onChange={(e) =>
+                                      setSample((s) => ({
+                                        ...s,
+                                        metadata: {
+                                          ...s.metadata,
+                                          [def.name]:
+                                            def.type === "number"
+                                              ? Number(e.target.value)
+                                              : e.target.value,
+                                        },
+                                      }))
+                                    }
+                                  />
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <Textarea
+                        spellCheck={false}
+                        className="min-h-[180px] font-mono text-xs"
+                        value={sampleText}
+                        onChange={(e) => setSampleText(e.target.value)}
+                      />
+                    )}
+                  </div>
+
+                  <ErrorAlert message={previewError} />
+
+                  {preview?.warning && (
+                    <Badge variant="warning" className="w-full justify-start py-1.5 whitespace-normal">
+                      {preview.warning}
+                    </Badge>
+                  )}
+
+                  <div className="space-y-1.5 border-t border-border pt-3">
+                    <h4 className="text-xs font-semibold text-foreground">
+                      输出结果
+                    </h4>
+                    {preview ? (
+                      <pre className="max-h-[300px] overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100">
+                        {JSON.stringify(preview.payload, null, 2)}
+                      </pre>
+                    ) : (
+                      <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                        填写示例消息后将在这里显示输出。
+                      </p>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            </aside>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
