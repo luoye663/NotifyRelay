@@ -24,7 +24,6 @@ import {
 import { useEventInvalidation } from "@/hooks/use-event-invalidation";
 import { displayStatus, formatBytes, formatDate, statusTone } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
@@ -45,11 +44,11 @@ const RANGES: Array<{ value: RuntimeRange; label: string }> = [
 ];
 
 const BAR_COLORS: Record<string, string> = {
-  success: "bg-emerald-500",
-  warning: "bg-amber-500",
-  danger: "bg-rose-500",
-  info: "bg-blue-500",
-  neutral: "bg-zinc-400 dark:bg-zinc-500",
+  success: "bg-emerald-600 dark:bg-emerald-500",
+  warning: "bg-amber-600 dark:bg-amber-500",
+  danger: "bg-red-600 dark:bg-rose-500",
+  info: "bg-indigo-600 dark:bg-blue-500",
+  neutral: "bg-slate-400 dark:bg-zinc-500",
 };
 
 export function DashboardPage() {
@@ -180,15 +179,15 @@ export function DashboardPage() {
         title="消息流概览"
         description="从接入、排队到外部投递，实时掌控当前消息链路与系统运行状态。"
         actions={
-          <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs shadow-2xs">
+          <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs">
             <span className="relative flex size-2">
               {connected && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
               )}
               <span
                 className={cn(
                   "relative inline-flex size-2 rounded-full",
-                  connected ? "bg-emerald-500" : "bg-amber-500",
+                  connected ? "bg-emerald-600 dark:bg-emerald-500" : "bg-amber-600 dark:bg-amber-500",
                 )}
               />
             </span>
@@ -204,7 +203,7 @@ export function DashboardPage() {
       {data?.storage_protected && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 shadow-2xs dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
         >
           <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <div>
@@ -218,12 +217,12 @@ export function DashboardPage() {
 
       {loading ? (
         <div className="space-y-4" aria-busy="true">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
             {Array.from({ length: 3 }).map((_, i) => (
               <Skeleton key={i} className="h-28 w-full rounded-lg" />
             ))}
           </div>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-24 w-full rounded-lg" />
             ))}
@@ -232,22 +231,22 @@ export function DashboardPage() {
         </div>
       ) : data ? (
         <>
-          {/* Primary traffic KPIs */}
+          {/* Primary traffic KPIs — clean white cards in light mode, tinted console accents in dark mode */}
           <div
             aria-label="消息链路核心指标"
             className="grid grid-cols-1 gap-3.5 sm:grid-cols-3"
           >
-            <Card className="border-t-2 border-t-blue-500/75">
+            <Card className="dark:border-t-2 dark:border-t-blue-500/75">
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
                     1 小时接入
                   </span>
-                  <span className="flex size-7 items-center justify-center rounded-md bg-blue-500/10 text-blue-600 ring-1 ring-blue-500/15 dark:text-blue-400">
-                    <Radio className="size-3.5" />
+                  <span className="flex size-7 items-center justify-center rounded-md text-slate-500 dark:bg-blue-500/10 dark:text-blue-400 dark:ring-1 dark:ring-blue-500/15">
+                    <Radio className="size-4" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-foreground tabular-nums">
+                <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-foreground not-italic tabular-nums">
                   {data.ingest["1h"].toLocaleString()}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -256,17 +255,17 @@ export function DashboardPage() {
               </CardContent>
             </Card>
 
-            <Card className="border-t-2 border-t-indigo-500/75">
+            <Card className="dark:border-t-2 dark:border-t-indigo-500/75">
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
                     24 小时接入
                   </span>
-                  <span className="flex size-7 items-center justify-center rounded-md bg-indigo-500/10 text-indigo-600 ring-1 ring-indigo-500/15 dark:text-indigo-400">
-                    <Activity className="size-3.5" />
+                  <span className="flex size-7 items-center justify-center rounded-md text-slate-500 dark:bg-indigo-500/10 dark:text-indigo-400 dark:ring-1 dark:ring-indigo-500/15">
+                    <Activity className="size-4" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-foreground tabular-nums">
+                <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-foreground not-italic tabular-nums">
                   {data.ingest["24h"].toLocaleString()}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -277,10 +276,9 @@ export function DashboardPage() {
 
             <Card
               className={cn(
-                "border-t-2",
                 data.pending > 0
-                  ? "border-t-amber-500 bg-amber-50/40 dark:bg-amber-500/5"
-                  : "border-t-emerald-500/75",
+                  ? "border-amber-300 bg-amber-50/40 dark:border-amber-500/30 dark:border-t-2 dark:border-t-amber-500 dark:bg-amber-500/5"
+                  : "dark:border-t-2 dark:border-t-emerald-500/75",
               )}
             >
               <CardContent className="pt-4">
@@ -290,33 +288,33 @@ export function DashboardPage() {
                   </span>
                   <span
                     className={cn(
-                      "flex size-7 items-center justify-center rounded-md ring-1",
+                      "flex size-7 items-center justify-center rounded-md",
                       data.pending > 0
-                        ? "bg-amber-500/12 text-amber-600 ring-amber-500/20 dark:text-amber-400"
-                        : "bg-emerald-500/10 text-emerald-600 ring-emerald-500/15 dark:text-emerald-400",
+                        ? "text-amber-600 dark:bg-amber-500/12 dark:text-amber-400 dark:ring-1 dark:ring-amber-500/20"
+                        : "text-slate-500 dark:bg-emerald-500/10 dark:text-emerald-400 dark:ring-1 dark:ring-emerald-500/15",
                     )}
                   >
-                    <Layers className="size-3.5" />
+                    <Layers className="size-4" />
                   </span>
                 </div>
                 <p
                   className={cn(
-                    "mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums",
+                    "mt-2 font-mono text-3xl font-semibold tracking-tight not-italic tabular-nums",
                     data.pending > 0
-                      ? "text-amber-700 dark:text-amber-400"
+                      ? "text-amber-600 dark:text-amber-400"
                       : "text-foreground",
                   )}
                 >
                   {data.pending.toLocaleString()}
                 </p>
-                <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                <p className="mt-1 font-mono text-xs text-muted-foreground not-italic tabular-nums">
                   最早待处理：{formatDate(data.oldest_pending_at)}
                 </p>
               </CardContent>
             </Card>
           </div>
 
-          {/* System resources row */}
+          {/* System resources row — neutral slate icons in light mode */}
           <div
             aria-label="系统运行资源"
             className="grid grid-cols-2 gap-3.5 lg:grid-cols-4"
@@ -327,14 +325,14 @@ export function DashboardPage() {
                   <span className="text-xs font-medium text-muted-foreground">
                     数据库 / WAL
                   </span>
-                  <span className="flex size-6 items-center justify-center rounded bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                  <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-sky-500/10 dark:text-sky-400">
                     <Database className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold tabular-nums">
+                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
                   {formatBytes(data.database_bytes)}
                 </p>
-                <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                <p className="font-mono text-[11px] text-muted-foreground not-italic tabular-nums">
                   {formatBytes(data.wal_bytes)} WAL
                 </p>
               </CardContent>
@@ -346,11 +344,11 @@ export function DashboardPage() {
                   <span className="text-xs font-medium text-muted-foreground">
                     磁盘可用
                   </span>
-                  <span className="flex size-6 items-center justify-center rounded bg-violet-500/10 text-violet-600 dark:text-violet-400">
+                  <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-violet-500/10 dark:text-violet-400">
                     <HardDrive className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold tabular-nums">
+                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
                   {formatBytes(data.disk_free_bytes)}
                 </p>
                 <p className="text-[11px] text-muted-foreground">实例数据卷</p>
@@ -363,11 +361,11 @@ export function DashboardPage() {
                   <span className="text-xs font-medium text-muted-foreground">
                     CPU 占用
                   </span>
-                  <span className="flex size-6 items-center justify-center rounded bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                  <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-blue-500/10 dark:text-blue-400">
                     <Cpu className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold tabular-nums">
+                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
                   {runtimeData?.current
                     ? `${runtimeData.current.cpu_percent.toFixed(1)}%`
                     : "--"}
@@ -382,16 +380,16 @@ export function DashboardPage() {
                   <span className="text-xs font-medium text-muted-foreground">
                     内存占用
                   </span>
-                  <span className="flex size-6 items-center justify-center rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                  <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-indigo-500/10 dark:text-indigo-400">
                     <MemoryStick className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold tabular-nums">
+                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
                   {runtimeData?.current
                     ? formatBytes(runtimeData.current.memory_rss_bytes)
                     : "--"}
                 </p>
-                <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                <p className="font-mono text-[11px] text-muted-foreground not-italic tabular-nums">
                   {runtimeData?.current
                     ? `Go 堆 ${formatBytes(runtimeData.current.memory_heap_bytes)}`
                     : "等待采样"}
@@ -400,24 +398,24 @@ export function DashboardPage() {
             </Card>
           </div>
 
-          {/* Wide-screen Bento Row: Runtime Chart + Digest Compression */}
+          {/* Balanced Bento Row: Runtime Chart (8 cols) + Compact Digest & Delivery Distribution stacked (4 cols) */}
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             <Card className="xl:col-span-8">
-              <CardHeader className="flex flex-col gap-3 border-b border-border/70 pb-4 sm:flex-row sm:items-center sm:justify-between">
+              <CardHeader className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <p className="font-mono text-[11px] font-medium text-indigo-600 uppercase dark:text-indigo-400">
-                    RUNTIME TELEMETRY
+                  <p className="text-[11px] font-medium text-muted-foreground uppercase dark:font-mono dark:text-indigo-400">
+                    运行时指标
                   </p>
                   <CardTitle className="mt-0.5">内存与 GC 历史</CardTitle>
                   {runtimeData?.current && (
-                    <CardDescription className="font-mono tabular-nums">
+                    <CardDescription className="font-mono not-italic tabular-nums">
                       最近采样 {formatDate(runtimeData.current.sampled_at)}
                     </CardDescription>
                   )}
                 </div>
                 <div
                   aria-label="运行历史范围"
-                  className="inline-flex w-fit items-center rounded-md border border-border bg-muted/70 p-0.5"
+                  className="inline-flex w-fit items-center rounded-md border border-border bg-muted p-0.5"
                 >
                   {RANGES.map((range) => (
                     <button
@@ -426,9 +424,9 @@ export function DashboardPage() {
                       aria-pressed={runtimeRange === range.value}
                       onClick={() => setRuntimeRange(range.value)}
                       className={cn(
-                        "cursor-pointer rounded px-2.5 py-1 font-mono text-xs font-medium transition-colors",
+                        "cursor-pointer rounded px-2.5 py-1 font-mono text-xs font-medium not-italic transition-colors",
                         runtimeRange === range.value
-                          ? "bg-card text-foreground shadow-2xs ring-1 ring-border/70"
+                          ? "bg-card text-indigo-700 ring-1 ring-border dark:text-foreground"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -443,172 +441,170 @@ export function DashboardPage() {
               </CardContent>
             </Card>
 
-            <Card
-              aria-label="摘要压缩数据"
-              className="flex flex-col justify-between xl:col-span-4"
-            >
-              <CardHeader className="border-b border-border/70 pb-4">
-                <div className="flex items-center justify-between">
+            <div className="flex flex-col gap-4 xl:col-span-4">
+              {/* Compact Digest Compression — zero nested cards, zero vertical void */}
+              <Card aria-label="摘要压缩数据">
+                <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
                   <div>
-                    <p className="font-mono text-[11px] font-medium text-purple-600 uppercase dark:text-purple-400">
-                      DIGEST AGGREGATION
-                    </p>
-                    <CardTitle className="mt-0.5">摘要压缩效能</CardTitle>
+                    <CardTitle>摘要压缩效能</CardTitle>
+                    <CardDescription>
+                      高频重复消息自动聚合降噪统计
+                    </CardDescription>
                   </div>
-                  <span className="flex size-8 items-center justify-center rounded-md bg-purple-500/10 text-purple-600 ring-1 ring-purple-500/15 dark:text-purple-400">
-                    <Boxes className="size-4" />
-                  </span>
-                </div>
-                <CardDescription>
-                  聚合窗口将高频重复事件合并为单条摘要推送。
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="flex flex-1 flex-col justify-between gap-4 pt-5">
-                <div className="rounded-lg border border-border bg-muted/45 p-4 text-center">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    当前压缩比
-                  </p>
-                  <p className="mt-1.5 font-mono text-3xl font-semibold tracking-tight text-foreground tabular-nums">
-                    {(digestStats?.compression_ratio ?? 0).toFixed(1)}
-                    <span className="text-lg text-muted-foreground">:1</span>
-                  </p>
-                  <Badge variant="info" className="mt-2 font-mono">
-                    聚合降噪
-                  </Badge>
-                </div>
-
-                <dl className="grid grid-cols-2 gap-3">
-                  <div className="rounded-lg border border-border bg-field/70 px-3.5 py-3">
-                    <dt className="text-[11px] text-muted-foreground">
-                      原始摘要消息
-                    </dt>
-                    <dd className="mt-1 font-mono text-xl font-semibold text-foreground tabular-nums">
-                      {(digestStats?.raw_item_count ?? 0).toLocaleString()}
-                    </dd>
-                  </div>
-                  <div className="rounded-lg border border-border bg-field/70 px-3.5 py-3">
-                    <dt className="text-[11px] text-muted-foreground">
-                      摘要输出投递
-                    </dt>
-                    <dd className="mt-1 font-mono text-xl font-semibold text-foreground tabular-nums">
-                      {(digestStats?.output_deliveries ?? 0).toLocaleString()}
-                    </dd>
-                  </div>
-                </dl>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Deliveries & Channels Grid */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between border-b border-border/70 pb-3.5">
-                <div>
-                  <CardTitle>投递状态分布</CardTitle>
-                  <CardDescription>
-                    按生命周期统计当前投递任务（共{" "}
-                    <span className="font-mono tabular-nums">
-                      {totalDeliveries.toLocaleString()}
-                    </span>{" "}
-                    条）
-                  </CardDescription>
-                </div>
-                <span className="flex size-7 items-center justify-center rounded-md bg-emerald-500/10 text-emerald-600 ring-1 ring-emerald-500/15 dark:text-emerald-400">
-                  <Activity className="size-3.5" />
-                </span>
-              </CardHeader>
-              <CardContent className="pt-3">
-                {deliveryEntries.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-muted-foreground">
-                    暂无投递记录
-                  </p>
-                ) : (
-                  <dl className="space-y-3">
-                    {deliveryEntries.map(([status, count]) => {
-                      const pct =
-                        totalDeliveries > 0
-                          ? Math.max(2, Math.round((count / totalDeliveries) * 100))
-                          : 0;
-                      const tone = statusTone(status);
-                      return (
-                        <div key={status} className="space-y-1.5">
-                          <div className="flex items-center justify-between text-xs">
-                            <dt>
-                              <StatusBadge status={status} />
-                            </dt>
-                            <dd className="font-mono font-medium text-foreground tabular-nums">
-                              {count.toLocaleString()}
-                              <span className="ml-1.5 text-[11px] text-muted-foreground">
-                                ({totalDeliveries > 0 ? Math.round((count / totalDeliveries) * 100) : 0}%)
-                              </span>
-                            </dd>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                            <div
-                              className={cn(
-                                "h-full rounded-full transition-all",
-                                BAR_COLORS[tone] ?? BAR_COLORS.neutral,
-                              )}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+                  <Boxes className="size-4 text-slate-500 dark:text-purple-400" />
+                </CardHeader>
+                <CardContent className="p-0">
+                  <dl className="grid grid-cols-3 divide-x divide-border">
+                    <div className="px-4 py-3.5">
+                      <dt className="text-[11px] text-muted-foreground">
+                        压缩比
+                      </dt>
+                      <dd className="mt-1 font-mono text-lg font-semibold text-indigo-600 not-italic tabular-nums dark:text-foreground">
+                        {(digestStats?.compression_ratio ?? 0).toFixed(1)}:1
+                      </dd>
+                    </div>
+                    <div className="px-4 py-3.5">
+                      <dt className="text-[11px] text-muted-foreground">
+                        原始消息
+                      </dt>
+                      <dd className="mt-1 font-mono text-lg font-semibold text-foreground not-italic tabular-nums">
+                        {(digestStats?.raw_item_count ?? 0).toLocaleString()}
+                      </dd>
+                    </div>
+                    <div className="px-4 py-3.5">
+                      <dt className="text-[11px] text-muted-foreground">
+                        摘要投递
+                      </dt>
+                      <dd className="mt-1 font-mono text-lg font-semibold text-foreground not-italic tabular-nums">
+                        {(digestStats?.output_deliveries ?? 0).toLocaleString()}
+                      </dd>
+                    </div>
                   </dl>
-                )}
-              </CardContent>
-            </Card>
+                </CardContent>
+              </Card>
 
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between border-b border-border/70 pb-3.5">
-                <div>
-                  <CardTitle>通道健康状态</CardTitle>
-                  <CardDescription>
-                    已配置通知通道的实时可用性与提供方
-                  </CardDescription>
-                </div>
-                <span className="flex size-7 items-center justify-center rounded-md bg-sky-500/10 text-sky-600 ring-1 ring-sky-500/15 dark:text-sky-400">
-                  <Send className="size-3.5" />
-                </span>
-              </CardHeader>
-              <CardContent className="pt-2">
-                {data.channels.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-muted-foreground">
-                    暂无通道
-                  </p>
-                ) : (
-                  <div className="divide-y divide-border/80">
-                    {data.channels.map((ch) => {
-                      const health = String(ch.health_status ?? "unknown");
-                      return (
-                        <div
-                          key={String(ch.id)}
-                          className="flex items-center justify-between gap-3 py-2.5 text-sm"
-                        >
-                          <div className="flex min-w-0 items-center gap-3">
-                            <HealthDot status={health} />
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-foreground">
-                                {String(ch.name)}
-                              </p>
-                              <p className="truncate font-mono text-[11px] text-muted-foreground">
-                                {String(ch.provider_type)}
-                              </p>
+              {/* Delivery Status Distribution paired directly under Digest to fill right column naturally */}
+              <Card className="flex-1">
+                <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
+                  <div>
+                    <CardTitle>投递状态分布</CardTitle>
+                    <CardDescription>
+                      共{" "}
+                      <span className="font-mono not-italic tabular-nums">
+                        {totalDeliveries.toLocaleString()}
+                      </span>{" "}
+                      条投递任务
+                    </CardDescription>
+                  </div>
+                  <Activity className="size-4 text-slate-500 dark:text-emerald-400" />
+                </CardHeader>
+                <CardContent className="pt-3.5">
+                  {deliveryEntries.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-muted-foreground">
+                      暂无投递记录
+                    </p>
+                  ) : (
+                    <dl className="space-y-3">
+                      {deliveryEntries.map(([status, count]) => {
+                        const pct =
+                          totalDeliveries > 0
+                            ? Math.max(
+                                2,
+                                Math.round((count / totalDeliveries) * 100),
+                              )
+                            : 0;
+                        const tone = statusTone(status);
+                        return (
+                          <div key={status} className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <dt>
+                                <StatusBadge status={status} />
+                              </dt>
+                              <dd className="font-mono font-medium text-foreground not-italic tabular-nums">
+                                {count.toLocaleString()}
+                                <span className="ml-1.5 text-[11px] text-muted-foreground">
+                                  (
+                                  {totalDeliveries > 0
+                                    ? Math.round(
+                                        (count / totalDeliveries) * 100,
+                                      )
+                                    : 0}
+                                  %)
+                                </span>
+                              </dd>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                              <div
+                                className={cn(
+                                  "h-full rounded-full transition-all",
+                                  BAR_COLORS[tone] ?? BAR_COLORS.neutral,
+                                )}
+                                style={{ width: `${pct}%` }}
+                              />
                             </div>
                           </div>
-                          <StatusBadge
-                            status={health}
-                            label={displayStatus(health)}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                        );
+                      })}
+                    </dl>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
           </div>
+
+          {/* Channel Health Panel — full width multi-column grid */}
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
+              <div>
+                <CardTitle>通道健康状态</CardTitle>
+                <CardDescription>
+                  已配置通知通道的实时可用性与服务提供方
+                </CardDescription>
+              </div>
+              <Send className="size-4 text-slate-500 dark:text-sky-400" />
+            </CardHeader>
+            <CardContent className="p-0">
+              {data.channels.length === 0 ? (
+                <p className="py-10 text-center text-xs text-muted-foreground">
+                  暂无通道
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-y-0 xl:grid-cols-3">
+                  {data.channels.map((ch, idx) => {
+                    const health = String(ch.health_status ?? "unknown");
+                    return (
+                      <div
+                        key={String(ch.id)}
+                        className={cn(
+                          "flex items-center justify-between gap-3 px-5 py-3.5 text-sm transition-colors hover:bg-gray-50 dark:hover:bg-muted/35",
+                          idx > 0 && "md:border-t md:border-border",
+                          idx < 2 && "md:border-t-0",
+                          idx < 3 && "xl:border-t-0",
+                          "md:border-r md:border-border/70 md:last:border-r-0",
+                        )}
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <HealthDot status={health} />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-foreground">
+                              {String(ch.name)}
+                            </p>
+                            <p className="truncate font-mono text-[11px] text-muted-foreground not-italic">
+                              {String(ch.provider_type)}
+                            </p>
+                          </div>
+                        </div>
+                        <StatusBadge
+                          status={health}
+                          label={displayStatus(health)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </>
       ) : null}
     </section>

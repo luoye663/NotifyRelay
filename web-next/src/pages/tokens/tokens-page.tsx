@@ -265,29 +265,29 @@ export function TokensPage() {
               {
                 label: "全部令牌",
                 val: counts.total,
-                border: "border-t-blue-500/70",
+                darkBorder: "dark:border-t-2 dark:border-t-blue-500/70",
                 text: "text-foreground",
               },
               {
                 label: "使用中",
                 val: counts.active,
-                border: "border-t-emerald-500/75",
-                text: "text-emerald-700 dark:text-emerald-400",
+                darkBorder: "dark:border-t-2 dark:border-t-emerald-500/75",
+                text: "text-emerald-600 dark:text-emerald-400",
               },
               {
                 label: "已停用",
                 val: counts.disabled,
-                border: "border-t-amber-500/75",
-                text: "text-amber-700 dark:text-amber-400",
+                darkBorder: "dark:border-t-2 dark:border-t-amber-500/75",
+                text: "text-amber-600 dark:text-amber-400",
               },
               {
                 label: "过期或撤销",
                 val: counts.unavailable,
-                border: "border-t-rose-500/70",
-                text: "text-rose-700 dark:text-rose-400",
+                darkBorder: "dark:border-t-2 dark:border-t-rose-500/70",
+                text: "text-red-600 dark:text-rose-400",
               },
             ].map((stat) => (
-              <Card key={stat.label} className={`border-t-2 ${stat.border}`}>
+              <Card key={stat.label} className={stat.darkBorder}>
                 <CardContent className="pt-4">
                   <p className="text-xs font-medium text-muted-foreground">
                     {stat.label}
@@ -371,9 +371,9 @@ export function TokensPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-[var(--shadow-card)]">
+            <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-border bg-muted/75 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                   <tr>
                     <th className="px-4 py-2.5 font-medium">令牌</th>
                     <th className="px-4 py-2.5 font-medium">权限与限流</th>
@@ -389,7 +389,7 @@ export function TokensPage() {
                     return (
                       <tr
                         key={item.id}
-                        className="transition-colors even:bg-muted/20 hover:bg-blue-500/[0.045]"
+                        className="transition-colors hover:bg-gray-50 dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]"
                       >
                         <td className="px-4 py-3">
                           <p className="font-medium text-foreground">

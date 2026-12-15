@@ -110,10 +110,10 @@ export function RuntimeHistoryChart({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="flex flex-wrap items-center gap-3 text-xs">
         {[
           { key: "rss", label: "RSS 内存 (MiB)", dot: "bg-indigo-600 dark:bg-indigo-400" },
-          { key: "heap", label: "Go 堆 (MiB)", dot: "bg-sky-600 dark:bg-sky-400" },
+          { key: "heap", label: "Go 堆 (MiB)", dot: "bg-slate-500 dark:bg-sky-400" },
           { key: "gc", label: "GC 暂停 (ms)", dot: "bg-amber-600 dark:bg-amber-400" },
         ].map((item) => (
           <button
@@ -121,7 +121,7 @@ export function RuntimeHistoryChart({
             type="button"
             onClick={() => toggleSeries(item.key)}
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-foreground/85 transition-colors hover:bg-accent hover:text-foreground",
+              "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground dark:border dark:border-border/70 dark:bg-muted/40 dark:px-2.5 dark:py-1",
               hidden[item.key] && "opacity-40 line-through",
             )}
           >
@@ -132,11 +132,11 @@ export function RuntimeHistoryChart({
       </div>
 
       {points.length === 0 ? (
-        <div className="flex h-[250px] items-center justify-center rounded-lg border border-dashed border-border bg-muted/25 text-xs text-muted-foreground">
+        <div className="flex h-[250px] items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground dark:bg-muted/25">
           暂无运行采样数据
         </div>
       ) : (
-        <div className="relative w-full overflow-hidden rounded-lg border border-border/60 bg-field/60 p-2">
+        <div className="relative w-full overflow-hidden dark:rounded-lg dark:border dark:border-border/60 dark:bg-field/60 dark:p-2">
           <svg
             viewBox={`0 0 ${width} ${height}`}
             className="h-[250px] w-full select-none"
@@ -246,8 +246,8 @@ export function RuntimeHistoryChart({
                 <path
                   d={buildPath((p) => p.heapMiB, yMem)}
                   fill="none"
-                  className="stroke-sky-600 dark:stroke-sky-400"
-                  strokeWidth={1.85}
+                  className="stroke-slate-500 dark:stroke-sky-400"
+                  strokeWidth={1.75}
                   strokeLinejoin="round"
                 />
               </g>

@@ -219,9 +219,9 @@ export function AuditPage() {
           description="当前筛选条件下没有找到审计日志。"
         />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-[var(--shadow-card)]">
+        <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/75 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
               <tr>
                 <th className="px-4 py-2.5 font-medium">时间</th>
                 <th className="px-4 py-2.5 font-medium">操作</th>
@@ -243,7 +243,7 @@ export function AuditPage() {
                       setSelected(item);
                     }
                   }}
-                  className="cursor-pointer transition-colors even:bg-muted/20 hover:bg-blue-500/[0.045] focus-visible:bg-blue-500/[0.06] focus-visible:outline-none"
+                  className="cursor-pointer transition-colors hover:bg-gray-50 focus-visible:bg-indigo-50/60 focus-visible:outline-none dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] dark:focus-visible:bg-blue-500/[0.06]"
                 >
                   <td className="px-4 py-3 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                     {formatDate(item.created_at)}

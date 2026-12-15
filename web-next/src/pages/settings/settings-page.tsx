@@ -204,7 +204,7 @@ export function SettingsPage() {
           <aside className="hidden lg:block">
             <nav
               aria-label="设置分区"
-              className="sticky top-18 space-y-1 rounded-lg border border-border bg-card p-2 shadow-[var(--shadow-card)]"
+              className="sticky top-18 space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
             >
               <p className="px-2.5 py-1 font-mono text-[11px] font-semibold text-muted-foreground uppercase">
                 设置分区
@@ -217,14 +217,14 @@ export function SettingsPage() {
                   className={cn(
                     "relative block rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
                     activeSection === s.id
-                      ? "bg-blue-500/10 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300"
-                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                      ? "bg-indigo-50 text-indigo-700 dark:bg-blue-400/15 dark:text-blue-300"
+                      : "text-muted-foreground hover:bg-gray-100 hover:text-foreground dark:hover:bg-muted/60",
                   )}
                 >
                   {activeSection === s.id && (
                     <span
                       aria-hidden="true"
-                      className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-blue-600 dark:bg-blue-400"
+                      className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-indigo-600 dark:bg-blue-400"
                     />
                   )}
                   {s.label}

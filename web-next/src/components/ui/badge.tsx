@@ -12,15 +12,15 @@ const badgeVariants = cva(
           "border-border bg-secondary text-secondary-foreground",
         outline: "border-border bg-transparent text-foreground",
         neutral:
-          "border-zinc-200 bg-zinc-100/90 text-zinc-700 dark:border-zinc-700/80 dark:bg-zinc-800/80 dark:text-zinc-300",
+          "border-gray-200 bg-gray-100 text-gray-700 dark:border-zinc-700/80 dark:bg-zinc-800/80 dark:text-zinc-300",
         success:
           "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-400",
         warning:
           "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-400",
         danger:
-          "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-400",
+          "border-red-200 bg-red-50 text-red-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-400",
         info:
-          "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/25 dark:bg-blue-500/10 dark:text-blue-400",
+          "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-blue-500/25 dark:bg-blue-500/10 dark:text-blue-400",
       },
     },
     defaultVariants: {

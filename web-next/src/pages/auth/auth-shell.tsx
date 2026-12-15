@@ -44,23 +44,17 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
           </p>
           <div
             aria-hidden="true"
-            className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 font-mono text-[11px] text-muted-foreground shadow-2xs"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 font-mono text-[11px] text-muted-foreground"
           >
-            <span className="font-medium text-blue-600 dark:text-blue-400">
-              接入
-            </span>
+            <span>接入</span>
             <ArrowRight className="size-3 text-muted-foreground/60" />
-            <span className="font-medium text-indigo-600 dark:text-indigo-400">
-              路由
-            </span>
+            <span>路由</span>
             <ArrowRight className="size-3 text-muted-foreground/60" />
-            <span className="font-medium text-emerald-600 dark:text-emerald-400">
-              投递
-            </span>
+            <span>投递</span>
           </div>
         </div>
 
-        <div className="rounded-xl border border-border bg-card p-6 shadow-md">
+        <div className="rounded-xl border border-border bg-card p-6 dark:shadow-md">
           {children}
         </div>
       </div>
