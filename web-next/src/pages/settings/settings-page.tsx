@@ -1,0 +1,1103 @@
+import * as React from "react";
+import {
+  DatabaseBackup,
+  Gauge,
+  Loader2,
+  Plus,
+  Save,
+  ScanSearch,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  managementAPI,
+  type BackupItem,
+  type RetryPolicy,
+  type SettingsData,
+} from "@/api/management";
+import { useConfirm } from "@/contexts/confirm";
+import { formatBytes, formatDate } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorAlert, PageHeader } from "@/components/shared/page-header";
+import { SecretInput } from "@/components/shared/secret-input";
+
+const SECTIONS = [
+  { id: "retention-settings", label: "保留策略" },
+  { id: "login-security-settings", label: "登录安全" },
+  { id: "capacity-settings", label: "队列与存储" },
+  { id: "retry-settings", label: "重试与熔断" },
+  { id: "runtime-settings", label: "运行环境" },
+  { id: "maintenance-settings", label: "维护与备份" },
+] as const;
+
+const OP_LABELS = {
+  checkpoint: "执行检查点",
+  "integrity-check": "运行完整性检查",
+  backup: "创建备份",
+} as const;
+
+type MaintenanceOp = keyof typeof OP_LABELS;
+
+export function SettingsPage() {
+  const confirm = useConfirm();
+
+  const [model, setModel] = React.useState<SettingsData | null>(null);
+  const [backups, setBackups] = React.useState<BackupItem[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [activeSection, setActiveSection] =
+    React.useState<string>("retention-settings");
+
+  const initialRetryRef = React.useRef("");
+
+  // Re-auth maintenance dialog
+  const [pendingOp, setPendingOp] = React.useState<MaintenanceOp | null>(null);
+  const [opPassword, setOpPassword] = React.useState("");
+  const [opBusy, setOpBusy] = React.useState(false);
+  const [opError, setOpError] = React.useState("");
+
+  React.useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        const [settings, backupRes] = await Promise.all([
+          managementAPI.settings(),
+          managementAPI.backups(),
+        ]);
+        if (!active) return;
+        setModel(settings);
+        setBackups(backupRes.items);
+        initialRetryRef.current = JSON.stringify(settings.retry_policy);
+      } catch (reason) {
+        if (!active) return;
+        setError(reason instanceof Error ? reason.message : "无法加载设置");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const updateModel = (patch: Partial<SettingsData>) => {
+    setModel((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const updateRetry = (updater: (prev: RetryPolicy) => RetryPolicy) => {
+    setModel((prev) =>
+      prev ? { ...prev, retry_policy: updater(prev.retry_policy) } : prev,
+    );
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!model) return;
+    const retryChanged =
+      JSON.stringify(model.retry_policy) !== initialRetryRef.current;
+    if (retryChanged) {
+      const ok = await confirm({
+        title: "保存重试策略",
+        description:
+          "重试策略仅对保存后创建的投递生效，现有任务继续使用原策略。",
+        confirmText: "保存设置",
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await managementAPI.updateSettings(model);
+      setModel(updated);
+      initialRetryRef.current = JSON.stringify(updated.retry_policy);
+      toast.success("系统设置已保存");
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "设置校验失败";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMaintenance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingOp) return;
+    if (!opPassword) {
+      setOpError("请输入管理员密码");
+      return;
+    }
+    setOpBusy(true);
+    setOpError("");
+    try {
+      const grant = await managementAPI.reauth(opPassword);
+      setOpPassword("");
+      if (pendingOp === "backup") {
+        const item = await managementAPI.createBackup(grant.token);
+        toast.success(`备份已创建：${item.name}`);
+        setBackups((await managementAPI.backups()).items);
+      } else {
+        const result = await managementAPI.maintenance(pendingOp, grant.token);
+        toast.success(
+          pendingOp === "checkpoint"
+            ? `检查点完成，写入 ${String(result.checkpointed_frames ?? 0)} 帧`
+            : `完整性检查：${String(result.result ?? "ok")}`,
+        );
+      }
+      setPendingOp(null);
+    } catch (reason) {
+      setOpError(reason instanceof Error ? reason.message : "维护操作失败");
+    } finally {
+      setOpBusy(false);
+    }
+  };
+
+  return (
+    <section className="space-y-6 pb-20">
+      <PageHeader
+        eyebrow="系统 / 系统管理"
+        title="系统设置"
+        description="配置数据保留周期、登录安全、存储配额、全局重试与熔断策略。"
+        actions={
+          model && (
+            <Button type="submit" form="system-settings-form" disabled={busy}>
+              {busy ? <Loader2 className="animate-spin" /> : <Save />}
+              {busy ? "保存中..." : "保存设置"}
+            </Button>
+          )
+        }
+      />
+
+      <ErrorAlert message={error} />
+
+      {loading ? (
+        <div className="space-y-4">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-44 w-full rounded-lg" />
+          ))}
+        </div>
+      ) : model ? (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
+          {/* Sticky left index */}
+          <aside className="hidden lg:block">
+            <nav
+              aria-label="设置分区"
+              className="sticky top-18 space-y-1 rounded-lg border border-border bg-card p-2"
+            >
+              <p className="px-2 py-1 font-mono text-[11px] font-medium text-muted-foreground uppercase">
+                设置分区
+              </p>
+              {SECTIONS.map((s) => (
+                <a
+                  key={s.id}
+                  href={`#${s.id}`}
+                  onClick={() => setActiveSection(s.id)}
+                  className={cn(
+                    "block rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                    activeSection === s.id
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                  )}
+                >
+                  {s.label}
+                </a>
+              ))}
+            </nav>
+          </aside>
+
+          <div className="space-y-5">
+            <form
+              id="system-settings-form"
+              onSubmit={handleSave}
+              className="space-y-5"
+            >
+              {/* Retention */}
+              <Card id="retention-settings" className="scroll-mt-20">
+                <CardHeader>
+                  <CardTitle>保留策略</CardTitle>
+                  <CardDescription>
+                    控制各类历史数据与运行时指标采样的清理周期。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-completed">成功/取消天数</Label>
+                    <Input
+                      id="set-completed"
+                      type="number"
+                      min={1}
+                      max={3650}
+                      className="font-mono tabular-nums"
+                      value={model.completed_days}
+                      onChange={(e) =>
+                        updateModel({ completed_days: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-dead">死信天数</Label>
+                    <Input
+                      id="set-dead"
+                      type="number"
+                      min={1}
+                      max={3650}
+                      className="font-mono tabular-nums"
+                      value={model.dead_days}
+                      onChange={(e) =>
+                        updateModel({ dead_days: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-audit">审计天数</Label>
+                    <Input
+                      id="set-audit"
+                      type="number"
+                      min={1}
+                      max={3650}
+                      className="font-mono tabular-nums"
+                      value={model.audit_days}
+                      onChange={(e) =>
+                        updateModel({ audit_days: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-sample-sec">运行指标采样秒数</Label>
+                    <Input
+                      id="set-sample-sec"
+                      type="number"
+                      min={5}
+                      max={300}
+                      className="font-mono tabular-nums"
+                      value={model.runtime_sample_interval_seconds}
+                      onChange={(e) =>
+                        updateModel({
+                          runtime_sample_interval_seconds: Number(
+                            e.target.value,
+                          ),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-sample-hours">运行指标保留小时</Label>
+                    <Input
+                      id="set-sample-hours"
+                      type="number"
+                      min={1}
+                      max={720}
+                      className="font-mono tabular-nums"
+                      value={model.runtime_history_retention_hours}
+                      onChange={(e) =>
+                        updateModel({
+                          runtime_history_retention_hours: Number(
+                            e.target.value,
+                          ),
+                        })
+                      }
+                    />
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Login Security */}
+              <Card id="login-security-settings" className="scroll-mt-20">
+                <CardHeader>
+                  <CardTitle>登录安全</CardTitle>
+                  <CardDescription>
+                    为管理员登录入口启用 Cloudflare Turnstile 人机校验。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={model.turnstile_enabled}
+                      onCheckedChange={(c) =>
+                        updateModel({ turnstile_enabled: c === true })
+                      }
+                    />
+                    登录时启用 Cloudflare Turnstile
+                  </label>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="set-ts-site">Site Key</Label>
+                      <Input
+                        id="set-ts-site"
+                        maxLength={256}
+                        autoComplete="off"
+                        placeholder="0x4AAAA..."
+                        className="font-mono text-xs"
+                        value={model.turnstile_site_key ?? ""}
+                        onChange={(e) =>
+                          updateModel({
+                            turnstile_site_key: e.target.value.trim(),
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="set-ts-secret">Secret Key</Label>
+                      <SecretInput
+                        id="set-ts-secret"
+                        maxLength={256}
+                        placeholder="留空以保留当前密钥"
+                        value={model.turnstile_secret_key ?? ""}
+                        onChange={(val) =>
+                          updateModel({ turnstile_secret_key: val })
+                        }
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        {model.turnstile_secret_configured
+                          ? "已配置 Secret Key"
+                          : "未配置 Secret Key"}
+                      </p>
+                    </div>
+                  </div>
+                  {model.turnstile_secret_configured && (
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-rose-600 dark:text-rose-400">
+                      <Checkbox
+                        checked={Boolean(model.turnstile_clear_secret)}
+                        onCheckedChange={(c) =>
+                          updateModel({ turnstile_clear_secret: c === true })
+                        }
+                      />
+                      保存时清除已保存的 Secret Key
+                    </label>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Capacity */}
+              <Card id="capacity-settings" className="scroll-mt-20">
+                <CardHeader>
+                  <CardTitle>队列与存储</CardTitle>
+                  <CardDescription>
+                    保护单机 SQLite 数据库和磁盘空间，超出阈值时自动触发保护。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-max-pending">最大待处理投递</Label>
+                    <Input
+                      id="set-max-pending"
+                      type="number"
+                      min={100}
+                      max={10000000}
+                      className="font-mono tabular-nums"
+                      value={model.max_pending_deliveries}
+                      onChange={(e) =>
+                        updateModel({
+                          max_pending_deliveries: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-max-digests">最大开放摘要桶</Label>
+                    <Input
+                      id="set-max-digests"
+                      type="number"
+                      min={1}
+                      max={1000000}
+                      className="font-mono tabular-nums"
+                      value={model.max_open_digest_buckets}
+                      onChange={(e) =>
+                        updateModel({
+                          max_open_digest_buckets: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-max-db">最大数据库字节</Label>
+                    <Input
+                      id="set-max-db"
+                      type="number"
+                      min={1048576}
+                      className="font-mono tabular-nums"
+                      value={model.max_database_bytes}
+                      onChange={(e) =>
+                        updateModel({
+                          max_database_bytes: Number(e.target.value),
+                        })
+                      }
+                    />
+                    <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      ≈ {formatBytes(model.max_database_bytes)}
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-min-disk">最小磁盘可用字节</Label>
+                    <Input
+                      id="set-min-disk"
+                      type="number"
+                      min={1048576}
+                      className="font-mono tabular-nums"
+                      value={model.min_free_disk_bytes}
+                      onChange={(e) =>
+                        updateModel({
+                          min_free_disk_bytes: Number(e.target.value),
+                        })
+                      }
+                    />
+                    <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      ≈ {formatBytes(model.min_free_disk_bytes)}
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-min-disk-pct">
+                      最小磁盘可用百分比 (%)
+                    </Label>
+                    <Input
+                      id="set-min-disk-pct"
+                      type="number"
+                      min={1}
+                      max={100}
+                      className="font-mono tabular-nums"
+                      value={model.min_free_disk_percent}
+                      onChange={(e) =>
+                        updateModel({
+                          min_free_disk_percent: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Retry & Circuit Breaker */}
+              <Card id="retry-settings" className="scroll-mt-20">
+                <CardHeader>
+                  <CardTitle>重试与熔断</CardTitle>
+                  <CardDescription>
+                    策略按投递创建时快照保存；修改后仅影响新创建的投递任务。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-6">
+                  {/* Backoff sequence */}
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-foreground">
+                          逐次退避（秒）
+                        </h4>
+                        <p className="text-[11px] text-muted-foreground">
+                          超过序列长度后重复最后一项。
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={model.retry_policy.backoff_seconds.length >= 32}
+                        onClick={() =>
+                          updateRetry((r) => ({
+                            ...r,
+                            backoff_seconds: [
+                              ...r.backoff_seconds,
+                              r.backoff_seconds.at(-1) ?? 1,
+                            ],
+                          }))
+                        }
+                      >
+                        <Plus className="size-3.5" />
+                        添加一次
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {model.retry_policy.backoff_seconds.map((sec, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center gap-1 rounded-md border border-border bg-muted/20 px-2 py-1"
+                        >
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            #{idx + 1}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={86400}
+                            required
+                            value={sec}
+                            onChange={(e) =>
+                              updateRetry((r) => ({
+                                ...r,
+                                backoff_seconds: r.backoff_seconds.map(
+                                  (v, i) =>
+                                    i === idx ? Number(e.target.value) : v,
+                                ),
+                              }))
+                            }
+                            className="w-16 bg-transparent text-right font-mono text-xs text-foreground tabular-nums focus:outline-none"
+                          />
+                          <span className="text-[11px] text-muted-foreground">
+                            s
+                          </span>
+                          <button
+                            type="button"
+                            disabled={
+                              model.retry_policy.backoff_seconds.length <= 1
+                            }
+                            aria-label="移除此退避"
+                            onClick={() =>
+                              updateRetry((r) => ({
+                                ...r,
+                                backoff_seconds: r.backoff_seconds.filter(
+                                  (_, i) => i !== idx,
+                                ),
+                              }))
+                            }
+                            className="ml-0.5 cursor-pointer text-muted-foreground hover:text-foreground disabled:opacity-30"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-4">
+                      <div className="space-y-1">
+                        <Label>随机抖动上限 (%)</Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={50}
+                          required
+                          className="font-mono tabular-nums"
+                          value={model.retry_policy.jitter_percent}
+                          onChange={(e) =>
+                            updateRetry((r) => ({
+                              ...r,
+                              jitter_percent: Number(e.target.value),
+                            }))
+                          }
+                        />
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                        <Checkbox
+                          checked={model.retry_policy.retry_network_errors}
+                          onCheckedChange={(c) =>
+                            updateRetry((r) => ({
+                              ...r,
+                              retry_network_errors: c === true,
+                            }))
+                          }
+                        />
+                        重试网络错误
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                        <Checkbox
+                          checked={model.retry_policy.retry_timeouts}
+                          onCheckedChange={(c) =>
+                            updateRetry((r) => ({
+                              ...r,
+                              retry_timeouts: c === true,
+                            }))
+                          }
+                        />
+                        重试超时
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                        <Checkbox
+                          checked={
+                            model.retry_policy.retry_response_read_errors
+                          }
+                          onCheckedChange={(c) =>
+                            updateRetry((r) => ({
+                              ...r,
+                              retry_response_read_errors: c === true,
+                            }))
+                          }
+                        />
+                        重试响应读取错误
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* HTTP Status Ranges */}
+                  <div className="space-y-3 border-t border-border pt-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-foreground">
+                          可重试 HTTP 状态码范围
+                        </h4>
+                        <p className="text-[11px] text-muted-foreground">
+                          400、401、403、404、422 始终视为永久失败。
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          model.retry_policy.retry_http_status_ranges.length >=
+                          32
+                        }
+                        onClick={() =>
+                          updateRetry((r) => ({
+                            ...r,
+                            retry_http_status_ranges: [
+                              ...r.retry_http_status_ranges,
+                              { from: 500, to: 599 },
+                            ],
+                          }))
+                        }
+                      >
+                        <Plus className="size-3.5" />
+                        添加范围
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {model.retry_policy.retry_http_status_ranges.map(
+                        (range, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-1.5 rounded-md border border-border bg-muted/20 px-2.5 py-1.5"
+                          >
+                            <input
+                              type="number"
+                              min={100}
+                              max={599}
+                              required
+                              value={range.from}
+                              onChange={(e) =>
+                                updateRetry((r) => ({
+                                  ...r,
+                                  retry_http_status_ranges:
+                                    r.retry_http_status_ranges.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            from: Number(e.target.value),
+                                          }
+                                        : item,
+                                    ),
+                                }))
+                              }
+                              className="w-14 bg-transparent text-center font-mono text-xs tabular-nums focus:outline-none"
+                            />
+                            <span className="text-xs text-muted-foreground">
+                              –
+                            </span>
+                            <input
+                              type="number"
+                              min={100}
+                              max={599}
+                              required
+                              value={range.to}
+                              onChange={(e) =>
+                                updateRetry((r) => ({
+                                  ...r,
+                                  retry_http_status_ranges:
+                                    r.retry_http_status_ranges.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            to: Number(e.target.value),
+                                          }
+                                        : item,
+                                    ),
+                                }))
+                              }
+                              className="w-14 bg-transparent text-center font-mono text-xs tabular-nums focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              aria-label="移除此范围"
+                              onClick={() =>
+                                updateRetry((r) => ({
+                                  ...r,
+                                  retry_http_status_ranges:
+                                    r.retry_http_status_ranges.filter(
+                                      (_, i) => i !== idx,
+                                    ),
+                                }))
+                              }
+                              className="cursor-pointer text-muted-foreground hover:text-foreground"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </div>
+                        ),
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                        <Checkbox
+                          checked={model.retry_policy.respect_retry_after}
+                          onCheckedChange={(c) =>
+                            updateRetry((r) => ({
+                              ...r,
+                              respect_retry_after: c === true,
+                            }))
+                          }
+                        />
+                        遵循上游 Retry-After 响应头
+                      </label>
+                      <div className="space-y-1">
+                        <Label>Retry-After 上限（秒）</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={86400}
+                          required
+                          disabled={!model.retry_policy.respect_retry_after}
+                          className="font-mono tabular-nums"
+                          value={model.retry_policy.max_retry_after_seconds}
+                          onChange={(e) =>
+                            updateRetry((r) => ({
+                              ...r,
+                              max_retry_after_seconds: Number(e.target.value),
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Circuit Breaker */}
+                  <div className="space-y-3 border-t border-border pt-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-foreground">
+                          通道熔断
+                        </h4>
+                        <p className="text-[11px] text-muted-foreground">
+                          连续可重试失败达到阈值后，按分级时长阻塞通道。
+                        </p>
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                        <Checkbox
+                          checked={model.retry_policy.circuit_breaker_enabled}
+                          onCheckedChange={(c) =>
+                            updateRetry((r) => ({
+                              ...r,
+                              circuit_breaker_enabled: c === true,
+                            }))
+                          }
+                        />
+                        启用熔断
+                      </label>
+                    </div>
+                    <div className="w-48 space-y-1">
+                      <Label>连续失败阈值</Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={100}
+                        required
+                        disabled={!model.retry_policy.circuit_breaker_enabled}
+                        className="font-mono tabular-nums"
+                        value={model.retry_policy.circuit_failure_threshold}
+                        onChange={(e) =>
+                          updateRetry((r) => ({
+                            ...r,
+                            circuit_failure_threshold: Number(e.target.value),
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {model.retry_policy.circuit_block_seconds.map(
+                        (sec, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-1 rounded-md border border-border bg-muted/20 px-2 py-1"
+                          >
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              L{idx + 1}
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={86400}
+                              required
+                              disabled={
+                                !model.retry_policy.circuit_breaker_enabled
+                              }
+                              value={sec}
+                              onChange={(e) =>
+                                updateRetry((r) => ({
+                                  ...r,
+                                  circuit_block_seconds:
+                                    r.circuit_block_seconds.map((v, i) =>
+                                      i === idx ? Number(e.target.value) : v,
+                                    ),
+                                }))
+                              }
+                              className="w-16 bg-transparent text-right font-mono text-xs tabular-nums focus:outline-none disabled:opacity-50"
+                            />
+                            <span className="text-[11px] text-muted-foreground">
+                              s
+                            </span>
+                            <button
+                              type="button"
+                              disabled={
+                                model.retry_policy.circuit_block_seconds
+                                  .length <= 1
+                              }
+                              aria-label="移除此熔断时长"
+                              onClick={() =>
+                                updateRetry((r) => ({
+                                  ...r,
+                                  circuit_block_seconds:
+                                    r.circuit_block_seconds.filter(
+                                      (_, i) => i !== idx,
+                                    ),
+                                }))
+                              }
+                              className="cursor-pointer text-muted-foreground hover:text-foreground disabled:opacity-30"
+                            >
+                              <X className="size-3" />
+                            </button>
+                          </div>
+                        ),
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          model.retry_policy.circuit_block_seconds.length >= 16
+                        }
+                        onClick={() =>
+                          updateRetry((r) => ({
+                            ...r,
+                            circuit_block_seconds: [
+                              ...r.circuit_block_seconds,
+                              r.circuit_block_seconds.at(-1) ?? 60,
+                            ],
+                          }))
+                        }
+                      >
+                        <Plus className="size-3.5" />
+                        添加熔断级别
+                      </Button>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Runtime */}
+              <Card id="runtime-settings" className="scroll-mt-20">
+                <CardHeader>
+                  <CardTitle>运行环境</CardTitle>
+                  <CardDescription>
+                    时区、内网回调白名单策略及 HTTP 出站代理配置。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="set-tz">默认时区</Label>
+                      <Input
+                        id="set-tz"
+                        required
+                        placeholder="Asia/Shanghai"
+                        className="font-mono text-xs"
+                        value={model.timezone}
+                        onChange={(e) =>
+                          updateModel({ timezone: e.target.value })
+                        }
+                      />
+                    </div>
+                    <div className="flex flex-col justify-end gap-2 pb-1">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                        <Checkbox
+                          checked={model.allow_private_webhook_targets}
+                          onCheckedChange={(c) =>
+                            updateModel({
+                              allow_private_webhook_targets: c === true,
+                            })
+                          }
+                        />
+                        允许受控私网回调
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                        <Checkbox
+                          checked={model.use_outbound_proxy}
+                          onCheckedChange={(c) =>
+                            updateModel({ use_outbound_proxy: c === true })
+                          }
+                        />
+                        启用全局 HTTP 出站代理
+                      </label>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-proxy">出站代理 URL</Label>
+                    <Input
+                      id="set-proxy"
+                      type="url"
+                      autoComplete="off"
+                      placeholder="http://proxy.example:8080"
+                      className="font-mono text-xs"
+                      value={model.outbound_proxy_url ?? ""}
+                      onChange={(e) =>
+                        updateModel({ outbound_proxy_url: e.target.value })
+                      }
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {model.outbound_proxy_configured
+                        ? "已配置代理"
+                        : "未配置代理"}
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+            </form>
+
+            {/* Maintenance & Backups */}
+            <Card id="maintenance-settings" className="scroll-mt-20">
+              <CardHeader>
+                <CardTitle>维护与备份</CardTitle>
+                <CardDescription>
+                  敏感存储维护操作需要重新校验管理员密码。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setPendingOp("checkpoint");
+                      setOpPassword("");
+                      setOpError("");
+                    }}
+                  >
+                    <Gauge className="size-3.5" />
+                    执行检查点
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setPendingOp("integrity-check");
+                      setOpPassword("");
+                      setOpError("");
+                    }}
+                  >
+                    <ScanSearch className="size-3.5" />
+                    完整性检查
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setPendingOp("backup");
+                      setOpPassword("");
+                      setOpError("");
+                    }}
+                  >
+                    <DatabaseBackup className="size-3.5" />
+                    创建备份
+                  </Button>
+                </div>
+
+                {backups.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+                    暂无备份文件
+                  </p>
+                ) : (
+                  <div className="divide-y divide-border rounded-lg border border-border">
+                    {backups.map((b) => (
+                      <div
+                        key={b.name}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                      >
+                        <code className="font-medium text-foreground">
+                          {b.name}
+                        </code>
+                        <div className="flex items-center gap-4 font-mono text-muted-foreground tabular-nums">
+                          <span>{formatBytes(b.size_bytes)}</span>
+                          <span>{formatDate(b.created_at)}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Re-auth dialog */}
+      <Dialog
+        open={Boolean(pendingOp)}
+        onOpenChange={(open) => {
+          if (!open && !opBusy) setPendingOp(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <p className="font-mono text-[11px] text-muted-foreground uppercase">
+              SECURITY CONFIRM
+            </p>
+            <DialogTitle>
+              {pendingOp ? OP_LABELS[pendingOp] : "维护操作"}
+            </DialogTitle>
+            <DialogDescription>
+              此操作会访问或修改实例存储，请重新输入管理员密码验证身份。
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleMaintenance} className="mt-2 space-y-4">
+            <ErrorAlert message={opError} />
+            <div className="space-y-1.5">
+              <Label htmlFor="reauth-pwd">管理员密码</Label>
+              <Input
+                id="reauth-pwd"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={opPassword}
+                onChange={(e) => setOpPassword(e.target.value)}
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={opBusy}
+                onClick={() => setPendingOp(null)}
+              >
+                取消
+              </Button>
+              <Button type="submit" disabled={opBusy || !opPassword}>
+                {opBusy && <Loader2 className="animate-spin" />}
+                {opBusy ? "执行中..." : "确认执行"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}
