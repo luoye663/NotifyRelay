@@ -500,7 +500,7 @@ export function ChannelsPage() {
               }
             />
           ) : (
-            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-[var(--shadow-card)]">
               {filteredChannels.map((item) => {
                 const archived = Boolean(item.archived_at);
                 const lifecycle = archived
@@ -512,8 +512,12 @@ export function ChannelsPage() {
                   <article
                     key={item.id}
                     className={cn(
-                      "flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-muted/35 sm:flex-row sm:items-center sm:justify-between",
-                      archived && "opacity-65",
+                      "flex flex-col gap-3 border-l-[3px] px-4 py-3.5 transition-colors even:bg-muted/20 hover:bg-blue-500/[0.045] sm:flex-row sm:items-center sm:justify-between",
+                      archived
+                        ? "border-l-zinc-400/60 opacity-65"
+                        : item.enabled
+                          ? "border-l-emerald-500/80"
+                          : "border-l-amber-500/75",
                     )}
                   >
                     <div className="flex min-w-0 items-center gap-3">

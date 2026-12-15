@@ -42,7 +42,7 @@ export function RuntimeHistoryChart({
   );
 
   const width = 820;
-  const height = 240;
+  const height = 250;
   const pad = { top: 16, right: 54, bottom: 28, left: 52 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
@@ -51,7 +51,10 @@ export function RuntimeHistoryChart({
     hidden.rss ? 0 : p.rssMiB,
     hidden.heap ? 0 : p.heapMiB,
   ]);
-  const maxMem = Math.max(10, Math.ceil((Math.max(0, ...memValues) * 1.15) / 5) * 5);
+  const maxMem = Math.max(
+    10,
+    Math.ceil((Math.max(0, ...memValues) * 1.15) / 5) * 5,
+  );
   const maxGc = Math.max(
     1,
     Number((Math.max(0, ...points.map((p) => p.gcMs)) * 1.2).toFixed(2)),
@@ -68,12 +71,21 @@ export function RuntimeHistoryChart({
   const yMem = (val: number) => pad.top + plotH - (val / maxMem) * plotH;
   const yGc = (val: number) => pad.top + plotH - (val / maxGc) * plotH;
 
-  const buildPath = (getter: (p: ChartPoint) => number, yFn: (v: number) => number) =>
+  const buildPath = (
+    getter: (p: ChartPoint) => number,
+    yFn: (v: number) => number,
+  ) =>
     points
-      .map((p, i) => `${i === 0 ? "M" : "L"}${xFor(i).toFixed(1)},${yFn(getter(p)).toFixed(1)}`)
+      .map(
+        (p, i) =>
+          `${i === 0 ? "M" : "L"}${xFor(i).toFixed(1)},${yFn(getter(p)).toFixed(1)}`,
+      )
       .join(" ");
 
-  const buildArea = (getter: (p: ChartPoint) => number, yFn: (v: number) => number) => {
+  const buildArea = (
+    getter: (p: ChartPoint) => number,
+    yFn: (v: number) => number,
+  ) => {
     if (points.length < 2) return "";
     const line = buildPath(getter, yFn);
     const lastX = xFor(points.length - 1).toFixed(1);
@@ -98,18 +110,18 @@ export function RuntimeHistoryChart({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
         {[
-          { key: "rss", label: "RSS 内存 (MiB)", dot: "bg-zinc-900 dark:bg-zinc-100" },
-          { key: "heap", label: "Go 堆 (MiB)", dot: "bg-blue-500" },
-          { key: "gc", label: "GC 暂停 (ms)", dot: "bg-amber-500" },
+          { key: "rss", label: "RSS 内存 (MiB)", dot: "bg-indigo-600 dark:bg-indigo-400" },
+          { key: "heap", label: "Go 堆 (MiB)", dot: "bg-sky-600 dark:bg-sky-400" },
+          { key: "gc", label: "GC 暂停 (ms)", dot: "bg-amber-600 dark:bg-amber-400" },
         ].map((item) => (
           <button
             key={item.key}
             type="button"
             onClick={() => toggleSeries(item.key)}
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-2 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+              "inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-foreground/85 transition-colors hover:bg-accent hover:text-foreground",
               hidden[item.key] && "opacity-40 line-through",
             )}
           >
@@ -120,21 +132,24 @@ export function RuntimeHistoryChart({
       </div>
 
       {points.length === 0 ? (
-        <div className="flex h-[240px] items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground">
+        <div className="flex h-[250px] items-center justify-center rounded-lg border border-dashed border-border bg-muted/25 text-xs text-muted-foreground">
           暂无运行采样数据
         </div>
       ) : (
-        <div className="relative w-full overflow-hidden">
+        <div className="relative w-full overflow-hidden rounded-lg border border-border/60 bg-field/60 p-2">
           <svg
             viewBox={`0 0 ${width} ${height}`}
-            className="h-[240px] w-full select-none"
+            className="h-[250px] w-full select-none"
             role="img"
             aria-label="内存占用和 GC 暂停时间折线图"
             onMouseLeave={() => setHoverIndex(null)}
             onMouseMove={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
               const relX = ((event.clientX - rect.left) / rect.width) * width;
-              const clamped = Math.max(pad.left, Math.min(pad.left + plotW, relX));
+              const clamped = Math.max(
+                pad.left,
+                Math.min(pad.left + plotW, relX),
+              );
               const ratio = (clamped - pad.left) / plotW;
               const targetTime = minTime + ratio * timeSpan;
               let best = 0;
@@ -151,16 +166,15 @@ export function RuntimeHistoryChart({
           >
             <defs>
               <linearGradient id="nr-rss-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="currentColor" stopOpacity="0.10" />
-                <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+                <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#4f46e5" stopOpacity="0" />
               </linearGradient>
               <linearGradient id="nr-heap-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.12" />
-                <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+                <stop offset="0%" stopColor="#0284c7" stopOpacity="0.14" />
+                <stop offset="100%" stopColor="#0284c7" stopOpacity="0" />
               </linearGradient>
             </defs>
 
-            {/* Horizontal grid lines + left/right Y axis labels */}
             {yTicks.map((ratio) => {
               const y = pad.top + plotH * (1 - ratio);
               const memLabel = (maxMem * ratio).toFixed(0);
@@ -196,7 +210,6 @@ export function RuntimeHistoryChart({
               );
             })}
 
-            {/* X axis labels */}
             {Array.from(new Set(xTickIndices)).map((idx) => (
               <text
                 key={idx}
@@ -209,27 +222,32 @@ export function RuntimeHistoryChart({
               </text>
             ))}
 
-            {/* Areas & Lines */}
             {!hidden.rss && (
-              <g className="text-zinc-900 dark:text-zinc-100">
-                <path d={buildArea((p) => p.rssMiB, yMem)} fill="url(#nr-rss-fill)" />
+              <g>
+                <path
+                  d={buildArea((p) => p.rssMiB, yMem)}
+                  fill="url(#nr-rss-fill)"
+                />
                 <path
                   d={buildPath((p) => p.rssMiB, yMem)}
                   fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.75}
+                  className="stroke-indigo-600 dark:stroke-indigo-400"
+                  strokeWidth={2}
                   strokeLinejoin="round"
                 />
               </g>
             )}
             {!hidden.heap && (
               <g>
-                <path d={buildArea((p) => p.heapMiB, yMem)} fill="url(#nr-heap-fill)" />
+                <path
+                  d={buildArea((p) => p.heapMiB, yMem)}
+                  fill="url(#nr-heap-fill)"
+                />
                 <path
                   d={buildPath((p) => p.heapMiB, yMem)}
                   fill="none"
-                  stroke="#3b82f6"
-                  strokeWidth={1.75}
+                  className="stroke-sky-600 dark:stroke-sky-400"
+                  strokeWidth={1.85}
                   strokeLinejoin="round"
                 />
               </g>
@@ -238,14 +256,13 @@ export function RuntimeHistoryChart({
               <path
                 d={buildPath((p) => p.gcMs, yGc)}
                 fill="none"
-                stroke="#f59e0b"
+                className="stroke-amber-600 dark:stroke-amber-400"
                 strokeWidth={1.5}
                 strokeDasharray="4 3"
                 strokeLinejoin="round"
               />
             )}
 
-            {/* Hover crosshair */}
             {hoverIndex !== null && hovered && (
               <g>
                 <line
@@ -253,15 +270,15 @@ export function RuntimeHistoryChart({
                   x2={xFor(hoverIndex)}
                   y1={pad.top}
                   y2={pad.top + plotH}
-                  className="stroke-zinc-400 dark:stroke-zinc-600"
+                  className="stroke-blue-500/50"
                   strokeWidth={1}
                 />
                 {!hidden.rss && (
                   <circle
                     cx={xFor(hoverIndex)}
                     cy={yMem(hovered.rssMiB)}
-                    r={3.5}
-                    className="fill-zinc-900 stroke-card dark:fill-zinc-100"
+                    r={3.8}
+                    className="fill-indigo-600 stroke-card dark:fill-indigo-400"
                     strokeWidth={1.5}
                   />
                 )}
@@ -270,7 +287,7 @@ export function RuntimeHistoryChart({
                     cx={xFor(hoverIndex)}
                     cy={yMem(hovered.heapMiB)}
                     r={3.5}
-                    className="fill-blue-500 stroke-card"
+                    className="fill-sky-600 stroke-card dark:fill-sky-400"
                     strokeWidth={1.5}
                   />
                 )}
@@ -279,7 +296,7 @@ export function RuntimeHistoryChart({
                     cx={xFor(hoverIndex)}
                     cy={yGc(hovered.gcMs)}
                     r={3}
-                    className="fill-amber-500 stroke-card"
+                    className="fill-amber-600 stroke-card dark:fill-amber-400"
                     strokeWidth={1.5}
                   />
                 )}
@@ -289,7 +306,7 @@ export function RuntimeHistoryChart({
 
           {hovered && hoverIndex !== null && (
             <div
-              className="pointer-events-none absolute top-2 z-10 rounded-lg border border-border bg-popover/95 px-3 py-2 text-xs shadow-md backdrop-blur-xs"
+              className="pointer-events-none absolute top-3 z-10 rounded-lg border border-border bg-popover/95 px-3 py-2 text-xs shadow-md backdrop-blur-xs"
               style={{
                 left:
                   xFor(hoverIndex) > width * 0.65
@@ -307,28 +324,28 @@ export function RuntimeHistoryChart({
               <div className="space-y-1 font-mono text-[11px] tabular-nums">
                 <div className="flex items-center justify-between gap-4">
                   <span className="flex items-center gap-1.5 text-muted-foreground">
-                    <span className="size-1.5 rounded-full bg-zinc-900 dark:bg-zinc-100" />
+                    <span className="size-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />
                     RSS
                   </span>
-                  <span className="font-medium text-foreground">
+                  <span className="font-semibold text-foreground">
                     {hovered.rssMiB.toFixed(2)} MiB
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="flex items-center gap-1.5 text-muted-foreground">
-                    <span className="size-1.5 rounded-full bg-blue-500" />
+                    <span className="size-1.5 rounded-full bg-sky-600 dark:bg-sky-400" />
                     Go 堆
                   </span>
-                  <span className="font-medium text-foreground">
+                  <span className="font-semibold text-foreground">
                     {hovered.heapMiB.toFixed(2)} MiB
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <span className="flex items-center gap-1.5 text-muted-foreground">
-                    <span className="size-1.5 rounded-full bg-amber-500" />
+                    <span className="size-1.5 rounded-full bg-amber-600 dark:bg-amber-400" />
                     GC 暂停
                   </span>
-                  <span className="font-medium text-foreground">
+                  <span className="font-semibold text-foreground">
                     {hovered.gcMs.toFixed(3)} ms
                   </span>
                 </div>

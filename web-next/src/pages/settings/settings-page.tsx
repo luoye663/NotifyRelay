@@ -199,14 +199,14 @@ export function SettingsPage() {
           ))}
         </div>
       ) : model ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[210px_minmax(0,1fr)]">
           {/* Sticky left index */}
           <aside className="hidden lg:block">
             <nav
               aria-label="设置分区"
-              className="sticky top-18 space-y-1 rounded-lg border border-border bg-card p-2"
+              className="sticky top-18 space-y-1 rounded-lg border border-border bg-card p-2 shadow-[var(--shadow-card)]"
             >
-              <p className="px-2 py-1 font-mono text-[11px] font-medium text-muted-foreground uppercase">
+              <p className="px-2.5 py-1 font-mono text-[11px] font-semibold text-muted-foreground uppercase">
                 设置分区
               </p>
               {SECTIONS.map((s) => (
@@ -215,19 +215,25 @@ export function SettingsPage() {
                   href={`#${s.id}`}
                   onClick={() => setActiveSection(s.id)}
                   className={cn(
-                    "block rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                    "relative block rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
                     activeSection === s.id
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                      ? "bg-blue-500/10 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300"
+                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                   )}
                 >
+                  {activeSection === s.id && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-blue-600 dark:bg-blue-400"
+                    />
+                  )}
                   {s.label}
                 </a>
               ))}
             </nav>
           </aside>
 
-          <div className="space-y-5">
+          <div className="max-w-5xl space-y-5">
             <form
               id="system-settings-form"
               onSubmit={handleSave}

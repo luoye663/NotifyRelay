@@ -22,11 +22,15 @@ export function PageHeader({
         className,
       )}
     >
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         {eyebrow && (
-          <p className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
-            {eyebrow}
-          </p>
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-border/90 bg-card px-2.5 py-0.5 font-mono text-[11px] font-medium tracking-wide text-muted-foreground shadow-2xs">
+            <span
+              aria-hidden="true"
+              className="size-1.5 rounded-full bg-blue-500/80"
+            />
+            <span>{eyebrow}</span>
+          </div>
         )}
         <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
           {title}
@@ -56,7 +60,7 @@ export function ErrorAlert({
     <div
       role="alert"
       className={cn(
-        "flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50/80 px-4 py-3 text-sm text-rose-800 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300",
+        "flex items-start justify-between gap-3 rounded-lg border border-rose-300/80 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-2xs dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300",
         className,
       )}
     >
@@ -85,11 +89,11 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-card/50 px-6 py-12 text-center",
+        "flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-card/85 px-6 py-12 text-center shadow-2xs",
         className,
       )}
     >
-      <div className="mb-3 flex size-10 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground">
+      <div className="mb-3 flex size-10 items-center justify-center rounded-full border border-border bg-secondary text-muted-foreground">
         {icon ?? <Inbox className="size-4" />}
       </div>
       <p className="text-sm font-medium text-foreground">{title}</p>

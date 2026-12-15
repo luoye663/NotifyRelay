@@ -334,9 +334,9 @@ export function MessagesPage() {
           description="尝试放宽时间范围或清除筛选条件。"
         />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border bg-card">
+        <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-[var(--shadow-card)]">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
+            <thead className="border-b border-border bg-muted/75 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
               <tr>
                 <th className="px-4 py-2.5 font-medium">级别</th>
                 <th className="px-4 py-2.5 font-medium">消息</th>
@@ -358,17 +358,17 @@ export function MessagesPage() {
                       void inspect(item);
                     }
                   }}
-                  className="cursor-pointer transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none"
+                  className="cursor-pointer transition-colors even:bg-muted/20 hover:bg-blue-500/[0.045] focus-visible:bg-blue-500/[0.06] focus-visible:outline-none"
                 >
                   <td className="px-4 py-3">
                     <StatusBadge status={item.level} />
                   </td>
-                  <td className="max-w-xs px-4 py-3">
+                  <td className="max-w-md px-4 py-3 xl:max-w-xl">
                     <p className="truncate font-medium text-foreground">
                       {item.title || "(无标题)"}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                      {truncateText(item.content, 72) || "-"}
+                      {truncateText(item.content, 110) || "-"}
                     </p>
                   </td>
                   <td className="px-4 py-3 text-xs text-muted-foreground">

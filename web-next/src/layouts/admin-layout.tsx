@@ -36,6 +36,8 @@ interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
+  accent: string;
+  bar: string;
   end?: boolean;
 }
 
@@ -47,31 +49,100 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   {
     label: "工作台",
-    items: [{ to: "/", label: "概览", icon: Gauge, end: true }],
+    items: [
+      {
+        to: "/",
+        label: "概览",
+        icon: Gauge,
+        accent: "text-blue-600 dark:text-blue-400",
+        bar: "bg-blue-600 dark:bg-blue-400",
+        end: true,
+      },
+    ],
   },
   {
     label: "编排",
     items: [
-      { to: "/channels", label: "通知通道", icon: Send },
-      { to: "/templates", label: "消息模板", icon: FileText },
-      { to: "/routes", label: "路由规则", icon: Route },
-      { to: "/tokens", label: "访问令牌", icon: ShieldCheck },
+      {
+        to: "/channels",
+        label: "通知通道",
+        icon: Send,
+        accent: "text-sky-600 dark:text-sky-400",
+        bar: "bg-sky-600 dark:bg-sky-400",
+      },
+      {
+        to: "/templates",
+        label: "消息模板",
+        icon: FileText,
+        accent: "text-indigo-600 dark:text-indigo-400",
+        bar: "bg-indigo-600 dark:bg-indigo-400",
+      },
+      {
+        to: "/routes",
+        label: "路由规则",
+        icon: Route,
+        accent: "text-violet-600 dark:text-violet-400",
+        bar: "bg-violet-600 dark:bg-violet-400",
+      },
+      {
+        to: "/tokens",
+        label: "访问令牌",
+        icon: ShieldCheck,
+        accent: "text-amber-600 dark:text-amber-400",
+        bar: "bg-amber-600 dark:bg-amber-400",
+      },
     ],
   },
   {
     label: "运行记录",
     items: [
-      { to: "/messages", label: "消息记录", icon: MessageSquareText },
-      { to: "/deliveries", label: "投递任务", icon: Activity },
-      { to: "/dead-letters", label: "死信任务", icon: ArchiveX },
-      { to: "/digests", label: "摘要桶", icon: Boxes },
+      {
+        to: "/messages",
+        label: "消息记录",
+        icon: MessageSquareText,
+        accent: "text-blue-600 dark:text-blue-400",
+        bar: "bg-blue-600 dark:bg-blue-400",
+      },
+      {
+        to: "/deliveries",
+        label: "投递任务",
+        icon: Activity,
+        accent: "text-emerald-600 dark:text-emerald-400",
+        bar: "bg-emerald-600 dark:bg-emerald-400",
+      },
+      {
+        to: "/dead-letters",
+        label: "死信任务",
+        icon: ArchiveX,
+        accent: "text-rose-600 dark:text-rose-400",
+        bar: "bg-rose-600 dark:bg-rose-400",
+      },
+      {
+        to: "/digests",
+        label: "摘要桶",
+        icon: Boxes,
+        accent: "text-purple-600 dark:text-purple-400",
+        bar: "bg-purple-600 dark:bg-purple-400",
+      },
     ],
   },
   {
     label: "系统",
     items: [
-      { to: "/settings", label: "系统设置", icon: Settings },
-      { to: "/audit", label: "审计日志", icon: FileClock },
+      {
+        to: "/settings",
+        label: "系统设置",
+        icon: Settings,
+        accent: "text-slate-700 dark:text-slate-300",
+        bar: "bg-slate-700 dark:bg-slate-300",
+      },
+      {
+        to: "/audit",
+        label: "审计日志",
+        icon: FileClock,
+        accent: "text-slate-700 dark:text-slate-300",
+        bar: "bg-slate-700 dark:bg-slate-300",
+      },
     ],
   },
 ];
@@ -86,14 +157,15 @@ export function AdminLayout() {
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
 
-  const currentSection = React.useMemo(() => {
+  const currentItem = React.useMemo(() => {
     const exact = ALL_ITEMS.find((item) => item.to === location.pathname);
-    if (exact) return exact.label;
-    const prefix = ALL_ITEMS.find(
+    if (exact) return exact;
+    return ALL_ITEMS.find(
       (item) => item.to !== "/" && location.pathname.startsWith(`${item.to}/`),
     );
-    return prefix?.label ?? "控制台";
   }, [location.pathname]);
+
+  const currentSection = currentItem?.label ?? "控制台";
 
   React.useEffect(() => {
     document.title = `${currentSection} · NotifyRelay`;
@@ -128,14 +200,14 @@ export function AdminLayout() {
             isCollapsed && "hidden",
           )}
         >
-          <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-card shadow-2xs">
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/90 bg-card shadow-xs">
             <img src="/favicon.svg" alt="" className="size-4" />
           </span>
           <div className="min-w-0 leading-tight">
             <p className="truncate text-sm font-semibold tracking-tight text-foreground">
               NotifyRelay
             </p>
-            <p className="font-mono text-[10px] text-muted-foreground">
+            <p className="font-mono text-[10px] font-medium tracking-wider text-muted-foreground">
               RELAY CONSOLE
             </p>
           </div>
@@ -169,7 +241,7 @@ export function AdminLayout() {
         {NAV_GROUPS.map((group) => (
           <div key={group.label} className="space-y-1">
             {!isCollapsed && (
-              <p className="px-2 pb-1 text-[11px] font-medium tracking-wider text-muted-foreground/80 uppercase">
+              <p className="px-2.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground/80 uppercase">
                 {group.label}
               </p>
             )}
@@ -182,16 +254,38 @@ export function AdminLayout() {
                   end={item.end}
                   className={({ isActive }) =>
                     cn(
-                      "group flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors",
+                      "group relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-all",
                       isCollapsed && "justify-center px-0",
                       isActive
-                        ? "bg-zinc-900 text-zinc-50 shadow-2xs dark:bg-zinc-100 dark:text-zinc-950"
-                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                        ? "bg-card text-foreground shadow-xs ring-1 ring-border/90"
+                        : "text-muted-foreground hover:bg-card/60 hover:text-foreground",
                     )
                   }
                 >
-                  <Icon className="size-4 shrink-0 stroke-[1.8]" />
-                  {!isCollapsed && <span className="truncate">{item.label}</span>}
+                  {({ isActive }) => (
+                    <>
+                      {isActive && !isCollapsed && (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full",
+                            item.bar,
+                          )}
+                        />
+                      )}
+                      <Icon
+                        className={cn(
+                          "size-4 shrink-0 stroke-[1.85] transition-colors",
+                          isActive
+                            ? item.accent
+                            : "text-muted-foreground/85 group-hover:text-foreground",
+                        )}
+                      />
+                      {!isCollapsed && (
+                        <span className="truncate">{item.label}</span>
+                      )}
+                    </>
+                  )}
                 </NavLink>
               );
 
@@ -211,7 +305,7 @@ export function AdminLayout() {
 
       {!isCollapsed && (
         <footer className="border-t border-border p-3">
-          <div className="flex items-center gap-2.5 rounded-md border border-border bg-muted/40 px-2.5 py-2">
+          <div className="flex items-center gap-2.5 rounded-md border border-border/90 bg-card/90 px-2.5 py-2 shadow-2xs">
             <span className="relative flex size-2 shrink-0">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
               <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
@@ -243,7 +337,7 @@ export function AdminLayout() {
       <aside
         aria-label="主导航"
         className={cn(
-          "sticky top-0 hidden h-screen shrink-0 border-r border-border bg-card transition-[width] duration-200 lg:block",
+          "sticky top-0 hidden h-screen shrink-0 border-r border-border bg-sidebar transition-[width] duration-200 lg:block",
           collapsed ? "w-14" : "w-58",
         )}
       >
@@ -261,7 +355,7 @@ export function AdminLayout() {
           <aside
             aria-label="主导航"
             aria-modal="true"
-            className="fixed inset-y-0 left-0 z-10 w-64 border-r border-border bg-card shadow-xl"
+            className="fixed inset-y-0 left-0 z-10 w-64 border-r border-border bg-sidebar shadow-xl"
           >
             {renderNavContent(false)}
           </aside>
@@ -270,7 +364,7 @@ export function AdminLayout() {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-card/85 px-4 backdrop-blur-md sm:px-6">
+        <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-topbar/90 px-4 backdrop-blur-md sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
             <Button
               variant="ghost"
@@ -283,12 +377,18 @@ export function AdminLayout() {
             >
               <Menu />
             </Button>
-            <div className="flex items-center gap-1.5 text-sm">
+            <div className="flex items-center gap-2 text-sm">
               <span className="hidden text-muted-foreground sm:inline">
                 工作区
               </span>
               <span className="hidden text-border sm:inline">/</span>
-              <span className="font-medium text-foreground">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                {currentItem && (
+                  <currentItem.icon
+                    className={cn("size-3.5", currentItem.accent)}
+                    aria-hidden="true"
+                  />
+                )}
                 {currentSection}
               </span>
             </div>
@@ -305,10 +405,10 @@ export function AdminLayout() {
               <ThemeIcon />
             </Button>
             <div className="mx-1 h-4 w-px bg-border" />
-            <div className="flex items-center gap-2 rounded-md border border-border bg-background/80 py-1 pr-1 pl-2">
+            <div className="flex items-center gap-2 rounded-md border border-border bg-card py-1 pr-1 pl-2 shadow-2xs">
               <span
                 aria-hidden="true"
-                className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-[10px] font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950"
+                className="flex size-5 items-center justify-center rounded-full bg-blue-600/12 font-mono text-[10px] font-semibold text-blue-700 ring-1 ring-blue-600/20 dark:bg-blue-400/15 dark:text-blue-300 dark:ring-blue-400/25"
               >
                 {user?.username?.slice(0, 1).toUpperCase() ?? "A"}
               </span>
@@ -332,7 +432,7 @@ export function AdminLayout() {
         <main
           id="main-content"
           tabIndex={-1}
-          className="mx-auto w-full max-w-[1320px] flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8"
+          className="w-full flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8"
         >
           <Outlet />
         </main>

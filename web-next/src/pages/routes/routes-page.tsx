@@ -518,7 +518,7 @@ export function RoutesPage() {
             }
           />
         ) : (
-          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-[var(--shadow-card)]">
             {items.map((item, index) => {
               const hasConds = GROUPS.some(([g]) =>
                 Boolean(item.match[g]?.length),
@@ -526,7 +526,12 @@ export function RoutesPage() {
               return (
                 <article
                   key={item.id}
-                  className="space-y-2.5 px-4 py-4 transition-colors hover:bg-muted/35"
+                  className={cn(
+                    "space-y-2.5 border-l-[3px] px-4 py-4 transition-colors even:bg-muted/20 hover:bg-blue-500/[0.045]",
+                    item.enabled
+                      ? "border-l-emerald-500/80"
+                      : "border-l-amber-500/75",
+                  )}
                 >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">

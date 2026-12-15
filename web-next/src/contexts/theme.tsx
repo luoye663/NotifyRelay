@@ -59,7 +59,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       'meta[name="theme-color"]',
     );
     if (meta) {
-      meta.content = resolvedTheme === "dark" ? "#09090b" : "#fafafa";
+      meta.content = resolvedTheme === "dark" ? "#090a0d" : "#eef0f4";
     }
   }, [resolvedTheme]);
 

@@ -820,9 +820,9 @@ export function ApiGuide() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
         <nav
           aria-label="API 端点"
-          className="h-fit space-y-1 rounded-lg border border-border bg-card p-2"
+          className="h-fit space-y-1 rounded-lg border border-border bg-card p-2 shadow-[var(--shadow-card)]"
         >
-          <p className="px-2 py-1 font-mono text-[11px] font-medium text-muted-foreground uppercase">
+          <p className="px-2 py-1 font-mono text-[11px] font-semibold text-muted-foreground uppercase">
             消息 API
           </p>
           {endpoints.map((ep) => (
@@ -831,10 +831,10 @@ export function ApiGuide() {
               type="button"
               onClick={() => setSelectedID(ep.id)}
               className={cn(
-                "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors",
+                "relative flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors",
                 ep.id === selectedID
-                  ? "bg-accent text-foreground"
-                  : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                  ? "bg-blue-500/10 text-foreground ring-1 ring-blue-500/20 dark:bg-blue-400/15 dark:ring-blue-400/25"
+                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
               )}
             >
               <MethodBadge method={ep.method} />
