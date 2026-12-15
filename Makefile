@@ -63,6 +63,15 @@ run-api: ## Start the Go API development server
 run-web: ## Start the Vite development server
 	NOTIFYRELAY_API_TARGET=http://127.0.0.1:26548 pnpm --dir=web run dev
 
+run-web-next: ## Start the React (web-next) Vite development server
+	NOTIFYRELAY_API_TARGET=http://127.0.0.1:26548 pnpm --dir=web-next run dev
+
+web-next-build: ## Build the React (web-next) frontend
+	pnpm --dir=web-next run build
+
+web-next-test: ## Run React (web-next) unit tests
+	pnpm --dir=web-next run test --run
+
 docker-build: ## Build the production container
 	docker build --build-arg VERSION='$(VERSION)' --build-arg COMMIT='$(COMMIT)' --build-arg BUILD_TIME='$(BUILD_TIME)' -t notifyrelay:dev .
 
