@@ -8,7 +8,8 @@
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
   --font-mono:
     "SFMono-Regular", Menlo, Monaco, Consolas, "DejaVu Sans Mono",
-    "Liberation Mono", "Courier New", monospace;
+    "Liberation Mono", "Courier New", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", monospace;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -156,35 +157,13 @@
   }
 }
 
-.nr-topbar-bar {
-  position: relative;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--ring) 14%, transparent);
-}
-
-.nr-topbar-bar-indicator {
-  position: absolute;
-  inset: 0;
-  width: 55%;
-  border-radius: 9999px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--ring) 45%,
-    color-mix(in srgb, var(--ring) 80%, #ffffff) 65%,
-    transparent 100%
-  );
-  animation: nr-topbar-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
-}
-
-.nr-topbar-bar-finishing {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  background: var(--ring);
-  opacity: 0;
-  transition: opacity 260ms ease-out;
+@keyframes nr-topbar-finish {
+  from {
+    opacity: 0.95;
+  }
+  to {
+    opacity: 0;
+  }
 }
 
 /* Shimmer skeleton animation */
@@ -195,35 +174,6 @@
   100% {
     transform: translateX(100%);
   }
-}
-
-.nr-skeleton {
-  position: relative;
-  overflow: hidden;
-}
-
-.nr-skeleton::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  transform: translateX(-100%);
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.5) 50%,
-    transparent 100%
-  );
-  animation: nr-skeleton-shimmer 1.5s ease-in-out infinite;
-  will-change: transform;
-}
-
-.dark .nr-skeleton::after {
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.07) 50%,
-    transparent 100%
-  );
 }
 
 /* Subtle route entrance transition */
@@ -238,8 +188,74 @@
   }
 }
 
-.nr-page-enter {
-  animation: nr-page-enter 160ms ease-out;
+@layer components {
+  .nr-topbar-bar {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 2.5px;
+    pointer-events: none;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--ring) 18%, transparent);
+  }
+
+  .nr-topbar-bar-indicator {
+    position: absolute;
+    inset: 0;
+    width: 55%;
+    border-radius: 9999px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--ring) 40%,
+      color-mix(in srgb, var(--ring) 78%, #ffffff) 65%,
+      transparent 100%
+    );
+    box-shadow: 0 0 8px color-mix(in srgb, var(--ring) 55%, transparent);
+    animation: nr-topbar-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    will-change: transform;
+  }
+
+  .nr-topbar-bar-finishing {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    background: var(--ring);
+    animation: nr-topbar-finish 260ms ease-out forwards;
+  }
+
+  .nr-skeleton {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .nr-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.5) 50%,
+      transparent 100%
+    );
+    animation: nr-skeleton-shimmer 1.5s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .dark .nr-skeleton::after {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.07) 50%,
+      transparent 100%
+    );
+  }
+
+  .nr-page-enter {
+    animation: nr-page-enter 160ms ease-out;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

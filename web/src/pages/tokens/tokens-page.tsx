@@ -18,7 +18,11 @@ import {
   type TokenInput,
 } from "@/api/tokens-deliveries-digests";
 import { useConfirm } from "@/contexts/confirm";
-import { formatDate } from "@/lib/format";
+import {
+  formatDate,
+  formatRatePerSecond,
+  shortRateInterval,
+} from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -240,7 +244,7 @@ export function TokensPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="编排 / 开发者接入"
+        eyebrow="编排 / 访问令牌"
         title="访问令牌"
         description="管理外部调用凭据、权限范围，并在线调试消息接入 API。"
         actions={
@@ -342,7 +346,7 @@ export function TokensPage() {
                 <option value="revoked">已撤销</option>
               </NativeSelect>
             </div>
-            <span className="ml-auto font-mono text-xs text-muted-foreground tabular-nums">
+            <span className="ml-auto text-xs text-muted-foreground tabular-nums">
               {filteredItems.length} 个令牌
             </span>
           </div>
@@ -413,8 +417,11 @@ export function TokensPage() {
                           <p className="mt-0.5 font-mono text-xs text-muted-foreground">
                             <code>{item.prefix}…</code>
                           </p>
-                          <p className="mt-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-                            创建于 {formatDate(item.created_at)}
+                          <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">
+                            创建于{" "}
+                            <span className="font-mono">
+                              {formatDate(item.created_at)}
+                            </span>
                           </p>
                         </td>
                         <td className="px-4 py-3">
@@ -425,21 +432,40 @@ export function TokensPage() {
                               </Badge>
                             ))}
                           </div>
-                          <p className="mt-1 font-mono text-[11px] text-muted-foreground tabular-nums">
-                            {item.rate_per_second}/s · 突发 {item.burst}
+                          <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
+                            <span className="font-mono">
+                              {formatRatePerSecond(item.rate_per_second)}
+                            </span>
+                            {shortRateInterval(item.rate_per_second)
+                              ? `（${shortRateInterval(item.rate_per_second)}）`
+                              : ""}
+                            {" · "}突发{" "}
+                            <span className="font-mono">{item.burst}</span>
                           </p>
                         </td>
-                        <td className="px-4 py-3 font-mono text-xs tabular-nums">
-                          <p className="text-foreground">
+                        <td className="px-4 py-3 text-xs tabular-nums">
+                          <p
+                            className={
+                              item.last_used_at
+                                ? "font-mono text-foreground"
+                                : "text-foreground"
+                            }
+                          >
                             {item.last_used_at
                               ? formatDate(item.last_used_at)
                               : "从未使用"}
                           </p>
                           <p className="mt-0.5 text-[11px] text-muted-foreground">
                             过期：
-                            {item.expires_at
-                              ? formatDate(item.expires_at)
-                              : "永不过期"}
+                            <span
+                              className={
+                                item.expires_at ? "font-mono" : undefined
+                              }
+                            >
+                              {item.expires_at
+                                ? formatDate(item.expires_at)
+                                : "永不过期"}
+                            </span>
                           </p>
                         </td>
                         <td className="px-4 py-3">

@@ -22,7 +22,12 @@ import {
   type DigestDashboard,
 } from "@/api/tokens-deliveries-digests";
 import { useEventInvalidation } from "@/hooks/use-event-invalidation";
-import { displayStatus, formatBytes, formatDate, statusTone } from "@/lib/format";
+import {
+  displayStatus,
+  formatBytes,
+  formatDate,
+  statusTone,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   Card,
@@ -149,7 +154,10 @@ export function DashboardPage() {
       const result = await loadRuntime(runtimeRangeRef.current, silent);
       if (!active || document.hidden) return;
       const seconds = result?.sample_interval_seconds ?? 15;
-      timer = window.setTimeout(() => void tick(true), Math.max(5, seconds) * 1000);
+      timer = window.setTimeout(
+        () => void tick(true),
+        Math.max(5, seconds) * 1000,
+      );
     };
 
     const onVisibility = () => {
@@ -185,7 +193,7 @@ export function DashboardPage() {
   return (
     <section className="space-y-5">
       <PageHeader
-        eyebrow="工作台 / 实时状态"
+        eyebrow="工作台 / 概览"
         title="消息流概览"
         description="从接入、排队到外部投递，实时掌控当前消息链路与系统运行状态。"
         actions={
@@ -197,7 +205,9 @@ export function DashboardPage() {
               <span
                 className={cn(
                   "relative inline-flex size-2 rounded-full",
-                  connected ? "bg-emerald-600 dark:bg-emerald-500" : "bg-amber-600 dark:bg-amber-500",
+                  connected
+                    ? "bg-emerald-600 dark:bg-emerald-500"
+                    : "bg-amber-600 dark:bg-amber-500",
                 )}
               />
             </span>
@@ -317,8 +327,11 @@ export function DashboardPage() {
                 >
                   {data.pending.toLocaleString()}
                 </p>
-                <p className="mt-1 font-mono text-xs text-muted-foreground not-italic tabular-nums">
-                  最早待处理：{formatDate(data.oldest_pending_at)}
+                <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                  最早待处理：
+                  <span className="font-mono">
+                    {formatDate(data.oldest_pending_at)}
+                  </span>
                 </p>
               </CardContent>
             </Card>
@@ -399,10 +412,17 @@ export function DashboardPage() {
                     ? formatBytes(runtimeData.current.memory_rss_bytes)
                     : "--"}
                 </p>
-                <p className="font-mono text-[11px] text-muted-foreground not-italic tabular-nums">
-                  {runtimeData?.current
-                    ? `Go 堆 ${formatBytes(runtimeData.current.memory_heap_bytes)}`
-                    : "等待采样"}
+                <p className="text-[11px] text-muted-foreground tabular-nums">
+                  {runtimeData?.current ? (
+                    <>
+                      Go 堆{" "}
+                      <span className="font-mono">
+                        {formatBytes(runtimeData.current.memory_heap_bytes)}
+                      </span>
+                    </>
+                  ) : (
+                    "等待采样"
+                  )}
                 </p>
               </CardContent>
             </Card>
@@ -413,13 +433,16 @@ export function DashboardPage() {
             <Card className="xl:col-span-8">
               <CardHeader className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <p className="text-[11px] font-medium text-muted-foreground uppercase dark:font-mono dark:text-indigo-400">
+                  <p className="text-[11px] font-medium text-muted-foreground dark:text-indigo-400">
                     运行时指标
                   </p>
                   <CardTitle className="mt-0.5">内存与 GC 历史</CardTitle>
                   {runtimeData?.current && (
-                    <CardDescription className="font-mono not-italic tabular-nums">
-                      最近采样 {formatDate(runtimeData.current.sampled_at)}
+                    <CardDescription className="tabular-nums">
+                      最近采样{" "}
+                      <span className="font-mono">
+                        {formatDate(runtimeData.current.sampled_at)}
+                      </span>
                     </CardDescription>
                   )}
                 </div>

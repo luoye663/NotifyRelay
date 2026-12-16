@@ -34,7 +34,7 @@ export function SetupPage({
       }}
     >
       <div className="space-y-1">
-        <p className="font-mono text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
+        <p className="text-[11px] font-medium tracking-wider text-muted-foreground">
           首次运行
         </p>
         <h2 className="text-lg font-semibold tracking-tight">

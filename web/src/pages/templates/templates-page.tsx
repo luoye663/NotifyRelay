@@ -331,7 +331,9 @@ export function TemplatesPage() {
           title_template: item.title_template,
           body_template: item.body_template,
           extra_template_fields: { ...item.extra_template_fields },
-          variable_definitions: item.variable_definitions.map((v) => ({ ...v })),
+          variable_definitions: item.variable_definitions.map((v) => ({
+            ...v,
+          })),
           enabled: item.enabled,
         }
       : (() => {
@@ -372,7 +374,8 @@ export function TemplatesPage() {
     setAnalyzeError("");
     try {
       const result = await templateAPI.analyze(targetDraft, controller.signal);
-      if (seq !== analyzeSeqRef.current || controller.signal.aborted) return false;
+      if (seq !== analyzeSeqRef.current || controller.signal.aborted)
+        return false;
       setDraft((prev) => {
         const current = new Map(
           prev.variable_definitions.map((v) => [v.name, v]),
@@ -401,7 +404,8 @@ export function TemplatesPage() {
       });
       return true;
     } catch (reason) {
-      if (seq !== analyzeSeqRef.current || controller.signal.aborted) return false;
+      if (seq !== analyzeSeqRef.current || controller.signal.aborted)
+        return false;
       setAnalyzeError(
         reason instanceof APIError && reason.status === 405
           ? "当前后端尚未加载模板变量接口，请重启 NotifyRelay 后端"
@@ -457,7 +461,14 @@ export function TemplatesPage() {
       normalizedDraft: { ...draft, variable_definitions: nextDefs },
       message,
     };
-  }, [draft, sample, sampleMode, sampleText, customJSONValues, defaultJSONValues]);
+  }, [
+    draft,
+    sample,
+    sampleMode,
+    sampleText,
+    customJSONValues,
+    defaultJSONValues,
+  ]);
 
   const runPreview = React.useCallback(async () => {
     if (analyzing || analyzeError) return;
@@ -480,9 +491,7 @@ export function TemplatesPage() {
     } catch (reason) {
       if (seq === previewSeqRef.current && !controller.signal.aborted) {
         setPreview(null);
-        setPreviewError(
-          reason instanceof Error ? reason.message : "预览失败",
-        );
+        setPreviewError(reason instanceof Error ? reason.message : "预览失败");
       }
     } finally {
       if (previewControllerRef.current === controller) {
@@ -801,7 +810,7 @@ export function TemplatesPage() {
                 ))}
               </NativeSelect>
             </div>
-            <span className="ml-auto font-mono text-xs text-muted-foreground tabular-nums">
+            <span className="ml-auto text-xs text-muted-foreground tabular-nums">
               {visibleItems.length} 个模板
             </span>
           </div>
@@ -827,7 +836,10 @@ export function TemplatesPage() {
               }
               action={
                 source === "custom" && (
-                  <Button size="sm" onClick={() => openEditor(undefined, "edit")}>
+                  <Button
+                    size="sm"
+                    onClick={() => openEditor(undefined, "edit")}
+                  >
                     <Plus />
                     新建模板
                   </Button>
@@ -939,7 +951,9 @@ export function TemplatesPage() {
                                 title="归档模板"
                                 aria-label="归档模板"
                                 disabled={busy}
-                                onClick={() => void handleAction(item, "archive")}
+                                onClick={() =>
+                                  void handleAction(item, "archive")
+                                }
                               >
                                 <Archive />
                               </Button>
@@ -1217,7 +1231,10 @@ export function TemplatesPage() {
                                     }));
                                     setSample((s) => ({
                                       ...s,
-                                      metadata: { ...s.metadata, [def.name]: z },
+                                      metadata: {
+                                        ...s.metadata,
+                                        [def.name]: z,
+                                      },
                                     }));
                                     if (nextType === "json") {
                                       setCustomJSONValues((p) => ({
@@ -1346,7 +1363,7 @@ export function TemplatesPage() {
                 <CardHeader className="flex flex-row items-start justify-between gap-2">
                   <div>
                     <CardTitle>实时预览</CardTitle>
-                    <CardDescription className="font-mono tabular-nums">
+                    <CardDescription className="tabular-nums">
                       {preview
                         ? `${preview.character_length} 字符 · ${preview.byte_length} 字节`
                         : "修改模板或示例自动渲染"}
@@ -1425,7 +1442,9 @@ export function TemplatesPage() {
                         <div className="space-y-1">
                           <Label className="text-[11px]">
                             标题{" "}
-                            <code className="text-muted-foreground">.Title</code>
+                            <code className="text-muted-foreground">
+                              .Title
+                            </code>
                           </Label>
                           <Input
                             className="h-8 text-xs"
@@ -1517,9 +1536,7 @@ export function TemplatesPage() {
                                 {def.type === "json" ? (
                                   <Textarea
                                     className="min-h-[60px] font-mono text-xs"
-                                    value={
-                                      customJSONValues[def.name] ?? "null"
-                                    }
+                                    value={customJSONValues[def.name] ?? "null"}
                                     onChange={(e) =>
                                       setCustomJSONValues((p) => ({
                                         ...p,
@@ -1590,7 +1607,10 @@ export function TemplatesPage() {
                   <ErrorAlert message={previewError} />
 
                   {preview?.warning && (
-                    <Badge variant="warning" className="w-full justify-start py-1.5 whitespace-normal">
+                    <Badge
+                      variant="warning"
+                      className="w-full justify-start py-1.5 whitespace-normal"
+                    >
                       {preview.warning}
                     </Badge>
                   )}

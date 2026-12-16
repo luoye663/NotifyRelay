@@ -1,10 +1,4 @@
-import {
-  Archive,
-  Ban,
-  CheckCircle2,
-  Clock3,
-  PauseCircle,
-} from "lucide-react";
+import { Archive, Ban, CheckCircle2, Clock3, PauseCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { displayStatus, statusTone } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -21,7 +15,7 @@ export function StatusBadge({
   return (
     <Badge
       variant={statusTone(status)}
-      className={cn("font-mono tabular-nums", className)}
+      className={cn("tabular-nums", className)}
     >
       {label ?? displayStatus(status)}
     </Badge>
@@ -29,11 +23,7 @@ export function StatusBadge({
 }
 
 export type LifecycleState =
-  | "enabled"
-  | "disabled"
-  | "archived"
-  | "expired"
-  | "revoked";
+  "enabled" | "disabled" | "archived" | "expired" | "revoked";
 
 const lifecycleConfig: Record<
   LifecycleState,
@@ -62,7 +52,7 @@ export function LifecycleBadge({
   return (
     <Badge
       variant={variant}
-      className={cn("font-mono text-[11px] font-medium", className)}
+      className={cn("text-[11px] font-medium", className)}
     >
       <Icon className="size-3 stroke-[2.2]" aria-hidden="true" />
       <span>{label}</span>

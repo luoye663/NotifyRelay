@@ -65,7 +65,8 @@ export function displayStatus(value: string) {
   return statusLabels[value] ?? value;
 }
 
-export type SemanticTone = "success" | "warning" | "danger" | "info" | "neutral";
+export type SemanticTone =
+  "success" | "warning" | "danger" | "info" | "neutral";
 
 export function statusTone(value: string): SemanticTone {
   switch (value) {
@@ -109,4 +110,41 @@ export function truncateText(value = "", maxLength = 64) {
   return chars.length > maxLength
     ? `${chars.slice(0, maxLength).join("")}…`
     : chars.join("");
+}
+
+function trimNumber(value: number, maxDecimals = 2) {
+  return Number(value.toFixed(maxDecimals)).toString();
+}
+
+export function formatRatePerSecond(rps: number): string {
+  if (!Number.isFinite(rps) || rps <= 0) return "-";
+  return `${trimNumber(rps, 2)} 次/秒`;
+}
+
+export function shortRateInterval(rps: number): string {
+  if (!Number.isFinite(rps) || rps <= 0 || rps >= 1) return "";
+  const secondsPerMsg = 1 / rps;
+  const isExactSeconds =
+    Math.abs(secondsPerMsg - Math.round(secondsPerMsg)) < 0.01;
+  return isExactSeconds
+    ? `每 ${Math.round(secondsPerMsg)} 秒 1 次`
+    : `约每 ${trimNumber(secondsPerMsg, 1)} 秒 1 次`;
+}
+
+export function describeRatePerSecond(rps: number): string {
+  if (!Number.isFinite(rps) || rps <= 0) return "";
+  if (rps < 1) {
+    const secLabel = shortRateInterval(rps);
+    const perMinute = rps * 60;
+    const isExactMin = Math.abs(perMinute - Math.round(perMinute)) < 0.05;
+    const minLabel = isExactMin
+      ? `${Math.round(perMinute)} 次/分`
+      : `约 ${trimNumber(perMinute, 1)} 次/分`;
+    return `${secLabel}（${minLabel}）`;
+  }
+  const perMinute = rps * 60;
+  if (perMinute <= 600) {
+    return `每秒 ${trimNumber(rps, 2)} 次（${Math.round(perMinute)} 次/分）`;
+  }
+  return `每秒 ${trimNumber(rps, 2)} 次`;
 }

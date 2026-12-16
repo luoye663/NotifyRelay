@@ -44,7 +44,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
           </p>
           <div
             aria-hidden="true"
-            className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 font-mono text-[11px] text-muted-foreground"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-[11px] text-muted-foreground"
           >
             <span>接入</span>
             <ArrowRight className="size-3 text-muted-foreground/60" />

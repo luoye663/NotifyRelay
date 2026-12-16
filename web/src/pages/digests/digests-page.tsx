@@ -2,10 +2,7 @@ import * as React from "react";
 import { useSearchParams } from "react-router";
 import { Boxes } from "lucide-react";
 import { toast } from "sonner";
-import {
-  digestAPI,
-  type DigestBucket,
-} from "@/api/tokens-deliveries-digests";
+import { digestAPI, type DigestBucket } from "@/api/tokens-deliveries-digests";
 import { useConfirm } from "@/contexts/confirm";
 import { formatDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
@@ -158,7 +155,7 @@ export function DigestsPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="运行记录 / 摘要"
+        eyebrow="运行记录 / 摘要桶"
         title="摘要桶"
         description="查看聚合窗口、压缩计数以及被省略的样本消息。"
       />
@@ -183,7 +180,7 @@ export function DigestsPage() {
             清除筛选
           </Button>
         )}
-        <span className="ml-auto font-mono text-xs text-muted-foreground tabular-nums">
+        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
           {items.length} 个摘要桶 · 每 3 秒刷新
         </span>
       </div>
@@ -296,8 +293,8 @@ export function DigestsPage() {
           {selected && (
             <>
               <DialogHeader>
-                <p className="font-mono text-[11px] text-muted-foreground uppercase">
-                  DIGEST DETAIL
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  摘要详情
                 </p>
                 <DialogTitle className="font-mono">
                   {selected.aggregation_key}

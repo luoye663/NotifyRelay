@@ -132,7 +132,7 @@ export function AuditPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="系统 / 审计"
+        eyebrow="系统 / 审计日志"
         title="审计日志"
         description="追踪管理员操作、资源变更事件以及对应请求 ID。"
       />
@@ -314,8 +314,8 @@ export function AuditPage() {
           {selected && (
             <>
               <DialogHeader>
-                <p className="font-mono text-[11px] text-muted-foreground uppercase">
-                  AUDIT DETAIL
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  审计详情
                 </p>
                 <DialogTitle className="font-mono">
                   {selected.action}
