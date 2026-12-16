@@ -52,8 +52,12 @@ func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {
 	if err != nil || len(filtered.Items) != 4 {
 		t.Fatalf("created_at filter = %+v, %v", filtered, err)
 	}
+	byMessage, err := store.List(context.Background(), queue.ListOptions{Limit: 10, MessageID: "message-d2"})
+	if err != nil || len(byMessage.Items) != 1 || byMessage.Items[0].ID != "d2" {
+		t.Fatalf("message_id filter = %+v, %v", byMessage, err)
+	}
 	service := queue.NewService(store, clock.Fixed{Time: now}, nil)
-	for _, options := range []queue.ListOptions{{Status: "unknown"}, {Provider: "Fake!"}, {Channel: string(make([]byte, 129))}, {FromMS: 2, ToMS: 1}} {
+	for _, options := range []queue.ListOptions{{Status: "unknown"}, {Provider: "Fake!"}, {Channel: string(make([]byte, 129))}, {MessageID: string(make([]byte, 129))}, {FromMS: 2, ToMS: 1}} {
 		if _, err := service.List(context.Background(), options); !errors.Is(err, queue.ErrInvalid) {
 			t.Fatalf("List(%+v) error = %v", options, err)
 		}
@@ -410,6 +414,66 @@ func TestDeadLetterCancelBatchRejectsNonDeadAndRollsBackEverything(t *testing.T)
 		t.Fatalf("missing dead batch error = %v, want not found", err)
 	}
 	assertDeliveryStatus(t, db.Read, "dead", "dead")
+}
+
+func TestSucceededDeliveryClearsErrorFieldsAndKeepsAttemptProviderCode(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "d-ok", "normal", true, 3, now)
+	seedAdditionalDelivery(t, db, "channel", "d-legacy", "normal", 3, now, nil)
+	store := QueueStore{DB: db}
+
+	// Simulate a previous retry failure followed by a successful attempt.
+	if _, err := db.Write.Exec(`UPDATE deliveries SET last_error_code='SERVER_ERROR',last_error_message='upstream 503' WHERE id='d-ok'`); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
+	if err != nil || len(claimed) != 1 || claimed[0].ID != "d-ok" {
+		t.Fatalf("ClaimDue = %+v, %v", claimed, err)
+	}
+	updated, err := store.Complete(context.Background(), queue.Completion{
+		DeliveryID: "d-ok",
+		ChannelID:  "channel",
+		LeaseToken: claimed[0].LeaseToken,
+		Outcome:    "success",
+		HTTPStatus: 200,
+		ErrorCode:  "OK",
+		FinishedAt: now.Add(time.Second),
+	})
+	if err != nil || !updated {
+		t.Fatalf("Complete = %v, %v", updated, err)
+	}
+
+	var storedCode, storedMsg sql.NullString
+	if err := db.Read.QueryRow(`SELECT last_error_code,last_error_message FROM deliveries WHERE id='d-ok'`).Scan(&storedCode, &storedMsg); err != nil {
+		t.Fatal(err)
+	}
+	if storedCode.Valid || storedMsg.Valid {
+		t.Fatalf("stored delivery error = (%v,%v), want (NULL,NULL)", storedCode, storedMsg)
+	}
+
+	item, err := store.Get(context.Background(), "d-ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Status != "succeeded" || item.LastErrorCode != "" || item.LastErrorMessage != "" {
+		t.Fatalf("succeeded delivery = %+v, want cleared error fields", item)
+	}
+	if len(item.Attempts) != 1 || item.Attempts[0].ProviderCode != "OK" {
+		t.Fatalf("attempts = %+v, want provider_code OK", item.Attempts)
+	}
+
+	// Verify legacy succeeded rows with persisted last_error_code='OK' are normalized on read.
+	if _, err := db.Write.Exec(`UPDATE deliveries SET status='succeeded',last_error_code='OK',last_error_message='' WHERE id='d-legacy'`); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := store.Get(context.Background(), "d-legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.LastErrorCode != "" || legacy.LastErrorMessage != "" {
+		t.Fatalf("legacy succeeded delivery = %+v, want empty error fields", legacy)
+	}
 }
 
 func assertDeliveryStatus(t *testing.T, db *sql.DB, id, want string) {

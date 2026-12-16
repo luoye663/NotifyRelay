@@ -1,7 +1,13 @@
 import * as React from "react";
-import { useSearchParams } from "react-router";
-import { ChevronLeft, ChevronRight, MessageSquareText } from "lucide-react";
+import { Link, useSearchParams } from "react-router";
+import {
+  ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
+  MessageSquareText,
+} from "lucide-react";
 import { toast } from "sonner";
+import { APIError } from "@/api/client";
 import { managementAPI, type MessageItem } from "@/api/management";
 import { useConfirm } from "@/contexts/confirm";
 import { useEventInvalidation } from "@/hooks/use-event-invalidation";
@@ -12,6 +18,7 @@ import {
   millisFromDatetimeLocal,
   truncateText,
 } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -43,6 +50,9 @@ const STATUSES = [
 ];
 const LEVELS = ["debug", "info", "success", "warning", "error", "critical"];
 
+const ID_LINK_CLASS =
+  "group inline-flex max-w-full items-center gap-1 font-mono text-indigo-600 underline-offset-4 transition-colors hover:text-indigo-700 hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-blue-400 dark:hover:text-blue-300";
+
 export function MessagesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const confirm = useConfirm();
@@ -56,18 +66,26 @@ export function MessagesPage() {
   const [nextCursor, setNextCursor] = React.useState("");
   const [previous, setPrevious] = React.useState<string[]>([]);
 
-  const [q, setQ] = React.useState(searchParams.get("q") ?? "");
-  const [status, setStatus] = React.useState(searchParams.get("status") ?? "");
-  const [level, setLevel] = React.useState(searchParams.get("level") ?? "");
-  const [source, setSource] = React.useState(searchParams.get("source") ?? "");
-  const [routeKey, setRouteKey] = React.useState(
-    searchParams.get("route_key") ?? "",
-  );
+  const qParam = searchParams.get("q") ?? "";
+  const statusParam = searchParams.get("status") ?? "";
+  const levelParam = searchParams.get("level") ?? "";
+  const sourceParam = searchParams.get("source") ?? "";
+  const routeKeyParam = searchParams.get("route_key") ?? "";
+  const fromMsParam = searchParams.get("from_ms") ?? "";
+  const toMsParam = searchParams.get("to_ms") ?? "";
+  const cursorParam = searchParams.get("cursor") ?? "";
+  const detailId = searchParams.get("detail") ?? "";
+
+  const [q, setQ] = React.useState(qParam);
+  const [status, setStatus] = React.useState(statusParam);
+  const [level, setLevel] = React.useState(levelParam);
+  const [source, setSource] = React.useState(sourceParam);
+  const [routeKey, setRouteKey] = React.useState(routeKeyParam);
   const [fromLocal, setFromLocal] = React.useState(
-    datetimeLocalFromMillis(searchParams.get("from_ms") ?? ""),
+    datetimeLocalFromMillis(fromMsParam),
   );
   const [toLocal, setToLocal] = React.useState(
-    datetimeLocalFromMillis(searchParams.get("to_ms") ?? ""),
+    datetimeLocalFromMillis(toMsParam),
   );
 
   const listControllerRef = React.useRef<AbortController | undefined>(
@@ -76,20 +94,43 @@ export function MessagesPage() {
   const detailControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
+  const itemsRef = React.useRef<MessageItem[]>([]);
+  itemsRef.current = items;
+  const selectedRef = React.useRef<MessageItem | null>(null);
+  selectedRef.current = selected;
 
   const activeFilters = React.useMemo(
     () => ({
-      q: searchParams.get("q") ?? "",
-      status: searchParams.get("status") ?? "",
-      level: searchParams.get("level") ?? "",
-      source: searchParams.get("source") ?? "",
-      route_key: searchParams.get("route_key") ?? "",
-      from_ms: searchParams.get("from_ms") ?? "",
-      to_ms: searchParams.get("to_ms") ?? "",
-      cursor: searchParams.get("cursor") ?? "",
+      q: qParam,
+      status: statusParam,
+      level: levelParam,
+      source: sourceParam,
+      route_key: routeKeyParam,
+      from_ms: fromMsParam,
+      to_ms: toMsParam,
+      cursor: cursorParam,
     }),
-    [searchParams],
+    [
+      qParam,
+      statusParam,
+      levelParam,
+      sourceParam,
+      routeKeyParam,
+      fromMsParam,
+      toMsParam,
+      cursorParam,
+    ],
   );
+
+  React.useEffect(() => {
+    setQ(activeFilters.q);
+    setStatus(activeFilters.status);
+    setLevel(activeFilters.level);
+    setSource(activeFilters.source);
+    setRouteKey(activeFilters.route_key);
+    setFromLocal(datetimeLocalFromMillis(activeFilters.from_ms));
+    setToLocal(datetimeLocalFromMillis(activeFilters.to_ms));
+  }, [activeFilters]);
 
   const hasFilters = Boolean(
     q || status || level || source || routeKey || fromLocal || toLocal,
@@ -128,9 +169,59 @@ export function MessagesPage() {
     void load(true);
     return () => {
       listControllerRef.current?.abort();
-      detailControllerRef.current?.abort();
     };
   }, [load]);
+
+  React.useEffect(() => {
+    detailControllerRef.current?.abort();
+    if (!detailId) {
+      setDetailLoading(false);
+      setSelected(null);
+      return;
+    }
+    const controller = new AbortController();
+    detailControllerRef.current = controller;
+    setDetailError("");
+    const preview =
+      itemsRef.current.find((item) => item.id === detailId) ??
+      (selectedRef.current?.id === detailId ? selectedRef.current : null);
+    setSelected(preview);
+    setDetailLoading(true);
+    void (async () => {
+      try {
+        const detail = await managementAPI.message(detailId, controller.signal);
+        if (controller.signal.aborted) return;
+        setSelected(detail);
+      } catch (reason) {
+        if (controller.signal.aborted) return;
+        setSelected(null);
+        setDetailError(
+          reason instanceof APIError && reason.status === 404
+            ? `未找到消息 ${detailId}，可能已被清理或不存在。`
+            : reason instanceof Error
+              ? reason.message
+              : "无法加载消息详情",
+        );
+        setSearchParams(
+          (prev) => {
+            if (prev.get("detail") !== detailId) return prev;
+            const next = new URLSearchParams(prev);
+            next.delete("detail");
+            return next;
+          },
+          { replace: true },
+        );
+      } finally {
+        if (detailControllerRef.current === controller) {
+          detailControllerRef.current = undefined;
+          setDetailLoading(false);
+        }
+      }
+    })();
+    return () => {
+      controller.abort();
+    };
+  }, [detailId, setSearchParams]);
 
   useEventInvalidation(() => load(false), {
     events: ["delivery.updated", "queue.stats.updated"],
@@ -146,6 +237,7 @@ export function MessagesPage() {
       return;
     }
     setError("");
+    setDetailError("");
     const nextParams = new URLSearchParams();
     const entries: Record<string, string> = {
       q,
@@ -172,33 +264,44 @@ export function MessagesPage() {
     setRouteKey("");
     setFromLocal("");
     setToLocal("");
+    setDetailError("");
     setPrevious([]);
     setSearchParams({}, { replace: true });
   };
 
-  const inspect = async (item: MessageItem) => {
-    detailControllerRef.current?.abort();
-    const controller = new AbortController();
-    detailControllerRef.current = controller;
+  const detailHref = (id: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("detail", id);
+    return `/messages?${next.toString()}`;
+  };
+
+  const openDetail = (item: MessageItem) => {
     setDetailError("");
     setSelected(item);
-    setDetailLoading(true);
-    try {
-      const detail = await managementAPI.message(item.id, controller.signal);
-      if (controller.signal.aborted) return;
-      setSelected(detail);
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      setDetailError(
-        reason instanceof Error ? reason.message : "无法加载消息详情",
-      );
-    } finally {
-      if (detailControllerRef.current === controller) {
-        detailControllerRef.current = undefined;
-        setDetailLoading(false);
-      }
-    }
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("detail", item.id);
+        return next;
+      },
+      { replace: true },
+    );
   };
+
+  const closeDetail = React.useCallback(() => {
+    detailControllerRef.current?.abort();
+    setDetailLoading(false);
+    setSelected(null);
+    setSearchParams(
+      (prev) => {
+        if (!prev.has("detail")) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete("detail");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
 
   const cancelSelected = async () => {
     if (!selected) return;
@@ -212,7 +315,7 @@ export function MessagesPage() {
     try {
       await managementAPI.cancelMessage(selected.id);
       toast.success("消息已取消");
-      setSelected(null);
+      closeDetail();
       await load(true);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "取消失败");
@@ -352,14 +455,18 @@ export function MessagesPage() {
                 <tr
                   key={item.id}
                   tabIndex={0}
-                  onClick={() => void inspect(item)}
+                  onClick={() => openDetail(item)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      void inspect(item);
+                      openDetail(item);
                     }
                   }}
-                  className="cursor-pointer transition-colors hover:bg-gray-50 focus-visible:bg-indigo-50/60 focus-visible:outline-none dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] dark:focus-visible:bg-blue-500/[0.06]"
+                  className={cn(
+                    "cursor-pointer transition-colors hover:bg-gray-50 focus-visible:bg-indigo-50/60 focus-visible:outline-none dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] dark:focus-visible:bg-blue-500/[0.06]",
+                    detailId === item.id &&
+                      "bg-indigo-50/60 dark:bg-blue-500/[0.08]",
+                  )}
                 >
                   <td className="px-4 py-3">
                     <StatusBadge status={item.level} />
@@ -381,8 +488,18 @@ export function MessagesPage() {
                   <td className="px-4 py-3 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                     {formatDate(item.created_at)}
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
-                    <code>{item.id}</code>
+                  <td className="px-4 py-3 font-mono text-xs">
+                    <Link
+                      to={detailHref(item.id)}
+                      replace
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      title="查看消息详情"
+                      className={ID_LINK_CLASS}
+                    >
+                      <code>{item.id}</code>
+                      <ArrowUpRight className="size-3 shrink-0 opacity-70 transition-opacity group-hover:opacity-100" />
+                    </Link>
                   </td>
                 </tr>
               ))}
@@ -421,17 +538,15 @@ export function MessagesPage() {
       </div>
 
       <Dialog
-        open={Boolean(selected)}
+        open={Boolean(selected) || (Boolean(detailId) && detailLoading)}
         onOpenChange={(open) => {
           if (!open) {
-            detailControllerRef.current?.abort();
-            setDetailLoading(false);
-            setSelected(null);
+            closeDetail();
           }
         }}
       >
         <DialogContent className="max-w-3xl">
-          {selected && (
+          {selected ? (
             <>
               <DialogHeader>
                 <p className="text-[11px] font-medium text-muted-foreground">
@@ -476,27 +591,48 @@ export function MessagesPage() {
                 </dl>
 
                 <div className="space-y-2">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    关联投递
-                  </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-foreground">
+                      关联投递
+                    </h3>
+                    {Boolean(selected.deliveries?.length) && (
+                      <Link
+                        to={`/deliveries?message_id=${encodeURIComponent(selected.id)}`}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 underline-offset-4 transition-colors hover:text-indigo-700 hover:underline dark:text-blue-400 dark:hover:text-blue-300"
+                      >
+                        在投递列表查看
+                        <ArrowUpRight className="size-3 shrink-0" />
+                      </Link>
+                    )}
+                  </div>
                   {detailLoading && !selected.deliveries?.length ? (
                     <Skeleton className="h-12 w-full" />
                   ) : selected.deliveries?.length ? (
                     <div className="divide-y divide-border rounded-lg border border-border">
-                      {selected.deliveries.map((d) => (
-                        <div
-                          key={String(d.id)}
-                          className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
-                        >
-                          <code className="truncate text-muted-foreground">
-                            {String(d.id)}
-                          </code>
-                          <span className="font-medium text-foreground">
-                            {String(d.channel_name)}
-                          </span>
-                          <StatusBadge status={String(d.status)} />
-                        </div>
-                      ))}
+                      {selected.deliveries.map((d) => {
+                        const deliveryId = String(d.id);
+                        const deliveryStatus = String(d.status);
+                        const targetPath =
+                          deliveryStatus === "dead"
+                            ? "/dead-letters"
+                            : "/deliveries";
+                        return (
+                          <Link
+                            key={deliveryId}
+                            to={`${targetPath}?detail=${encodeURIComponent(deliveryId)}`}
+                            className="group flex items-center justify-between gap-3 px-3 py-2 text-xs transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
+                          >
+                            <span className="inline-flex min-w-0 items-center gap-1 font-mono text-indigo-600 underline-offset-4 group-hover:text-indigo-700 group-hover:underline dark:text-blue-400 dark:group-hover:text-blue-300">
+                              <code className="truncate">{deliveryId}</code>
+                              <ArrowUpRight className="size-3 shrink-0 opacity-70 transition-opacity group-hover:opacity-100" />
+                            </span>
+                            <span className="shrink-0 font-medium text-foreground">
+                              {String(d.channel_name)}
+                            </span>
+                            <StatusBadge status={deliveryStatus} />
+                          </Link>
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className="text-xs text-muted-foreground">无直接投递</p>
@@ -527,6 +663,22 @@ export function MessagesPage() {
                 )}
               </div>
             </>
+          ) : (
+            <div className="space-y-4 py-2">
+              <DialogHeader>
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  消息详情
+                </p>
+                <DialogTitle>正在加载消息详情...</DialogTitle>
+                {detailId && (
+                  <code className="text-xs text-muted-foreground">
+                    {detailId}
+                  </code>
+                )}
+              </DialogHeader>
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
           )}
         </DialogContent>
       </Dialog>

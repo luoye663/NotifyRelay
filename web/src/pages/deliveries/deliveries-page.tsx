@@ -1,13 +1,15 @@
 import * as React from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import {
   Activity,
+  ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   RotateCcw,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
+import { APIError } from "@/api/client";
 import { deliveryAPI, type Delivery } from "@/api/tokens-deliveries-digests";
 import { useConfirm } from "@/contexts/confirm";
 import { useEventInvalidation } from "@/hooks/use-event-invalidation";
@@ -49,9 +51,18 @@ const STATUSES = [
   "skipped",
 ];
 
+const ID_LINK_CLASS =
+  "group inline-flex max-w-full items-center gap-1 font-mono text-indigo-600 underline-offset-4 transition-colors hover:text-indigo-700 hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-blue-400 dark:hover:text-blue-300";
+
+function hasDeliveryError(item: Delivery) {
+  if (item.status === "succeeded") return false;
+  return Boolean(item.last_error_code || item.last_error_message);
+}
+
 function resultLabel(item: Delivery) {
   if (item.last_http_status) return `HTTP ${item.last_http_status}`;
-  if (item.last_error_code) return item.last_error_code;
+  if (item.status !== "succeeded" && item.last_error_code)
+    return item.last_error_code;
   return (
     {
       succeeded: "发送成功",
@@ -66,6 +77,7 @@ function resultLabel(item: Delivery) {
 }
 
 function resultDetail(item: Delivery) {
+  if (item.status === "succeeded") return "";
   const parts = [];
   if (item.last_http_status && item.last_error_code)
     parts.push(item.last_error_code);
@@ -108,18 +120,24 @@ export function DeliveriesPage({
   const [nextCursor, setNextCursor] = React.useState("");
   const [previous, setPrevious] = React.useState<string[]>([]);
 
-  const [status, setStatus] = React.useState(searchParams.get("status") ?? "");
-  const [channel, setChannel] = React.useState(
-    searchParams.get("channel") ?? "",
-  );
-  const [provider, setProvider] = React.useState(
-    searchParams.get("provider") ?? "",
-  );
+  const statusParam = searchParams.get("status") ?? "";
+  const channelParam = searchParams.get("channel") ?? "";
+  const providerParam = searchParams.get("provider") ?? "";
+  const messageIdParam = searchParams.get("message_id") ?? "";
+  const fromMsParam = searchParams.get("from_ms") ?? "";
+  const toMsParam = searchParams.get("to_ms") ?? "";
+  const cursorParam = searchParams.get("cursor") ?? "";
+  const detailId = searchParams.get("detail") ?? "";
+
+  const [status, setStatus] = React.useState(statusParam);
+  const [channel, setChannel] = React.useState(channelParam);
+  const [provider, setProvider] = React.useState(providerParam);
+  const [messageId, setMessageId] = React.useState(messageIdParam);
   const [fromLocal, setFromLocal] = React.useState(
-    datetimeLocalFromMillis(searchParams.get("from_ms") ?? ""),
+    datetimeLocalFromMillis(fromMsParam),
   );
   const [toLocal, setToLocal] = React.useState(
-    datetimeLocalFromMillis(searchParams.get("to_ms") ?? ""),
+    datetimeLocalFromMillis(toMsParam),
   );
 
   const listControllerRef = React.useRef<AbortController | undefined>(
@@ -128,29 +146,40 @@ export function DeliveriesPage({
   const detailControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
+  const itemsRef = React.useRef<Delivery[]>([]);
+  itemsRef.current = items;
   const selectedRef = React.useRef<Delivery | null>(null);
   selectedRef.current = selected;
 
   const activeFilters = React.useMemo(
     () => ({
-      status: searchParams.get("status") ?? "",
-      channel: searchParams.get("channel") ?? "",
-      provider: searchParams.get("provider") ?? "",
-      from_ms: searchParams.get("from_ms") ?? "",
-      to_ms: searchParams.get("to_ms") ?? "",
-      cursor: searchParams.get("cursor") ?? "",
+      status: statusParam,
+      channel: channelParam,
+      provider: providerParam,
+      message_id: messageIdParam,
+      from_ms: fromMsParam,
+      to_ms: toMsParam,
+      cursor: cursorParam,
     }),
-    [searchParams],
+    [
+      statusParam,
+      channelParam,
+      providerParam,
+      messageIdParam,
+      fromMsParam,
+      toMsParam,
+      cursorParam,
+    ],
   );
 
   React.useEffect(() => {
     setStatus(activeFilters.status);
     setChannel(activeFilters.channel);
     setProvider(activeFilters.provider);
+    setMessageId(activeFilters.message_id);
     setFromLocal(datetimeLocalFromMillis(activeFilters.from_ms));
     setToLocal(datetimeLocalFromMillis(activeFilters.to_ms));
     setChecked([]);
-    setSelected(null);
   }, [mode, activeFilters]);
 
   const load = React.useCallback(
@@ -209,9 +238,59 @@ export function DeliveriesPage({
     void load(true);
     return () => {
       listControllerRef.current?.abort();
-      detailControllerRef.current?.abort();
     };
   }, [load]);
+
+  React.useEffect(() => {
+    detailControllerRef.current?.abort();
+    if (!detailId) {
+      setDetailLoading(false);
+      setSelected(null);
+      return;
+    }
+    const controller = new AbortController();
+    detailControllerRef.current = controller;
+    setDetailError("");
+    const preview =
+      itemsRef.current.find((item) => item.id === detailId) ??
+      (selectedRef.current?.id === detailId ? selectedRef.current : null);
+    setSelected(preview);
+    setDetailLoading(true);
+    void (async () => {
+      try {
+        const detail = await deliveryAPI.get(detailId, controller.signal);
+        if (controller.signal.aborted) return;
+        setSelected(detail);
+      } catch (reason) {
+        if (controller.signal.aborted) return;
+        setSelected(null);
+        setDetailError(
+          reason instanceof APIError && reason.status === 404
+            ? `未找到投递记录 ${detailId}，可能已被清理或不存在。`
+            : reason instanceof Error
+              ? reason.message
+              : "无法加载投递详情",
+        );
+        setSearchParams(
+          (prev) => {
+            if (prev.get("detail") !== detailId) return prev;
+            const next = new URLSearchParams(prev);
+            next.delete("detail");
+            return next;
+          },
+          { replace: true },
+        );
+      } finally {
+        if (detailControllerRef.current === controller) {
+          detailControllerRef.current = undefined;
+          setDetailLoading(false);
+        }
+      }
+    })();
+    return () => {
+      controller.abort();
+    };
+  }, [detailId, setSearchParams]);
 
   // Fallback polling when SSE disconnected
   React.useEffect(() => {
@@ -253,7 +332,7 @@ export function DeliveriesPage({
   );
 
   const hasFilters = Boolean(
-    status || channel || provider || fromLocal || toLocal,
+    status || channel || provider || messageId || fromLocal || toLocal,
   );
 
   const applyFilters = (e?: React.FormEvent, cursorOverride?: string) => {
@@ -265,11 +344,13 @@ export function DeliveriesPage({
       return;
     }
     setError("");
+    setDetailError("");
     const nextParams = new URLSearchParams();
     const entries: Record<string, string> = {
       status,
       channel,
       provider,
+      message_id: messageId.trim(),
       from_ms: fromMs,
       to_ms: toMs,
       cursor: cursorOverride ?? "",
@@ -285,35 +366,41 @@ export function DeliveriesPage({
     setStatus("");
     setChannel("");
     setProvider("");
+    setMessageId("");
     setFromLocal("");
     setToLocal("");
+    setDetailError("");
     setPrevious([]);
     setSearchParams({}, { replace: true });
   };
 
-  const inspect = async (item: Delivery) => {
-    detailControllerRef.current?.abort();
-    const controller = new AbortController();
-    detailControllerRef.current = controller;
+  const openDetail = (item: Delivery) => {
     setDetailError("");
     setSelected(item);
-    setDetailLoading(true);
-    try {
-      const detail = await deliveryAPI.get(item.id, controller.signal);
-      if (controller.signal.aborted) return;
-      setSelected(detail);
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      setDetailError(
-        reason instanceof Error ? reason.message : "无法加载投递详情",
-      );
-    } finally {
-      if (detailControllerRef.current === controller) {
-        detailControllerRef.current = undefined;
-        setDetailLoading(false);
-      }
-    }
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set("detail", item.id);
+        return next;
+      },
+      { replace: true },
+    );
   };
+
+  const closeDetail = React.useCallback(() => {
+    detailControllerRef.current?.abort();
+    setDetailLoading(false);
+    setSelected(null);
+    setSearchParams(
+      (prev) => {
+        if (!prev.has("detail")) return prev;
+        const next = new URLSearchParams(prev);
+        next.delete("detail");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [setSearchParams]);
 
   const runAction = async (
     item: Delivery,
@@ -341,7 +428,7 @@ export function DeliveriesPage({
             ? "已创建重放投递"
             : "已取消投递",
       );
-      setSelected(null);
+      closeDetail();
       await load(false);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "操作失败");
@@ -416,7 +503,7 @@ export function DeliveriesPage({
 
       <form
         onSubmit={(e) => applyFilters(e)}
-        className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-2 lg:grid-cols-6"
+        className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-2 lg:grid-cols-4"
       >
         <div className="space-y-1">
           <Label htmlFor="del-status">状态</Label>
@@ -451,6 +538,17 @@ export function DeliveriesPage({
             className="font-mono text-xs"
             value={provider}
             onChange={(e) => setProvider(e.target.value)}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="del-msg">消息 ID</Label>
+          <Input
+            id="del-msg"
+            maxLength={128}
+            placeholder="按消息 ID 筛选"
+            className="font-mono text-xs"
+            value={messageId}
+            onChange={(e) => setMessageId(e.target.value)}
           />
         </div>
         <div className="space-y-1">
@@ -561,14 +659,18 @@ export function DeliveriesPage({
                   <tr
                     key={item.id}
                     tabIndex={0}
-                    onClick={() => void inspect(item)}
+                    onClick={() => openDetail(item)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        void inspect(item);
+                        openDetail(item);
                       }
                     }}
-                    className="cursor-pointer transition-colors hover:bg-gray-50 focus-visible:bg-indigo-50/60 focus-visible:outline-none dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] dark:focus-visible:bg-blue-500/[0.06]"
+                    className={cn(
+                      "cursor-pointer transition-colors hover:bg-gray-50 focus-visible:bg-indigo-50/60 focus-visible:outline-none dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] dark:focus-visible:bg-blue-500/[0.06]",
+                      detailId === item.id &&
+                        "bg-indigo-50/60 dark:bg-blue-500/[0.08]",
+                    )}
                   >
                     {mode === "dead" && (
                       <td
@@ -621,8 +723,17 @@ export function DeliveriesPage({
                         {formatDate(kt.value)}
                       </time>
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
-                      <code title={item.message_id}>{item.message_id}</code>
+                    <td className="px-4 py-3 font-mono text-xs">
+                      <Link
+                        to={`/messages?detail=${encodeURIComponent(item.message_id)}`}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        title={`查看消息 ${item.message_id} 详情`}
+                        className={ID_LINK_CLASS}
+                      >
+                        <code>{item.message_id}</code>
+                        <ArrowUpRight className="size-3 shrink-0 opacity-70 transition-opacity group-hover:opacity-100" />
+                      </Link>
                     </td>
                     <td
                       className="px-4 py-3 text-right"
@@ -701,17 +812,15 @@ export function DeliveriesPage({
       </div>
 
       <Dialog
-        open={Boolean(selected)}
+        open={Boolean(selected) || (Boolean(detailId) && detailLoading)}
         onOpenChange={(open) => {
           if (!open) {
-            detailControllerRef.current?.abort();
-            setDetailLoading(false);
-            setSelected(null);
+            closeDetail();
           }
         }}
       >
         <DialogContent className="max-w-2xl">
-          {selected && (
+          {selected ? (
             <>
               <DialogHeader>
                 <p className="text-[11px] font-medium text-muted-foreground">
@@ -745,8 +854,15 @@ export function DeliveriesPage({
                   </div>
                   <div className="sm:col-span-2">
                     <dt className="text-muted-foreground">消息 ID</dt>
-                    <dd className="mt-1 font-mono text-foreground">
-                      {selected.message_id}
+                    <dd className="mt-1">
+                      <Link
+                        to={`/messages?detail=${encodeURIComponent(selected.message_id)}`}
+                        title="查看对应消息详情"
+                        className={ID_LINK_CLASS}
+                      >
+                        <code className="break-all">{selected.message_id}</code>
+                        <ArrowUpRight className="size-3 shrink-0 opacity-70 transition-opacity group-hover:opacity-100" />
+                      </Link>
                     </dd>
                   </div>
                   <div>
@@ -755,11 +871,28 @@ export function DeliveriesPage({
                       {selected.retry_policy_id}
                     </dd>
                   </div>
+                  {selected.replay_of_delivery_id && (
+                    <div className="sm:col-span-3">
+                      <dt className="text-muted-foreground">重放来源</dt>
+                      <dd className="mt-1">
+                        <Link
+                          to={`/deliveries?detail=${encodeURIComponent(selected.replay_of_delivery_id)}`}
+                          title="查看原投递详情"
+                          className={ID_LINK_CLASS}
+                        >
+                          <code className="break-all">
+                            {selected.replay_of_delivery_id}
+                          </code>
+                          <ArrowUpRight className="size-3 shrink-0 opacity-70 transition-opacity group-hover:opacity-100" />
+                        </Link>
+                      </dd>
+                    </div>
+                  )}
                 </dl>
 
-                {(selected.last_error_code || selected.last_error_message) && (
+                {hasDeliveryError(selected) && (
                   <ErrorAlert
-                    message={`${selected.last_error_code ? `[${selected.last_error_code}] ` : ""}${selected.last_error_message ?? "投递失败"}`}
+                    message={`${selected.last_error_code ? `[${selected.last_error_code}] ` : ""}${selected.last_error_message || "投递失败"}`}
                   />
                 )}
 
@@ -807,6 +940,22 @@ export function DeliveriesPage({
                 </div>
               </div>
             </>
+          ) : (
+            <div className="space-y-4 py-2">
+              <DialogHeader>
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  投递详情
+                </p>
+                <DialogTitle>正在加载投递详情...</DialogTitle>
+                {detailId && (
+                  <code className="text-xs text-muted-foreground">
+                    {detailId}
+                  </code>
+                )}
+              </DialogHeader>
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
           )}
         </DialogContent>
       </Dialog>

@@ -4,7 +4,7 @@ The complete machine-readable contract is [`api/openapi.yaml`](../api/openapi.ya
 
 ## Authentication
 
-Administrator endpoints under `/api/admin/v1` use a same-origin session cookie. Mutating requests require the `X-CSRF-Token` value supplied by setup/login and exposed in the strict same-site CSRF cookie. Sensitive maintenance and backup operations additionally require a short-lived, one-use `X-Reauth-Token`.
+Administrator endpoints under `/api/admin/v1` use a same-origin session cookie. Mutating requests require the `X-CSRF-Token` value supplied by setup/login and exposed in the strict same-site CSRF cookie. Sensitive maintenance and backup operations additionally require a short-lived, one-use `X-Reauth-Token`. Revealing encrypted API tokens requires unlocking the password-wrapped token vault via `POST /api/admin/v1/api-tokens/unlock` and sending the resulting short-lived, session-bound `X-Token-Vault-Grant` header to `POST /api/admin/v1/api-tokens/{id}/reveal` (configurable TTL via `token_reveal_ttl_seconds`, default 120s; immediately revocable via `POST /api/admin/v1/api-tokens/lock`).
 
 Ingest endpoints under `/api/v1` use `Authorization: Bearer <token>`. Tokens can carry `messages:send`, `messages:read:self`, `messages:send:direct`, and `messages:send:routes-and-direct` scopes, channel allowlists, a default route key, no-route rejection, and independent rate limits.
 

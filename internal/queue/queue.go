@@ -108,11 +108,11 @@ type Delivery struct {
 type Actor struct{ ID, RequestID, IPAddress string }
 
 type ListOptions struct {
-	Dead                      bool
-	Cursor                    *management.Cursor
-	Limit                     int
-	Status, Channel, Provider string
-	FromMS, ToMS              int64
+	Dead                                 bool
+	Cursor                               *management.Cursor
+	Limit                                int
+	Status, Channel, Provider, MessageID string
+	FromMS, ToMS                         int64
 }
 
 type Page struct {
@@ -761,7 +761,7 @@ func (s *Service) List(ctx context.Context, options ListOptions) (Page, error) {
 	}
 	validStatus := options.Status == "" || slices.Contains([]string{"pending", "processing", "retry", "succeeded", "dead", "cancelled", "skipped"}, options.Status)
 	validProvider := options.Provider == "" || (len(options.Provider) <= 64 && strings.IndexFunc(options.Provider, func(r rune) bool { return !(unicode.IsLower(r) || unicode.IsDigit(r) || r == '_') }) < 0)
-	if options.Limit < 1 || options.Limit > 200 || !validStatus || !validProvider || len(options.Channel) > 128 || options.FromMS < 0 || options.ToMS < 0 || (options.FromMS > 0 && options.ToMS > 0 && options.FromMS > options.ToMS) {
+	if options.Limit < 1 || options.Limit > 200 || !validStatus || !validProvider || len(options.Channel) > 128 || len(options.MessageID) > 128 || options.FromMS < 0 || options.ToMS < 0 || (options.FromMS > 0 && options.ToMS > 0 && options.FromMS > options.ToMS) {
 		return Page{}, ErrInvalid
 	}
 	return s.store.List(ctx, options)
