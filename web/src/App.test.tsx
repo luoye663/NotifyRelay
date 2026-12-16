@@ -1,7 +1,14 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { App } from "./App";
-import { displayStatus, formatBytes, statusTone } from "./lib/format";
+import {
+  describeRatePerSecond,
+  displayStatus,
+  formatBytes,
+  formatRatePerSecond,
+  shortRateInterval,
+  statusTone,
+} from "./lib/format";
 
 describe("format utilities", () => {
   it("formats byte sizes with tabular precision", () => {
@@ -17,6 +24,15 @@ describe("format utilities", () => {
     expect(statusTone("dead")).toBe("danger");
     expect(statusTone("processing")).toBe("info");
     expect(statusTone("archived")).toBe("neutral");
+  });
+
+  it("formats fractional and integer rates per second clearly", () => {
+    expect(formatRatePerSecond(0.25)).toBe("0.25 次/秒");
+    expect(shortRateInterval(0.25)).toBe("每 4 秒 1 次");
+    expect(describeRatePerSecond(0.25)).toBe("每 4 秒 1 次（15 次/分）");
+    expect(shortRateInterval(1)).toBe("");
+    expect(describeRatePerSecond(1)).toBe("每秒 1 次（60 次/分）");
+    expect(describeRatePerSecond(100)).toBe("每秒 100 次");
   });
 });
 

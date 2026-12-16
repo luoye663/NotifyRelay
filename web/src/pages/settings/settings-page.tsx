@@ -177,7 +177,7 @@ export function SettingsPage() {
   return (
     <section className="space-y-6 pb-20">
       <PageHeader
-        eyebrow="系统 / 系统管理"
+        eyebrow="系统 / 系统设置"
         title="系统设置"
         description="配置数据保留周期、登录安全、存储配额、全局重试与熔断策略。"
         actions={
@@ -206,7 +206,7 @@ export function SettingsPage() {
               aria-label="设置分区"
               className="sticky top-18 space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
             >
-              <p className="px-2.5 py-1 font-mono text-[11px] font-semibold text-muted-foreground uppercase">
+              <p className="px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
                 设置分区
               </p>
               {SECTIONS.map((s) => (
@@ -518,7 +518,9 @@ export function SettingsPage() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={model.retry_policy.backoff_seconds.length >= 32}
+                        disabled={
+                          model.retry_policy.backoff_seconds.length >= 32
+                        }
                         onClick={() =>
                           updateRetry((r) => ({
                             ...r,
@@ -1063,8 +1065,8 @@ export function SettingsPage() {
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <p className="font-mono text-[11px] text-muted-foreground uppercase">
-              SECURITY CONFIRM
+            <p className="text-[11px] font-medium text-muted-foreground">
+              安全确认
             </p>
             <DialogTitle>
               {pendingOp ? OP_LABELS[pendingOp] : "维护操作"}

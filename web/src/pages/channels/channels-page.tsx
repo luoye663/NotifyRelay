@@ -20,7 +20,12 @@ import {
 } from "@/api/channels";
 import { listProviderTypes, type ProviderDefinition } from "@/api/providers";
 import { useConfirm } from "@/contexts/confirm";
-import { displayStatus } from "@/lib/format";
+import {
+  describeRatePerSecond,
+  displayStatus,
+  formatRatePerSecond,
+  shortRateInterval,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -117,6 +122,11 @@ export function ChannelsPage() {
   const selectedProvider = React.useMemo(
     () => providers.find((item) => item.type === selectedType),
     [providers, selectedType],
+  );
+
+  const providerNameByType = React.useMemo(
+    () => new Map(providers.map((item) => [item.type, item.display_name])),
+    [providers],
   );
 
   const setSecrets = React.useMemo(
@@ -395,9 +405,7 @@ export function ChannelsPage() {
     <section className="space-y-6">
       <PageHeader
         eyebrow="编排 / 通知通道"
-        title={
-          mode === "list" ? "推送通道" : editing ? "编辑通道" : "新建通道"
-        }
+        title={mode === "list" ? "通知通道" : editing ? "编辑通道" : "新建通道"}
         description={
           mode === "list"
             ? "管理外部通知提供方、密钥凭据与发送速率策略。"
@@ -481,7 +489,7 @@ export function ChannelsPage() {
                 </Button>
               )}
             </div>
-            <span className="ml-auto font-mono text-xs text-muted-foreground tabular-nums">
+            <span className="ml-auto text-xs text-muted-foreground tabular-nums">
               {filteredChannels.length} 个通道
             </span>
           </form>
@@ -515,33 +523,70 @@ export function ChannelsPage() {
               }
             />
           ) : (
-            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
-              {filteredChannels.map((item) => {
-                const archived = Boolean(item.archived_at);
-                const lifecycle = archived
-                  ? "archived"
-                  : item.enabled
-                    ? "enabled"
-                    : "disabled";
-                return (
-                  <article
-                    key={item.id}
-                    className={cn(
-                      "flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-gray-50 dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] sm:flex-row sm:items-center sm:justify-between",
-                      archived
-                        ? "opacity-65 dark:border-l-zinc-400/60"
-                        : item.enabled
-                          ? "dark:border-l-emerald-500/80"
-                          : "dark:border-l-amber-500/75",
-                    )}
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <HealthDot status={item.health.status} />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="truncate text-sm font-medium text-foreground">
+            <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+              <table className="w-full min-w-[760px] text-left text-sm">
+                <thead className="border-b border-border bg-muted/65 text-xs font-medium text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-2.5 font-medium">通道名称</th>
+                    <th className="w-44 px-4 py-2.5 font-medium">服务提供方</th>
+                    <th className="w-28 px-4 py-2.5 font-medium">状态</th>
+                    <th className="w-28 px-4 py-2.5 font-medium">健康</th>
+                    <th className="w-40 px-4 py-2.5 font-medium">发送速率</th>
+                    <th className="w-60 px-4 py-2.5 text-right font-medium">
+                      操作
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredChannels.map((item) => {
+                    const archived = Boolean(item.archived_at);
+                    const lifecycle = archived
+                      ? "archived"
+                      : item.enabled
+                        ? "enabled"
+                        : "disabled";
+                    const providerLabel =
+                      providerNameByType.get(item.provider_type) ??
+                      item.provider_type;
+                    const intervalHint = shortRateInterval(
+                      item.rate_per_second,
+                    );
+                    return (
+                      <tr
+                        key={item.id}
+                        className={cn(
+                          "transition-colors hover:bg-gray-50 dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
+                          archived && "opacity-65",
+                        )}
+                      >
+                        <td
+                          className={cn(
+                            "px-4 py-3.5 dark:border-l-[3px]",
+                            archived
+                              ? "dark:border-l-zinc-400/60"
+                              : item.enabled
+                                ? "dark:border-l-emerald-500/80"
+                                : "dark:border-l-amber-500/75",
+                          )}
+                        >
+                          <p className="truncate font-medium text-foreground">
                             {item.name}
-                          </h3>
+                          </p>
+                          <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                            v{item.config_version}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <p className="truncate text-xs font-medium text-foreground">
+                            {providerLabel}
+                          </p>
+                          {providerLabel !== item.provider_type && (
+                            <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                              {item.provider_type}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
                           <LifecycleBadge
                             state={lifecycle}
                             label={
@@ -552,86 +597,96 @@ export function ChannelsPage() {
                                   : "已禁用"
                             }
                           />
-                        </div>
-                        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-xs text-muted-foreground tabular-nums">
-                          <span>{item.provider_type}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>v{item.config_version}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{item.rate_per_second}/s</span>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            健康：{displayStatus(item.health.status)}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-2 text-xs text-foreground">
+                            <HealthDot status={item.health.status} />
+                            <span>{displayStatus(item.health.status)}</span>
                           </span>
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 self-end sm:self-center">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy || archived}
-                        onClick={() => openEdit(item)}
-                      >
-                        <Pencil className="size-3.5" />
-                        编辑
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy || archived}
-                        onClick={() => void runAction(item, "test")}
-                      >
-                        <FlaskConical className="size-3.5" />
-                        测试
-                      </Button>
-                      {!archived && (
-                        <Switch
-                          checked={item.enabled}
-                          disabled={busy}
-                          aria-label={`${item.enabled ? "禁用" : "启用"}通道 ${item.name}`}
-                          onCheckedChange={() =>
-                            void runAction(
-                              item,
-                              item.enabled ? "disable" : "enable",
-                            )
-                          }
-                        />
-                      )}
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label="更多操作"
-                          >
-                            <MoreHorizontal />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            disabled={busy || archived}
-                            onClick={() => void runAction(item, "clone")}
-                          >
-                            <Copy />
-                            克隆通道
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            destructive
-                            disabled={busy || archived}
-                            onClick={() => void runAction(item, "archive")}
-                          >
-                            <Archive />
-                            归档通道
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </article>
-                );
-              })}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap tabular-nums">
+                          <p className="font-mono text-xs font-medium text-foreground">
+                            {formatRatePerSecond(item.rate_per_second)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            {intervalHint
+                              ? `${intervalHint} · 突发 ${item.burst}`
+                              : `突发 ${item.burst}`}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="flex items-center justify-end gap-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={busy || archived}
+                              onClick={() => openEdit(item)}
+                            >
+                              <Pencil className="size-3.5" />
+                              编辑
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={busy || archived}
+                              onClick={() => void runAction(item, "test")}
+                            >
+                              <FlaskConical className="size-3.5" />
+                              测试
+                            </Button>
+                            <div className="flex w-9 shrink-0 justify-center">
+                              {!archived && (
+                                <Switch
+                                  checked={item.enabled}
+                                  disabled={busy}
+                                  aria-label={`${item.enabled ? "禁用" : "启用"}通道 ${item.name}`}
+                                  onCheckedChange={() =>
+                                    void runAction(
+                                      item,
+                                      item.enabled ? "disable" : "enable",
+                                    )
+                                  }
+                                />
+                              )}
+                            </div>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label="更多操作"
+                                >
+                                  <MoreHorizontal />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                <DropdownMenuItem
+                                  disabled={busy || archived}
+                                  onClick={() => void runAction(item, "clone")}
+                                >
+                                  <Copy />
+                                  克隆通道
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  destructive
+                                  disabled={busy || archived}
+                                  onClick={() =>
+                                    void runAction(item, "archive")
+                                  }
+                                >
+                                  <Archive />
+                                  归档通道
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </>
@@ -701,7 +756,7 @@ export function ChannelsPage() {
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="ch-rps">每秒速率</Label>
+                    <Label htmlFor="ch-rps">发送速率（次/秒）</Label>
                     <Input
                       id="ch-rps"
                       type="number"
@@ -712,6 +767,11 @@ export function ChannelsPage() {
                       value={ratePerSecond}
                       onChange={(e) => setRatePerSecond(Number(e.target.value))}
                     />
+                    <p className="text-[11px] text-muted-foreground tabular-nums">
+                      {ratePerSecond > 0
+                        ? `支持小数（如 0.25 表示每 4 秒 1 次）· 当前：${describeRatePerSecond(ratePerSecond)}`
+                        : "支持小数，例如 0.25 表示每 4 秒 1 次"}
+                    </p>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="ch-burst">突发额度</Label>
@@ -798,7 +858,7 @@ export function ChannelsPage() {
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <p className="font-mono text-[11px] text-muted-foreground uppercase">
+            <p className="text-[11px] font-medium text-muted-foreground">
               投递控制
             </p>
             <DialogTitle>停用 {pendingDisable?.name}</DialogTitle>

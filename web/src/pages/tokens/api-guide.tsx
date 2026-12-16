@@ -30,12 +30,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ErrorAlert } from "@/components/shared/page-header";
 
 export type EndpointID =
-  | "simple-post"
-  | "simple-get"
-  | "single"
-  | "single-text"
-  | "batch"
-  | "status";
+  "simple-post" | "simple-get" | "single" | "single-text" | "batch" | "status";
 
 export interface GuideEndpoint {
   id: EndpointID;
@@ -73,11 +68,27 @@ const SIMPLE_FIELDS = [
 
 const PLAIN_TEXT_FIELDS = [
   ["Body", "text/plain", "必填且不能为空，原始请求体即消息正文，最大 64 KiB"],
-  ["title / X-Title", "query / header", "可选，最多 256 个字符（中文推荐使用 URL 参数）"],
-  ["route_key / X-Route-Key", "query / header", "可选，留空时使用令牌默认路由键"],
-  ["level / X-Level", "query / header", "debug | info | success | warning | error | critical，默认 info"],
+  [
+    "title / X-Title",
+    "query / header",
+    "可选，最多 256 个字符（中文推荐使用 URL 参数）",
+  ],
+  [
+    "route_key / X-Route-Key",
+    "query / header",
+    "可选，留空时使用令牌默认路由键",
+  ],
+  [
+    "level / X-Level",
+    "query / header",
+    "debug | info | success | warning | error | critical，默认 info",
+  ],
   ["source / X-Source", "query / header", "可选，标识消息来源"],
-  ["content_format / X-Content-Format", "query / header", "text | markdown，默认 text"],
+  [
+    "content_format / X-Content-Format",
+    "query / header",
+    "text | markdown，默认 text",
+  ],
 ];
 
 const ERROR_CODES = [
@@ -97,7 +108,8 @@ function buildEndpoints(baseURL: string): GuideEndpoint[] {
       path: "/api/v1/push",
       name: "简化推送",
       scope: "messages:send",
-      description: "使用 URL 编码表单提交标题、正文和路由键，持久化后返回 202。",
+      description:
+        "使用 URL 编码表单提交标题、正文和路由键，持久化后返回 202。",
       payloadKind: "form",
       defaultPayload:
         "title=部署完成&content=api-v1+已成功发布。&route_key=operations",
@@ -149,7 +161,8 @@ function buildEndpoints(baseURL: string): GuideEndpoint[] {
       path: "/api/v1/messages/batch",
       name: "批量发送消息",
       scope: "messages:send",
-      description: "在一个原子事务中提交 1 到 500 条消息，任一条失败则全部回滚。",
+      description:
+        "在一个原子事务中提交 1 到 500 条消息，任一条失败则全部回滚。",
       payloadKind: "json",
       defaultPayload: `{\n  "atomic": true,\n  "messages": [\n    {\n      "title": "节点离线",\n      "content": "worker-03 未响应健康检查",\n      "level": "error",\n      "source": "monitor",\n      "route_key": "infrastructure"\n    }\n  ]\n}`,
       curl: `curl --request POST '${baseURL}/api/v1/messages/batch' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --header 'Content-Type: application/json' \\\n  --data '{\n    "atomic": true,\n    "messages": [\n      {\n        "title": "节点离线",\n        "content": "worker-03 未响应健康检查",\n        "level": "error",\n        "source": "monitor",\n        "route_key": "infrastructure"\n      }\n    ]\n  }'`,
@@ -398,7 +411,8 @@ function ApiCallDialog({
         return "表单只支持 title、content 和 route_key";
       }
     }
-    if (endpoint.payloadKind === "text" && !payload) return "纯文本正文不能为空";
+    if (endpoint.payloadKind === "text" && !payload)
+      return "纯文本正文不能为空";
     return "";
   };
 
@@ -520,8 +534,8 @@ function ApiCallDialog({
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2 pr-4">
             <div className="space-y-1">
-              <p className="font-mono text-[11px] text-muted-foreground uppercase">
-                API DEBUGGER
+              <p className="text-[11px] font-medium text-muted-foreground">
+                接口调试
               </p>
               <div className="flex items-center gap-2">
                 <MethodBadge method={endpoint.method} />
@@ -771,8 +785,7 @@ export function ApiGuide() {
   const [debugEndpoint, setDebugEndpoint] =
     React.useState<GuideEndpoint | null>(null);
 
-  const selected =
-    endpoints.find((e) => e.id === selectedID) ?? endpoints[0]!;
+  const selected = endpoints.find((e) => e.id === selectedID) ?? endpoints[0]!;
 
   const copyCode = async (key: string, value: string) => {
     await navigator.clipboard.writeText(value);
@@ -822,7 +835,7 @@ export function ApiGuide() {
           aria-label="API 端点"
           className="h-fit space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
         >
-          <p className="px-2 py-1 font-mono text-[11px] font-semibold text-muted-foreground uppercase">
+          <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
             消息 API
           </p>
           {endpoints.map((ep) => (
@@ -867,8 +880,9 @@ export function ApiGuide() {
                   {selected.description}
                 </p>
                 <div className="pt-0.5">
-                  <Badge variant="outline" className="font-mono text-[11px]">
-                    需要权限：{selected.scope}
+                  <Badge variant="outline" className="text-[11px]">
+                    需要权限：
+                    <span className="font-mono">{selected.scope}</span>
                   </Badge>
                 </div>
               </div>
@@ -950,7 +964,8 @@ export function ApiGuide() {
                   <div className="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
                     <strong className="text-foreground">直接投递：</strong>
                     传入 <code>channel_ids</code> 需要{" "}
-                    <code>messages:send:direct</code> 权限且通道在允许列表中。添加{" "}
+                    <code>messages:send:direct</code>{" "}
+                    权限且通道在允许列表中。添加{" "}
                     <code>?also_apply_routes=true</code> 可同时应用路由（需要{" "}
                     <code>messages:send:routes-and-direct</code>）。
                   </div>
@@ -959,8 +974,8 @@ export function ApiGuide() {
                 {selected.id === "simple-get" && (
                   <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
                     <strong>GET 调用注意：</strong>
-                    Token 和消息内容会进入 URL 与代理日志，自动化场景建议优先使用
-                    POST。
+                    Token 和消息内容会进入 URL
+                    与代理日志，自动化场景建议优先使用 POST。
                   </div>
                 )}
               </div>

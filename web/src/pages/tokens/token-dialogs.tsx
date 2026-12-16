@@ -21,6 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ErrorAlert } from "@/components/shared/page-header";
+import { describeRatePerSecond } from "@/lib/format";
 
 const DEFAULTS: TokenInput = {
   name: "",
@@ -148,12 +149,10 @@ export function TokenFormDialog({
     >
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <p className="font-mono text-[11px] text-muted-foreground uppercase">
-            ACCESS CONTROL
+          <p className="text-[11px] font-medium text-muted-foreground">
+            访问控制
           </p>
-          <DialogTitle>
-            {editing ? "编辑访问令牌" : "创建访问令牌"}
-          </DialogTitle>
+          <DialogTitle>{editing ? "编辑访问令牌" : "创建访问令牌"}</DialogTitle>
           <DialogDescription>
             配置令牌权限范围、默认路由键及流量限制。
           </DialogDescription>
@@ -234,7 +233,10 @@ export function TokenFormDialog({
               ))}
             </div>
             {form.scopes.length === 0 && (
-              <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+              <p
+                role="alert"
+                className="text-xs text-rose-600 dark:text-rose-400"
+              >
                 至少选择一个权限范围
               </p>
             )}
@@ -293,7 +295,12 @@ export function TokenFormDialog({
                             ...p,
                             allowed_channel_ids:
                               checked === true
-                                ? [...new Set([...p.allowed_channel_ids, ch.id])]
+                                ? [
+                                    ...new Set([
+                                      ...p.allowed_channel_ids,
+                                      ch.id,
+                                    ]),
+                                  ]
                                 : p.allowed_channel_ids.filter(
                                     (id) => id !== ch.id,
                                   ),
@@ -317,7 +324,7 @@ export function TokenFormDialog({
             <h3 className="text-xs font-semibold text-foreground">流量限制</h3>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="tok-rps">每秒速率</Label>
+                <Label htmlFor="tok-rps">请求速率（次/秒）</Label>
                 <Input
                   id="tok-rps"
                   type="number"
@@ -334,6 +341,11 @@ export function TokenFormDialog({
                     }))
                   }
                 />
+                <p className="text-[11px] text-muted-foreground tabular-nums">
+                  {form.rate_per_second > 0
+                    ? `支持小数（如 0.5 表示每 2 秒 1 次）· 当前：${describeRatePerSecond(form.rate_per_second)}`
+                    : "支持小数，例如 0.5 表示每 2 秒 1 次"}
+                </p>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="tok-burst">突发容量</Label>
@@ -416,8 +428,8 @@ export function TokenSecretDialog({
             <KeyRound className="size-4" />
           </div>
           <DialogHeader className="pr-0">
-            <p className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-              CREATED
+            <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+              令牌已创建
             </p>
             <DialogTitle>API 令牌仅显示一次</DialogTitle>
             <DialogDescription>
@@ -436,7 +448,11 @@ export function TokenSecretDialog({
             size="sm"
             onClick={() => void copySecret()}
           >
-            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            {copied ? (
+              <Check className="size-3.5" />
+            ) : (
+              <Copy className="size-3.5" />
+            )}
             {copied ? "已复制" : "复制"}
           </Button>
         </div>

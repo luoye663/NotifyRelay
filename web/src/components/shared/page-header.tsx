@@ -24,9 +24,7 @@ export function PageHeader({
     >
       <div className="space-y-1">
         {eyebrow && (
-          <p className="text-xs font-medium text-indigo-600 dark:text-blue-400">
-            {eyebrow}
-          </p>
+          <p className="text-xs font-medium text-muted-foreground">{eyebrow}</p>
         )}
         <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
           {title}

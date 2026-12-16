@@ -222,7 +222,7 @@ export function MessagesPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="运行记录 / 消息"
+        eyebrow="运行记录 / 消息记录"
         title="消息记录"
         description="检查接入消息如何进入路由，以及最终产生的投递与摘要目标。"
       />
@@ -434,8 +434,8 @@ export function MessagesPage() {
           {selected && (
             <>
               <DialogHeader>
-                <p className="font-mono text-[11px] text-muted-foreground uppercase">
-                  MESSAGE DETAIL
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  消息详情
                 </p>
                 <DialogTitle>{selected.title || "(无标题)"}</DialogTitle>
                 <code className="text-xs text-muted-foreground">

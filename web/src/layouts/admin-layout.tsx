@@ -464,7 +464,7 @@ export function AdminLayout() {
             <div
               aria-hidden="true"
               data-loading-bar={barState}
-              className="nr-topbar-bar pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
+              className="nr-topbar-bar"
             >
               <div
                 className={

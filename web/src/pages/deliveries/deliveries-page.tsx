@@ -8,10 +8,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import {
-  deliveryAPI,
-  type Delivery,
-} from "@/api/tokens-deliveries-digests";
+import { deliveryAPI, type Delivery } from "@/api/tokens-deliveries-digests";
 import { useConfirm } from "@/contexts/confirm";
 import { useEventInvalidation } from "@/hooks/use-event-invalidation";
 import {
@@ -192,9 +189,7 @@ export function DeliveriesPage({
         }
       } catch (reason) {
         if (controller.signal.aborted) return;
-        setError(
-          reason instanceof Error ? reason.message : "无法加载投递任务",
-        );
+        setError(reason instanceof Error ? reason.message : "无法加载投递任务");
       } finally {
         if (listControllerRef.current === controller) {
           listControllerRef.current = undefined;
@@ -384,7 +379,9 @@ export function DeliveriesPage({
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow={mode === "dead" ? "运行记录 / 死信" : "运行记录 / 投递"}
+        eyebrow={
+          mode === "dead" ? "运行记录 / 死信任务" : "运行记录 / 投递任务"
+        }
         title={mode === "dead" ? "死信任务" : "投递任务"}
         description="跟踪外部通道的每次发送、重试退避与最终结果。"
         actions={
@@ -504,7 +501,7 @@ export function DeliveriesPage({
 
       {mode === "dead" && checked.length > 0 && (
         <div className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5">
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          <span className="text-xs text-muted-foreground tabular-nums">
             已选择 {checked.length} 条死信
           </span>
           <div className="flex items-center gap-2">
@@ -717,8 +714,8 @@ export function DeliveriesPage({
           {selected && (
             <>
               <DialogHeader>
-                <p className="font-mono text-[11px] text-muted-foreground uppercase">
-                  DELIVERY DETAIL
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  投递详情
                 </p>
                 <DialogTitle>{selected.channel_name}</DialogTitle>
                 <code className="text-xs text-muted-foreground">

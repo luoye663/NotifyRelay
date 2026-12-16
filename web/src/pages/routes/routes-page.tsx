@@ -452,9 +452,7 @@ export function RoutesPage() {
     setBusy(true);
     setError("");
     try {
-      await routeAPI.reorder(
-        nextItems.map((i) => i.id!).filter(Boolean),
-      );
+      await routeAPI.reorder(nextItems.map((i) => i.id!).filter(Boolean));
       toast.success("路由顺序已更新");
       await reloadRoutes();
     } catch (reason) {
@@ -829,10 +827,11 @@ export function RoutesPage() {
                                       ...p,
                                       match: {
                                         ...p.match,
-                                        [group]: p.match[group].map((item, i) =>
-                                          i === idx
-                                            ? { ...item, field: nextField }
-                                            : item,
+                                        [group]: p.match[group].map(
+                                          (item, i) =>
+                                            i === idx
+                                              ? { ...item, field: nextField }
+                                              : item,
                                         ),
                                       },
                                     }));
@@ -857,10 +856,14 @@ export function RoutesPage() {
                                       ...p,
                                       match: {
                                         ...p.match,
-                                        [group]: p.match[group].map((item, i) =>
-                                          i === idx
-                                            ? { ...item, field: e.target.value }
-                                            : item,
+                                        [group]: p.match[group].map(
+                                          (item, i) =>
+                                            i === idx
+                                              ? {
+                                                  ...item,
+                                                  field: e.target.value,
+                                                }
+                                              : item,
                                         ),
                                       },
                                     }))
@@ -878,10 +881,11 @@ export function RoutesPage() {
                                       ...p,
                                       match: {
                                         ...p.match,
-                                        [group]: p.match[group].map((item, i) =>
-                                          i === idx
-                                            ? { ...item, op: e.target.value }
-                                            : item,
+                                        [group]: p.match[group].map(
+                                          (item, i) =>
+                                            i === idx
+                                              ? { ...item, op: e.target.value }
+                                              : item,
                                         ),
                                       },
                                     }))
@@ -909,10 +913,14 @@ export function RoutesPage() {
                                       ...p,
                                       match: {
                                         ...p.match,
-                                        [group]: p.match[group].map((item, i) =>
-                                          i === idx
-                                            ? { ...item, value: e.target.value }
-                                            : item,
+                                        [group]: p.match[group].map(
+                                          (item, i) =>
+                                            i === idx
+                                              ? {
+                                                  ...item,
+                                                  value: e.target.value,
+                                                }
+                                              : item,
                                         ),
                                       },
                                     }))
@@ -1012,8 +1020,8 @@ export function RoutesPage() {
                           className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
                         >
                           <div className="flex items-center justify-between">
-                            <span className="font-mono text-xs font-semibold text-foreground">
-                              目标 #{idx + 1}
+                            <span className="text-xs font-semibold text-foreground tabular-nums">
+                              目标 <span className="font-mono">#{idx + 1}</span>
                             </span>
                             <Button
                               type="button"
@@ -1075,8 +1083,7 @@ export function RoutesPage() {
                                 value={target.delivery_mode}
                                 onChange={(e) => {
                                   const modeVal = e.target.value as
-                                    | "immediate"
-                                    | "digest";
+                                    "immediate" | "digest";
                                   updateTarget(
                                     modeVal === "digest"
                                       ? {
@@ -1200,8 +1207,7 @@ export function RoutesPage() {
                                   onChange={(e) =>
                                     updateTarget({
                                       aggregate_overflow: e.target.value as
-                                        | "count_only"
-                                        | "drop_oldest_sample",
+                                        "count_only" | "drop_oldest_sample",
                                     })
                                   }
                                 >
@@ -1245,8 +1251,8 @@ export function RoutesPage() {
               <Card className="sticky top-18">
                 <CardHeader className="flex flex-row items-start justify-between gap-2">
                   <div>
-                    <p className="font-mono text-[11px] text-muted-foreground uppercase">
-                      TEST BENCH
+                    <p className="text-[11px] font-medium text-muted-foreground">
+                      路由调试
                     </p>
                     <CardTitle className="mt-0.5">草稿测试台</CardTitle>
                     <CardDescription>
@@ -1475,13 +1481,13 @@ export function RoutesPage() {
                       查看只读 JSON
                     </summary>
                     <div className="mt-2 space-y-2">
-                      <p className="font-mono text-[11px] text-muted-foreground">
+                      <p className="text-[11px] font-medium text-muted-foreground">
                         路由规则
                       </p>
                       <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100">
                         {JSON.stringify(routePayload(), null, 2)}
                       </pre>
-                      <p className="font-mono text-[11px] text-muted-foreground">
+                      <p className="text-[11px] font-medium text-muted-foreground">
                         测试消息
                       </p>
                       <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100">
