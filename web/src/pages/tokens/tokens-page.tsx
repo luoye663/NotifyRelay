@@ -74,22 +74,34 @@ export function TokensPage() {
   const [formError, setFormError] = React.useState("");
   const [secret, setSecret] = React.useState("");
 
+  const loadControllerRef = React.useRef<AbortController | undefined>(
+    undefined,
+  );
+
   const load = React.useCallback(async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
     try {
       const [tokensRes, channelItems] = await Promise.all([
-        tokenAPI.list(),
-        channelAPI.list(),
+        tokenAPI.list(controller.signal),
+        channelAPI.list(controller.signal),
       ]);
+      if (controller.signal.aborted) return;
       setItems(tokensRes.items);
       setChannels(channelItems.filter((c) => !c.archived_at));
       setLoadError("");
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setLoadError(
         reason instanceof Error ? reason.message : "无法加载访问令牌",
       );
     } finally {
-      setLoading(false);
+      if (loadControllerRef.current === controller) {
+        loadControllerRef.current = undefined;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -106,6 +118,9 @@ export function TokensPage() {
 
   React.useEffect(() => {
     void load();
+    return () => {
+      loadControllerRef.current?.abort();
+    };
   }, [load]);
 
   const counts = React.useMemo(

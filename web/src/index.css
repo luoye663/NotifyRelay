@@ -3,9 +3,11 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "SFMono-Regular", Menlo, Monaco, Consolas, "DejaVu Sans Mono",
+  --font-mono:
+    "SFMono-Regular", Menlo, Monaco, Consolas, "DejaVu Sans Mono",
     "Liberation Mono", "Courier New", monospace;
 
   --color-background: var(--background);
@@ -139,4 +141,120 @@
 }
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--muted-foreground) 50%, transparent);
+}
+
+/* Global topbar loading progress bar */
+@keyframes nr-topbar-slide {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(40%) scaleX(0.65);
+  }
+  100% {
+    transform: translateX(180%) scaleX(0.4);
+  }
+}
+
+.nr-topbar-bar {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ring) 14%, transparent);
+}
+
+.nr-topbar-bar-indicator {
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ring) 45%,
+    color-mix(in srgb, var(--ring) 80%, #ffffff) 65%,
+    transparent 100%
+  );
+  animation: nr-topbar-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+.nr-topbar-bar-finishing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  background: var(--ring);
+  opacity: 0;
+  transition: opacity 260ms ease-out;
+}
+
+/* Shimmer skeleton animation */
+@keyframes nr-skeleton-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.nr-skeleton {
+  position: relative;
+  overflow: hidden;
+}
+
+.nr-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.5) 50%,
+    transparent 100%
+  );
+  animation: nr-skeleton-shimmer 1.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.dark .nr-skeleton::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.07) 50%,
+    transparent 100%
+  );
+}
+
+/* Subtle route entrance transition */
+@keyframes nr-page-enter {
+  from {
+    opacity: 0.72;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nr-page-enter {
+  animation: nr-page-enter 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nr-topbar-bar-indicator {
+    animation: none;
+    width: 100%;
+    opacity: 0.85;
+  }
+
+  .nr-skeleton::after {
+    animation: none;
+    display: none;
+  }
+
+  .nr-page-enter {
+    animation: none;
+  }
 }

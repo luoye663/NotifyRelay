@@ -121,17 +121,34 @@ export interface AuditItem {
 }
 
 export const managementAPI = {
-  dashboard: (signal?: AbortSignal) =>
-    apiRequest<DashboardData>("/dashboard", signal ? { signal } : {}),
-  runtimeDashboard: (range: RuntimeRange, signal?: AbortSignal) =>
+  dashboard: (signal?: AbortSignal, silent = false) =>
+    apiRequest<DashboardData>("/dashboard", {
+      ...(signal ? { signal } : {}),
+      silent,
+    }),
+  runtimeDashboard: (
+    range: RuntimeRange,
+    signal?: AbortSignal,
+    silent = false,
+  ) =>
     apiRequest<RuntimeDashboardData>(
       `/dashboard/runtime${toQuery({ range })}`,
-      signal ? { signal } : {},
+      {
+        ...(signal ? { signal } : {}),
+        silent,
+      },
     ),
-  messages: (filters: Record<string, string>, signal?: AbortSignal) =>
+  messages: (
+    filters: Record<string, string>,
+    signal?: AbortSignal,
+    silent = false,
+  ) =>
     apiRequest<Page<MessageItem>>(
       `/messages${toQuery({ ...filters, limit: 20 })}`,
-      signal ? { signal } : {},
+      {
+        ...(signal ? { signal } : {}),
+        silent,
+      },
     ),
   message: (id: string, signal?: AbortSignal) =>
     apiRequest<MessageItem>(
@@ -148,7 +165,8 @@ export const managementAPI = {
       `/audit-logs${toQuery({ ...filters, limit: 20 })}`,
       signal ? { signal } : {},
     ),
-  settings: () => apiRequest<SettingsData>("/settings"),
+  settings: (signal?: AbortSignal) =>
+    apiRequest<SettingsData>("/settings", signal ? { signal } : undefined),
   updateSettings: (value: SettingsData) =>
     apiRequest<SettingsData>("/settings", {
       method: "PUT",
@@ -165,7 +183,11 @@ export const managementAPI = {
       headers: { "X-Reauth-Token": token },
       body: "{}",
     }),
-  backups: () => apiRequest<{ items: BackupItem[] }>("/backups"),
+  backups: (signal?: AbortSignal) =>
+    apiRequest<{ items: BackupItem[] }>(
+      "/backups",
+      signal ? { signal } : undefined,
+    ),
   createBackup: (token: string) =>
     apiRequest<BackupItem>("/backups", {
       method: "POST",

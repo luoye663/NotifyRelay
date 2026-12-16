@@ -127,20 +127,32 @@ export function ChannelsPage() {
     [editing],
   );
 
+  const loadControllerRef = React.useRef<AbortController | undefined>(
+    undefined,
+  );
+
   const load = React.useCallback(async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
     setError("");
     try {
       const [providerList, channelList] = await Promise.all([
         listProviderTypes(),
-        channelAPI.list(),
+        channelAPI.list(controller.signal),
       ]);
+      if (controller.signal.aborted) return;
       setProviders(providerList);
       setChannels(channelList);
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setError(reason instanceof Error ? reason.message : "无法加载通道");
     } finally {
-      setLoading(false);
+      if (loadControllerRef.current === controller) {
+        loadControllerRef.current = undefined;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -154,7 +166,10 @@ export function ChannelsPage() {
 
   React.useEffect(() => {
     void load();
-    return () => disableControllerRef.current?.abort();
+    return () => {
+      loadControllerRef.current?.abort();
+      disableControllerRef.current?.abort();
+    };
   }, [load]);
 
   const appliedProvider = searchParams.get("provider") ?? "";

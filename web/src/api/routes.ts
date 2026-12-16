@@ -49,7 +49,11 @@ export interface RoutePreview {
 }
 
 export const routeAPI = {
-  list: () => apiRequest<{ items: Route[]; revision: number }>("/routes"),
+  list: (signal?: AbortSignal) =>
+    apiRequest<{ items: Route[]; revision: number }>(
+      "/routes",
+      signal ? { signal } : undefined,
+    ),
   create: (input: Route) =>
     apiRequest<Route>("/routes", {
       method: "POST",

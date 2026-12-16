@@ -40,8 +40,11 @@ export interface DisableResult {
 }
 
 export const channelAPI = {
-  list: () =>
-    apiRequest<{ items: Channel[] }>("/channels").then((r) => r.items),
+  list: (signal?: AbortSignal) =>
+    apiRequest<{ items: Channel[] }>(
+      "/channels",
+      signal ? { signal } : undefined,
+    ).then((r) => r.items),
   create: (input: Record<string, unknown>) =>
     apiRequest<Channel>("/channels", {
       method: "POST",

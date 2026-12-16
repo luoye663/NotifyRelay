@@ -197,20 +197,32 @@ export function TemplatesPage() {
     return formats;
   }, [providers, draft.provider_type]);
 
+  const loadControllerRef = React.useRef<AbortController | undefined>(
+    undefined,
+  );
+
   const load = React.useCallback(async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
     setError("");
     try {
       const [providerList, templateList] = await Promise.all([
         listProviderTypes(),
-        templateAPI.list(),
+        templateAPI.list(controller.signal),
       ]);
+      if (controller.signal.aborted) return;
       setProviders(providerList);
       setItems(templateList);
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setError(reason instanceof Error ? reason.message : "无法加载模板");
     } finally {
-      setLoading(false);
+      if (loadControllerRef.current === controller) {
+        loadControllerRef.current = undefined;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -225,6 +237,7 @@ export function TemplatesPage() {
   React.useEffect(() => {
     void load();
     return () => {
+      loadControllerRef.current?.abort();
       analyzeControllerRef.current?.abort();
       previewControllerRef.current?.abort();
     };

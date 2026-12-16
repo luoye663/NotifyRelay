@@ -7,6 +7,7 @@ import {
   FileClock,
   FileText,
   Gauge,
+  Loader2,
   LogOut,
   Menu,
   MessageSquareText,
@@ -24,6 +25,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/contexts/auth";
 import { useTheme } from "@/contexts/theme";
+import { useLoadingIndicator } from "@/hooks/use-loading-indicator";
+import { RouteErrorBoundary } from "@/components/shared/route-error-boundary";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -149,10 +152,20 @@ const NAV_GROUPS: NavGroup[] = [
 
 const ALL_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
+function RouteFallback() {
+  return (
+    <div className="flex h-64 items-center justify-center text-xs text-muted-foreground">
+      <Loader2 className="mr-2 size-4 animate-spin" />
+      加载模块中...
+    </div>
+  );
+}
+
 export function AdminLayout() {
   const { user, logout } = useAuth();
   const { mode, label: themeLabel, cycleMode } = useTheme();
   const location = useLocation();
+  const { barState, statusPhase } = useLoadingIndicator();
 
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
@@ -394,6 +407,23 @@ export function AdminLayout() {
                 )}
                 {currentSection}
               </span>
+              {statusPhase !== "idle" && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className={cn(
+                    "ml-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    statusPhase === "slow"
+                      ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+                      : "border-border bg-muted/70 text-muted-foreground",
+                  )}
+                >
+                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                  <span>
+                    {statusPhase === "slow" ? "网络较慢，正在加载…" : "加载中…"}
+                  </span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -430,6 +460,21 @@ export function AdminLayout() {
               </Button>
             </div>
           </div>
+          {barState !== "idle" && (
+            <div
+              aria-hidden="true"
+              data-loading-bar={barState}
+              className="nr-topbar-bar pointer-events-none absolute inset-x-0 bottom-0 h-[2px]"
+            >
+              <div
+                className={
+                  barState === "active"
+                    ? "nr-topbar-bar-indicator"
+                    : "nr-topbar-bar-finishing"
+                }
+              />
+            </div>
+          )}
         </header>
 
         <main
@@ -437,7 +482,13 @@ export function AdminLayout() {
           tabIndex={-1}
           className="w-full flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8"
         >
-          <Outlet />
+          <div key={location.pathname} className="nr-page-enter">
+            <RouteErrorBoundary resetKey={location.pathname}>
+              <React.Suspense fallback={<RouteFallback />}>
+                <Outlet />
+              </React.Suspense>
+            </RouteErrorBoundary>
+          </div>
         </main>
       </div>
     </div>

@@ -74,12 +74,12 @@ export function DashboardPage() {
   const runtimeRangeRef = React.useRef(runtimeRange);
   runtimeRangeRef.current = runtimeRange;
 
-  const loadDashboard = React.useCallback(async () => {
+  const loadDashboard = React.useCallback(async (silent = false) => {
     dashboardControllerRef.current?.abort();
     const controller = new AbortController();
     dashboardControllerRef.current = controller;
     try {
-      const result = await managementAPI.dashboard(controller.signal);
+      const result = await managementAPI.dashboard(controller.signal, silent);
       if (controller.signal.aborted) return;
       setData(result);
       setError("");
@@ -94,40 +94,50 @@ export function DashboardPage() {
     }
   }, []);
 
-  const loadRuntime = React.useCallback(async (range: RuntimeRange) => {
-    runtimeControllerRef.current?.abort();
-    const controller = new AbortController();
-    runtimeControllerRef.current = controller;
-    try {
-      const result = await managementAPI.runtimeDashboard(
-        range,
-        controller.signal,
-      );
-      if (controller.signal.aborted) return;
-      setRuntimeData(result);
-      setRuntimeError("");
-      return result;
-    } catch (reason) {
-      if (controller.signal.aborted) return undefined;
-      setRuntimeError(
-        reason instanceof Error ? reason.message : "无法加载运行指标",
-      );
-      return undefined;
-    } finally {
-      if (runtimeControllerRef.current === controller) {
-        runtimeControllerRef.current = undefined;
+  const loadRuntime = React.useCallback(
+    async (range: RuntimeRange, silent = false) => {
+      runtimeControllerRef.current?.abort();
+      const controller = new AbortController();
+      runtimeControllerRef.current = controller;
+      try {
+        const result = await managementAPI.runtimeDashboard(
+          range,
+          controller.signal,
+          silent,
+        );
+        if (controller.signal.aborted) return;
+        setRuntimeData(result);
+        setRuntimeError("");
+        return result;
+      } catch (reason) {
+        if (controller.signal.aborted) return undefined;
+        setRuntimeError(
+          reason instanceof Error ? reason.message : "无法加载运行指标",
+        );
+        return undefined;
+      } finally {
+        if (runtimeControllerRef.current === controller) {
+          runtimeControllerRef.current = undefined;
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   React.useEffect(() => {
-    void loadDashboard();
+    const digestController = new AbortController();
+    void loadDashboard(false);
     void digestAPI
-      .dashboard()
-      .then(setDigestStats)
-      .catch(() => setDigestStats(null));
+      .dashboard(digestController.signal)
+      .then((res) => {
+        if (!digestController.signal.aborted) setDigestStats(res);
+      })
+      .catch(() => {
+        if (!digestController.signal.aborted) setDigestStats(null);
+      });
     return () => {
       dashboardControllerRef.current?.abort();
+      digestController.abort();
     };
   }, [loadDashboard]);
 
@@ -135,11 +145,11 @@ export function DashboardPage() {
     let active = true;
     let timer = 0;
 
-    const tick = async () => {
-      const result = await loadRuntime(runtimeRangeRef.current);
+    const tick = async (silent = false) => {
+      const result = await loadRuntime(runtimeRangeRef.current, silent);
       if (!active || document.hidden) return;
       const seconds = result?.sample_interval_seconds ?? 15;
-      timer = window.setTimeout(tick, Math.max(5, seconds) * 1000);
+      timer = window.setTimeout(() => void tick(true), Math.max(5, seconds) * 1000);
     };
 
     const onVisibility = () => {
@@ -147,12 +157,12 @@ export function DashboardPage() {
         window.clearTimeout(timer);
       } else if (active) {
         window.clearTimeout(timer);
-        void tick();
+        void tick(true);
       }
     };
 
     document.addEventListener("visibilitychange", onVisibility);
-    void tick();
+    void tick(false);
 
     return () => {
       active = false;
@@ -162,7 +172,7 @@ export function DashboardPage() {
     };
   }, [runtimeRange, loadRuntime]);
 
-  const connected = useEventInvalidation(loadDashboard, {
+  const connected = useEventInvalidation(() => loadDashboard(true), {
     refreshOnInitialOpen: false,
   });
 

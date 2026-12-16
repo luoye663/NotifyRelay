@@ -50,8 +50,11 @@ export interface PreviewResult {
 }
 
 export const templateAPI = {
-  list: () =>
-    apiRequest<{ items: MessageTemplate[] }>("/templates").then((r) => r.items),
+  list: (signal?: AbortSignal) =>
+    apiRequest<{ items: MessageTemplate[] }>(
+      "/templates",
+      signal ? { signal } : undefined,
+    ).then((r) => r.items),
   create: (draft: TemplateDraft) =>
     apiRequest<MessageTemplate>("/templates", {
       method: "POST",

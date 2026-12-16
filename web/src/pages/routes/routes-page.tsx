@@ -217,22 +217,34 @@ export function RoutesPage() {
   );
   const previewSeqRef = React.useRef(0);
 
+  const loadControllerRef = React.useRef<AbortController | undefined>(
+    undefined,
+  );
+
   const load = React.useCallback(async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     setLoading(true);
     setError("");
     try {
       const [routeRes, channelItems, templateItems] = await Promise.all([
-        routeAPI.list(),
-        channelAPI.list(),
-        templateAPI.list(),
+        routeAPI.list(controller.signal),
+        channelAPI.list(controller.signal),
+        templateAPI.list(controller.signal),
       ]);
+      if (controller.signal.aborted) return;
       setItems(routeRes.items);
       setChannels(channelItems);
       setTemplates(templateItems);
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setError(reason instanceof Error ? reason.message : "无法加载路由规则");
     } finally {
-      setLoading(false);
+      if (loadControllerRef.current === controller) {
+        loadControllerRef.current = undefined;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -246,7 +258,10 @@ export function RoutesPage() {
 
   React.useEffect(() => {
     void load();
-    return () => previewControllerRef.current?.abort();
+    return () => {
+      loadControllerRef.current?.abort();
+      previewControllerRef.current?.abort();
+    };
   }, [load]);
 
   const routePayload = React.useCallback((): Route => {

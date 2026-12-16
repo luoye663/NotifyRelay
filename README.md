@@ -159,6 +159,53 @@ proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header X-Forwarded-For $remote_addr;
 ```
 
+```nginx
+server {
+    listen 80;
+    server_name notify.example.com;
+
+    # 1. 带哈希的静态资源：统一覆盖为 3 天缓存
+    location ^~ /assets/ {
+        proxy_pass http://127.0.0.1:26548;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=259200, immutable" always;
+    }
+
+    # 2. 管理端 SSE 实时事件流：关闭缓冲防止弱网/代理卡住
+    location = /api/admin/v1/events {
+        proxy_pass http://127.0.0.1:26548;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+
+    # 3. 其余页面（index.html）与 API：透传上游的 no-cache / no-store
+    location / {
+        proxy_pass http://127.0.0.1:26548;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+> 如果开启 HTTPS，建议在 Nginx listen 443 ssl http2; 启用 HTTP/2，弱网下 SSE 与 API 复用同一条连接体验会更好。
+
 不要使用 `$proxy_add_x_forwarded_for`，也不要允许客户端绕过 Nginx 直连 NotifyRelay。后端只接受包含单个合法 IP 的 `X-Forwarded-For`；链式、重复或非法值会回退为直接连接地址。`Origin` 仍必须与转发后的协议及 Host 一致，否则初始化或登录会提示“请求来源不可信”。修改代理配置后先执行 `sudo nginx -t`，再重新加载 Nginx。
 
 创建成功后，使用该账户登录控制台，并从环境文件中删除 `APP_SETUP_TOKEN` 后重启服务。

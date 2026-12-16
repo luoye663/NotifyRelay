@@ -78,27 +78,27 @@ export function SettingsPage() {
   const [opError, setOpError] = React.useState("");
 
   React.useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     async function load() {
       try {
         const [settings, backupRes] = await Promise.all([
-          managementAPI.settings(),
-          managementAPI.backups(),
+          managementAPI.settings(controller.signal),
+          managementAPI.backups(controller.signal),
         ]);
-        if (!active) return;
+        if (controller.signal.aborted) return;
         setModel(settings);
         setBackups(backupRes.items);
         initialRetryRef.current = JSON.stringify(settings.retry_policy);
       } catch (reason) {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         setError(reason instanceof Error ? reason.message : "无法加载设置");
       } finally {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
     void load();
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 

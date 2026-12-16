@@ -167,6 +167,7 @@ export function DeliveriesPage({
           mode === "dead",
           activeFilters,
           controller.signal,
+          !showLoading,
         );
         if (controller.signal.aborted) return;
         setItems(page.items);
@@ -180,6 +181,7 @@ export function DeliveriesPage({
           const detail = await deliveryAPI.get(
             currentSelected.id,
             controller.signal,
+            !showLoading,
           );
           if (
             !controller.signal.aborted &&
