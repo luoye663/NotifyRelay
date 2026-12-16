@@ -68,7 +68,11 @@ export interface TokenInput {
 }
 
 export const tokenAPI = {
-  list: () => apiRequest<{ items: APIToken[] }>("/api-tokens"),
+  list: (signal?: AbortSignal) =>
+    apiRequest<{ items: APIToken[] }>(
+      "/api-tokens",
+      signal ? { signal } : undefined,
+    ),
   create: (input: TokenInput) =>
     apiRequest<APIToken & { token: string }>("/api-tokens", {
       method: "POST",
@@ -138,13 +142,20 @@ export const deliveryAPI = {
     dead = false,
     filters: Record<string, string> = {},
     signal?: AbortSignal,
+    silent = false,
   ) =>
     apiRequest<{ items: Delivery[]; next_cursor?: string }>(
       `${dead ? "/dead-letters" : "/deliveries"}${toQuery({ ...filters, limit: 20 })}`,
-      signal ? { signal } : undefined,
+      {
+        ...(signal ? { signal } : {}),
+        silent,
+      },
     ),
-  get: (id: string, signal?: AbortSignal) =>
-    apiRequest<Delivery>(`/deliveries/${id}`, signal ? { signal } : undefined),
+  get: (id: string, signal?: AbortSignal, silent = false) =>
+    apiRequest<Delivery>(`/deliveries/${id}`, {
+      ...(signal ? { signal } : {}),
+      silent,
+    }),
   action: (id: string, action: "retry-now" | "replay" | "cancel") =>
     apiRequest<Record<string, unknown>>(`/deliveries/${id}/${action}`, {
       method: "POST",
@@ -208,5 +219,9 @@ export const digestAPI = {
       method: "POST",
       body: "{}",
     }),
-  dashboard: () => apiRequest<DigestDashboard>("/dashboard/digests"),
+  dashboard: (signal?: AbortSignal) =>
+    apiRequest<DigestDashboard>(
+      "/dashboard/digests",
+      signal ? { signal } : undefined,
+    ),
 };

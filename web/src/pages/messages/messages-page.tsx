@@ -105,6 +105,7 @@ export function MessagesPage() {
         const page = await managementAPI.messages(
           activeFilters,
           controller.signal,
+          !showLoading,
         );
         if (controller.signal.aborted) return;
         setItems(page.items);

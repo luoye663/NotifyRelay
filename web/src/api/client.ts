@@ -28,9 +28,33 @@ export class APIError extends Error {
 }
 
 let unauthorizedHandler: (() => void) | undefined;
+let pendingRequestCount = 0;
+const pendingListeners = new Set<() => void>();
+
+function notifyPendingListeners() {
+  for (const listener of pendingListeners) {
+    listener();
+  }
+}
+
+export function getPendingRequestCount() {
+  return pendingRequestCount;
+}
+
+export function subscribePendingRequests(listener: () => void) {
+  pendingListeners.add(listener);
+  return () => {
+    pendingListeners.delete(listener);
+  };
+}
 
 export function onUnauthorized(handler?: () => void) {
   unauthorizedHandler = handler;
+}
+
+export interface APIRequestInit extends RequestInit {
+  /** Skip incrementing the global loading indicator (for silent background polling/SSE refreshes). */
+  silent?: boolean;
 }
 
 function csrfFromCookie() {
@@ -43,30 +67,36 @@ function csrfFromCookie() {
 
 export async function apiRequest<T>(
   path: string,
-  init: RequestInit = {},
+  init: APIRequestInit = {},
   timeoutMS = 15000,
 ): Promise<T> {
+  const { silent = false, ...fetchInit } = init;
+  const method = (fetchInit.method ?? "GET").toUpperCase();
+  const trackLoading = !silent && (method === "GET" || method === "HEAD");
+  if (trackLoading) {
+    pendingRequestCount += 1;
+    notifyPendingListeners();
+  }
   const controller = new AbortController();
   const timer = globalThis.setTimeout(
     () =>
       controller.abort(new DOMException("Request timed out", "TimeoutError")),
     timeoutMS,
   );
-  const abort = () => controller.abort(init.signal?.reason);
-  init.signal?.addEventListener("abort", abort, { once: true });
+  const abort = () => controller.abort(fetchInit.signal?.reason);
+  fetchInit.signal?.addEventListener("abort", abort, { once: true });
   try {
-    const method = (init.method ?? "GET").toUpperCase();
     const response = await fetch(`/api/admin/v1${path}`, {
-      ...init,
+      ...fetchInit,
       credentials: "same-origin",
       signal: controller.signal,
       headers: {
         Accept: "application/json",
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...(fetchInit.body ? { "Content-Type": "application/json" } : {}),
         ...(method !== "GET" && method !== "HEAD"
           ? { "X-CSRF-Token": csrfFromCookie() }
           : {}),
-        ...init.headers,
+        ...fetchInit.headers,
       },
     });
     let body: (Envelope<T> & ErrorEnvelope) | undefined;
@@ -97,7 +127,11 @@ export async function apiRequest<T>(
     throw new APIError("无法连接到 NotifyRelay", "", "NETWORK_ERROR");
   } finally {
     globalThis.clearTimeout(timer);
-    init.signal?.removeEventListener("abort", abort);
+    fetchInit.signal?.removeEventListener("abort", abort);
+    if (trackLoading) {
+      pendingRequestCount = Math.max(0, pendingRequestCount - 1);
+      notifyPendingListeners();
+    }
   }
 }
 
