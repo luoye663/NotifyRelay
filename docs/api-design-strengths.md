@@ -5,6 +5,7 @@
 ## 认证与权限控制
 
 - **标准接口（`/api/v1/messages` 等）**：当前 `nr_live_` 前缀 + 256-bit 随机熵 + 单向 SHA-256 存储 + Scope + 过期/轮换/吊销机制设计得很扎实，保持即可。
+- **主表单向鉴权与旁路加密查看解耦**：鉴权主表 `api_tokens` 维持单向 SHA-256 哈希索引查询，对外鉴权热路径完全不碰密文且无缝兼容历史存量令牌；管理端按需复查明文通过独立旁路表 `api_token_secrets` 与管理员密码派生的 X25519 非对称信封加密实现——创建与轮换仅使用公钥加密（免输密码），修改管理员密码时仅用新密码重包私钥而不影响既有密文解密，吊销时同步销毁密文，查看时需先通过管理员密码解锁短时会话（默认 120 秒，可在 30–900 秒内配置）并校验解密结果与 `token_hash` 一致。
 - **最小权限与直发隔离**：通过 `messages:send`、`messages:read:self`、`messages:send:direct`、`messages:send:routes-and-direct` 细分权限，直发通道（`channel_ids`）叠加通道白名单校验，防止单个业务令牌越权向任意渠道发消息。
 - **查询接口租户隔离**：`GET /api/v1/messages/{id}` 严格按当前令牌 `api_token_id` 过滤，且需显式具备 `messages:read:self` Scope，避免不同业务令牌之间越权读取消息状态。
 - **简化推送防冲突与防缓存**：`/api/v1/push` 在同时传入 `token` 参数和 `Authorization: Bearer` 请求头时强制校验两者一致，并统一设置 `Cache-Control: no-store`，避免响应被代理或浏览器缓存。
