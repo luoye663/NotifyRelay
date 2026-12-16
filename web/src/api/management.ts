@@ -4,6 +4,7 @@ export interface Page<T> {
   items: T[];
   next_cursor?: string;
 }
+
 export interface MessageItem {
   id: string;
   request_id: string;
@@ -22,6 +23,7 @@ export interface MessageItem {
   deliveries?: Array<Record<string, unknown>>;
   digest_targets?: Array<Record<string, unknown>>;
 }
+
 export interface DashboardData {
   ingest: { "1h": number; "24h": number };
   deliveries: Record<string, number>;
@@ -36,7 +38,9 @@ export interface DashboardData {
   warnings: Array<Record<string, unknown>>;
   effective_settings?: Record<string, number>;
 }
+
 export type RuntimeRange = "1h" | "6h" | "24h" | "7d";
+
 export interface RuntimeMetricSample {
   sampled_at: string;
   memory_rss_bytes: number;
@@ -45,12 +49,33 @@ export interface RuntimeMetricSample {
   gc_cycles: number;
   gc_pause_ns: number;
 }
+
 export interface RuntimeDashboardData {
   current?: RuntimeMetricSample;
   samples: RuntimeMetricSample[];
   sample_interval_seconds: number;
   retention_hours: number;
 }
+
+export interface RetryStatusRange {
+  from: number;
+  to: number;
+}
+
+export interface RetryPolicy {
+  backoff_seconds: number[];
+  jitter_percent: number;
+  retry_network_errors: boolean;
+  retry_timeouts: boolean;
+  retry_response_read_errors: boolean;
+  retry_http_status_ranges: RetryStatusRange[];
+  respect_retry_after: boolean;
+  max_retry_after_seconds: number;
+  circuit_breaker_enabled: boolean;
+  circuit_failure_threshold: number;
+  circuit_block_seconds: number[];
+}
+
 export interface SettingsData {
   completed_days: number;
   dead_days: number;
@@ -77,29 +102,12 @@ export interface SettingsData {
   retry_policy: RetryPolicy;
 }
 
-export interface RetryStatusRange {
-  from: number;
-  to: number;
-}
-
-export interface RetryPolicy {
-  backoff_seconds: number[];
-  jitter_percent: number;
-  retry_network_errors: boolean;
-  retry_timeouts: boolean;
-  retry_response_read_errors: boolean;
-  retry_http_status_ranges: RetryStatusRange[];
-  respect_retry_after: boolean;
-  max_retry_after_seconds: number;
-  circuit_breaker_enabled: boolean;
-  circuit_failure_threshold: number;
-  circuit_block_seconds: number[];
-}
 export interface BackupItem {
   name: string;
   size_bytes: number;
   created_at: string;
 }
+
 export interface AuditItem {
   id: string;
   actor_type: string;

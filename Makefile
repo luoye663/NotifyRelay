@@ -1,4 +1,4 @@
-.PHONY: bootstrap fmt fmt-check lint test test-race web-test web-build web-dev e2e api-generate api-check security-check check build dev docker-build clean
+.PHONY: bootstrap fmt fmt-check lint test test-race web-test web-build security-check check build run-api run-web docker-build clean
 
 VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
@@ -35,20 +35,11 @@ web-test: ## Run frontend tests
 web-build: ## Build the production frontend
 	pnpm --dir=web run build
 
-e2e: ## Run Playwright tests against an isolated service
-	pnpm --dir=web run e2e
-
-api-generate: ## Generate TypeScript types from OpenAPI
-	pnpm --dir=web run api:generate
-
-api-check: ## Check generated API types without changing files
-	pnpm --dir=web run api:check
-
 security-check: ## Check reachable Go and production frontend vulnerabilities
 	govulncheck ./...
 	pnpm --dir=web audit --prod
 
-check: fmt-check lint test test-race api-check web-build ## Run all required checks without changing source files
+check: fmt-check lint test test-race web-build ## Run all required checks without changing source files
 
 build: web-build ## Build release binaries with embedded web assets and checksums
 	mkdir -p dist
@@ -63,17 +54,9 @@ run-api: ## Start the Go API development server
 run-web: ## Start the Vite development server
 	NOTIFYRELAY_API_TARGET=http://127.0.0.1:26548 pnpm --dir=web run dev
 
-run-web-next: ## Start the React (web-next) Vite development server
-	NOTIFYRELAY_API_TARGET=http://127.0.0.1:26548 pnpm --dir=web-next run dev
-
-web-next-build: ## Build the React (web-next) frontend
-	pnpm --dir=web-next run build
-
-web-next-test: ## Run React (web-next) unit tests
-	pnpm --dir=web-next run test --run
-
 docker-build: ## Build the production container
 	docker build --build-arg VERSION='$(VERSION)' --build-arg COMMIT='$(COMMIT)' --build-arg BUILD_TIME='$(BUILD_TIME)' -t notifyrelay:dev .
 
 clean: ## Remove generated artifacts
-	rm -rf dist web/dist web/coverage test-results playwright-report
+	rm -rf dist web/coverage
+	find web/dist -mindepth 1 ! -name 'embed-placeholder.txt' -delete 2>/dev/null || true

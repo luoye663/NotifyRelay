@@ -348,8 +348,6 @@ make lint
 make test
 make test-race
 make web-test
-make api-generate
-make e2e
 make check
 make build
 ```

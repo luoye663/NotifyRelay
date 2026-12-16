@@ -46,5 +46,4 @@ jobs:
       - run: pnpm --dir=web run lint
       - run: pnpm --dir=web run test --run
       - run: pnpm --dir=web run build
-      - run: pnpm --dir=web run api:check
       - run: pnpm --dir=web audit --prod

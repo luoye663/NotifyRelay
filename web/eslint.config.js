@@ -1,32 +1,28 @@
 import js from "@eslint/js";
-import eslintConfigPrettier from "eslint-config-prettier";
-import pluginVue from "eslint-plugin-vue";
+import globals from "globals";
+import reactHooks from "eslint-plugin-react-hooks";
+import reactRefresh from "eslint-plugin-react-refresh";
 import tseslint from "typescript-eslint";
 
-const browserGlobals = Object.fromEntries(
-  [
-    "document",
-    "window",
-    "Event",
-    "HTMLElement",
-    "HTMLDetailsElement",
-    "HTMLScriptElement",
-  ].map((name) => [name, "readonly"]),
-);
-
 export default tseslint.config(
-  { ignores: ["dist", "coverage", "src/api/types.generated.ts"] },
-  js.configs.recommended,
-  ...tseslint.configs.recommended,
-  ...pluginVue.configs["flat/recommended"],
+  { ignores: ["dist", "node_modules"] },
   {
-    files: ["src/**/*.{ts,vue}", "tests/**/*.ts"],
+    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    files: ["**/*.{ts,tsx}"],
     languageOptions: {
-      globals: browserGlobals,
-      parserOptions: {
-        parser: tseslint.parser,
-      },
+      ecmaVersion: 2022,
+      globals: globals.browser,
+    },
+    plugins: {
+      "react-hooks": reactHooks,
+      "react-refresh": reactRefresh,
+    },
+    rules: {
+      ...reactHooks.configs.recommended.rules,
+      "react-refresh/only-export-components": [
+        "warn",
+        { allowConstantExport: true },
+      ],
     },
   },
-  eslintConfigPrettier,
 );

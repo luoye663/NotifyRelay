@@ -3,7 +3,6 @@
 /dist/
 /web/dist/*
 !/web/dist/embed-placeholder.txt
-/web-next/dist/
 
 # Local environment files
 .env
@@ -12,12 +11,9 @@
 
 # Dependencies, caches, and test artifacts
 /web/node_modules/
-/web-next/node_modules/
 /node_modules/
 coverage/
 *.lcov
-test-results/
-playwright-report/
 
 # SQLite runtime files
 *.db
