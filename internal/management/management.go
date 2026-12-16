@@ -140,6 +140,7 @@ type Settings struct {
 	TurnstileSecretKey           string             `json:"turnstile_secret_key,omitempty"`
 	TurnstileSecretConfigured    bool               `json:"turnstile_secret_configured"`
 	TurnstileClearSecret         bool               `json:"turnstile_clear_secret,omitempty"`
+	TokenRevealTTLSeconds        int                `json:"token_reveal_ttl_seconds"`
 	Effective                    []string           `json:"effective"`
 	RestartRequired              []string           `json:"restart_required"`
 	OutboundProxyURL             string             `json:"outbound_proxy_url,omitempty"`
@@ -315,8 +316,11 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 	if value.MinFreeDiskPercent == 0 {
 		value.MinFreeDiskPercent = 10
 	}
+	if value.TokenRevealTTLSeconds == 0 {
+		value.TokenRevealTTLSeconds = 120
+	}
 	maxRuntimeSamples := value.RuntimeHistoryRetentionHours * 3600 / value.RuntimeSampleIntervalSeconds
-	if value.CompletedDays < 1 || value.CompletedDays > 3650 || value.DeadDays < 1 || value.DeadDays > 3650 || value.AuditDays < 1 || value.AuditDays > 3650 || value.RuntimeSampleIntervalSeconds < 5 || value.RuntimeSampleIntervalSeconds > 300 || value.RuntimeHistoryRetentionHours < 1 || value.RuntimeHistoryRetentionHours > 720 || maxRuntimeSamples > 500000 || value.MaxPendingDeliveries < 100 || value.MaxPendingDeliveries > 10000000 || value.MaxOpenDigestBuckets < 1 || value.MaxOpenDigestBuckets > 1000000 || value.MaxDatabaseBytes < 1<<20 || value.MinFreeDiskBytes < 1<<20 || value.MinFreeDiskPercent <= 0 || value.MinFreeDiskPercent > 100 || value.RetryPolicy.Validate() != nil {
+	if value.CompletedDays < 1 || value.CompletedDays > 3650 || value.DeadDays < 1 || value.DeadDays > 3650 || value.AuditDays < 1 || value.AuditDays > 3650 || value.RuntimeSampleIntervalSeconds < 5 || value.RuntimeSampleIntervalSeconds > 300 || value.RuntimeHistoryRetentionHours < 1 || value.RuntimeHistoryRetentionHours > 720 || maxRuntimeSamples > 500000 || value.MaxPendingDeliveries < 100 || value.MaxPendingDeliveries > 10000000 || value.MaxOpenDigestBuckets < 1 || value.MaxOpenDigestBuckets > 1000000 || value.MaxDatabaseBytes < 1<<20 || value.MinFreeDiskBytes < 1<<20 || value.MinFreeDiskPercent <= 0 || value.MinFreeDiskPercent > 100 || value.TokenRevealTTLSeconds < 30 || value.TokenRevealTTLSeconds > 900 || value.RetryPolicy.Validate() != nil {
 		return Settings{}, ErrInvalid
 	}
 	if _, err := time.LoadLocation(value.Timezone); err != nil {

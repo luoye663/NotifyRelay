@@ -2,14 +2,23 @@ import * as React from "react";
 import {
   Ban,
   BookOpen,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
   KeyRound,
+  Loader2,
+  Lock,
+  LockOpen,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { APIError } from "@/api/client";
 import { channelAPI, type Channel } from "@/api/channels";
 import {
   scopeName,
@@ -40,7 +49,15 @@ import { ApiGuide } from "@/pages/tokens/api-guide";
 import {
   TokenFormDialog,
   TokenSecretDialog,
+  TokenVaultUnlockDialog,
 } from "@/pages/tokens/token-dialogs";
+
+function formatCountdown(seconds: number) {
+  const safe = Math.max(0, seconds);
+  const mins = String(Math.floor(safe / 60)).padStart(2, "0");
+  const secs = String(safe % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
 
 type TokenStatus = "active" | "disabled" | "expired" | "revoked";
 
@@ -76,11 +93,68 @@ export function TokensPage() {
   const [formOpen, setFormOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<APIToken | null>(null);
   const [formError, setFormError] = React.useState("");
-  const [secret, setSecret] = React.useState("");
+  const [secretState, setSecretState] = React.useState<{
+    value: string;
+    revealable: boolean;
+    mode: "created" | "rotated";
+  } | null>(null);
 
+  const [vaultInitialized, setVaultInitialized] = React.useState(true);
+  const [revealTTLSeconds, setRevealTTLSeconds] = React.useState(120);
+  const [vaultGrant, setVaultGrant] = React.useState<{
+    token: string;
+    expiresAtMs: number;
+  } | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = React.useState(0);
+  const [revealedTokens, setRevealedTokens] = React.useState<
+    Record<string, string>
+  >({});
+  const [revealingId, setRevealingId] = React.useState<string | null>(null);
+  const [copiedId, setCopiedId] = React.useState<string | null>(null);
+  const [unlockOpen, setUnlockOpen] = React.useState(false);
+  const [unlockBusy, setUnlockBusy] = React.useState(false);
+  const [unlockError, setUnlockError] = React.useState("");
+  const [pendingRevealToken, setPendingRevealToken] =
+    React.useState<APIToken | null>(null);
+
+  const grantTokenRef = React.useRef<string | null>(null);
   const loadControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
+
+  React.useEffect(() => {
+    grantTokenRef.current = vaultGrant?.token ?? null;
+  }, [vaultGrant]);
+
+  React.useEffect(() => {
+    return () => {
+      const activeGrant = grantTokenRef.current;
+      if (activeGrant) {
+        void tokenAPI.lock(activeGrant).catch(() => {});
+      }
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!vaultGrant) {
+      setRemainingSeconds(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const left = Math.max(
+        0,
+        Math.ceil((vaultGrant.expiresAtMs - Date.now()) / 1000),
+      );
+      setRemainingSeconds(left);
+      if (left <= 0) {
+        setVaultGrant(null);
+        setRevealedTokens({});
+      }
+    };
+    updateRemaining();
+    const timer = globalThis.setInterval(updateRemaining, 1000);
+    return () => globalThis.clearInterval(timer);
+  }, [vaultGrant]);
 
   const load = React.useCallback(async () => {
     loadControllerRef.current?.abort();
@@ -94,6 +168,8 @@ export function TokensPage() {
       ]);
       if (controller.signal.aborted) return;
       setItems(tokensRes.items);
+      setVaultInitialized(tokensRes.vault_initialized);
+      setRevealTTLSeconds(tokensRes.reveal_ttl_seconds);
       setChannels(channelItems.filter((c) => !c.archived_at));
       setLoadError("");
     } catch (reason) {
@@ -111,7 +187,10 @@ export function TokensPage() {
 
   const reloadTokens = React.useCallback(async () => {
     try {
-      setItems((await tokenAPI.list()).items);
+      const tokensRes = await tokenAPI.list();
+      setItems(tokensRes.items);
+      setVaultInitialized(tokensRes.vault_initialized);
+      setRevealTTLSeconds(tokensRes.reveal_ttl_seconds);
       setLoadError("");
     } catch (reason) {
       setLoadError(
@@ -157,7 +236,11 @@ export function TokensPage() {
         toast.success(`已保存“${input.name}”的设置`);
       } else {
         const created = await tokenAPI.create(input);
-        setSecret(created.token);
+        setSecretState({
+          value: created.token,
+          revealable: created.revealable,
+          mode: "created",
+        });
         toast.success(`已创建“${input.name}”`);
       }
       setFormOpen(false);
@@ -170,6 +253,99 @@ export function TokensPage() {
     }
   };
 
+  const revealWithGrant = async (item: APIToken, grantToken: string) => {
+    setRevealingId(item.id);
+    try {
+      const revealed = await tokenAPI.reveal(item.id, grantToken);
+      setRevealedTokens((prev) => ({ ...prev, [item.id]: revealed.token }));
+    } catch (reason) {
+      if (reason instanceof APIError && reason.code === "VAULT_LOCKED") {
+        setVaultGrant(null);
+        setRevealedTokens({});
+        setPendingRevealToken(item);
+        setUnlockError("");
+        setUnlockOpen(true);
+        toast.error("解锁已过期，请重新输入管理员密码");
+        return;
+      }
+      toast.error(
+        reason instanceof Error ? reason.message : "无法查看令牌密钥",
+      );
+    } finally {
+      setRevealingId(null);
+    }
+  };
+
+  const handleToggleReveal = (item: APIToken) => {
+    if (revealedTokens[item.id]) {
+      setRevealedTokens((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      return;
+    }
+    if (vaultGrant && vaultGrant.expiresAtMs > Date.now()) {
+      void revealWithGrant(item, vaultGrant.token);
+      return;
+    }
+    setVaultGrant(null);
+    setRevealedTokens({});
+    setPendingRevealToken(item);
+    setUnlockError("");
+    setUnlockOpen(true);
+  };
+
+  const handleUnlockSubmit = async (password: string) => {
+    setUnlockBusy(true);
+    setUnlockError("");
+    try {
+      const unlocked = await tokenAPI.unlock(password);
+      const nextGrant = {
+        token: unlocked.grant_token,
+        expiresAtMs: Date.now() + unlocked.expires_in_seconds * 1000,
+      };
+      setVaultGrant(nextGrant);
+      setVaultInitialized(true);
+      setRevealTTLSeconds(unlocked.expires_in_seconds);
+      setUnlockOpen(false);
+      const target = pendingRevealToken;
+      setPendingRevealToken(null);
+      if (target) {
+        await revealWithGrant(target, nextGrant.token);
+      } else {
+        toast.success("令牌查看已解锁");
+      }
+    } catch (reason) {
+      setUnlockError(reason instanceof Error ? reason.message : "密码验证失败");
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
+
+  const handleLockVault = async () => {
+    const activeGrant = vaultGrant?.token;
+    setVaultGrant(null);
+    setRevealedTokens({});
+    if (activeGrant) {
+      try {
+        await tokenAPI.lock(activeGrant);
+      } catch {
+        // Local state is already cleared; server grant will expire naturally.
+      }
+    }
+    toast.success("已锁定令牌查看");
+  };
+
+  const handleCopyRevealed = async (id: string, value: string) => {
+    await navigator.clipboard.writeText(value);
+    setCopiedId(id);
+    toast.success("令牌已复制到剪贴板");
+    globalThis.setTimeout(() => {
+      setCopiedId((current) => (current === id ? null : current));
+    }, 2000);
+  };
+
   const handleRotate = async (item: APIToken) => {
     const ok = await confirm({
       title: "轮换访问令牌",
@@ -179,7 +355,18 @@ export function TokensPage() {
     if (!ok) return;
     setBusy(true);
     try {
-      setSecret((await tokenAPI.rotate(item.id)).token);
+      const rotated = await tokenAPI.rotate(item.id);
+      setRevealedTokens((prev) => {
+        if (!prev[item.id]) return prev;
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+      setSecretState({
+        value: rotated.token,
+        revealable: rotated.revealable,
+        mode: "rotated",
+      });
       toast.success(`已轮换“${item.name}”`);
       await reloadTokens();
     } catch (reason) {
@@ -200,6 +387,12 @@ export function TokensPage() {
     setBusy(true);
     try {
       await tokenAPI.revoke(item.id);
+      setRevealedTokens((prev) => {
+        if (!prev[item.id]) return prev;
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
       toast.success(`已撤销“${item.name}”`);
       await reloadTokens();
     } catch (reason) {
@@ -351,6 +544,52 @@ export function TokensPage() {
             </span>
           </div>
 
+          {!vaultInitialized && !loading && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="size-4 shrink-0" />
+                <span>
+                  密钥保险箱尚未初始化：输入一次管理员密码启用后，新创建或轮换的令牌将支持加密保存与验证密码查看。
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setPendingRevealToken(null);
+                  setUnlockError("");
+                  setUnlockOpen(true);
+                }}
+              >
+                <Lock className="size-3.5" />
+                启用保险箱
+              </Button>
+            </div>
+          )}
+
+          {vaultGrant && remainingSeconds > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+              <div className="flex items-center gap-2">
+                <LockOpen className="size-4 shrink-0" />
+                <span>
+                  已解锁令牌查看 · 剩余{" "}
+                  <span className="font-mono font-semibold tabular-nums">
+                    {formatCountdown(remainingSeconds)}
+                  </span>
+                  （期间可连续点击查看多条密钥，到期或离开页面自动锁定）
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void handleLockVault()}
+              >
+                <Lock className="size-3.5" />
+                立即锁定
+              </Button>
+            </div>
+          )}
+
           <ErrorAlert
             message={loadError}
             action={
@@ -405,18 +644,51 @@ export function TokensPage() {
                   {filteredItems.map((item) => {
                     const status = tokenStatus(item);
                     const lifecycle = status === "active" ? "enabled" : status;
+                    const revealed = revealedTokens[item.id];
+                    const canReveal = item.revealable && !item.revoked_at;
+                    const isRevealing = revealingId === item.id;
                     return (
                       <tr
                         key={item.id}
                         className="transition-colors hover:bg-gray-50 dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]"
                       >
                         <td className="px-4 py-3">
-                          <p className="font-medium text-foreground">
-                            {item.name}
-                          </p>
-                          <p className="mt-0.5 font-mono text-xs text-muted-foreground">
-                            <code>{item.prefix}…</code>
-                          </p>
+                          <div className="flex items-center gap-2">
+                            <p className="font-medium text-foreground">
+                              {item.name}
+                            </p>
+                            {!item.revealable && !item.revoked_at && (
+                              <Badge variant="neutral">历史令牌</Badge>
+                            )}
+                          </div>
+                          {revealed ? (
+                            <div className="mt-1.5 flex max-w-md items-center gap-1.5 rounded-md border border-emerald-500/30 bg-muted/60 px-2 py-1">
+                              <code className="min-w-0 flex-1 break-all font-mono text-xs text-foreground">
+                                {revealed}
+                              </code>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                className="size-6 shrink-0"
+                                title="复制令牌"
+                                aria-label={`复制 ${item.name} 密钥`}
+                                onClick={() =>
+                                  void handleCopyRevealed(item.id, revealed)
+                                }
+                              >
+                                {copiedId === item.id ? (
+                                  <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Copy className="size-3.5" />
+                                )}
+                              </Button>
+                            </div>
+                          ) : (
+                            <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                              <code>{item.prefix}…</code>
+                            </p>
+                          )}
                           <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">
                             创建于{" "}
                             <span className="font-mono">
@@ -476,6 +748,34 @@ export function TokensPage() {
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              title={
+                                revealed
+                                  ? "隐藏密钥"
+                                  : canReveal
+                                    ? "查看密钥"
+                                    : item.revoked_at
+                                      ? "已撤销令牌不支持查看"
+                                      : "历史令牌不支持查看，轮换后可查看"
+                              }
+                              aria-label={
+                                revealed
+                                  ? `隐藏 ${item.name} 密钥`
+                                  : `查看 ${item.name} 密钥`
+                              }
+                              disabled={busy || isRevealing || !canReveal}
+                              onClick={() => handleToggleReveal(item)}
+                            >
+                              {isRevealing ? (
+                                <Loader2 className="animate-spin" />
+                              ) : revealed ? (
+                                <EyeOff />
+                              ) : (
+                                <Eye />
+                              )}
+                            </Button>
                             <Button
                               variant="ghost"
                               size="icon-sm"
@@ -555,7 +855,27 @@ export function TokensPage() {
         onSubmit={(input) => void handleSave(input)}
       />
 
-      <TokenSecretDialog secret={secret} onClose={() => setSecret("")} />
+      <TokenSecretDialog
+        secret={secretState?.value ?? ""}
+        revealable={secretState?.revealable ?? false}
+        mode={secretState?.mode ?? "created"}
+        onClose={() => setSecretState(null)}
+      />
+
+      <TokenVaultUnlockDialog
+        open={unlockOpen}
+        targetName={pendingRevealToken?.name}
+        ttlSeconds={revealTTLSeconds}
+        vaultInitialized={vaultInitialized}
+        busy={unlockBusy}
+        error={unlockError}
+        onClose={() => {
+          setUnlockOpen(false);
+          setPendingRevealToken(null);
+          setUnlockError("");
+        }}
+        onSubmit={(password) => void handleUnlockSubmit(password)}
+      />
     </section>
   );
 }

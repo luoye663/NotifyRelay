@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -81,6 +83,7 @@ type APIToken struct {
 	RatePerSecond                    float64
 	Burst                            int
 	Enabled                          bool
+	Revealable                       bool
 	ExpiresAt, LastUsedAt, RevokedAt *time.Time
 	CreatedAt, UpdatedAt             time.Time
 }
@@ -104,23 +107,26 @@ type Audit struct {
 
 type Store interface {
 	AdminCount(context.Context) (int, error)
-	Setup(context.Context, User, Session, Audit) error
+	Setup(context.Context, User, Session, *TokenVault, Audit) error
 	UserByUsername(context.Context, string) (User, error)
 	RecordLoginFailure(context.Context, string, time.Time, time.Time) (int, error)
 	RecordAudit(context.Context, Audit) error
-	LoginSuccess(context.Context, string, Session, Audit, time.Time) error
+	LoginSuccess(context.Context, string, Session, *TokenVault, Audit, time.Time) error
 	SessionByTokenHash(context.Context, []byte) (Session, error)
 	TouchSession(context.Context, string, time.Time) error
 	DeleteSession(context.Context, string, string, Audit) (bool, error)
 	ListSessions(context.Context, string, time.Time) ([]Session, error)
-	ChangePassword(context.Context, string, string, string, []byte, Audit, time.Time) error
+	ChangePassword(context.Context, string, string, string, []byte, *TokenVault, Audit, time.Time) error
+	TokenVaultByUserID(context.Context, string) (TokenVault, error)
+	UpsertTokenVault(context.Context, TokenVault) error
 	ListAPITokens(context.Context) ([]APIToken, error)
-	CreateAPIToken(context.Context, APIToken, Audit) error
+	CreateAPIToken(context.Context, APIToken, *APITokenSecret, Audit) error
 	UpdateAPIToken(context.Context, APIToken, Audit) error
-	RotateAPIToken(context.Context, APIToken, Audit) error
+	RotateAPIToken(context.Context, APIToken, *APITokenSecret, Audit) error
 	RevokeAPIToken(context.Context, string, Audit, time.Time) (bool, error)
 	DeleteAPIToken(context.Context, string, Audit, time.Time) error
 	APITokenByHash(context.Context, []byte) (APIToken, error)
+	APITokenSecretByID(context.Context, string) (APIToken, *APITokenSecret, error)
 	TouchAPIToken(context.Context, string, time.Time) error
 }
 
@@ -136,12 +142,21 @@ type Service struct {
 	tokenActivity   map[string]time.Time
 	tokenWrites     map[string]time.Time
 	reauth          map[[32]byte]reauthGrant
+	vaultGrants     map[[32]byte]vaultUnlockGrant
+	tokenRevealTTL  func(context.Context) time.Duration
 	failureCapacity int
 }
 
 type reauthGrant struct {
 	SessionID string
 	ExpiresAt time.Time
+}
+
+type vaultUnlockGrant struct {
+	SessionID  string
+	UserID     string
+	PrivateKey []byte
+	ExpiresAt  time.Time
 }
 
 type failureState struct {
@@ -162,7 +177,217 @@ func NewService(store Store, timeSource clock.Clock, generator ids.Generator, ca
 	if len(capacity) > 0 && capacity[0] > 0 {
 		failureCapacity = capacity[0]
 	}
-	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, apiAuthFailures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}, reauth: map[[32]byte]reauthGrant{}, failureCapacity: failureCapacity}
+	return &Service{
+		store:           store,
+		clock:           timeSource,
+		ids:             generator,
+		failures:        map[string]failureState{},
+		apiAuthFailures: map[string]failureState{},
+		sessionActivity: map[string]time.Time{},
+		sessionWrites:   map[string]time.Time{},
+		tokenActivity:   map[string]time.Time{},
+		tokenWrites:     map[string]time.Time{},
+		reauth:          map[[32]byte]reauthGrant{},
+		vaultGrants:     map[[32]byte]vaultUnlockGrant{},
+		failureCapacity: failureCapacity,
+	}
+}
+
+func (s *Service) SetTokenRevealTTL(provider func(context.Context) time.Duration) {
+	s.mu.Lock()
+	s.tokenRevealTTL = provider
+	s.mu.Unlock()
+}
+
+func (s *Service) TokenRevealTTL(ctx context.Context) time.Duration {
+	s.mu.Lock()
+	provider := s.tokenRevealTTL
+	s.mu.Unlock()
+	if provider == nil {
+		return DefaultTokenRevealTTL
+	}
+	ttl := provider(ctx)
+	minTTL := time.Duration(MinTokenRevealTTLSecond) * time.Second
+	maxTTL := time.Duration(MaxTokenRevealTTLSecond) * time.Second
+	if ttl < minTTL || ttl > maxTTL {
+		return DefaultTokenRevealTTL
+	}
+	return ttl
+}
+
+func (s *Service) VaultInitialized(ctx context.Context, userID string) (bool, error) {
+	_, err := s.store.TokenVaultByUserID(ctx, userID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Service) UnlockTokenVault(ctx context.Context, session Session, password string, client Client) (VaultUnlock, error) {
+	now := s.clock.Now()
+	usernameKey := failureIdentity("reauth:user", session.Username)
+	ipKey := "reauth:ip:" + client.IPAddress
+	if s.failuresLimited(now, usernameKey, ipKey) {
+		return VaultUnlock{}, ErrLoginLocked
+	}
+	user, err := s.store.UserByUsername(ctx, session.Username)
+	if err != nil {
+		return VaultUnlock{}, ErrUnauthorized
+	}
+	valid, err := VerifyPassword(user.PasswordHash, password)
+	if err != nil || !valid {
+		usernameLocked := s.recordFailure(usernameKey, now)
+		ipLocked := s.recordFailure(ipKey, now)
+		s.recordSecurityAudit(ctx, "api_token.vault.unlock.failed", "admin_session", session.ID, client, map[string]any{"reason": "invalid_credentials"}, now)
+		if usernameLocked || ipLocked {
+			return VaultUnlock{}, ErrLoginLocked
+		}
+		return VaultUnlock{}, ErrInvalidCredentials
+	}
+	s.clearFailures(usernameKey, ipKey)
+
+	vault, err := s.store.TokenVaultByUserID(ctx, user.ID)
+	if errors.Is(err, ErrNotFound) {
+		vault, err = GenerateTokenVault(user.ID, password, now)
+		if err != nil {
+			return VaultUnlock{}, err
+		}
+		if err := s.store.UpsertTokenVault(ctx, vault); err != nil {
+			return VaultUnlock{}, err
+		}
+	} else if err != nil {
+		return VaultUnlock{}, err
+	}
+	_, privBytes, err := UnwrapTokenVault(vault, password)
+	if err != nil {
+		return VaultUnlock{}, err
+	}
+
+	grantToken, _, err := randomValue(32)
+	if err != nil {
+		clear(privBytes)
+		return VaultUnlock{}, err
+	}
+	grantHash := sha256.Sum256([]byte(grantToken))
+	ttl := s.TokenRevealTTL(ctx)
+	expiresAt := now.Add(ttl)
+
+	s.mu.Lock()
+	s.sweepExpiredVaultGrantsLocked(now)
+	s.clearSessionVaultGrantsLocked(session.ID)
+	s.vaultGrants[grantHash] = vaultUnlockGrant{
+		SessionID:  session.ID,
+		UserID:     user.ID,
+		PrivateKey: privBytes,
+		ExpiresAt:  expiresAt,
+	}
+	s.mu.Unlock()
+
+	if err := s.RecordAdminAudit(ctx, session, "api_token.vault.unlock", "admin_session", session.ID, client, map[string]any{"ttl_seconds": int(ttl.Seconds())}); err != nil {
+		s.mu.Lock()
+		if existing, ok := s.vaultGrants[grantHash]; ok {
+			clear(existing.PrivateKey)
+			delete(s.vaultGrants, grantHash)
+		}
+		s.mu.Unlock()
+		return VaultUnlock{}, err
+	}
+	return VaultUnlock{GrantToken: grantToken, ExpiresAt: expiresAt, TTLSeconds: int(ttl.Seconds())}, nil
+}
+
+func (s *Service) LockTokenVault(ctx context.Context, session Session, grantToken string, client Client) error {
+	now := s.clock.Now()
+	locked := false
+	s.mu.Lock()
+	s.sweepExpiredVaultGrantsLocked(now)
+	if grantToken != "" {
+		hash := sha256.Sum256([]byte(grantToken))
+		if existing, ok := s.vaultGrants[hash]; ok && existing.SessionID == session.ID {
+			clear(existing.PrivateKey)
+			delete(s.vaultGrants, hash)
+			locked = true
+		}
+	} else {
+		locked = s.clearSessionVaultGrantsLocked(session.ID)
+	}
+	s.mu.Unlock()
+	if locked {
+		return s.RecordAdminAudit(ctx, session, "api_token.vault.lock", "admin_session", session.ID, client, nil)
+	}
+	return nil
+}
+
+func (s *Service) RevealAPIToken(ctx context.Context, session Session, grantToken, tokenID string, client Client) (RevealedAPIToken, error) {
+	if grantToken == "" {
+		return RevealedAPIToken{}, ErrVaultLocked
+	}
+	now := s.clock.Now()
+	hash := sha256.Sum256([]byte(grantToken))
+
+	s.mu.Lock()
+	s.sweepExpiredVaultGrantsLocked(now)
+	grant, ok := s.vaultGrants[hash]
+	if !ok || grant.SessionID != session.ID || grant.UserID != session.UserID || !grant.ExpiresAt.After(now) {
+		s.mu.Unlock()
+		return RevealedAPIToken{}, ErrVaultLocked
+	}
+	privBytes := bytes.Clone(grant.PrivateKey)
+	expiresAt := grant.ExpiresAt
+	s.mu.Unlock()
+	defer clear(privBytes)
+
+	privateKey, err := ecdh.X25519().NewPrivateKey(privBytes)
+	if err != nil {
+		return RevealedAPIToken{}, err
+	}
+	item, secret, err := s.store.APITokenSecretByID(ctx, tokenID)
+	if err != nil {
+		return RevealedAPIToken{}, err
+	}
+	if item.RevokedAt != nil || secret == nil {
+		return RevealedAPIToken{}, ErrTokenSecretUnavailable
+	}
+	plaintext, err := OpenAPIToken(privateKey, *secret, item.Prefix, item.Hash)
+	if err != nil {
+		return RevealedAPIToken{}, err
+	}
+	if err := s.RecordAdminAudit(ctx, session, "api_token.reveal", "api_token", item.ID, client, map[string]any{"prefix": item.Prefix}); err != nil {
+		return RevealedAPIToken{}, err
+	}
+	return RevealedAPIToken{ID: item.ID, Prefix: item.Prefix, Token: plaintext, ExpiresAt: expiresAt}, nil
+}
+
+func (s *Service) sweepExpiredVaultGrantsLocked(now time.Time) {
+	for key, grant := range s.vaultGrants {
+		if !grant.ExpiresAt.After(now) {
+			clear(grant.PrivateKey)
+			delete(s.vaultGrants, key)
+		}
+	}
+}
+
+func (s *Service) clearSessionVaultGrantsLocked(sessionID string) bool {
+	cleared := false
+	for key, grant := range s.vaultGrants {
+		if grant.SessionID == sessionID {
+			clear(grant.PrivateKey)
+			delete(s.vaultGrants, key)
+			cleared = true
+		}
+	}
+	return cleared
+}
+
+func (s *Service) clearUserVaultGrantsLocked(userID string) {
+	for key, grant := range s.vaultGrants {
+		if grant.UserID == userID {
+			clear(grant.PrivateKey)
+			delete(s.vaultGrants, key)
+		}
+	}
 }
 
 func (s *Service) Reauthenticate(ctx context.Context, session Session, password string, client Client) (string, error) {
@@ -284,6 +509,10 @@ func (s *Service) Setup(ctx context.Context, username, password string, client C
 		return User{}, Credentials{}, err
 	}
 	user := User{ID: userID, Username: username, PasswordHash: hash, Enabled: true, CreatedAt: now}
+	vault, err := GenerateTokenVault(user.ID, password, now)
+	if err != nil {
+		return User{}, Credentials{}, err
+	}
 	credentials, err := s.newCredentials(user, client, now)
 	if err != nil {
 		return User{}, Credentials{}, err
@@ -292,7 +521,7 @@ func (s *Service) Setup(ctx context.Context, username, password string, client C
 	if err != nil {
 		return User{}, Credentials{}, err
 	}
-	if err := s.store.Setup(ctx, user, credentials.Session, audit); err != nil {
+	if err := s.store.Setup(ctx, user, credentials.Session, &vault, audit); err != nil {
 		return User{}, Credentials{}, err
 	}
 	s.clearFailures(usernameKey, ipKey)
@@ -345,11 +574,21 @@ func (s *Service) Login(ctx context.Context, username, password string, client C
 	if err != nil {
 		return User{}, Credentials{}, err
 	}
+	var newVault *TokenVault
+	if _, vaultErr := s.store.TokenVaultByUserID(ctx, user.ID); errors.Is(vaultErr, ErrNotFound) {
+		generated, genErr := GenerateTokenVault(user.ID, password, now)
+		if genErr != nil {
+			return User{}, Credentials{}, genErr
+		}
+		newVault = &generated
+	} else if vaultErr != nil {
+		return User{}, Credentials{}, vaultErr
+	}
 	audit, err := s.audit("admin", user.ID, "auth.login", "admin_session", credentials.Session.ID, client, nil, now)
 	if err != nil {
 		return User{}, Credentials{}, err
 	}
-	if err := s.store.LoginSuccess(ctx, user.ID, credentials.Session, audit, now); err != nil {
+	if err := s.store.LoginSuccess(ctx, user.ID, credentials.Session, newVault, audit, now); err != nil {
 		return User{}, Credentials{}, err
 	}
 	s.clearFailures(usernameKey, ipKey)
@@ -410,6 +649,7 @@ func (s *Service) Logout(ctx context.Context, session Session, client Client) er
 			delete(s.reauth, hash)
 		}
 	}
+	s.clearSessionVaultGrantsLocked(session.ID)
 	s.mu.Unlock()
 	return err
 }
@@ -436,6 +676,7 @@ func (s *Service) RevokeSession(ctx context.Context, current Session, id string,
 		s.mu.Lock()
 		delete(s.sessionActivity, id)
 		delete(s.sessionWrites, id)
+		s.clearSessionVaultGrantsLocked(id)
 		s.mu.Unlock()
 	}
 	return deleted, err
@@ -454,20 +695,35 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, oldPasswo
 	if err != nil {
 		return "", err
 	}
+	now := s.clock.Now()
+	var updatedVault TokenVault
+	existingVault, vaultErr := s.store.TokenVaultByUserID(ctx, current.UserID)
+	switch {
+	case errors.Is(vaultErr, ErrNotFound):
+		updatedVault, err = GenerateTokenVault(current.UserID, newPassword, now)
+	case vaultErr != nil:
+		return "", vaultErr
+	default:
+		updatedVault, err = RewrapTokenVault(existingVault, oldPassword, newPassword, now)
+	}
+	if err != nil {
+		return "", err
+	}
 	csrf, csrfHash, err := randomValue(32)
 	if err != nil {
 		return "", err
 	}
-	audit, err := s.audit("admin", current.UserID, "auth.password.change", "admin_user", current.UserID, client, nil, s.clock.Now())
+	audit, err := s.audit("admin", current.UserID, "auth.password.change", "admin_user", current.UserID, client, nil, now)
 	if err != nil {
 		return "", err
 	}
-	if err := s.store.ChangePassword(ctx, current.UserID, current.ID, hash, csrfHash, audit, s.clock.Now()); err != nil {
+	if err := s.store.ChangePassword(ctx, current.UserID, current.ID, hash, csrfHash, &updatedVault, audit, now); err != nil {
 		return "", err
 	}
 	s.mu.Lock()
-	s.sessionActivity = map[string]time.Time{current.ID: s.clock.Now()}
-	s.sessionWrites = map[string]time.Time{current.ID: s.clock.Now()}
+	s.sessionActivity = map[string]time.Time{current.ID: now}
+	s.sessionWrites = map[string]time.Time{current.ID: now}
+	s.clearUserVaultGrantsLocked(current.UserID)
 	s.mu.Unlock()
 	return csrf, nil
 }
@@ -493,12 +749,22 @@ func (s *Service) CreateAPITokenWithOptions(ctx context.Context, actor Session, 
 		return APIToken{}, "", err
 	}
 	now := s.clock.Now()
-	item := APIToken{ID: id, Name: strings.TrimSpace(options.Name), Prefix: prefix, Hash: hash, Scopes: options.Scopes, AllowedChannelIDs: options.AllowedChannelIDs, DefaultRouteKey: strings.TrimSpace(options.DefaultRouteKey), RejectIfNoRoute: options.RejectIfNoRoute, RatePerSecond: options.RatePerSecond, Burst: options.Burst, Enabled: options.Enabled, ExpiresAt: options.ExpiresAt, CreatedAt: now, UpdatedAt: now}
+	var secret *APITokenSecret
+	if vault, vaultErr := s.store.TokenVaultByUserID(ctx, actor.UserID); vaultErr == nil {
+		sealed, sealErr := SealAPIToken(vault.PublicKey, id, prefix, token, now)
+		if sealErr != nil {
+			return APIToken{}, "", sealErr
+		}
+		secret = &sealed
+	} else if !errors.Is(vaultErr, ErrNotFound) {
+		return APIToken{}, "", vaultErr
+	}
+	item := APIToken{ID: id, Name: strings.TrimSpace(options.Name), Prefix: prefix, Hash: hash, Scopes: options.Scopes, AllowedChannelIDs: options.AllowedChannelIDs, DefaultRouteKey: strings.TrimSpace(options.DefaultRouteKey), RejectIfNoRoute: options.RejectIfNoRoute, RatePerSecond: options.RatePerSecond, Burst: options.Burst, Enabled: options.Enabled, Revealable: secret != nil, ExpiresAt: options.ExpiresAt, CreatedAt: now, UpdatedAt: now}
 	audit, err := s.audit("admin", actor.UserID, "api_token.create", "api_token", id, client, map[string]any{"name": item.Name, "scopes": item.Scopes, "allowed_channel_ids": item.AllowedChannelIDs}, now)
 	if err != nil {
 		return APIToken{}, "", err
 	}
-	if err := s.store.CreateAPIToken(ctx, item, audit); err != nil {
+	if err := s.store.CreateAPIToken(ctx, item, secret, audit); err != nil {
 		return APIToken{}, "", err
 	}
 	return item, token, nil
@@ -549,21 +815,31 @@ func validateTokenOptions(options APITokenOptions, now time.Time) error {
 	return validateTokenInput(options.Name, options.Scopes, options.ExpiresAt, now)
 }
 
-func (s *Service) RotateAPIToken(ctx context.Context, actor Session, id string, client Client) (string, error) {
+func (s *Service) RotateAPIToken(ctx context.Context, actor Session, id string, client Client) (string, bool, error) {
 	token, hash, prefix, err := newAPITokenValue()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	now := s.clock.Now()
-	item := APIToken{ID: id, Prefix: prefix, Hash: hash, UpdatedAt: now}
+	var secret *APITokenSecret
+	if vault, vaultErr := s.store.TokenVaultByUserID(ctx, actor.UserID); vaultErr == nil {
+		sealed, sealErr := SealAPIToken(vault.PublicKey, id, prefix, token, now)
+		if sealErr != nil {
+			return "", false, sealErr
+		}
+		secret = &sealed
+	} else if !errors.Is(vaultErr, ErrNotFound) {
+		return "", false, vaultErr
+	}
+	item := APIToken{ID: id, Prefix: prefix, Hash: hash, Revealable: secret != nil, UpdatedAt: now}
 	audit, err := s.audit("admin", actor.UserID, "api_token.rotate", "api_token", id, client, nil, now)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if err := s.store.RotateAPIToken(ctx, item, audit); err != nil {
-		return "", err
+	if err := s.store.RotateAPIToken(ctx, item, secret, audit); err != nil {
+		return "", false, err
 	}
-	return token, nil
+	return token, secret != nil, nil
 }
 
 func (s *Service) RevokeAPIToken(ctx context.Context, actor Session, id string, client Client) (bool, error) {

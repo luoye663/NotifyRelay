@@ -374,3 +374,183 @@ func TestDeleteRevokedAPITokenAfter24Hours(t *testing.T) {
 		t.Fatalf("auditCount=%d err=%v", auditCount, err)
 	}
 }
+
+func TestTokenVaultUnlockRevealMultipleChangePasswordAndLock(t *testing.T) {
+	service, database, clock := newService(t)
+	service.SetTokenRevealTTL(func(context.Context) time.Duration { return 90 * time.Second })
+	ctx := context.Background()
+	oldPassword := "correct horse battery"
+	newPassword := "fresh strong passphrase!"
+
+	user, first, err := service.Setup(ctx, "admin", oldPassword, auth.Client{IPAddress: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialized, err := service.VaultInitialized(ctx, user.ID)
+	if err != nil || !initialized {
+		t.Fatalf("VaultInitialized() = %v, %v; want true", initialized, err)
+	}
+	_, second, err := service.Login(ctx, "admin", oldPassword, auth.Client{IPAddress: "127.0.0.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tok1, val1, err := service.CreateAPIToken(ctx, first.Session, "first", []string{"messages:send"}, nil, auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok2, val2, err := service.CreateAPIToken(ctx, first.Session, "second", []string{"messages:send"}, nil, auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tok1.Revealable || !tok2.Revealable {
+		t.Fatalf("created tokens should be revealable: tok1=%v tok2=%v", tok1.Revealable, tok2.Revealable)
+	}
+
+	// Wrong password fails.
+	if _, err := service.UnlockTokenVault(ctx, first.Session, "wrong password value", auth.Client{IPAddress: "127.0.0.1"}); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("wrong password unlock err = %v", err)
+	}
+
+	// Unlock once, reveal multiple tokens within TTL.
+	unlock, err := service.UnlockTokenVault(ctx, first.Session, oldPassword, auth.Client{IPAddress: "127.0.0.1"})
+	if err != nil {
+		t.Fatalf("UnlockTokenVault() error = %v", err)
+	}
+	if unlock.TTLSeconds != 90 {
+		t.Fatalf("unlock.TTLSeconds = %d, want 90", unlock.TTLSeconds)
+	}
+
+	rev1, err := service.RevealAPIToken(ctx, first.Session, unlock.GrantToken, tok1.ID, auth.Client{})
+	if err != nil || rev1.Token != val1 {
+		t.Fatalf("RevealAPIToken(tok1) = %+v, %v; want %q", rev1, err, val1)
+	}
+	rev2, err := service.RevealAPIToken(ctx, first.Session, unlock.GrantToken, tok2.ID, auth.Client{})
+	if err != nil || rev2.Token != val2 {
+		t.Fatalf("RevealAPIToken(tok2) = %+v, %v; want %q", rev2, err, val2)
+	}
+
+	// Cross-session grant rejected.
+	if _, err := service.RevealAPIToken(ctx, second.Session, unlock.GrantToken, tok1.ID, auth.Client{}); !errors.Is(err, auth.ErrVaultLocked) {
+		t.Fatalf("cross-session reveal err = %v, want ErrVaultLocked", err)
+	}
+
+	// Password change invalidates existing unlock grant but keeps existing tokens decryptable with new password.
+	if _, err := service.ChangePassword(ctx, first.Session, oldPassword, newPassword, auth.Client{}); err != nil {
+		t.Fatalf("ChangePassword() error = %v", err)
+	}
+	if _, err := service.RevealAPIToken(ctx, first.Session, unlock.GrantToken, tok1.ID, auth.Client{}); !errors.Is(err, auth.ErrVaultLocked) {
+		t.Fatalf("reveal after password change with stale grant err = %v, want ErrVaultLocked", err)
+	}
+	if _, err := service.UnlockTokenVault(ctx, first.Session, oldPassword, auth.Client{IPAddress: "127.0.0.1"}); !errors.Is(err, auth.ErrInvalidCredentials) {
+		t.Fatalf("unlock with old password err = %v, want ErrInvalidCredentials", err)
+	}
+	unlockNew, err := service.UnlockTokenVault(ctx, first.Session, newPassword, auth.Client{IPAddress: "127.0.0.1"})
+	if err != nil {
+		t.Fatalf("unlock with new password error = %v", err)
+	}
+	rev1After, err := service.RevealAPIToken(ctx, first.Session, unlockNew.GrantToken, tok1.ID, auth.Client{})
+	if err != nil || rev1After.Token != val1 {
+		t.Fatalf("reveal tok1 after password change = %q, %v; want %q", rev1After.Token, err, val1)
+	}
+	rev2After, err := service.RevealAPIToken(ctx, first.Session, unlockNew.GrantToken, tok2.ID, auth.Client{})
+	if err != nil || rev2After.Token != val2 {
+		t.Fatalf("reveal tok2 after password change = %q, %v; want %q", rev2After.Token, err, val2)
+	}
+
+	// Rotating tok1 updates stored ciphertext and remains revealable with the same unlock grant.
+	rotatedVal, rotatedRevealable, err := service.RotateAPIToken(ctx, first.Session, tok1.ID, auth.Client{})
+	if err != nil || !rotatedRevealable {
+		t.Fatalf("RotateAPIToken() revealable=%v err=%v", rotatedRevealable, err)
+	}
+	rev1Rotated, err := service.RevealAPIToken(ctx, first.Session, unlockNew.GrantToken, tok1.ID, auth.Client{})
+	if err != nil || rev1Rotated.Token != rotatedVal {
+		t.Fatalf("reveal rotated tok1 = %q, %v; want %q", rev1Rotated.Token, err, rotatedVal)
+	}
+
+	// Revoking tok2 wipes its encrypted secret.
+	if changed, err := service.RevokeAPIToken(ctx, first.Session, tok2.ID, auth.Client{}); err != nil || !changed {
+		t.Fatalf("RevokeAPIToken() = %v, %v", changed, err)
+	}
+	var secretCount int
+	if err := database.Read.QueryRowContext(ctx, `SELECT count(*) FROM api_token_secrets WHERE token_id=?`, tok2.ID).Scan(&secretCount); err != nil || secretCount != 0 {
+		t.Fatalf("revoked token secretCount=%d err=%v", secretCount, err)
+	}
+	if _, err := service.RevealAPIToken(ctx, first.Session, unlockNew.GrantToken, tok2.ID, auth.Client{}); !errors.Is(err, auth.ErrTokenSecretUnavailable) {
+		t.Fatalf("reveal revoked tok2 err = %v, want ErrTokenSecretUnavailable", err)
+	}
+
+	// Explicit lock invalidates the grant immediately.
+	if err := service.LockTokenVault(ctx, first.Session, unlockNew.GrantToken, auth.Client{}); err != nil {
+		t.Fatalf("LockTokenVault() error = %v", err)
+	}
+	if _, err := service.RevealAPIToken(ctx, first.Session, unlockNew.GrantToken, tok1.ID, auth.Client{}); !errors.Is(err, auth.ErrVaultLocked) {
+		t.Fatalf("reveal after lock err = %v, want ErrVaultLocked", err)
+	}
+
+	// Expiry invalidates the grant.
+	unlockExp, err := service.UnlockTokenVault(ctx, first.Session, newPassword, auth.Client{IPAddress: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(90*time.Second + time.Millisecond)
+	if _, err := service.RevealAPIToken(ctx, first.Session, unlockExp.GrantToken, tok1.ID, auth.Client{}); !errors.Is(err, auth.ErrVaultLocked) {
+		t.Fatalf("reveal after expiry err = %v, want ErrVaultLocked", err)
+	}
+}
+
+func TestLegacyAdminWithoutVaultLazyInitializesOnLoginAndRotation(t *testing.T) {
+	service, database, _ := newService(t)
+	ctx := context.Background()
+	password := "correct horse battery"
+
+	user, first, err := service.Setup(ctx, "admin", password, auth.Client{IPAddress: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate upgraded legacy database without a vault row.
+	if _, err := database.Write.ExecContext(ctx, `DELETE FROM admin_token_vaults WHERE user_id=?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	initialized, err := service.VaultInitialized(ctx, user.ID)
+	if err != nil || initialized {
+		t.Fatalf("VaultInitialized() = %v, %v; want false", initialized, err)
+	}
+
+	legacyToken, _, err := service.CreateAPIToken(ctx, first.Session, "legacy", []string{"messages:send"}, nil, auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyToken.Revealable {
+		t.Fatal("token created without vault should not be revealable")
+	}
+
+	// Login automatically initializes the vault.
+	_, second, err := service.Login(ctx, "admin", password, auth.Client{IPAddress: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialized, err = service.VaultInitialized(ctx, user.ID)
+	if err != nil || !initialized {
+		t.Fatalf("VaultInitialized() after login = %v, %v; want true", initialized, err)
+	}
+
+	// Legacy token still unavailable until rotated.
+	unlock, err := service.UnlockTokenVault(ctx, second.Session, password, auth.Client{IPAddress: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RevealAPIToken(ctx, second.Session, unlock.GrantToken, legacyToken.ID, auth.Client{}); !errors.Is(err, auth.ErrTokenSecretUnavailable) {
+		t.Fatalf("reveal legacy token err = %v, want ErrTokenSecretUnavailable", err)
+	}
+
+	// Rotating legacy token seals it and makes it revealable.
+	rotated, revealable, err := service.RotateAPIToken(ctx, second.Session, legacyToken.ID, auth.Client{})
+	if err != nil || !revealable {
+		t.Fatalf("RotateAPIToken(legacy) revealable=%v err=%v", revealable, err)
+	}
+	revealed, err := service.RevealAPIToken(ctx, second.Session, unlock.GrantToken, legacyToken.ID, auth.Client{})
+	if err != nil || revealed.Token != rotated {
+		t.Fatalf("RevealAPIToken(rotated legacy) = %q, %v; want %q", revealed.Token, err, rotated)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	appmiddleware "github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
+	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
@@ -62,7 +63,15 @@ func testHandler(t *testing.T, config Config) http.Handler {
 		t.Fatal(err)
 	}
 	routeService := routing.NewService(routeStore, routeRegistry, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
-	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
+	managementService := management.New(sqlite.ManagementStore{DB: database, Secrets: manager}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)})
+	service.SetTokenRevealTTL(func(ctx context.Context) time.Duration {
+		settings, err := managementService.Settings(ctx)
+		if err != nil || settings.TokenRevealTTLSeconds <= 0 {
+			return auth.DefaultTokenRevealTTL
+		}
+		return time.Duration(settings.TokenRevealTTLSeconds) * time.Second
+	})
+	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService, Management: managementService}).Routes()))
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -422,5 +431,141 @@ func TestRoutePreviewEvaluatesUnpublishedDraft(t *testing.T) {
 	created := request(handler, http.MethodPost, "/routes", createBody, "127.0.0.1:1234", headers)
 	if created.Code != http.StatusCreated || !strings.Contains(created.Body.String(), `"aggregate_max_items":100`) || !strings.Contains(created.Body.String(), `"aggregate_overflow":"count_only"`) {
 		t.Fatalf("create route status=%d body=%s", created.Code, created.Body.String())
+	}
+}
+
+func TestAPITokenVaultUnlockRevealLockAndConfigurableTTL(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	if setup.Code != http.StatusCreated {
+		t.Fatalf("setup status=%d body=%s", setup.Code, setup.Body.String())
+	}
+	var setupBody struct {
+		Data struct {
+			CSRF string `json:"csrf_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &setupBody); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": setupBody.Data.CSRF}
+
+	create1 := request(handler, http.MethodPost, "/api-tokens", `{"name":"Token A","scopes":["messages:send"]}`, "127.0.0.1:1234", headers)
+	if create1.Code != http.StatusCreated || create1.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("create1 status=%d cache=%q body=%s", create1.Code, create1.Header().Get("Cache-Control"), create1.Body.String())
+	}
+	var tok1 struct {
+		Data struct {
+			ID         string `json:"id"`
+			Token      string `json:"token"`
+			Revealable bool   `json:"revealable"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(create1.Body.Bytes(), &tok1); err != nil {
+		t.Fatal(err)
+	}
+	if !tok1.Data.Revealable || !strings.HasPrefix(tok1.Data.Token, "nr_live_") {
+		t.Fatalf("unexpected create1 payload: %+v", tok1.Data)
+	}
+
+	create2 := request(handler, http.MethodPost, "/api-tokens", `{"name":"Token B","scopes":["messages:send"]}`, "127.0.0.1:1234", headers)
+	if create2.Code != http.StatusCreated {
+		t.Fatalf("create2 status=%d body=%s", create2.Code, create2.Body.String())
+	}
+	var tok2 struct {
+		Data struct {
+			ID    string `json:"id"`
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(create2.Body.Bytes(), &tok2); err != nil {
+		t.Fatal(err)
+	}
+
+	listed := request(handler, http.MethodGet, "/api-tokens", "", "127.0.0.1:1234", headers)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"vault_initialized":true`) || !strings.Contains(listed.Body.String(), `"reveal_ttl_seconds":120`) {
+		t.Fatalf("list tokens status=%d body=%s", listed.Code, listed.Body.String())
+	}
+
+	// Locked reveal returns 403 VAULT_LOCKED.
+	lockedReveal := request(handler, http.MethodPost, "/api-tokens/"+tok1.Data.ID+"/reveal", `{}`, "127.0.0.1:1234", headers)
+	if lockedReveal.Code != http.StatusForbidden || !strings.Contains(lockedReveal.Body.String(), `"VAULT_LOCKED"`) {
+		t.Fatalf("locked reveal status=%d body=%s", lockedReveal.Code, lockedReveal.Body.String())
+	}
+
+	// Wrong password returns 401 INVALID_CREDENTIALS.
+	badUnlock := request(handler, http.MethodPost, "/api-tokens/unlock", `{"password":"wrong password value"}`, "127.0.0.1:1234", headers)
+	if badUnlock.Code != http.StatusUnauthorized || !strings.Contains(badUnlock.Body.String(), `"INVALID_CREDENTIALS"`) {
+		t.Fatalf("bad unlock status=%d body=%s", badUnlock.Code, badUnlock.Body.String())
+	}
+
+	// Valid password unlocks vault and reveals both tokens.
+	unlocked := request(handler, http.MethodPost, "/api-tokens/unlock", `{"password":"correct horse battery"}`, "127.0.0.1:1234", headers)
+	if unlocked.Code != http.StatusOK || unlocked.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unlock status=%d cache=%q body=%s", unlocked.Code, unlocked.Header().Get("Cache-Control"), unlocked.Body.String())
+	}
+	var unlockBody struct {
+		Data struct {
+			GrantToken       string `json:"grant_token"`
+			ExpiresInSeconds int    `json:"expires_in_seconds"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(unlocked.Body.Bytes(), &unlockBody); err != nil {
+		t.Fatal(err)
+	}
+	if unlockBody.Data.GrantToken == "" || unlockBody.Data.ExpiresInSeconds != 120 {
+		t.Fatalf("unexpected unlock body: %+v", unlockBody.Data)
+	}
+
+	revealHeaders := map[string]string{
+		"Cookie":              headers["Cookie"],
+		"X-CSRF-Token":        headers["X-CSRF-Token"],
+		"X-Token-Vault-Grant": unlockBody.Data.GrantToken,
+	}
+	for id, want := range map[string]string{tok1.Data.ID: tok1.Data.Token, tok2.Data.ID: tok2.Data.Token} {
+		rec := request(handler, http.MethodPost, "/api-tokens/"+id+"/reveal", `{}`, "127.0.0.1:1234", revealHeaders)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("reveal %s status=%d cache=%q body=%s", id, rec.Code, rec.Header().Get("Cache-Control"), rec.Body.String())
+		}
+	}
+
+	// Lock invalidates grant.
+	lockResp := request(handler, http.MethodPost, "/api-tokens/lock", `{}`, "127.0.0.1:1234", revealHeaders)
+	if lockResp.Code != http.StatusOK {
+		t.Fatalf("lock status=%d body=%s", lockResp.Code, lockResp.Body.String())
+	}
+	afterLock := request(handler, http.MethodPost, "/api-tokens/"+tok1.Data.ID+"/reveal", `{}`, "127.0.0.1:1234", revealHeaders)
+	if afterLock.Code != http.StatusForbidden {
+		t.Fatalf("reveal after lock status=%d body=%s", afterLock.Code, afterLock.Body.String())
+	}
+
+	// Update settings token_reveal_ttl_seconds to 300 and verify next unlock uses 300s.
+	getSettings := request(handler, http.MethodGet, "/settings", "", "127.0.0.1:1234", headers)
+	if getSettings.Code != http.StatusOK {
+		t.Fatalf("get settings status=%d body=%s", getSettings.Code, getSettings.Body.String())
+	}
+	var settingsEnvelope struct {
+		Data management.Settings `json:"data"`
+	}
+	if err := json.Unmarshal(getSettings.Body.Bytes(), &settingsEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	settingsEnvelope.Data.TokenRevealTTLSeconds = 300
+	payload, _ := json.Marshal(settingsEnvelope.Data)
+	putSettings := request(handler, http.MethodPut, "/settings", string(payload), "127.0.0.1:1234", headers)
+	if putSettings.Code != http.StatusOK || !strings.Contains(putSettings.Body.String(), `"token_reveal_ttl_seconds":300`) {
+		t.Fatalf("put settings status=%d body=%s", putSettings.Code, putSettings.Body.String())
+	}
+	unlocked300 := request(handler, http.MethodPost, "/api-tokens/unlock", `{"password":"correct horse battery"}`, "127.0.0.1:1234", headers)
+	if unlocked300.Code != http.StatusOK || !strings.Contains(unlocked300.Body.String(), `"expires_in_seconds":300`) {
+		t.Fatalf("unlock with 300s TTL status=%d body=%s", unlocked300.Code, unlocked300.Body.String())
+	}
+
+	// Out-of-bounds TTL rejected.
+	settingsEnvelope.Data.TokenRevealTTLSeconds = 10
+	invalidPayload, _ := json.Marshal(settingsEnvelope.Data)
+	badSettings := request(handler, http.MethodPut, "/settings", string(invalidPayload), "127.0.0.1:1234", headers)
+	if badSettings.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid TTL status=%d body=%s", badSettings.Code, badSettings.Body.String())
 	}
 }

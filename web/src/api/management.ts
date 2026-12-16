@@ -97,6 +97,7 @@ export interface SettingsData {
   turnstile_secret_key?: string;
   turnstile_secret_configured: boolean;
   turnstile_clear_secret?: boolean;
+  token_reveal_ttl_seconds: number;
   effective: string[];
   restart_required: string[];
   retry_policy: RetryPolicy;

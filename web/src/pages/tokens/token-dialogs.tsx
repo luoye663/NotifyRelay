@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import { Check, Copy, KeyRound, Loader2, Lock } from "lucide-react";
 import { toast } from "sonner";
 import type { Channel } from "@/api/channels";
 import {
@@ -389,9 +389,13 @@ export function TokenFormDialog({
 
 export function TokenSecretDialog({
   secret,
+  revealable = false,
+  mode = "created",
   onClose,
 }: {
   secret: string;
+  revealable?: boolean;
+  mode?: "created" | "rotated";
   onClose: () => void;
 }) {
   const [copied, setCopied] = React.useState(false);
@@ -401,6 +405,8 @@ export function TokenSecretDialog({
     setCopied(false);
     setSaved(false);
   }, [secret]);
+
+  const canClose = revealable || saved;
 
   const copySecret = async () => {
     await navigator.clipboard.writeText(secret);
@@ -412,16 +418,18 @@ export function TokenSecretDialog({
     <Dialog
       open={Boolean(secret)}
       onOpenChange={(open) => {
-        if (!open && saved) onClose();
+        if (!open && canClose) onClose();
       }}
     >
       <DialogContent
-        hideClose
+        hideClose={!revealable}
         className="max-w-lg"
         onEscapeKeyDown={(e) => {
-          if (!saved) e.preventDefault();
+          if (!canClose) e.preventDefault();
         }}
-        onPointerDownOutside={(e) => e.preventDefault()}
+        onPointerDownOutside={(e) => {
+          if (!canClose) e.preventDefault();
+        }}
       >
         <div className="flex items-start gap-3">
           <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-foreground">
@@ -429,11 +437,15 @@ export function TokenSecretDialog({
           </div>
           <DialogHeader className="pr-0">
             <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-              令牌已创建
+              {mode === "rotated" ? "令牌已轮换" : "令牌已创建"}
             </p>
-            <DialogTitle>API 令牌仅显示一次</DialogTitle>
+            <DialogTitle>
+              {revealable ? "已生成并加密保存 API 令牌" : "API 令牌仅显示一次"}
+            </DialogTitle>
             <DialogDescription>
-              关闭后无法再次查看。请立即保存到密码管理器或安全的密钥存储中。
+              {revealable
+                ? "此令牌已使用管理员密码派生密钥加密保存，后续可在访问令牌页验证密码后再次查看。"
+                : "关闭后无法再次查看。请立即保存到密码管理器或安全的密钥存储中。"}
             </DialogDescription>
           </DialogHeader>
         </div>
@@ -457,19 +469,130 @@ export function TokenSecretDialog({
           </Button>
         </div>
 
-        <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-          <Checkbox
-            checked={saved}
-            onCheckedChange={(c) => setSaved(c === true)}
-          />
-          我已安全保存此令牌
-        </label>
+        {!revealable && (
+          <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
+            <Checkbox
+              checked={saved}
+              onCheckedChange={(c) => setSaved(c === true)}
+            />
+            我已安全保存此令牌
+          </label>
+        )}
 
         <DialogFooter>
-          <Button disabled={!saved} onClick={onClose}>
+          <Button disabled={!canClose} onClick={onClose}>
             关闭
           </Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function formatDurationLabel(seconds: number) {
+  if (seconds % 60 === 0) {
+    return `${seconds / 60} 分钟`;
+  }
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return mins > 0 ? `${mins} 分 ${secs} 秒` : `${secs} 秒`;
+}
+
+export function TokenVaultUnlockDialog({
+  open,
+  targetName,
+  ttlSeconds,
+  vaultInitialized,
+  busy,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean;
+  targetName?: string;
+  ttlSeconds: number;
+  vaultInitialized: boolean;
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (password: string) => void;
+}) {
+  const [password, setPassword] = React.useState("");
+
+  React.useEffect(() => {
+    if (open) setPassword("");
+  }, [open]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!password) return;
+    onSubmit(password);
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !busy) onClose();
+      }}
+    >
+      <DialogContent className="max-w-md">
+        <div className="flex items-start gap-3">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-foreground">
+            <Lock className="size-4" />
+          </div>
+          <DialogHeader className="pr-0">
+            <p className="text-[11px] font-medium text-muted-foreground">
+              密钥保险箱
+            </p>
+            <DialogTitle>
+              {vaultInitialized ? "验证管理员密码" : "启用令牌密钥保险箱"}
+            </DialogTitle>
+            <DialogDescription>
+              {targetName
+                ? `输入管理员密码以解锁并查看“${targetName}”。解锁后 ${formatDurationLabel(ttlSeconds)} 内可在当前页面连续查看多条令牌。`
+                : vaultInitialized
+                  ? `输入管理员密码以解锁令牌查看，${formatDurationLabel(ttlSeconds)} 内可连续查看多条令牌，并可随时手动锁定。`
+                  : "输入当前管理员密码以初始化加密密钥对，之后新创建或轮换的令牌都将支持验证密码后查看。"}
+            </DialogDescription>
+          </DialogHeader>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-2 space-y-4">
+          <ErrorAlert message={error} />
+          <div className="space-y-1.5">
+            <Label htmlFor="vault-unlock-password">管理员密码</Label>
+            <Input
+              id="vault-unlock-password"
+              type="password"
+              autoComplete="current-password"
+              autoFocus
+              required
+              disabled={busy}
+              placeholder="请输入当前管理员密码"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={onClose}
+            >
+              取消
+            </Button>
+            <Button type="submit" disabled={busy || !password}>
+              {busy && <Loader2 className="animate-spin" />}
+              {busy
+                ? "验证中..."
+                : vaultInitialized
+                  ? "验证并解锁"
+                  : "启用并解锁"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

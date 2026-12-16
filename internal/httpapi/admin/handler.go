@@ -141,7 +141,10 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/auth/re-auth", h.reauth)
 			r.Delete("/auth/sessions/{id}", h.deleteSession)
 			r.Post("/api-tokens", h.createToken)
+			r.Post("/api-tokens/unlock", h.unlockTokenVault)
+			r.Post("/api-tokens/lock", h.lockTokenVault)
 			r.Put("/api-tokens/{id}", h.updateToken)
+			r.Post("/api-tokens/{id}/reveal", h.revealToken)
 			r.Post("/api-tokens/{id}/rotate", h.rotateToken)
 			r.Post("/api-tokens/{id}/revoke", h.revokeToken)
 			r.Delete("/api-tokens/{id}", h.deleteToken)
@@ -422,7 +425,16 @@ func (h *Handler) listTokens(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, map[string]any{"items": tokenResponses(items)})
+	vaultInitialized, err := h.auth.VaultInitialized(r.Context(), currentSession(r).UserID)
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{
+		"items":              tokenResponses(items),
+		"vault_initialized":  vaultInitialized,
+		"reveal_ttl_seconds": int(h.auth.TokenRevealTTL(r.Context()).Seconds()),
+	})
 }
 func (h *Handler) createToken(w http.ResponseWriter, r *http.Request) {
 	var request tokenRequest
@@ -441,9 +453,66 @@ func (h *Handler) createToken(w http.ResponseWriter, r *http.Request) {
 		validationOrInternal(w, r, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	result := tokenResponse(item)
 	result["token"] = value
 	response.JSON(w, r, http.StatusCreated, result)
+}
+func (h *Handler) unlockTokenVault(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	unlock, err := h.auth.UnlockTokenVault(r.Context(), currentSession(r), request.Password, h.client(r))
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrInvalidCredentials):
+			apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "管理员密码错误")
+		case errors.Is(err, auth.ErrLoginLocked):
+			apiError(w, r, http.StatusTooManyRequests, "REAUTH_LOCKED", "密码验证暂时锁定，请稍后重试")
+		default:
+			internalError(w, r)
+		}
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	response.JSON(w, r, http.StatusOK, map[string]any{
+		"grant_token":        unlock.GrantToken,
+		"expires_at":         unlock.ExpiresAt,
+		"expires_in_seconds": unlock.TTLSeconds,
+	})
+}
+func (h *Handler) lockTokenVault(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.LockTokenVault(r.Context(), currentSession(r), r.Header.Get("X-Token-Vault-Grant"), h.client(r)); err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]bool{"locked": true})
+}
+func (h *Handler) revealToken(w http.ResponseWriter, r *http.Request) {
+	revealed, err := h.auth.RevealAPIToken(r.Context(), currentSession(r), r.Header.Get("X-Token-Vault-Grant"), chi.URLParam(r, "id"), h.client(r))
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrVaultLocked):
+			apiError(w, r, http.StatusForbidden, "VAULT_LOCKED", "令牌查看未解锁或已过期，请重新输入管理员密码")
+		case errors.Is(err, auth.ErrNotFound):
+			apiError(w, r, http.StatusNotFound, "NOT_FOUND", "API Token 不存在")
+		case errors.Is(err, auth.ErrTokenSecretUnavailable):
+			apiError(w, r, http.StatusConflict, "TOKEN_SECRET_UNAVAILABLE", "该令牌不支持查看明文（历史令牌或已撤销令牌），轮换后可重新加密保存")
+		default:
+			internalError(w, r)
+		}
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	response.JSON(w, r, http.StatusOK, map[string]any{
+		"id":         revealed.ID,
+		"prefix":     revealed.Prefix,
+		"token":      revealed.Token,
+		"expires_at": revealed.ExpiresAt,
+	})
 }
 func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request) {
 	var request tokenRequest
@@ -469,12 +538,13 @@ func (h *Handler) updateToken(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, map[string]bool{"updated": true})
 }
 func (h *Handler) rotateToken(w http.ResponseWriter, r *http.Request) {
-	value, err := h.auth.RotateAPIToken(r.Context(), currentSession(r), chi.URLParam(r, "id"), h.client(r))
+	value, revealable, err := h.auth.RotateAPIToken(r.Context(), currentSession(r), chi.URLParam(r, "id"), h.client(r))
 	if err != nil {
 		notFoundValidationOrInternal(w, r, err)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, map[string]string{"token": value})
+	w.Header().Set("Cache-Control", "no-store")
+	response.JSON(w, r, http.StatusOK, map[string]any{"token": value, "revealable": revealable})
 }
 func (h *Handler) revokeToken(w http.ResponseWriter, r *http.Request) {
 	changed, err := h.auth.RevokeAPIToken(r.Context(), currentSession(r), chi.URLParam(r, "id"), h.client(r))
@@ -584,7 +654,7 @@ func tokenResponses(items []auth.APIToken) []map[string]any {
 	return result
 }
 func tokenResponse(item auth.APIToken) map[string]any {
-	return map[string]any{"id": item.ID, "name": item.Name, "prefix": item.Prefix, "scopes": item.Scopes, "allowed_channel_ids": item.AllowedChannelIDs, "default_route_key": item.DefaultRouteKey, "reject_if_no_route": item.RejectIfNoRoute, "rate_per_second": item.RatePerSecond, "burst": item.Burst, "enabled": item.Enabled, "expires_at": item.ExpiresAt, "last_used_at": item.LastUsedAt, "created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "revoked_at": item.RevokedAt}
+	return map[string]any{"id": item.ID, "name": item.Name, "prefix": item.Prefix, "scopes": item.Scopes, "allowed_channel_ids": item.AllowedChannelIDs, "default_route_key": item.DefaultRouteKey, "reject_if_no_route": item.RejectIfNoRoute, "rate_per_second": item.RatePerSecond, "burst": item.Burst, "enabled": item.Enabled, "revealable": item.Revealable, "expires_at": item.ExpiresAt, "last_used_at": item.LastUsedAt, "created_at": item.CreatedAt, "updated_at": item.UpdatedAt, "revoked_at": item.RevokedAt}
 }
 func secureStringEqual(left, right string) bool {
 	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
