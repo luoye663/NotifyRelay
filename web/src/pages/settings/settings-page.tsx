@@ -393,6 +393,31 @@ export function SettingsPage() {
                       保存时清除已保存的 Secret Key
                     </label>
                   )}
+                  <div className="space-y-2 border-t border-border pt-4">
+                    <div className="max-w-xs space-y-1.5">
+                      <Label htmlFor="set-token-reveal-ttl">
+                        令牌查看解锁时长（秒）
+                      </Label>
+                      <Input
+                        id="set-token-reveal-ttl"
+                        type="number"
+                        min={30}
+                        max={900}
+                        step={10}
+                        className="font-mono tabular-nums"
+                        value={model.token_reveal_ttl_seconds}
+                        onChange={(e) =>
+                          updateModel({
+                            token_reveal_ttl_seconds: Number(e.target.value),
+                          })
+                        }
+                      />
+                      <p className="text-[11px] text-muted-foreground tabular-nums">
+                        在访问令牌页验证管理员密码后可连续查看多条密钥的有效时长（默认
+                        120 秒，范围 30–900 秒，立即生效）。
+                      </p>
+                    </div>
+                  </div>
                 </CardContent>
               </Card>
 

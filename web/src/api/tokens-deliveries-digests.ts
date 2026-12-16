@@ -48,11 +48,31 @@ export interface APIToken {
   rate_per_second: number;
   burst: number;
   enabled: boolean;
+  revealable: boolean;
   expires_at: string | null;
   last_used_at: string | null;
   created_at: string;
   updated_at: string;
   revoked_at: string | null;
+}
+
+export interface TokenListResponse {
+  items: APIToken[];
+  vault_initialized: boolean;
+  reveal_ttl_seconds: number;
+}
+
+export interface VaultUnlockResponse {
+  grant_token: string;
+  expires_at: string;
+  expires_in_seconds: number;
+}
+
+export interface RevealedTokenResponse {
+  id: string;
+  prefix: string;
+  token: string;
+  expires_at: string;
 }
 
 export interface TokenInput {
@@ -69,7 +89,7 @@ export interface TokenInput {
 
 export const tokenAPI = {
   list: (signal?: AbortSignal) =>
-    apiRequest<{ items: APIToken[] }>(
+    apiRequest<TokenListResponse>(
       "/api-tokens",
       signal ? { signal } : undefined,
     ),
@@ -84,8 +104,28 @@ export const tokenAPI = {
       body: JSON.stringify(input),
     }),
   rotate: (id: string) =>
-    apiRequest<{ token: string }>(`/api-tokens/${id}/rotate`, {
+    apiRequest<{ token: string; revealable: boolean }>(
+      `/api-tokens/${id}/rotate`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
+  unlock: (password: string) =>
+    apiRequest<VaultUnlockResponse>("/api-tokens/unlock", {
       method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  lock: (grantToken?: string) =>
+    apiRequest<{ locked: boolean }>("/api-tokens/lock", {
+      method: "POST",
+      ...(grantToken ? { headers: { "X-Token-Vault-Grant": grantToken } } : {}),
+      body: "{}",
+    }),
+  reveal: (id: string, grantToken: string) =>
+    apiRequest<RevealedTokenResponse>(`/api-tokens/${id}/reveal`, {
+      method: "POST",
+      headers: { "X-Token-Vault-Grant": grantToken },
       body: "{}",
     }),
   revoke: (id: string) =>

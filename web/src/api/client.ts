@@ -111,7 +111,12 @@ export async function apiRequest<T>(
       );
     }
     if (!response.ok) {
-      if (response.status === 401) unauthorizedHandler?.();
+      if (
+        response.status === 401 &&
+        (!body.error?.code || body.error.code === "UNAUTHORIZED")
+      ) {
+        unauthorizedHandler?.();
+      }
       throw new APIError(
         body.error?.message ?? "请求失败",
         body.request_id ?? "",

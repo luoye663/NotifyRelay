@@ -120,6 +120,13 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
 	})
+	authService.SetTokenRevealTTL(func(ctx context.Context) time.Duration {
+		settings, err := managementService.Settings(ctx)
+		if err != nil || settings.TokenRevealTTLSeconds <= 0 {
+			return auth.DefaultTokenRevealTTL
+		}
+		return time.Duration(settings.TokenRevealTTLSeconds) * time.Second
+	})
 	runtimeMonitor := observability.NewRuntimeMonitor(storage.RuntimeStore{DB: db}, timeSource, managementService.Settings, metrics, logger)
 	application.runtime = runtimeMonitor
 	application.settings = managementService.Settings

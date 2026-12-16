@@ -110,6 +110,34 @@ paths:
         "200": { $ref: "#/components/responses/Success" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/api-tokens/unlock:
+    post:
+      operationId: unlockAPITokenVault
+      description: Verify the administrator password to unlock short-lived API token reveal access for the current session.
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/api-tokens/lock:
+    post:
+      operationId: lockAPITokenVault
+      description: Immediately clear the current session's unlocked API token vault grant.
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/api-tokens/{id}/reveal:
+    post:
+      operationId: revealAPIToken
+      description: Decrypt and return a single API token plaintext using an active X-Token-Vault-Grant header.
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/api-tokens/{id}/rotate:
     post:
       operationId: rotateAPIToken
