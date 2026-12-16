@@ -310,6 +310,7 @@ paths:
               },
           }
         - { name: channel, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: message_id, in: query, schema: { type: string, maxLength: 128 } }
         - {
             name: provider,
             in: query,
@@ -376,6 +377,7 @@ paths:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
         - { name: channel, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: message_id, in: query, schema: { type: string, maxLength: 128 } }
         - {
             name: provider,
             in: query,

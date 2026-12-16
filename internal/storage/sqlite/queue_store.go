@@ -185,7 +185,12 @@ func (s QueueStore) Complete(ctx context.Context, item queue.Completion) (bool, 
 		if status == "retry" {
 			available = millis(item.AvailableAt)
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE deliveries SET status=?,available_at_ms=coalesce(?,available_at_ms),lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,completed_at_ms=CASE WHEN ? IN ('succeeded','dead') THEN ? ELSE NULL END,provider_message_id=nullif(?,''),last_error_code=nullif(?,''),last_error_message=nullif(?,''),last_http_status=nullif(?,0),updated_at_ms=? WHERE id=? AND status='processing' AND lease_token=?`, status, available, status, millis(item.FinishedAt), item.ProviderMessageID, item.ErrorCode, safeError(item.ErrorMessage), item.HTTPStatus, millis(item.FinishedAt), item.DeliveryID, item.LeaseToken)
+		var deliveryErrorCode, deliveryErrorMessage string
+		if status != "succeeded" {
+			deliveryErrorCode = item.ErrorCode
+			deliveryErrorMessage = safeError(item.ErrorMessage)
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE deliveries SET status=?,available_at_ms=coalesce(?,available_at_ms),lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,completed_at_ms=CASE WHEN ? IN ('succeeded','dead') THEN ? ELSE NULL END,provider_message_id=nullif(?,''),last_error_code=nullif(?,''),last_error_message=nullif(?,''),last_http_status=nullif(?,0),updated_at_ms=? WHERE id=? AND status='processing' AND lease_token=?`, status, available, status, millis(item.FinishedAt), item.ProviderMessageID, deliveryErrorCode, deliveryErrorMessage, item.HTTPStatus, millis(item.FinishedAt), item.DeliveryID, item.LeaseToken)
 		if err != nil {
 			return err
 		}
@@ -298,7 +303,7 @@ func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.
 	if options.Dead {
 		where = append(where, "d.status='dead'")
 	}
-	for _, filter := range []struct{ column, value string }{{"d.status", options.Status}, {"d.channel_id", options.Channel}, {"d.provider_type_snapshot", options.Provider}} {
+	for _, filter := range []struct{ column, value string }{{"d.status", options.Status}, {"d.channel_id", options.Channel}, {"d.provider_type_snapshot", options.Provider}, {"d.message_id", options.MessageID}} {
 		if filter.value != "" {
 			where, args = append(where, filter.column+"=?"), append(args, filter.value)
 		}
@@ -467,6 +472,10 @@ func scanDelivery(row scanner) (queue.Delivery, error) {
 	if httpStatus.Valid {
 		v := int(httpStatus.Int64)
 		d.LastHTTPStatus = &v
+	}
+	if d.Status == "succeeded" {
+		d.LastErrorCode = ""
+		d.LastErrorMessage = ""
 	}
 	return d, nil
 }
