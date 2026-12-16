@@ -28,6 +28,11 @@ export function RuntimeHistoryChart({
 }) {
   const [hoverIndex, setHoverIndex] = React.useState<number | null>(null);
   const [hidden, setHidden] = React.useState<Record<string, boolean>>({});
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = React.useState(0);
+  const chartId = React.useId().replace(/:/g, "");
+  const rssGradientId = `nr-rss-fill-${chartId}`;
+  const heapGradientId = `nr-heap-fill-${chartId}`;
 
   const points: ChartPoint[] = React.useMemo(
     () =>
@@ -41,24 +46,55 @@ export function RuntimeHistoryChart({
     [samples],
   );
 
-  const width = 820;
-  const height = 250;
-  const pad = { top: 16, right: 54, bottom: 28, left: 52 };
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
+  const hasPoints = points.length > 0;
 
-  const memValues = points.flatMap((p) => [
-    hidden.rss ? 0 : p.rssMiB,
-    hidden.heap ? 0 : p.heapMiB,
-  ]);
-  const maxMem = Math.max(
-    10,
-    Math.ceil((Math.max(0, ...memValues) * 1.15) / 5) * 5,
-  );
-  const maxGc = Math.max(
-    1,
-    Number((Math.max(0, ...points.map((p) => p.gcMs)) * 1.2).toFixed(2)),
-  );
+  React.useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const updateWidth = (nextWidth: number) => {
+      const rounded = Math.round(nextWidth);
+      if (rounded > 0) {
+        setContainerWidth((prev) => (prev === rounded ? prev : rounded));
+      }
+    };
+
+    updateWidth(el.getBoundingClientRect().width);
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasPoints]);
+
+  let maxMemValue = 0;
+  let maxGcValue = 0;
+  for (const p of points) {
+    if (!hidden.rss && p.rssMiB > maxMemValue) maxMemValue = p.rssMiB;
+    if (!hidden.heap && p.heapMiB > maxMemValue) maxMemValue = p.heapMiB;
+    if (p.gcMs > maxGcValue) maxGcValue = p.gcMs;
+  }
+
+  const maxMem = Math.max(10, Math.ceil((maxMemValue * 1.15) / 5) * 5);
+  const maxGc = Math.max(1, Number((maxGcValue * 1.2).toFixed(2)));
+
+  const width = containerWidth > 0 ? Math.max(160, containerWidth) : 820;
+  const height = 250;
+  const leftLabelWidth = Math.max(3, String(Math.round(maxMem)).length) * 6.5;
+  const rightLabelWidth = Math.max(3, maxGc.toFixed(1).length) * 6.5;
+  const pad = {
+    top: 16,
+    right: Math.ceil(Math.max(36, rightLabelWidth + 16)),
+    bottom: 28,
+    left: Math.ceil(Math.max(36, leftLabelWidth + 16)),
+  };
+  const plotW = Math.max(1, width - pad.left - pad.right);
+  const plotH = height - pad.top - pad.bottom;
 
   const minTime = points[0]?.time ?? 0;
   const maxTime = points[points.length - 1]?.time ?? 1;
@@ -66,6 +102,9 @@ export function RuntimeHistoryChart({
 
   const xFor = (i: number) => {
     if (points.length <= 1) return pad.left + plotW / 2;
+    if (maxTime === minTime) {
+      return pad.left + (i / (points.length - 1)) * plotW;
+    }
     return pad.left + ((points[i]!.time - minTime) / timeSpan) * plotW;
   };
   const yMem = (val: number) => pad.top + plotH - (val / maxMem) * plotH;
@@ -97,7 +136,13 @@ export function RuntimeHistoryChart({
   const toggleSeries = (key: string) =>
     setHidden((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  const hovered = hoverIndex !== null ? points[hoverIndex] : null;
+  const validHoverIndex =
+    hoverIndex !== null && hoverIndex < points.length ? hoverIndex : null;
+  const hovered = validHoverIndex !== null ? points[validHoverIndex]! : null;
+  const hoverX = validHoverIndex !== null ? xFor(validHoverIndex) : 0;
+  const tooltipOnLeft = hoverX > pad.left + plotW * 0.5;
+  const maxTooltipOffset = Math.max(8, width - 196);
+
   const yTicks = [0, 0.25, 0.5, 0.75, 1];
   const xTickIndices =
     points.length <= 1
@@ -108,13 +153,48 @@ export function RuntimeHistoryChart({
           Math.min(points.length - 1, Math.round(r * (points.length - 1))),
         );
 
+  const handleMouseMove = (event: React.MouseEvent<SVGSVGElement>) => {
+    if (points.length === 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const scale = Math.min(rect.width / width, rect.height / height);
+    if (scale <= 0) return;
+    const offsetX = (rect.width - width * scale) / 2;
+    const svgX = (event.clientX - rect.left - offsetX) / scale;
+
+    const clamped = Math.max(pad.left, Math.min(pad.left + plotW, svgX));
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const dist = Math.abs(xFor(i) - clamped);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    setHoverIndex(best);
+  };
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3 text-xs">
         {[
-          { key: "rss", label: "RSS 内存 (MiB)", dot: "bg-indigo-600 dark:bg-indigo-400" },
-          { key: "heap", label: "Go 堆 (MiB)", dot: "bg-slate-500 dark:bg-sky-400" },
-          { key: "gc", label: "GC 暂停 (ms)", dot: "bg-amber-600 dark:bg-amber-400" },
+          {
+            key: "rss",
+            label: "RSS 内存 (MiB)",
+            dot: "bg-indigo-600 dark:bg-indigo-400",
+          },
+          {
+            key: "heap",
+            label: "Go 堆 (MiB)",
+            dot: "bg-slate-500 dark:bg-sky-400",
+          },
+          {
+            key: "gc",
+            label: "GC 暂停 (ms)",
+            dot: "bg-amber-600 dark:bg-amber-400",
+          },
         ].map((item) => (
           <button
             key={item.key}
@@ -136,222 +216,204 @@ export function RuntimeHistoryChart({
           暂无运行采样数据
         </div>
       ) : (
-        <div className="relative w-full overflow-hidden dark:rounded-lg dark:border dark:border-border/60 dark:bg-field/60 dark:p-2">
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            className="h-[250px] w-full select-none"
-            role="img"
-            aria-label="内存占用和 GC 暂停时间折线图"
-            onMouseLeave={() => setHoverIndex(null)}
-            onMouseMove={(event) => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              const relX = ((event.clientX - rect.left) / rect.width) * width;
-              const clamped = Math.max(
-                pad.left,
-                Math.min(pad.left + plotW, relX),
-              );
-              const ratio = (clamped - pad.left) / plotW;
-              const targetTime = minTime + ratio * timeSpan;
-              let best = 0;
-              let bestDist = Infinity;
-              for (let i = 0; i < points.length; i++) {
-                const dist = Math.abs(points[i]!.time - targetTime);
-                if (dist < bestDist) {
-                  bestDist = dist;
-                  best = i;
-                }
-              }
-              setHoverIndex(best);
-            }}
-          >
-            <defs>
-              <linearGradient id="nr-rss-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.16" />
-                <stop offset="100%" stopColor="#4f46e5" stopOpacity="0" />
-              </linearGradient>
-              <linearGradient id="nr-heap-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#0284c7" stopOpacity="0.14" />
-                <stop offset="100%" stopColor="#0284c7" stopOpacity="0" />
-              </linearGradient>
-            </defs>
+        <div className="w-full overflow-hidden dark:rounded-lg dark:border dark:border-border/60 dark:bg-field/60 dark:p-2">
+          <div ref={containerRef} className="relative w-full">
+            <svg
+              viewBox={`0 0 ${width} ${height}`}
+              className="block h-[250px] w-full cursor-crosshair select-none"
+              role="img"
+              aria-label="内存占用和 GC 暂停时间折线图"
+              onMouseLeave={() => setHoverIndex(null)}
+              onMouseMove={handleMouseMove}
+            >
+              <defs>
+                <linearGradient id={rssGradientId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.16" />
+                  <stop offset="100%" stopColor="#4f46e5" stopOpacity="0" />
+                </linearGradient>
+                <linearGradient id={heapGradientId} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0284c7" stopOpacity="0.14" />
+                  <stop offset="100%" stopColor="#0284c7" stopOpacity="0" />
+                </linearGradient>
+              </defs>
 
-            {yTicks.map((ratio) => {
-              const y = pad.top + plotH * (1 - ratio);
-              const memLabel = (maxMem * ratio).toFixed(0);
-              const gcLabel = (maxGc * ratio).toFixed(1);
-              return (
-                <g key={ratio}>
+              {yTicks.map((ratio) => {
+                const y = pad.top + plotH * (1 - ratio);
+                const memLabel = (maxMem * ratio).toFixed(0);
+                const gcLabel = (maxGc * ratio).toFixed(1);
+                return (
+                  <g key={ratio}>
+                    <line
+                      x1={pad.left}
+                      x2={pad.left + plotW}
+                      y1={y}
+                      y2={y}
+                      className="stroke-border"
+                      strokeDasharray={ratio === 0 ? undefined : "2 3"}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={pad.left - 8}
+                      y={y + 3.5}
+                      textAnchor="end"
+                      className="fill-muted-foreground font-mono text-[10px]"
+                    >
+                      {memLabel}
+                    </text>
+                    <text
+                      x={pad.left + plotW + 8}
+                      y={y + 3.5}
+                      textAnchor="start"
+                      className="fill-muted-foreground font-mono text-[10px]"
+                    >
+                      {gcLabel}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {Array.from(new Set(xTickIndices)).map((idx) => (
+                <text
+                  key={idx}
+                  x={xFor(idx)}
+                  y={height - 6}
+                  textAnchor="middle"
+                  className="fill-muted-foreground font-mono text-[10px]"
+                >
+                  {shortTimeFmt.format(new Date(points[idx]!.time))}
+                </text>
+              ))}
+
+              {!hidden.rss && (
+                <g>
+                  <path
+                    d={buildArea((p) => p.rssMiB, yMem)}
+                    fill={`url(#${rssGradientId})`}
+                  />
+                  <path
+                    d={buildPath((p) => p.rssMiB, yMem)}
+                    fill="none"
+                    className="stroke-indigo-600 dark:stroke-indigo-400"
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                  />
+                </g>
+              )}
+              {!hidden.heap && (
+                <g>
+                  <path
+                    d={buildArea((p) => p.heapMiB, yMem)}
+                    fill={`url(#${heapGradientId})`}
+                  />
+                  <path
+                    d={buildPath((p) => p.heapMiB, yMem)}
+                    fill="none"
+                    className="stroke-slate-500 dark:stroke-sky-400"
+                    strokeWidth={1.75}
+                    strokeLinejoin="round"
+                  />
+                </g>
+              )}
+              {!hidden.gc && (
+                <path
+                  d={buildPath((p) => p.gcMs, yGc)}
+                  fill="none"
+                  className="stroke-amber-600 dark:stroke-amber-400"
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  strokeLinejoin="round"
+                />
+              )}
+
+              {validHoverIndex !== null && hovered && (
+                <g>
                   <line
-                    x1={pad.left}
-                    x2={pad.left + plotW}
-                    y1={y}
-                    y2={y}
-                    className="stroke-border"
-                    strokeDasharray={ratio === 0 ? undefined : "2 3"}
+                    x1={hoverX}
+                    x2={hoverX}
+                    y1={pad.top}
+                    y2={pad.top + plotH}
+                    className="stroke-blue-500/50"
                     strokeWidth={1}
                   />
-                  <text
-                    x={pad.left - 8}
-                    y={y + 3.5}
-                    textAnchor="end"
-                    className="fill-muted-foreground font-mono text-[10px]"
-                  >
-                    {memLabel}
-                  </text>
-                  <text
-                    x={pad.left + plotW + 8}
-                    y={y + 3.5}
-                    textAnchor="start"
-                    className="fill-muted-foreground font-mono text-[10px]"
-                  >
-                    {gcLabel}
-                  </text>
+                  {!hidden.rss && (
+                    <circle
+                      cx={hoverX}
+                      cy={yMem(hovered.rssMiB)}
+                      r={3.8}
+                      className="fill-indigo-600 stroke-card dark:fill-indigo-400"
+                      strokeWidth={1.5}
+                    />
+                  )}
+                  {!hidden.heap && (
+                    <circle
+                      cx={hoverX}
+                      cy={yMem(hovered.heapMiB)}
+                      r={3.5}
+                      className="fill-sky-600 stroke-card dark:fill-sky-400"
+                      strokeWidth={1.5}
+                    />
+                  )}
+                  {!hidden.gc && (
+                    <circle
+                      cx={hoverX}
+                      cy={yGc(hovered.gcMs)}
+                      r={3}
+                      className="fill-amber-600 stroke-card dark:fill-amber-400"
+                      strokeWidth={1.5}
+                    />
+                  )}
                 </g>
-              );
-            })}
+              )}
+            </svg>
 
-            {Array.from(new Set(xTickIndices)).map((idx) => (
-              <text
-                key={idx}
-                x={xFor(idx)}
-                y={height - 6}
-                textAnchor="middle"
-                className="fill-muted-foreground font-mono text-[10px]"
+            {hovered && validHoverIndex !== null && (
+              <div
+                className="pointer-events-none absolute top-3 z-10 rounded-lg border border-border bg-popover/95 px-3 py-2 text-xs shadow-md backdrop-blur-xs"
+                style={
+                  tooltipOnLeft
+                    ? {
+                        right: `${Math.min(maxTooltipOffset, Math.max(8, Math.round(width - hoverX + 12)))}px`,
+                      }
+                    : {
+                        left: `${Math.min(maxTooltipOffset, Math.max(8, Math.round(hoverX + 12)))}px`,
+                      }
+                }
               >
-                {shortTimeFmt.format(new Date(points[idx]!.time))}
-              </text>
-            ))}
-
-            {!hidden.rss && (
-              <g>
-                <path
-                  d={buildArea((p) => p.rssMiB, yMem)}
-                  fill="url(#nr-rss-fill)"
-                />
-                <path
-                  d={buildPath((p) => p.rssMiB, yMem)}
-                  fill="none"
-                  className="stroke-indigo-600 dark:stroke-indigo-400"
-                  strokeWidth={2}
-                  strokeLinejoin="round"
-                />
-              </g>
-            )}
-            {!hidden.heap && (
-              <g>
-                <path
-                  d={buildArea((p) => p.heapMiB, yMem)}
-                  fill="url(#nr-heap-fill)"
-                />
-                <path
-                  d={buildPath((p) => p.heapMiB, yMem)}
-                  fill="none"
-                  className="stroke-slate-500 dark:stroke-sky-400"
-                  strokeWidth={1.75}
-                  strokeLinejoin="round"
-                />
-              </g>
-            )}
-            {!hidden.gc && (
-              <path
-                d={buildPath((p) => p.gcMs, yGc)}
-                fill="none"
-                className="stroke-amber-600 dark:stroke-amber-400"
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                strokeLinejoin="round"
-              />
-            )}
-
-            {hoverIndex !== null && hovered && (
-              <g>
-                <line
-                  x1={xFor(hoverIndex)}
-                  x2={xFor(hoverIndex)}
-                  y1={pad.top}
-                  y2={pad.top + plotH}
-                  className="stroke-blue-500/50"
-                  strokeWidth={1}
-                />
-                {!hidden.rss && (
-                  <circle
-                    cx={xFor(hoverIndex)}
-                    cy={yMem(hovered.rssMiB)}
-                    r={3.8}
-                    className="fill-indigo-600 stroke-card dark:fill-indigo-400"
-                    strokeWidth={1.5}
-                  />
-                )}
-                {!hidden.heap && (
-                  <circle
-                    cx={xFor(hoverIndex)}
-                    cy={yMem(hovered.heapMiB)}
-                    r={3.5}
-                    className="fill-sky-600 stroke-card dark:fill-sky-400"
-                    strokeWidth={1.5}
-                  />
-                )}
-                {!hidden.gc && (
-                  <circle
-                    cx={xFor(hoverIndex)}
-                    cy={yGc(hovered.gcMs)}
-                    r={3}
-                    className="fill-amber-600 stroke-card dark:fill-amber-400"
-                    strokeWidth={1.5}
-                  />
-                )}
-              </g>
-            )}
-          </svg>
-
-          {hovered && hoverIndex !== null && (
-            <div
-              className="pointer-events-none absolute top-3 z-10 rounded-lg border border-border bg-popover/95 px-3 py-2 text-xs shadow-md backdrop-blur-xs"
-              style={{
-                left:
-                  xFor(hoverIndex) > width * 0.65
-                    ? "auto"
-                    : `${Math.min(72, (xFor(hoverIndex) / width) * 100 + 2)}%`,
-                right:
-                  xFor(hoverIndex) > width * 0.65
-                    ? `${Math.min(72, ((width - xFor(hoverIndex)) / width) * 100 + 2)}%`
-                    : "auto",
-              }}
-            >
-              <p className="mb-1.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums">
-                {hovered.label}
-              </p>
-              <div className="space-y-1 font-mono text-[11px] tabular-nums">
-                <div className="flex items-center justify-between gap-4">
-                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                    <span className="size-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />
-                    RSS
-                  </span>
-                  <span className="font-semibold text-foreground">
-                    {hovered.rssMiB.toFixed(2)} MiB
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                    <span className="size-1.5 rounded-full bg-sky-600 dark:bg-sky-400" />
-                    Go 堆
-                  </span>
-                  <span className="font-semibold text-foreground">
-                    {hovered.heapMiB.toFixed(2)} MiB
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                    <span className="size-1.5 rounded-full bg-amber-600 dark:bg-amber-400" />
-                    GC 暂停
-                  </span>
-                  <span className="font-semibold text-foreground">
-                    {hovered.gcMs.toFixed(3)} ms
-                  </span>
+                <p className="mb-1.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums">
+                  {hovered.label}
+                </p>
+                <div className="space-y-1 font-mono text-[11px] tabular-nums">
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <span className="size-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />
+                      RSS
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {hovered.rssMiB.toFixed(2)} MiB
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <span className="size-1.5 rounded-full bg-sky-600 dark:bg-sky-400" />
+                      Go 堆
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {hovered.heapMiB.toFixed(2)} MiB
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-4">
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <span className="size-1.5 rounded-full bg-amber-600 dark:bg-amber-400" />
+                      GC 暂停
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {hovered.gcMs.toFixed(3)} ms
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
     </div>
