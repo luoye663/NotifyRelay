@@ -86,6 +86,22 @@ func TestTimezoneEnvironmentAndValidation(t *testing.T) {
 	}
 }
 
+func TestMetricsTokenEnvironmentAndFlagPrecedence(t *testing.T) {
+	env := map[string]string{"APP_METRICS_TOKEN": "env-metrics-secret"}
+	lookup := func(key string) (string, bool) {
+		value, ok := env[key]
+		return value, ok
+	}
+	cfg, err := Load(nil, lookup, io.Discard)
+	if err != nil || cfg.MetricsToken != "env-metrics-secret" {
+		t.Fatalf("env metrics token=%q err=%v", cfg.MetricsToken, err)
+	}
+	cfg, err = Load([]string{"--metrics-token", "flag-metrics-secret"}, lookup, io.Discard)
+	if err != nil || cfg.MetricsToken != "flag-metrics-secret" {
+		t.Fatalf("flag metrics token=%q err=%v", cfg.MetricsToken, err)
+	}
+}
+
 func TestRemovedProxyEnvironmentIsIgnoredAndFlagsAreRejected(t *testing.T) {
 	lookup := func(key string) (string, bool) {
 		values := map[string]string{

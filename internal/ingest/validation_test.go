@@ -21,6 +21,14 @@ func TestNormalizeStrictLimitsAndStableHash(t *testing.T) {
 	if err != nil || withRoutes.IdempotencyHash == first.IdempotencyHash {
 		t.Fatalf("also_apply_routes did not change hash: err=%v", err)
 	}
+	alsoTrue := true
+	withBodyRoutes, err := NormalizeRequest(MessageInput{Title: strings.Repeat("界", 256), Content: "body", Tags: []string{"a"}, Metadata: map[string]any{"a": map[string]any{"b": "c"}}, AlsoApplyRoutes: &alsoTrue}, Options{}, now)
+	if err != nil || withBodyRoutes.IdempotencyHash != withRoutes.IdempotencyHash || !withBodyRoutes.AlsoApplyRoutes {
+		t.Fatalf("body also_apply_routes mismatch: err=%v hash=%q want=%q", err, withBodyRoutes.IdempotencyHash, withRoutes.IdempotencyHash)
+	}
+	if _, err = Normalize(MessageInput{Title: "no content", Content: ""}, now); !errors.Is(err, ErrValidation) {
+		t.Fatalf("empty content error = %v", err)
+	}
 	if _, err = Normalize(MessageInput{Title: strings.Repeat("界", 257), Content: "body"}, now); !errors.Is(err, ErrValidation) {
 		t.Fatalf("title error = %v", err)
 	}

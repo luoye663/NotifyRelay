@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,8 @@ const (
 	lockDuration            = 5 * time.Minute
 	maxLoginFailures        = 5
 	maxFailureEntries       = 10000
+	apiTokenFailureWindow   = time.Minute
+	maxAPITokenFailures     = 60
 )
 
 var (
@@ -127,6 +130,7 @@ type Service struct {
 	ids             ids.Generator
 	mu              sync.Mutex
 	failures        map[string]failureState
+	apiAuthFailures map[string]failureState
 	sessionActivity map[string]time.Time
 	sessionWrites   map[string]time.Time
 	tokenActivity   map[string]time.Time
@@ -158,7 +162,7 @@ func NewService(store Store, timeSource clock.Clock, generator ids.Generator, ca
 	if len(capacity) > 0 && capacity[0] > 0 {
 		failureCapacity = capacity[0]
 	}
-	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}, reauth: map[[32]byte]reauthGrant{}, failureCapacity: failureCapacity}
+	return &Service{store: store, clock: timeSource, ids: generator, failures: map[string]failureState{}, apiAuthFailures: map[string]failureState{}, sessionActivity: map[string]time.Time{}, sessionWrites: map[string]time.Time{}, tokenActivity: map[string]time.Time{}, tokenWrites: map[string]time.Time{}, reauth: map[[32]byte]reauthGrant{}, failureCapacity: failureCapacity}
 }
 
 func (s *Service) Reauthenticate(ctx context.Context, session Session, password string, client Client) (string, error) {
@@ -720,6 +724,63 @@ func (s *Service) cleanupFailuresLocked(now time.Time) {
 	for key, state := range s.failures {
 		if now.Sub(state.LastAttempt) >= lockDuration {
 			delete(s.failures, key)
+		}
+	}
+}
+
+func (s *Service) APITokenAuthRateLimited(ip string) (bool, int) {
+	if ip == "" {
+		return false, 0
+	}
+	now := s.clock.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.apiAuthFailures) >= s.failureCapacity {
+		s.cleanupAPITokenFailuresLocked(now)
+		if len(s.apiAuthFailures) >= s.failureCapacity {
+			return true, int(apiTokenFailureWindow.Seconds())
+		}
+	}
+	state, ok := s.apiAuthFailures[ip]
+	if !ok || !now.Before(state.LockedUntil) {
+		return false, 0
+	}
+	wait := int(math.Ceil(state.LockedUntil.Sub(now).Seconds()))
+	if wait < 1 {
+		wait = 1
+	}
+	return true, wait
+}
+
+func (s *Service) RecordAPITokenAuthFailure(ip string) {
+	if ip == "" {
+		return
+	}
+	now := s.clock.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.apiAuthFailures) >= s.failureCapacity {
+		s.cleanupAPITokenFailuresLocked(now)
+		if len(s.apiAuthFailures) >= s.failureCapacity {
+			return
+		}
+	}
+	state := s.apiAuthFailures[ip]
+	if (!state.LockedUntil.IsZero() && !now.Before(state.LockedUntil)) || (!state.LastAttempt.IsZero() && now.Sub(state.LastAttempt) >= apiTokenFailureWindow) {
+		state = failureState{}
+	}
+	state.Count++
+	state.LastAttempt = now
+	if state.Count >= maxAPITokenFailures {
+		state.LockedUntil = now.Add(apiTokenFailureWindow)
+	}
+	s.apiAuthFailures[ip] = state
+}
+
+func (s *Service) cleanupAPITokenFailuresLocked(now time.Time) {
+	for key, state := range s.apiAuthFailures {
+		if now.Sub(state.LastAttempt) >= apiTokenFailureWindow && !now.Before(state.LockedUntil) {
+			delete(s.apiAuthFailures, key)
 		}
 	}
 }

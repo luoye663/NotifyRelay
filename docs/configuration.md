@@ -12,10 +12,11 @@ NotifyRelay reads process configuration when `notifyd serve` starts. Command-lin
 | `APP_LOG_FORMAT` | `--log-format` | `json` | Only structured JSON is supported. |
 | `APP_MASTER_KEY` | `--master-key` | generated file | Base64-encoded 32-byte key. Prefer the restricted `/data/master.key` file or a secret manager. |
 | `APP_SETUP_TOKEN` | `--setup-token` | empty | Required for first setup when binding beyond loopback. Generate a unique random value and remove it after setup. |
+| `APP_METRICS_TOKEN` | `--metrics-token` | empty | Optional Bearer token required to access `/metrics`. When empty, protect `/metrics` at the reverse proxy or network layer. |
 | `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | IANA timezone used by templates and initial UI settings. Timezone data is embedded in the binary. |
 | `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | Allows webhook targets resolving to private/special IP space. Keep disabled unless the network boundary is controlled. |
 
-`APP_MASTER_KEY` and `APP_SETUP_TOKEN` are secrets. Do not commit them, place them in image layers, print them in logs, or reuse the examples in `.env.example`. Losing the master key makes encrypted channel secrets unrecoverable. Database backups do not contain it.
+`APP_MASTER_KEY`, `APP_SETUP_TOKEN`, and `APP_METRICS_TOKEN` are secrets. Do not commit them, place them in image layers, print them in logs, or reuse the examples in `.env.example`. Losing the master key makes encrypted channel secrets unrecoverable. Database backups do not contain it.
 
 ## Runtime Settings
 

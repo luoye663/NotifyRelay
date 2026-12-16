@@ -30,22 +30,24 @@ var (
 	ErrDigestWindowClosed  = errors.New("digest window is no longer open")
 	ErrTemplateRender      = errors.New("template render failed")
 	ErrChannelDisabled     = errors.New("channel is disabled")
+	ErrNotFound            = errors.New("message not found")
 )
 
 type MessageInput struct {
-	Title          string         `json:"title"`
-	Content        string         `json:"content"`
-	ContentFormat  string         `json:"content_format"`
-	Level          string         `json:"level"`
-	Source         string         `json:"source"`
-	RouteKey       string         `json:"route_key"`
-	URL            string         `json:"url"`
-	Tags           []string       `json:"tags"`
-	Metadata       map[string]any `json:"metadata"`
-	IdempotencyKey string         `json:"idempotency_key"`
-	ScheduledAt    *time.Time     `json:"scheduled_at"`
-	ExpiresAt      *time.Time     `json:"expires_at"`
-	ChannelIDs     []string       `json:"channel_ids,omitempty"`
+	Title           string         `json:"title"`
+	Content         string         `json:"content"`
+	ContentFormat   string         `json:"content_format"`
+	Level           string         `json:"level"`
+	Source          string         `json:"source"`
+	RouteKey        string         `json:"route_key"`
+	URL             string         `json:"url"`
+	Tags            []string       `json:"tags"`
+	Metadata        map[string]any `json:"metadata"`
+	IdempotencyKey  string         `json:"idempotency_key"`
+	ScheduledAt     *time.Time     `json:"scheduled_at"`
+	ExpiresAt       *time.Time     `json:"expires_at"`
+	ChannelIDs      []string       `json:"channel_ids,omitempty"`
+	AlsoApplyRoutes *bool          `json:"also_apply_routes,omitempty"`
 }
 
 type Options struct{ AlsoApplyRoutes bool }
@@ -72,6 +74,7 @@ type Result struct {
 
 type Normalized struct {
 	MessageInput
+	AlsoApplyRoutes bool
 	Scheduled       time.Time
 	Created         time.Time
 	IdempotencyHash string
@@ -104,11 +107,22 @@ type PreparedCommand struct {
 	Err      error
 }
 
+type DeliverySummary struct {
+	Pending    int `json:"pending"`
+	Processing int `json:"processing"`
+	Retry      int `json:"retry"`
+	Succeeded  int `json:"succeeded"`
+	Dead       int `json:"dead"`
+	Cancelled  int `json:"cancelled"`
+	Skipped    int `json:"skipped"`
+}
+
 type MessageStatus struct {
-	MessageID         string    `json:"message_id"`
-	Status            string    `json:"status"`
-	DeliveryCount     int       `json:"delivery_count"`
-	DigestTargetCount int       `json:"digest_target_count"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	MessageID         string          `json:"message_id"`
+	Status            string          `json:"status"`
+	DeliveryCount     int             `json:"delivery_count"`
+	DeliverySummary   DeliverySummary `json:"delivery_summary"`
+	DigestTargetCount int             `json:"digest_target_count"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }

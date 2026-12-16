@@ -265,7 +265,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 					return result
 				}
 			}
-			if command.Options.AlsoApplyRoutes {
+			if normalized.AlsoApplyRoutes {
 				if !hasScope(command.Auth, "messages:send:routes-and-direct") {
 					result.Err = ErrPermission
 					return result

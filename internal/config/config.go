@@ -26,6 +26,7 @@ type Config struct {
 	LogFormat                  string
 	MasterKey                  string
 	SetupToken                 string
+	MetricsToken               string
 	Timezone                   string
 	AllowPrivateWebhookTargets bool
 }
@@ -86,6 +87,7 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 		{"log-format"},
 		{"master-key"},
 		{"setup-token"},
+		{"metrics-token"},
 		{"timezone"},
 	} {
 		value := ""
@@ -104,7 +106,7 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 		"bind": &cfg.Bind, "data-dir": &cfg.DataDir,
 		"log-level": &cfg.LogLevel, "log-format": &cfg.LogFormat,
 		"master-key": &cfg.MasterKey, "setup-token": &cfg.SetupToken,
-		"timezone": &cfg.Timezone,
+		"metrics-token": &cfg.MetricsToken, "timezone": &cfg.Timezone,
 	}
 	privateFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -138,6 +140,7 @@ func applyEnvironment(cfg *Config, lookup LookupEnv) *FieldError {
 		{"APP_LOG_FORMAT", &cfg.LogFormat},
 		{"APP_MASTER_KEY", &cfg.MasterKey},
 		{"APP_SETUP_TOKEN", &cfg.SetupToken},
+		{"APP_METRICS_TOKEN", &cfg.MetricsToken},
 		{"APP_TIMEZONE", &cfg.Timezone},
 	} {
 		if value, ok := lookup(item.name); ok {
