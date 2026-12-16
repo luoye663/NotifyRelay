@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "./App";
 import {
   describeRatePerSecond,
@@ -98,6 +98,137 @@ describe("App authentication gate", () => {
     await waitFor(() => {
       expect(screen.getByText("初始化 NotifyRelay")).toBeInTheDocument();
       expect(screen.getByLabelText("初始化令牌")).toBeInTheDocument();
+    });
+  });
+
+  it("renders release version in the sidebar footer when authenticated", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/setup/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { available: false, requires_token: false },
+              request_id: "r1",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/auth/login-config")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { turnstile_enabled: false, turnstile_site_key: "" },
+              request_id: "r2",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/auth/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                user: { id: "u1", username: "admin" },
+                build_info: {
+                  version: "v1.2.3",
+                  commit: "010d23d4567890abcdef",
+                  build_time: "2026-12-16T17:24:00Z",
+                  go_version: "go1.27.5",
+                  sqlite_version: "3.49.0",
+                },
+              },
+              request_id: "r3",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: { code: "NOT_FOUND", message: "not mocked" },
+            request_id: "r4",
+          }),
+          { status: 404 },
+        ),
+      );
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-version")).toHaveTextContent("v1.2.3");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "收起导航" }));
+    expect(
+      screen.getByRole("button", { name: "本地实例，版本 v1.2.3" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders dev version with short commit in the sidebar footer", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/setup/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { available: false, requires_token: false },
+              request_id: "r1",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/auth/login-config")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: { turnstile_enabled: false, turnstile_site_key: "" },
+              request_id: "r2",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.endsWith("/auth/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                user: { id: "u1", username: "admin" },
+                build_info: {
+                  version: "dev",
+                  commit: "010d23d45678",
+                  build_time: "unknown",
+                  go_version: "go1.27.5",
+                  sqlite_version: "3.49.0",
+                },
+              },
+              request_id: "r3",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: { code: "NOT_FOUND", message: "not mocked" },
+            request_id: "r4",
+          }),
+          { status: 404 },
+        ),
+      );
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-version")).toHaveTextContent(
+        "dev · 010d23d",
+      );
     });
   });
 });

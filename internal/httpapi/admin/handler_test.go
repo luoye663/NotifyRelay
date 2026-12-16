@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	appmiddleware "github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
@@ -568,4 +569,59 @@ func TestAPITokenVaultUnlockRevealLockAndConfigurableTTL(t *testing.T) {
 	if badSettings.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid TTL status=%d body=%s", badSettings.Code, badSettings.Body.String())
 	}
+}
+
+func TestAuthEndpointsReturnBuildInfo(t *testing.T) {
+	previous := buildinfo.Current()
+	buildinfo.Version = "v1.2.3"
+	buildinfo.Commit = "010d23d45678"
+	buildinfo.BuildTime = "2026-12-16T17:24:00Z"
+	t.Cleanup(func() {
+		buildinfo.Version = previous.Version
+		buildinfo.Commit = previous.Commit
+		buildinfo.BuildTime = previous.BuildTime
+	})
+
+	handler := testHandler(t, Config{BindLoopback: true})
+
+	// Unauthenticated /auth/me must not leak build_info.
+	unauth := request(handler, http.MethodGet, "/auth/me", "", "127.0.0.1:1234", nil)
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /auth/me status = %d", unauth.Code)
+	}
+
+	assertBuildInfo := func(t *testing.T, body []byte, label string) {
+		t.Helper()
+		var envelope struct {
+			Data struct {
+				BuildInfo buildinfo.Info `json:"build_info"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
+			t.Fatalf("%s unmarshal: %v", label, err)
+		}
+		got := envelope.Data.BuildInfo
+		if got.Version != "v1.2.3" || got.Commit != "010d23d45678" || got.BuildTime != "2026-12-16T17:24:00Z" {
+			t.Fatalf("%s unexpected build_info: %+v", label, got)
+		}
+	}
+
+	setupResp := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	if setupResp.Code != http.StatusCreated {
+		t.Fatalf("setup status = %d body=%s", setupResp.Code, setupResp.Body.String())
+	}
+	assertBuildInfo(t, setupResp.Body.Bytes(), "setup")
+
+	sessionCookie := setupResp.Result().Cookies()[0].String()
+	meResp := request(handler, http.MethodGet, "/auth/me", "", "127.0.0.1:1234", map[string]string{"Cookie": sessionCookie})
+	if meResp.Code != http.StatusOK {
+		t.Fatalf("/auth/me status = %d body=%s", meResp.Code, meResp.Body.String())
+	}
+	assertBuildInfo(t, meResp.Body.Bytes(), "me")
+
+	loginResp := request(handler, http.MethodPost, "/auth/login", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	if loginResp.Code != http.StatusOK {
+		t.Fatalf("/auth/login status = %d body=%s", loginResp.Code, loginResp.Body.String())
+	}
+	assertBuildInfo(t, loginResp.Body.Bytes(), "login")
 }

@@ -23,7 +23,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useAuth } from "@/contexts/auth";
+import { useAuth, type BuildInfo } from "@/contexts/auth";
 import { useTheme } from "@/contexts/theme";
 import { useLoadingIndicator } from "@/hooks/use-loading-indicator";
 import { RouteErrorBoundary } from "@/components/shared/route-error-boundary";
@@ -33,6 +33,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
@@ -152,6 +153,23 @@ const NAV_GROUPS: NavGroup[] = [
 
 const ALL_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
+function formatBuildMeta(buildInfo: BuildInfo | null) {
+  const version = buildInfo?.version?.trim() || "";
+  const rawCommit = buildInfo?.commit?.trim() || "";
+  const shortCommit =
+    rawCommit && rawCommit !== "unknown" ? rawCommit.slice(0, 7) : "";
+  const rawBuildTime = buildInfo?.build_time?.trim() || "";
+  let buildTime = "";
+  if (rawBuildTime && rawBuildTime !== "unknown") {
+    buildTime = Number.isFinite(Date.parse(rawBuildTime))
+      ? formatDate(rawBuildTime)
+      : rawBuildTime;
+  }
+  const badge =
+    version === "dev" && shortCommit ? `dev · ${shortCommit}` : version;
+  return { version, shortCommit, buildTime, badge };
+}
+
 function RouteFallback() {
   return (
     <div className="flex h-64 items-center justify-center text-xs text-muted-foreground">
@@ -162,13 +180,18 @@ function RouteFallback() {
 }
 
 export function AdminLayout() {
-  const { user, logout } = useAuth();
+  const { user, buildInfo, logout } = useAuth();
   const { mode, label: themeLabel, cycleMode } = useTheme();
   const location = useLocation();
   const { barState, statusPhase } = useLoadingIndicator();
 
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
+
+  const buildMeta = React.useMemo(
+    () => formatBuildMeta(buildInfo),
+    [buildInfo],
+  );
 
   const currentItem = React.useMemo(() => {
     const exact = ALL_ITEMS.find((item) => item.to === location.pathname);
@@ -316,8 +339,93 @@ export function AdminLayout() {
         ))}
       </nav>
 
-      {!isCollapsed && (
-        <footer className="border-t border-border px-3.5 py-3">
+      <footer
+        className={cn(
+          "border-t border-border py-3",
+          isCollapsed ? "flex justify-center px-2" : "px-3.5",
+        )}
+      >
+        {isCollapsed ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={
+                  buildMeta.badge
+                    ? `本地实例，版本 ${buildMeta.badge}`
+                    : "本地实例"
+                }
+                className="flex size-8 items-center justify-center rounded-md transition-colors hover:bg-gray-100 dark:hover:bg-card/60"
+              >
+                <span className="relative flex size-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
+                  <span className="relative inline-flex size-2 rounded-full bg-emerald-600 dark:bg-emerald-500" />
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="space-y-0.5 py-1.5">
+              <p className="font-medium">本地实例</p>
+              {buildMeta.version && (
+                <p className="font-mono text-[11px] opacity-90">
+                  版本：{buildMeta.version}
+                </p>
+              )}
+              {buildMeta.shortCommit && (
+                <p className="font-mono text-[11px] opacity-90">
+                  提交：{buildMeta.shortCommit}
+                </p>
+              )}
+              {buildMeta.buildTime && (
+                <p className="font-mono text-[11px] opacity-90">
+                  构建：{buildMeta.buildTime}
+                </p>
+              )}
+            </TooltipContent>
+          </Tooltip>
+        ) : buildMeta.badge ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div
+                tabIndex={0}
+                className="flex cursor-default items-center gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="relative flex size-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
+                  <span className="relative inline-flex size-2 rounded-full bg-emerald-600 dark:bg-emerald-500" />
+                </span>
+                <div className="min-w-0 flex-1 leading-tight">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="truncate text-xs font-medium text-foreground">
+                      本地实例
+                    </p>
+                    <span
+                      data-testid="sidebar-version"
+                      className="max-w-[120px] shrink-0 truncate rounded bg-muted/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground ring-1 ring-border/70"
+                    >
+                      {buildMeta.badge}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                    管理会话可用
+                  </p>
+                </div>
+              </div>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="space-y-0.5 py-1.5">
+              <p className="font-mono text-[11px]">版本：{buildMeta.version}</p>
+              {buildMeta.shortCommit && (
+                <p className="font-mono text-[11px] opacity-90">
+                  提交：{buildMeta.shortCommit}
+                </p>
+              )}
+              {buildMeta.buildTime && (
+                <p className="font-mono text-[11px] opacity-90">
+                  构建：{buildMeta.buildTime}
+                </p>
+              )}
+            </TooltipContent>
+          </Tooltip>
+        ) : (
           <div className="flex items-center gap-2.5">
             <span className="relative flex size-2 shrink-0">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
@@ -332,8 +440,8 @@ export function AdminLayout() {
               </p>
             </div>
           </div>
-        </footer>
-      )}
+        )}
+      </footer>
     </div>
   );
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/digest"
 	"github.com/luoye663/NotifyRelay/internal/events"
@@ -289,7 +290,7 @@ func (h *Handler) finishSetup(w http.ResponseWriter, r *http.Request, username, 
 		return
 	}
 	h.setCookies(w, r, credentials.SessionToken, credentials.CSRFToken, credentials.Session.ExpiresAt)
-	response.JSON(w, r, http.StatusCreated, map[string]any{"user": userResponse(user.ID, user.Username), "csrf_token": credentials.CSRFToken})
+	response.JSON(w, r, http.StatusCreated, map[string]any{"user": userResponse(user.ID, user.Username), "csrf_token": credentials.CSRFToken, "build_info": buildinfo.Current()})
 }
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if !appmiddleware.ValidSameOrigin(r) {
@@ -347,11 +348,11 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.setCookies(w, r, credentials.SessionToken, credentials.CSRFToken, credentials.Session.ExpiresAt)
-	response.JSON(w, r, http.StatusOK, map[string]any{"user": userResponse(user.ID, user.Username), "csrf_token": credentials.CSRFToken})
+	response.JSON(w, r, http.StatusOK, map[string]any{"user": userResponse(user.ID, user.Username), "csrf_token": credentials.CSRFToken, "build_info": buildinfo.Current()})
 }
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	session := currentSession(r)
-	response.JSON(w, r, http.StatusOK, map[string]any{"user": userResponse(session.UserID, session.Username)})
+	response.JSON(w, r, http.StatusOK, map[string]any{"user": userResponse(session.UserID, session.Username), "build_info": buildinfo.Current()})
 }
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	if err := h.auth.Logout(r.Context(), currentSession(r), h.client(r)); err != nil {

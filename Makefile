@@ -1,8 +1,8 @@
 .PHONY: bootstrap fmt fmt-check lint test test-race web-test web-build security-check check build run-api run-web docker-build clean
 
-VERSION ?= dev
+VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null || printf dev)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
-BUILD_TIME ?= unknown
+BUILD_TIME ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf unknown)
 GO_LDFLAGS = -s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=$(VERSION) -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=$(COMMIT) -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
 bootstrap: ## Check toolchain and install frontend dependencies

@@ -6,6 +6,14 @@ export interface AdminUser {
   username: string;
 }
 
+export interface BuildInfo {
+  version: string;
+  commit: string;
+  build_time: string;
+  go_version: string;
+  sqlite_version: string;
+}
+
 export interface LoginConfig {
   turnstile_enabled: boolean;
   turnstile_site_key: string;
@@ -13,6 +21,7 @@ export interface LoginConfig {
 
 interface AuthContextValue {
   user: AdminUser | null;
+  buildInfo: BuildInfo | null;
   setupAvailable: boolean;
   setupRequiresToken: boolean;
   loginConfig: LoginConfig;
@@ -34,6 +43,7 @@ const AuthContext = React.createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = React.useState<AdminUser | null>(null);
+  const [buildInfo, setBuildInfo] = React.useState<BuildInfo | null>(null);
   const [setupAvailable, setSetupAvailable] = React.useState(false);
   const [setupRequiresToken, setSetupRequiresToken] = React.useState(false);
   const [loginConfig, setLoginConfig] = React.useState<LoginConfig>({
@@ -50,6 +60,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     onUnauthorized(() => {
       setUser(null);
+      setBuildInfo(null);
     });
     return () => onUnauthorized(undefined);
   }, []);
@@ -69,12 +80,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!status.available) {
           await Promise.all([
             refreshLoginConfig().catch(() => {}),
-            apiRequest<{ user: AdminUser }>("/auth/me")
+            apiRequest<{ user: AdminUser; build_info?: BuildInfo }>("/auth/me")
               .then((current) => {
-                if (active) setUser(current.user);
+                if (active) {
+                  setUser(current.user);
+                  setBuildInfo(current.build_info ?? null);
+                }
               })
               .catch(() => {
-                if (active) setUser(null);
+                if (active) {
+                  setUser(null);
+                  setBuildInfo(null);
+                }
               }),
           ]);
         }
@@ -92,14 +109,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setup = React.useCallback(
     async (username: string, password: string, setupToken: string) => {
-      const result = await apiRequest<{ user: AdminUser; csrf_token: string }>(
-        "/setup",
-        {
-          method: "POST",
-          body: JSON.stringify({ username, password, setupToken }),
-        },
-      );
+      const result = await apiRequest<{
+        user: AdminUser;
+        csrf_token: string;
+        build_info?: BuildInfo;
+      }>("/setup", {
+        method: "POST",
+        body: JSON.stringify({ username, password, setupToken }),
+      });
       setUser(result.user);
+      setBuildInfo(result.build_info ?? null);
       setSetupAvailable(false);
     },
     [],
@@ -107,18 +126,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = React.useCallback(
     async (username: string, password: string, turnstileToken = "") => {
-      const result = await apiRequest<{ user: AdminUser; csrf_token: string }>(
-        "/auth/login",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            username,
-            password,
-            turnstile_token: turnstileToken,
-          }),
-        },
-      );
+      const result = await apiRequest<{
+        user: AdminUser;
+        csrf_token: string;
+        build_info?: BuildInfo;
+      }>("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          username,
+          password,
+          turnstile_token: turnstileToken,
+        }),
+      });
       setUser(result.user);
+      setBuildInfo(result.build_info ?? null);
     },
     [],
   );
@@ -129,6 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       body: "{}",
     });
     setUser(null);
+    setBuildInfo(null);
     await refreshLoginConfig().catch(() => {});
   }, [refreshLoginConfig]);
 
@@ -136,6 +158,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        buildInfo,
         setupAvailable,
         setupRequiresToken,
         loginConfig,
