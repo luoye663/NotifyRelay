@@ -28,6 +28,7 @@ export class APIError extends Error {
 }
 
 let unauthorizedHandler: (() => void) | undefined;
+
 export function onUnauthorized(handler?: () => void) {
   unauthorizedHandler = handler;
 }
@@ -102,7 +103,8 @@ export async function apiRequest<T>(
 
 export function toQuery(values: Record<string, string | number | undefined>) {
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(values))
+  for (const [key, value] of Object.entries(values)) {
     if (value !== "" && value !== undefined) query.set(key, String(value));
+  }
   return query.size ? `?${query}` : "";
 }

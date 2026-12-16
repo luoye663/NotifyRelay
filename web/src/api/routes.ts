@@ -1,0 +1,80 @@
+import { apiRequest } from "./client";
+
+export interface RouteCondition {
+  field: string;
+  op: string;
+  value?: string | string[];
+}
+
+export interface RouteMatch {
+  all?: RouteCondition[];
+  any?: RouteCondition[];
+  none?: RouteCondition[];
+}
+
+export interface RouteTarget {
+  id?: string;
+  channel_id: string;
+  template_id: string;
+  enabled: boolean;
+  delivery_mode: "immediate" | "digest";
+  delivery_priority: number;
+  aggregate_window_ms?: number;
+  aggregate_key_template?: string;
+  aggregate_max_items?: number;
+  aggregate_overflow?: "count_only" | "drop_oldest_sample";
+  max_attempts_override?: number;
+}
+
+export interface Route {
+  id?: string;
+  name: string;
+  priority: number;
+  enabled: boolean;
+  stop_on_match: boolean;
+  match: RouteMatch;
+  targets: RouteTarget[] | null;
+  created_at?: string;
+}
+
+export interface RoutePreview {
+  rules: Array<{
+    rule_id: string;
+    name: string;
+    matched: boolean;
+    conditions: Array<{ field: string; op: string; matched: boolean }>;
+  }>;
+  matched_ids: string[];
+  targets: RouteTarget[] | null;
+}
+
+export const routeAPI = {
+  list: () => apiRequest<{ items: Route[]; revision: number }>("/routes"),
+  create: (input: Route) =>
+    apiRequest<Route>("/routes", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  update: (id: string, input: Route) =>
+    apiRequest<Route>(`/routes/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  remove: (id: string) =>
+    apiRequest(`/routes/${id}`, { method: "DELETE", body: "{}" }),
+  reorder: (ids: string[]) =>
+    apiRequest("/routes/reorder", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  preview: (
+    rule: Route,
+    message: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<RoutePreview>("/routes/preview", {
+      method: "POST",
+      body: JSON.stringify({ rule, message }),
+      ...(signal ? { signal } : {}),
+    }),
+};

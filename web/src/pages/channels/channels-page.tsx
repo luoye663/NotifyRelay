@@ -1,0 +1,896 @@
+import * as React from "react";
+import { useSearchParams } from "react-router";
+import {
+  Archive,
+  ArrowLeft,
+  Copy,
+  FlaskConical,
+  Loader2,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Save,
+  Send,
+} from "lucide-react";
+import { toast } from "sonner";
+import {
+  channelAPI,
+  type Channel,
+  type ChannelQueueSummary,
+} from "@/api/channels";
+import { listProviderTypes, type ProviderDefinition } from "@/api/providers";
+import { useConfirm } from "@/contexts/confirm";
+import { displayStatus } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import {
+  DynamicForm,
+  type DynamicFormHandle,
+} from "@/components/shared/dynamic-form";
+import {
+  EmptyState,
+  ErrorAlert,
+  PageHeader,
+} from "@/components/shared/page-header";
+import { HealthDot, LifecycleBadge } from "@/components/shared/status-badge";
+
+export function ChannelsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const confirm = useConfirm();
+
+  const [providers, setProviders] = React.useState<ProviderDefinition[]>([]);
+  const [channels, setChannels] = React.useState<Channel[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  const [providerFilter, setProviderFilter] = React.useState(
+    searchParams.get("provider") ?? "",
+  );
+  const [stateFilter, setStateFilter] = React.useState(
+    searchParams.get("state") ?? "",
+  );
+  const [healthFilter, setHealthFilter] = React.useState(
+    searchParams.get("health") ?? "",
+  );
+
+  // Editor state
+  const [mode, setMode] = React.useState<"list" | "form">("list");
+  const [editing, setEditing] = React.useState<Channel | null>(null);
+  const [name, setName] = React.useState("");
+  const [selectedType, setSelectedType] = React.useState("");
+  const [config, setConfig] = React.useState<Record<string, unknown>>({});
+  const [clearSecretKeys, setClearSecretKeys] = React.useState<string[]>([]);
+  const [ratePerSecond, setRatePerSecond] = React.useState(1);
+  const [burst, setBurst] = React.useState(1);
+  const [maxConcurrency, setMaxConcurrency] = React.useState(1);
+  const [timeoutMS, setTimeoutMS] = React.useState(15000);
+  const [maxAttempts, setMaxAttempts] = React.useState(8);
+  const formRef = React.useRef<DynamicFormHandle>(null);
+
+  // Disable modal state
+  const [pendingDisable, setPendingDisable] = React.useState<Channel | null>(
+    null,
+  );
+  const [disableLoading, setDisableLoading] = React.useState(false);
+  const [disableError, setDisableError] = React.useState("");
+  const [pendingPolicy, setPendingPolicy] = React.useState<"cancel" | "retain">(
+    "cancel",
+  );
+  const [disableSummary, setDisableSummary] =
+    React.useState<ChannelQueueSummary>({
+      pending_retry_count: 0,
+      processing_count: 0,
+      test_pending_count: 0,
+    });
+  const disableControllerRef = React.useRef<AbortController | undefined>(
+    undefined,
+  );
+
+  const selectedProvider = React.useMemo(
+    () => providers.find((item) => item.type === selectedType),
+    [providers, selectedType],
+  );
+
+  const setSecrets = React.useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(editing?.secrets ?? {}).map(([k, v]) => [k, v.is_set]),
+      ),
+    [editing],
+  );
+
+  const load = React.useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [providerList, channelList] = await Promise.all([
+        listProviderTypes(),
+        channelAPI.list(),
+      ]);
+      setProviders(providerList);
+      setChannels(channelList);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法加载通道");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const reloadChannels = React.useCallback(async () => {
+    try {
+      setChannels(await channelAPI.list());
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法加载通道");
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load();
+    return () => disableControllerRef.current?.abort();
+  }, [load]);
+
+  const appliedProvider = searchParams.get("provider") ?? "";
+  const appliedState = searchParams.get("state") ?? "";
+  const appliedHealth = searchParams.get("health") ?? "";
+
+  const filteredChannels = React.useMemo(
+    () =>
+      channels.filter((item) => {
+        const state = item.archived_at
+          ? "archived"
+          : item.enabled
+            ? "enabled"
+            : "disabled";
+        return (
+          (!appliedProvider || item.provider_type === appliedProvider) &&
+          (!appliedState || state === appliedState) &&
+          (!appliedHealth || item.health.status === appliedHealth)
+        );
+      }),
+    [channels, appliedProvider, appliedState, appliedHealth],
+  );
+
+  const hasFilters = Boolean(providerFilter || stateFilter || healthFilter);
+
+  const applyFilters = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const next = new URLSearchParams();
+    if (providerFilter) next.set("provider", providerFilter);
+    if (stateFilter) next.set("state", stateFilter);
+    if (healthFilter) next.set("health", healthFilter);
+    setSearchParams(next, { replace: true });
+  };
+
+  const clearFilters = () => {
+    setProviderFilter("");
+    setStateFilter("");
+    setHealthFilter("");
+    setSearchParams({}, { replace: true });
+  };
+
+  const openCreate = () => {
+    setEditing(null);
+    setSelectedType("");
+    setName("");
+    setConfig({});
+    setClearSecretKeys([]);
+    setError("");
+    setMode("form");
+  };
+
+  const openEdit = (item: Channel) => {
+    setEditing(item);
+    setSelectedType(item.provider_type);
+    setName(item.name);
+    setRatePerSecond(item.rate_per_second);
+    setBurst(item.burst);
+    setMaxConcurrency(item.max_concurrency);
+    setTimeoutMS(item.timeout_ms);
+    setMaxAttempts(item.max_attempts);
+    setConfig({ ...item.config });
+    setClearSecretKeys([]);
+    setError("");
+    setMode("form");
+  };
+
+  const handleProviderChange = (nextType: string) => {
+    setSelectedType(nextType);
+    setConfig({});
+    setClearSecretKeys([]);
+    const provider = providers.find((item) => item.type === nextType);
+    if (provider) {
+      setRatePerSecond(provider.default_rate_limit.rate_per_second);
+      setBurst(provider.default_rate_limit.burst);
+      setMaxConcurrency(provider.default_rate_limit.max_concurrency);
+      setTimeoutMS(provider.default_timeout_ms);
+      setMaxAttempts(provider.default_max_attempts);
+    }
+  };
+
+  const toggleClearSecret = (key: string, clear: boolean) => {
+    setClearSecretKeys((prev) =>
+      clear ? [...new Set([...prev, key])] : prev.filter((k) => k !== key),
+    );
+  };
+
+  const saveChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProvider || !name.trim() || !formRef.current?.validate()) {
+      setError("请填写通道名称并修正配置");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const payload = {
+        name: name.trim(),
+        provider_type: selectedType,
+        config,
+        clear_secret_keys: clearSecretKeys,
+        rate_per_second: ratePerSecond,
+        burst,
+        max_concurrency: maxConcurrency,
+        timeout_ms: timeoutMS,
+        max_attempts: maxAttempts,
+      };
+      if (editing) await channelAPI.update(editing.id, payload);
+      else await channelAPI.create(payload);
+      toast.success(editing ? "通道已更新" : "通道已创建，默认保持禁用");
+      setMode("list");
+      await reloadChannels();
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "保存失败";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requestDisable = async (item: Channel) => {
+    disableControllerRef.current?.abort();
+    const controller = new AbortController();
+    disableControllerRef.current = controller;
+    setError("");
+    setDisableError("");
+    setPendingDisable(item);
+    setPendingPolicy("cancel");
+    setDisableSummary({
+      pending_retry_count: 0,
+      processing_count: 0,
+      test_pending_count: 0,
+    });
+    setDisableLoading(true);
+    try {
+      const summary = await channelAPI.queueSummary(item.id, controller.signal);
+      if (controller.signal.aborted) return;
+      setDisableSummary(summary);
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      setDisableError(
+        reason instanceof Error ? reason.message : "无法读取通道积压",
+      );
+    } finally {
+      if (disableControllerRef.current === controller) {
+        disableControllerRef.current = undefined;
+        setDisableLoading(false);
+      }
+    }
+  };
+
+  const closeDisableDialog = () => {
+    disableControllerRef.current?.abort();
+    setDisableLoading(false);
+    setDisableError("");
+    setPendingDisable(null);
+  };
+
+  const confirmDisable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingDisable) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await channelAPI.disable(pendingDisable.id, pendingPolicy);
+      toast.success(
+        pendingPolicy === "cancel"
+          ? `通道已停用，取消 ${result.cancelled_count} 个待发送任务`
+          : `通道已停用，保留 ${result.retained_count} 个待发送任务`,
+      );
+      setPendingDisable(null);
+      await reloadChannels();
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "停用失败";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runAction = async (
+    item: Channel,
+    action: "enable" | "disable" | "archive" | "clone" | "test",
+  ) => {
+    if (action === "disable") {
+      void requestDisable(item);
+      return;
+    }
+    if (action === "archive") {
+      const ok = await confirm({
+        title: "归档通道",
+        description: `归档“${item.name}”？引用该通道的目标将被禁用。`,
+        confirmText: "归档",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await channelAPI.action(item.id, action);
+      toast.success(
+        action === "test"
+          ? `测试任务已进入队列：${String(result.delivery_id)}`
+          : action === "clone"
+            ? "通道已克隆"
+            : action === "archive"
+              ? "通道已归档"
+              : "通道已启用",
+      );
+      await reloadChannels();
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : "操作失败";
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="space-y-6">
+      <PageHeader
+        eyebrow="编排 / 通知通道"
+        title={
+          mode === "list" ? "推送通道" : editing ? "编辑通道" : "新建通道"
+        }
+        description={
+          mode === "list"
+            ? "管理外部通知提供方、密钥凭据与发送速率策略。"
+            : "配置提供方连接参数与投递限流策略。"
+        }
+        actions={
+          mode === "list" ? (
+            <Button onClick={openCreate}>
+              <Plus />
+              新建通道
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={() => setMode("list")}>
+              <ArrowLeft />
+              返回列表
+            </Button>
+          )
+        }
+      />
+
+      <ErrorAlert message={error} />
+
+      {mode === "list" ? (
+        <>
+          <form
+            onSubmit={applyFilters}
+            className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card p-3.5"
+          >
+            <div className="min-w-[160px] flex-1 space-y-1">
+              <Label htmlFor="ch-filter-provider">服务提供方</Label>
+              <NativeSelect
+                id="ch-filter-provider"
+                aria-label="通道服务提供方"
+                value={providerFilter}
+                onChange={(e) => setProviderFilter(e.target.value)}
+              >
+                <option value="">全部服务提供方</option>
+                {providers.map((item) => (
+                  <option key={item.type} value={item.type}>
+                    {item.display_name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="min-w-[130px] space-y-1">
+              <Label htmlFor="ch-filter-state">状态</Label>
+              <NativeSelect
+                id="ch-filter-state"
+                aria-label="通道状态"
+                value={stateFilter}
+                onChange={(e) => setStateFilter(e.target.value)}
+              >
+                <option value="">全部状态</option>
+                <option value="enabled">已启用</option>
+                <option value="disabled">已禁用</option>
+                <option value="archived">已归档</option>
+              </NativeSelect>
+            </div>
+            <div className="min-w-[130px] space-y-1">
+              <Label htmlFor="ch-filter-health">健康状态</Label>
+              <NativeSelect
+                id="ch-filter-health"
+                aria-label="通道健康状态"
+                value={healthFilter}
+                onChange={(e) => setHealthFilter(e.target.value)}
+              >
+                <option value="">全部健康状态</option>
+                <option value="unknown">未知</option>
+                <option value="healthy">正常</option>
+                <option value="degraded">降级</option>
+                <option value="error">异常</option>
+              </NativeSelect>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button type="submit" size="default">
+                筛选
+              </Button>
+              {hasFilters && (
+                <Button type="button" variant="outline" onClick={clearFilters}>
+                  清除筛选
+                </Button>
+              )}
+            </div>
+            <span className="ml-auto font-mono text-xs text-muted-foreground tabular-nums">
+              {filteredChannels.length} 个通道
+            </span>
+          </form>
+
+          {loading ? (
+            <div className="space-y-2.5">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-18 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : filteredChannels.length === 0 ? (
+            <EmptyState
+              icon={<Send className="size-4" />}
+              title="暂无匹配通道"
+              description={
+                channels.length === 0
+                  ? "创建首个通知通道以开始投递消息。"
+                  : "尝试调整筛选条件以查看更多通道。"
+              }
+              action={
+                channels.length === 0 ? (
+                  <Button size="sm" onClick={openCreate}>
+                    <Plus />
+                    新建通道
+                  </Button>
+                ) : (
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
+                    清除筛选
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+              {filteredChannels.map((item) => {
+                const archived = Boolean(item.archived_at);
+                const lifecycle = archived
+                  ? "archived"
+                  : item.enabled
+                    ? "enabled"
+                    : "disabled";
+                return (
+                  <article
+                    key={item.id}
+                    className={cn(
+                      "flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-gray-50 dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] sm:flex-row sm:items-center sm:justify-between",
+                      archived
+                        ? "opacity-65 dark:border-l-zinc-400/60"
+                        : item.enabled
+                          ? "dark:border-l-emerald-500/80"
+                          : "dark:border-l-amber-500/75",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <HealthDot status={item.health.status} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="truncate text-sm font-medium text-foreground">
+                            {item.name}
+                          </h3>
+                          <LifecycleBadge
+                            state={lifecycle}
+                            label={
+                              archived
+                                ? "已归档"
+                                : item.enabled
+                                  ? "已启用"
+                                  : "已禁用"
+                            }
+                          />
+                        </div>
+                        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-xs text-muted-foreground tabular-nums">
+                          <span>{item.provider_type}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>v{item.config_version}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.rate_per_second}/s</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            健康：{displayStatus(item.health.status)}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 self-end sm:self-center">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || archived}
+                        onClick={() => openEdit(item)}
+                      >
+                        <Pencil className="size-3.5" />
+                        编辑
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || archived}
+                        onClick={() => void runAction(item, "test")}
+                      >
+                        <FlaskConical className="size-3.5" />
+                        测试
+                      </Button>
+                      {!archived && (
+                        <Switch
+                          checked={item.enabled}
+                          disabled={busy}
+                          aria-label={`${item.enabled ? "禁用" : "启用"}通道 ${item.name}`}
+                          onCheckedChange={() =>
+                            void runAction(
+                              item,
+                              item.enabled ? "disable" : "enable",
+                            )
+                          }
+                        />
+                      )}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="更多操作"
+                          >
+                            <MoreHorizontal />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            disabled={busy || archived}
+                            onClick={() => void runAction(item, "clone")}
+                          >
+                            <Copy />
+                            克隆通道
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            destructive
+                            disabled={busy || archived}
+                            onClick={() => void runAction(item, "archive")}
+                          >
+                            <Archive />
+                            归档通道
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
+      ) : (
+        <form onSubmit={saveChannel} noValidate className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>基础信息</CardTitle>
+              <CardDescription>命名通道并选择目标通知服务商</CardDescription>
+            </CardHeader>
+            <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="channel-name">通道名称 *</Label>
+                <Input
+                  id="channel-name"
+                  maxLength={128}
+                  value={name}
+                  placeholder="例如：生产告警飞书群"
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="channel-provider">服务提供方 *</Label>
+                <NativeSelect
+                  id="channel-provider"
+                  value={selectedType}
+                  disabled={loading || Boolean(editing)}
+                  onChange={(e) => handleProviderChange(e.target.value)}
+                >
+                  <option value="">选择服务提供方</option>
+                  {providers.map((item) => (
+                    <option key={item.type} value={item.type}>
+                      {item.display_name}
+                    </option>
+                  ))}
+                </NativeSelect>
+                {selectedProvider && (
+                  <p className="text-xs text-muted-foreground">
+                    {selectedProvider.description} ·{" "}
+                    <span className="font-mono">
+                      v{selectedProvider.schema_version}
+                    </span>
+                  </p>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {selectedProvider && (
+            <>
+              <DynamicForm
+                ref={formRef}
+                schema={selectedProvider.form}
+                value={config}
+                onChange={setConfig}
+                setSecrets={setSecrets}
+                clearSecretKeys={clearSecretKeys}
+                onToggleSecretClear={toggleClearSecret}
+              />
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>投递策略</CardTitle>
+                  <CardDescription>
+                    控制此通道的发送速率、并发度、请求超时和最大尝试次数。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ch-rps">每秒速率</Label>
+                    <Input
+                      id="ch-rps"
+                      type="number"
+                      min={0.01}
+                      step={0.01}
+                      required
+                      className="font-mono tabular-nums"
+                      value={ratePerSecond}
+                      onChange={(e) => setRatePerSecond(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ch-burst">突发额度</Label>
+                    <Input
+                      id="ch-burst"
+                      type="number"
+                      min={1}
+                      required
+                      className="font-mono tabular-nums"
+                      value={burst}
+                      onChange={(e) => setBurst(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ch-concurrency">最大并发</Label>
+                    <Input
+                      id="ch-concurrency"
+                      type="number"
+                      min={1}
+                      max={64}
+                      required
+                      className="font-mono tabular-nums"
+                      value={maxConcurrency}
+                      onChange={(e) =>
+                        setMaxConcurrency(Number(e.target.value))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ch-timeout">请求超时（毫秒）</Label>
+                    <Input
+                      id="ch-timeout"
+                      type="number"
+                      min={1000}
+                      max={120000}
+                      step={1000}
+                      required
+                      className="font-mono tabular-nums"
+                      value={timeoutMS}
+                      onChange={(e) => setTimeoutMS(Number(e.target.value))}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="ch-attempts">最大尝试次数</Label>
+                    <Input
+                      id="ch-attempts"
+                      type="number"
+                      min={1}
+                      max={32}
+                      required
+                      className="font-mono tabular-nums"
+                      value={maxAttempts}
+                      onChange={(e) => setMaxAttempts(Number(e.target.value))}
+                    />
+                  </div>
+                </CardContent>
+              </Card>
+            </>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setMode("list")}
+            >
+              取消
+            </Button>
+            <Button type="submit" disabled={busy || !selectedProvider}>
+              {busy ? <Loader2 className="animate-spin" /> : <Save />}
+              {busy ? "保存中..." : "保存通道"}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {/* Disable Channel Dialog */}
+      <Dialog
+        open={Boolean(pendingDisable)}
+        onOpenChange={(open) => {
+          if (!open) closeDisableDialog();
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <p className="font-mono text-[11px] text-muted-foreground uppercase">
+              投递控制
+            </p>
+            <DialogTitle>停用 {pendingDisable?.name}</DialogTitle>
+            <DialogDescription>
+              确认停用后对当前队列中待发送任务的处理策略。
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={confirmDisable} className="mt-2 space-y-4">
+            <ErrorAlert message={disableError} />
+
+            <dl
+              aria-busy={disableLoading}
+              className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border bg-muted/30"
+            >
+              <div className="px-3 py-2.5 text-center">
+                <dt className="text-[11px] text-muted-foreground">等待发送</dt>
+                <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                  {disableLoading ? "…" : disableSummary.pending_retry_count}
+                </dd>
+              </div>
+              <div className="px-3 py-2.5 text-center">
+                <dt className="text-[11px] text-muted-foreground">正在发送</dt>
+                <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                  {disableLoading ? "…" : disableSummary.processing_count}
+                </dd>
+              </div>
+              <div className="px-3 py-2.5 text-center">
+                <dt className="text-[11px] text-muted-foreground">测试任务</dt>
+                <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                  {disableLoading ? "…" : disableSummary.test_pending_count}
+                </dd>
+              </div>
+            </dl>
+
+            <fieldset className="space-y-2">
+              <legend className="text-xs font-medium text-foreground">
+                如何处理等待发送的普通任务
+              </legend>
+              {(
+                [
+                  {
+                    value: "cancel",
+                    title: "取消待发送任务",
+                    desc: "推荐。避免恢复通道后补发已经过期的通知。",
+                  },
+                  {
+                    value: "retain",
+                    title: "保留待发送任务",
+                    desc: "重新启用后，这些历史通知会继续发送。",
+                  },
+                ] as const
+              ).map((option) => (
+                <label
+                  key={option.value}
+                  className={cn(
+                    "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors",
+                    pendingPolicy === option.value
+                      ? "border-foreground bg-muted/40"
+                      : "border-border hover:bg-muted/20",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="pending-policy"
+                    value={option.value}
+                    checked={pendingPolicy === option.value}
+                    onChange={() => setPendingPolicy(option.value)}
+                    className="mt-0.5 accent-zinc-900 dark:accent-zinc-100"
+                  />
+                  <div>
+                    <p className="text-sm font-medium text-foreground">
+                      {option.title}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {option.desc}
+                    </p>
+                  </div>
+                </label>
+              ))}
+            </fieldset>
+
+            {disableSummary.processing_count > 0 && (
+              <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                正在发送的任务不会被强制中断，将按当前结果完成。
+              </p>
+            )}
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={closeDisableDialog}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={busy || disableLoading}
+              >
+                {busy ? "处理中..." : "确认停用"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}

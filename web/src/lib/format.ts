@@ -1,0 +1,112 @@
+const dateFormatter = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "medium",
+});
+
+export function formatDate(value?: string | number | null) {
+  return value ? dateFormatter.format(new Date(value)) : "-";
+}
+
+export function formatBytes(value: number) {
+  if (value < 1024) return `${value} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let amount = value / 1024;
+  let index = 0;
+  while (amount >= 1024 && index < units.length - 1) {
+    amount /= 1024;
+    index++;
+  }
+  return `${amount.toFixed(1)} ${units[index]}`;
+}
+
+export function datetimeLocalFromMillis(value: unknown) {
+  const millis = Number(value);
+  if (!Number.isFinite(millis) || millis <= 0) return "";
+  const date = new Date(millis);
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function millisFromDatetimeLocal(value: string) {
+  if (!value) return "";
+  const millis = new Date(value).getTime();
+  return Number.isFinite(millis) ? String(millis) : "";
+}
+
+const statusLabels: Record<string, string> = {
+  accepted: "已接收",
+  aggregated: "已汇总",
+  cancelled: "已取消",
+  completed: "已完成",
+  critical: "严重",
+  dead: "死信",
+  debug: "调试",
+  degraded: "降级",
+  error: "异常",
+  failed: "失败",
+  flushed: "已输出",
+  healthy: "正常",
+  info: "信息",
+  no_route: "未匹配路由",
+  open: "开放",
+  partial: "部分完成",
+  pending: "等待中",
+  processing: "处理中",
+  retry: "等待重试",
+  routed: "已路由",
+  skipped: "已跳过",
+  succeeded: "成功",
+  success: "成功",
+  unknown: "未知",
+  warning: "警告",
+};
+
+export function displayStatus(value: string) {
+  return statusLabels[value] ?? value;
+}
+
+export type SemanticTone = "success" | "warning" | "danger" | "info" | "neutral";
+
+export function statusTone(value: string): SemanticTone {
+  switch (value) {
+    case "succeeded":
+    case "success":
+    case "completed":
+    case "healthy":
+    case "flushed":
+    case "enabled":
+    case "active":
+      return "success";
+    case "warning":
+    case "pending":
+    case "retry":
+    case "degraded":
+    case "partial":
+    case "disabled":
+    case "expired":
+    case "no_route":
+      return "warning";
+    case "error":
+    case "failed":
+    case "dead":
+    case "critical":
+    case "revoked":
+      return "danger";
+    case "processing":
+    case "info":
+    case "routed":
+    case "accepted":
+    case "aggregated":
+    case "open":
+      return "info";
+    default:
+      return "neutral";
+  }
+}
+
+export function truncateText(value = "", maxLength = 64) {
+  const chars = Array.from(value.trim());
+  return chars.length > maxLength
+    ? `${chars.slice(0, maxLength).join("")}…`
+    : chars.join("");
+}

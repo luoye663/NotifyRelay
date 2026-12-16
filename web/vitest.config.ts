@@ -1,10 +1,17 @@
-import { configDefaults, defineConfig } from "vitest/config";
-import vue from "@vitejs/plugin-vue";
+import path from "node:path";
+import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [react()],
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+    },
+  },
   test: {
     environment: "jsdom",
-    exclude: [...configDefaults.exclude, "tests/e2e/**"],
+    globals: true,
+    setupFiles: ["./src/test/setup.ts"],
   },
 });

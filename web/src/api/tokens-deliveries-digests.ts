@@ -1,0 +1,212 @@
+import { apiRequest, toQuery } from "./client";
+
+export type TokenScope =
+  | "messages:send"
+  | "messages:read:self"
+  | "messages:send:direct"
+  | "messages:send:routes-and-direct";
+
+export const TOKEN_SCOPES: Array<{
+  value: TokenScope;
+  name: string;
+  description: string;
+}> = [
+  {
+    value: "messages:send",
+    name: "发送消息",
+    description: "提交消息并通过路由规则选择投递目标。",
+  },
+  {
+    value: "messages:read:self",
+    name: "查询消息状态",
+    description: "只可查询由此令牌创建的消息及处理状态。",
+  },
+  {
+    value: "messages:send:direct",
+    name: "直接投递",
+    description: "绕过路由，直接投递到下方允许的通知通道。",
+  },
+  {
+    value: "messages:send:routes-and-direct",
+    name: "直接投递并应用路由",
+    description: "直接投递时还可同时匹配路由规则，需要发送与直接投递权限。",
+  },
+];
+
+export function scopeName(scope: TokenScope) {
+  return TOKEN_SCOPES.find((item) => item.value === scope)?.name ?? scope;
+}
+
+export interface APIToken {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: TokenScope[];
+  allowed_channel_ids: string[];
+  default_route_key: string;
+  reject_if_no_route: boolean;
+  rate_per_second: number;
+  burst: number;
+  enabled: boolean;
+  expires_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+  revoked_at: string | null;
+}
+
+export interface TokenInput {
+  name: string;
+  scopes: TokenScope[];
+  allowed_channel_ids: string[];
+  default_route_key: string;
+  reject_if_no_route: boolean;
+  rate_per_second: number;
+  burst: number;
+  enabled?: boolean;
+  expires_at: string | null;
+}
+
+export const tokenAPI = {
+  list: () => apiRequest<{ items: APIToken[] }>("/api-tokens"),
+  create: (input: TokenInput) =>
+    apiRequest<APIToken & { token: string }>("/api-tokens", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  update: (id: string, input: TokenInput) =>
+    apiRequest<{ updated: boolean }>(`/api-tokens/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  rotate: (id: string) =>
+    apiRequest<{ token: string }>(`/api-tokens/${id}/rotate`, {
+      method: "POST",
+      body: "{}",
+    }),
+  revoke: (id: string) =>
+    apiRequest<{ revoked: boolean }>(`/api-tokens/${id}/revoke`, {
+      method: "POST",
+      body: "{}",
+    }),
+  remove: (id: string) =>
+    apiRequest<{ deleted: boolean }>(`/api-tokens/${id}`, {
+      method: "DELETE",
+    }),
+};
+
+export interface Attempt {
+  id: string;
+  attempt_no: number;
+  started_at: string;
+  finished_at?: string;
+  duration_ms?: number;
+  outcome: string;
+  retryable?: boolean;
+  retry_after_ms?: number;
+  http_status?: number;
+  provider_code?: string;
+  provider_message_id?: string;
+  error_message?: string;
+}
+
+export interface Delivery {
+  id: string;
+  message_id: string;
+  channel_id: string;
+  channel_name: string;
+  provider_type: string;
+  kind: string;
+  status: string;
+  replay_of_delivery_id?: string;
+  attempt_count: number;
+  max_attempts: number;
+  retry_policy_id: string;
+  available_at: string;
+  first_attempt_at?: string;
+  completed_at?: string;
+  created_at: string;
+  updated_at: string;
+  last_error_code?: string;
+  last_error_message?: string;
+  last_http_status?: number;
+  attempts?: Attempt[];
+}
+
+export const deliveryAPI = {
+  list: (
+    dead = false,
+    filters: Record<string, string> = {},
+    signal?: AbortSignal,
+  ) =>
+    apiRequest<{ items: Delivery[]; next_cursor?: string }>(
+      `${dead ? "/dead-letters" : "/deliveries"}${toQuery({ ...filters, limit: 20 })}`,
+      signal ? { signal } : undefined,
+    ),
+  get: (id: string, signal?: AbortSignal) =>
+    apiRequest<Delivery>(`/deliveries/${id}`, signal ? { signal } : undefined),
+  action: (id: string, action: "retry-now" | "replay" | "cancel") =>
+    apiRequest<Record<string, unknown>>(`/deliveries/${id}/${action}`, {
+      method: "POST",
+      body: "{}",
+    }),
+  batch: (ids: string[], action: "replay" | "cancel") =>
+    apiRequest<Record<string, unknown>>(`/dead-letters/${action}-batch`, {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+};
+
+export interface DigestSample {
+  id: string;
+  title: string;
+  content: string;
+  level: string;
+  source: string;
+  scheduled_at: string;
+}
+
+export interface DigestBucket {
+  id: string;
+  route_target_id: string;
+  channel_id: string;
+  channel_name: string;
+  template_id: string;
+  aggregation_key: string;
+  status: string;
+  last_error?: string;
+  output_message_id?: string;
+  output_delivery_id?: string;
+  window_start: string;
+  window_end: string;
+  item_count: number;
+  stored_count: number;
+  dropped_count: number;
+  max_items: number;
+  items?: DigestSample[];
+}
+
+export interface DigestDashboard {
+  raw_item_count: number;
+  output_deliveries: number;
+  compression_ratio: number;
+}
+
+export const digestAPI = {
+  list: (status = "", signal?: AbortSignal) =>
+    apiRequest<{ items: DigestBucket[] }>(
+      `/digest-buckets${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+      signal ? { signal } : undefined,
+    ),
+  get: (id: string, signal?: AbortSignal) =>
+    apiRequest<DigestBucket>(
+      `/digest-buckets/${id}`,
+      signal ? { signal } : undefined,
+    ),
+  action: (id: string, action: "close" | "retry") =>
+    apiRequest<Record<string, boolean>>(`/digest-buckets/${id}/${action}`, {
+      method: "POST",
+      body: "{}",
+    }),
+  dashboard: () => apiRequest<DigestDashboard>("/dashboard/digests"),
+};

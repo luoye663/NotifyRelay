@@ -52,4 +52,4 @@ Respect `Retry-After` on `429` and `503`. A `202` response does not mean provide
 
 ## Administrator API
 
-The administrator API covers setup/authentication, sessions, API tokens, provider definitions, channels and tests, templates and preview, routing and match tests, messages, deliveries/dead letters/replay, digest buckets, dashboard, settings, audit logs, server-sent events, maintenance, and backups. Pagination cursors are opaque; do not parse or construct them. Regenerate frontend types with `make api-generate` after intentional OpenAPI changes and use `make api-check` to verify consistency.
+The administrator API covers setup/authentication, sessions, API tokens, provider definitions, channels and tests, templates and preview, routing and match tests, messages, deliveries/dead letters/replay, digest buckets, dashboard, settings, audit logs, server-sent events, maintenance, and backups. Pagination cursors are opaque; do not parse or construct them.

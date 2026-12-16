@@ -11,7 +11,7 @@ NotifyRelay 是一个自托管的通知中继服务。它将应用提交的消�
 
 ## 运行环境
 
-- Go 1.26.x（仓库锁定为 1.26.6）
+- Go 1.27.x（仓库锁定为 1.27.5）
 - Node.js 24 LTS
 - 通过 Corepack 使用 pnpm 11.5.1
 
@@ -348,8 +348,6 @@ make lint
 make test
 make test-race
 make web-test
-make api-generate
-make e2e
 make check
 make build
 ```
