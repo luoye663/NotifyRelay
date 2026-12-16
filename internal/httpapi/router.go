@@ -3,9 +3,11 @@ package httpapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/NotifyRelay/internal/auth"
@@ -16,6 +18,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/httpapi/admin"
 	appmiddleware "github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
 	publicapi "github.com/luoye663/NotifyRelay/internal/httpapi/public"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/maintenance"
@@ -35,6 +38,7 @@ type Readiness interface {
 type Config struct {
 	BindLoopback bool
 	SetupToken   string
+	MetricsToken string
 }
 
 type Dependencies struct {
@@ -75,7 +79,7 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 		writeStatus(w, http.StatusOK, "ready")
 	})
 	if deps.Metrics != nil {
-		router.Handle("/metrics", deps.Metrics.Handler())
+		router.Handle("/metrics", protectMetrics(config.MetricsToken, deps.Metrics.Handler()))
 	}
 	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics, Runtime: deps.Runtime}).Routes())
 	if deps.Ingest != nil {
@@ -84,6 +88,24 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	router.NotFound(webui.Handler().ServeHTTP)
 
 	return router
+}
+
+func protectMetrics(expectedToken string, next http.Handler) http.Handler {
+	token := strings.TrimSpace(expectedToken)
+	if token == "" {
+		return next
+	}
+	expected := []byte(token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		scheme, provided, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(provided), expected) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Metrics 鉴权失败", nil)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writeStatus(w http.ResponseWriter, status int, value string) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -65,6 +66,7 @@ func (h *Handler) simplePush(w http.ResponseWriter, r *http.Request) {
 	}
 	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, "")
 	if ok {
+		w.Header().Set("Location", "/api/v1/messages/"+result.Messages[0].MessageID)
 		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
 	}
 }
@@ -114,11 +116,18 @@ func decodeSimplePush(w http.ResponseWriter, r *http.Request) (url.Values, bool)
 }
 
 func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request, parameterToken string) (auth.APIToken, bool) {
+	ip := auth.RequestClientIP(r)
+	if limited, retryAfter := h.auth.APITokenAuthRateLimited(ip); limited {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "认证失败次数过多，请稍后重试", nil)
+		return auth.APIToken{}, false
+	}
 	value := parameterToken
 	authorization := r.Header.Get("Authorization")
 	if authorization != "" {
 		scheme, bearerToken, ok := strings.Cut(authorization, " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || bearerToken == "" {
+			h.auth.RecordAPITokenAuthFailure(ip)
 			response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "API Token 无效", nil)
 			return auth.APIToken{}, false
 		}
@@ -133,6 +142,7 @@ func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request,
 		if errors.Is(err, auth.ErrScope) {
 			response.Error(w, r, http.StatusForbidden, "SCOPE_DENIED", "API Token 权限不足", nil)
 		} else {
+			h.auth.RecordAPITokenAuthFailure(ip)
 			response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "API Token 无效", nil)
 		}
 		return auth.APIToken{}, false
@@ -145,6 +155,12 @@ func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	headerKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	bodyKey := strings.TrimSpace(input.IdempotencyKey)
+	if headerKey != "" && bodyKey != "" && headerKey != bodyKey {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "Idempotency-Key 请求头与请求体 idempotency_key 不一致", nil)
+		return
+	}
 	token, _ := auth.APITokenFromContext(r.Context())
 	if input.RouteKey == "" {
 		input.RouteKey = token.DefaultRouteKey
@@ -152,8 +168,9 @@ func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, token, 1) {
 		return
 	}
-	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, r.Header.Get("Idempotency-Key"))
+	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, headerKey)
 	if ok {
+		w.Header().Set("Location", "/api/v1/messages/"+result.Messages[0].MessageID)
 		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
 	}
 }
@@ -188,12 +205,11 @@ func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.Mess
 		return ingest.MessageInput{}, false
 	}
 	allowed := map[string]bool{
-		"title":             true,
-		"route_key":         true,
-		"level":             true,
-		"source":            true,
-		"content_format":    true,
-		"also_apply_routes": true,
+		"title":          true,
+		"route_key":      true,
+		"level":          true,
+		"source":         true,
+		"content_format": true,
 	}
 	for key, items := range values {
 		if !allowed[key] || len(items) != 1 {
@@ -232,6 +248,13 @@ func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.Mess
 	}, true
 }
 func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
+	if contentType := strings.TrimSpace(r.Header.Get("Content-Type")); contentType != "" {
+		mediaType, _, err := mime.ParseMediaType(contentType)
+		if err != nil || mediaType != "application/json" {
+			response.Error(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "批量接口仅支持 application/json", nil)
+			return
+		}
+	}
 	var request struct {
 		Atomic   *bool                 `json:"atomic"`
 		Messages []ingest.MessageInput `json:"messages"`
@@ -261,21 +284,33 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	token, _ := auth.APITokenFromContext(r.Context())
 	item, err := h.writer.Status(r.Context(), token.ID, chi.URLParam(r, "id"))
 	if err != nil {
-		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "消息不存在", nil)
+		if errors.Is(err, ingest.ErrNotFound) {
+			response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "消息不存在", nil)
+			return
+		}
+		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误", nil)
 		return
 	}
 	response.JSON(w, r, http.StatusOK, item)
 }
 func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.APIToken, inputs []ingest.MessageInput, headerKey string) (ingest.Result, bool) {
 	resultCh := make(chan ingest.Result, 1)
-	also, rerr := strconv.ParseBool(r.URL.Query().Get("also_apply_routes"))
-	if r.URL.Query().Get("also_apply_routes") == "" {
-		also = false
-		rerr = nil
-	}
-	if rerr != nil {
-		response.Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "also_apply_routes 不合法", nil)
-		return ingest.Result{}, false
+	rawAlso := r.URL.Query().Get("also_apply_routes")
+	hasQueryAlso := rawAlso != ""
+	also := false
+	if hasQueryAlso {
+		parsed, rerr := strconv.ParseBool(rawAlso)
+		if rerr != nil {
+			response.Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "also_apply_routes 不合法", nil)
+			return ingest.Result{}, false
+		}
+		also = parsed
+		for _, input := range inputs {
+			if input.AlsoApplyRoutes != nil && *input.AlsoApplyRoutes != also {
+				response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "also_apply_routes 查询参数与请求体不一致", nil)
+				return ingest.Result{}, false
+			}
+		}
 	}
 	command := ingest.Command{Auth: token, Inputs: inputs, Atomic: true, Options: ingest.Options{AlsoApplyRoutes: also}, RequestID: appmiddleware.RequestIDFromContext(r.Context()), HeaderIdempotencyKey: strings.TrimSpace(headerKey), ResultCh: resultCh}
 	if err := h.writer.Submit(command); err != nil {
@@ -295,10 +330,21 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.APIT
 	}
 }
 func (h *Handler) allow(w http.ResponseWriter, r *http.Request, token auth.APIToken, cost int) bool {
-	if h.limiter.Allow(token.ID, token.RatePerSecond, token.Burst, cost, h.clock.Now()) {
+	allowed, burstExceeded, remaining, retryAfter := h.limiter.Allow(token.ID, token.RatePerSecond, token.Burst, cost, h.clock.Now())
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(token.Burst))
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(max(0, remaining)))
+	if allowed {
 		return true
 	}
-	w.Header().Set("Retry-After", "1")
+	if burstExceeded {
+		response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "请求消息数量超过 API Token 单次突发上限", map[string]string{
+			"reason": "burst_exceeded",
+			"burst":  strconv.Itoa(token.Burst),
+			"cost":   strconv.Itoa(cost),
+		})
+		return false
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "API Token 请求频率过高", nil)
 	return false
 }
@@ -355,7 +401,7 @@ type tokenLimiter struct {
 }
 
 func newTokenLimiter() *tokenLimiter { return &tokenLimiter{items: map[string]bucket{}} }
-func (l *tokenLimiter) Allow(id string, rate float64, burst, cost int, now time.Time) bool {
+func (l *tokenLimiter) Allow(id string, rate float64, burst, cost int, now time.Time) (allowed, burstExceeded bool, remaining, retryAfterSec int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	item, ok := l.items[id]
@@ -365,11 +411,19 @@ func (l *tokenLimiter) Allow(id string, rate float64, burst, cost int, now time.
 		item.tokens = min(float64(burst), item.tokens+now.Sub(item.updated).Seconds()*rate)
 		item.updated = now
 	}
+	if cost > burst {
+		l.items[id] = item
+		return false, true, int(math.Floor(item.tokens)), 0
+	}
 	if item.tokens < float64(cost) {
 		l.items[id] = item
-		return false
+		wait := 1
+		if rate > 0 {
+			wait = max(1, int(math.Ceil((float64(cost)-item.tokens)/rate)))
+		}
+		return false, false, int(math.Floor(item.tokens)), wait
 	}
 	item.tokens -= float64(cost)
 	l.items[id] = item
-	return true
+	return true, false, int(math.Floor(item.tokens)), 0
 }

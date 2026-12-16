@@ -32,6 +32,8 @@ Downgrades are not supported after a newer migration has been applied. Restore a
 
 Prometheus scrapes `/metrics`. Alert on sustained non-2xx request rates, ingest depth, retries/dead deliveries, oldest queue age, blocked channels, SQLite busy events, WAL growth, open digest growth, and disk free space. Critical storage protection activates when DB plus WAL reaches `max_database_bytes`, either free-space minimum is crossed, or the filesystem probe fails. Ingest, readiness, Dashboard, logs, and `system.warning` use the same cached snapshot and rule.
 
+To avoid exposing `/metrics` publicly through a reverse proxy, either restrict `location = /metrics` to internal IPs at the proxy or set `APP_METRICS_TOKEN` (`--metrics-token`) so `/metrics` requires `Authorization: Bearer <token>` (supported natively in Prometheus via `authorization.credentials` / `authorization.credentials_file`).
+
 ## Maintenance
 
 The service runs `PRAGMA wal_checkpoint(PASSIVE)` every five minutes and during graceful shutdown. It runs `PRAGMA optimize` daily. It never runs online full `VACUUM`.

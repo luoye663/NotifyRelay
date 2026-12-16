@@ -47,7 +47,7 @@ func RequestID(generator ids.Generator, logger *slog.Logger) func(http.Handler) 
 				generated, err := generator.New()
 				if err != nil {
 					logger.Error("request ID generation failed", "component", "http", "error_code", "REQUEST_ID_GENERATION_FAILED")
-					writeError(w, http.StatusInternalServerError, "internal server error")
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误")
 					return
 				}
 				requestID = generated
@@ -70,7 +70,7 @@ func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 						"error_code", "HTTP_PANIC",
 						"stack", string(debug.Stack()),
 					)
-					writeError(w, http.StatusInternalServerError, "internal server error")
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误")
 				}
 			}()
 			next.ServeHTTP(w, r)
@@ -141,8 +141,14 @@ func (w *responseWriter) Flush() {
 	}
 }
 
-func writeError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
+func writeError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]string{
+			"code":    code,
+			"message": message,
+		},
+		"request_id": RequestIDFromContext(r.Context()),
+	})
 }

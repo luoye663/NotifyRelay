@@ -169,7 +169,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 		return errors.Join(fmt.Errorf("timezone: %w", err), listener.Close(), database.Close())
 	}
 	application, err := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, templateLocation, cfg.AllowPrivateWebhookTargets, httpapi.Config{
-		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken,
+		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken, MetricsToken: cfg.MetricsToken,
 	})
 	if err != nil {
 		return errors.Join(fmt.Errorf("initialize application: %w", err), listener.Close(), database.Close())

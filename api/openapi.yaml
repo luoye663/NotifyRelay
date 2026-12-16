@@ -752,9 +752,23 @@ paths:
   /api/v1/messages:
     post:
       operationId: ingestMessage
-      description: Submit a message as application/json or text/plain. In text/plain mode, the raw request body is the message content, and title, route_key, level, source, and content_format may be supplied via URL query parameters (preferred) or X-Title, X-Route-Key, X-Level, X-Source, and X-Content-Format headers.
+      description: Submit a message as application/json or text/plain. In text/plain mode, the raw request body is the message content, and title, route_key, level, source, and content_format may be supplied via URL query parameters (preferred, especially for non-ASCII titles) or X-Title, X-Route-Key, X-Level, X-Source, and X-Content-Format headers.
       security: [{ bearerAuth: [] }]
       parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 256 } }
+        - { name: X-Title, in: header, schema: { type: string, maxLength: 256 } }
+        - { name: X-Route-Key, in: header, schema: { type: string, maxLength: 256 } }
+        - name: X-Level
+          in: header
+          schema:
+            type: string
+            enum: [debug, info, success, warning, error, critical]
+        - { name: X-Source, in: header, schema: { type: string, maxLength: 256 } }
+        - name: X-Content-Format
+          in: header
+          schema:
+            type: string
+            enum: [text, markdown]
         - { name: title, in: query, schema: { type: string, maxLength: 256 } }
         - {
             name: route_key,
@@ -772,11 +786,20 @@ paths:
           schema:
             type: string
             enum: [text, markdown]
-        - { name: also_apply_routes, in: query, schema: { type: boolean } }
+        - {
+            name: also_apply_routes,
+            in: query,
+            description: Deprecated in favor of MessageInput.also_apply_routes in JSON body; kept for backward compatibility.,
+            schema: { type: boolean },
+          }
       requestBody: { $ref: "#/components/requestBodies/Message" }
       responses:
-        "202": { $ref: "#/components/responses/Success" }
+        "202": { $ref: "#/components/responses/MessageAccepted" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
@@ -784,11 +807,21 @@ paths:
   /api/v1/messages/batch:
     post:
       operationId: ingestMessageBatch
+      description: Submit 1 to 500 messages atomically in a single JSON request.
       security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: also_apply_routes, in: query, schema: { type: boolean } }
+      requestBody: { $ref: "#/components/requestBodies/MessageBatch" }
       responses:
-        "202": { $ref: "#/components/responses/Success" }
+        "202": { $ref: "#/components/responses/BatchAccepted" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
   /api/v1/messages/{id}:
     get:
@@ -796,8 +829,11 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: "#/components/parameters/ID" }]
       responses:
-        "200": { $ref: "#/components/responses/Success" }
+        "200": { $ref: "#/components/responses/MessageStatus" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /api/v1/push:
     get:
       operationId: simplePushGet
@@ -816,7 +852,7 @@ paths:
             schema: { type: string, maxLength: 256 },
           }
       responses:
-        "202": { $ref: "#/components/responses/Success" }
+        "202": { $ref: "#/components/responses/MessageAccepted" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -829,10 +865,11 @@ paths:
       security: [{ bearerAuth: [] }, {}]
       requestBody: { $ref: "#/components/requestBodies/SimplePushForm" }
       responses:
-        "202": { $ref: "#/components/responses/Success" }
+        "202": { $ref: "#/components/responses/MessageAccepted" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
@@ -1027,6 +1064,21 @@ components:
             type: string
             minLength: 1
             maxLength: 65536
+    MessageBatch:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [atomic, messages]
+            properties:
+              atomic: { type: boolean, const: true }
+              messages:
+                type: array
+                minItems: 1
+                maxItems: 500
+                items: { $ref: "#/components/schemas/MessageInput" }
   schemas:
     SystemSettings:
       type: object
@@ -1157,18 +1209,19 @@ components:
         retention_hours: { type: integer, minimum: 1 }
     MessageInput:
       type: object
+      additionalProperties: false
       required: [content]
       properties:
         title: { type: string, maxLength: 256 }
-        content: { type: string, maxLength: 65536 }
+        content: { type: string, minLength: 1, maxLength: 65536 }
         content_format: { type: string, enum: [text, markdown] }
         level:
           {
             type: string,
             enum: [debug, info, success, warning, error, critical],
           }
-        source: { type: string }
-        route_key: { type: string }
+        source: { type: string, maxLength: 256 }
+        route_key: { type: string, maxLength: 256 }
         url: { type: string, format: uri, maxLength: 2048 }
         tags:
           { type: array, maxItems: 32, items: { type: string, maxLength: 64 } }
@@ -1177,6 +1230,73 @@ components:
         scheduled_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
         channel_ids: { type: array, uniqueItems: true, items: { type: string } }
+        also_apply_routes: { type: boolean }
+    MessageResult:
+      type: object
+      required:
+        [message_id, status, delivery_count, digest_target_count, deduplicated]
+      properties:
+        message_id: { type: string }
+        status:
+          type: string
+          enum:
+            [
+              accepted,
+              routed,
+              aggregated,
+              no_route,
+              completed,
+              partial,
+              failed,
+              cancelled,
+            ]
+        delivery_count: { type: integer, minimum: 0 }
+        digest_target_count: { type: integer, minimum: 0 }
+        deduplicated: { type: boolean }
+    DeliverySummary:
+      type: object
+      required:
+        [pending, processing, retry, succeeded, dead, cancelled, skipped]
+      properties:
+        pending: { type: integer, minimum: 0 }
+        processing: { type: integer, minimum: 0 }
+        retry: { type: integer, minimum: 0 }
+        succeeded: { type: integer, minimum: 0 }
+        dead: { type: integer, minimum: 0 }
+        cancelled: { type: integer, minimum: 0 }
+        skipped: { type: integer, minimum: 0 }
+    MessageStatus:
+      type: object
+      required:
+        [
+          message_id,
+          status,
+          delivery_count,
+          delivery_summary,
+          digest_target_count,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        message_id: { type: string }
+        status:
+          type: string
+          enum:
+            [
+              accepted,
+              routed,
+              aggregated,
+              no_route,
+              completed,
+              partial,
+              failed,
+              cancelled,
+            ]
+        delivery_count: { type: integer, minimum: 0 }
+        delivery_summary: { $ref: "#/components/schemas/DeliverySummary" }
+        digest_target_count: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
     Route:
       type: object
       required: [name, priority, enabled, stop_on_match, match, targets]
@@ -1425,6 +1545,53 @@ components:
         op: { type: string, enum: [equals, not_equals, in] }
         value: {}
   responses:
+    MessageAccepted:
+      description: Message persisted and queued for asynchronous delivery
+      headers:
+        X-Request-ID: { schema: { type: string } }
+        Location: { schema: { type: string } }
+        X-RateLimit-Limit: { schema: { type: integer } }
+        X-RateLimit-Remaining: { schema: { type: integer } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, request_id]
+            properties:
+              data: { $ref: "#/components/schemas/MessageResult" }
+              request_id: { type: string }
+    BatchAccepted:
+      description: Message batch atomically persisted and queued for asynchronous delivery
+      headers:
+        X-Request-ID: { schema: { type: string } }
+        X-RateLimit-Limit: { schema: { type: integer } }
+        X-RateLimit-Remaining: { schema: { type: integer } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, request_id]
+            properties:
+              data:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/MessageResult" }
+              request_id: { type: string }
+    MessageStatus:
+      description: Status of a message created by the caller token
+      headers:
+        X-Request-ID: { schema: { type: string } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, request_id]
+            properties:
+              data: { $ref: "#/components/schemas/MessageStatus" }
+              request_id: { type: string }
     Success:
       description: Successful response
       headers:

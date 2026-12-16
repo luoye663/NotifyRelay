@@ -169,7 +169,12 @@ server {
         proxy_read_timeout 3600s;
     }
 
-    # 3. 页面与 API
+    # 3. 监控指标端点：默认禁止公网访问（如需外部 Prometheus 抓取，可放行指定内网 IP 或配置 APP_METRICS_TOKEN）
+    location = /metrics {
+        deny all;
+    }
+
+    # 4. 页面与 API
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
@@ -326,7 +331,7 @@ notifyd backup verify ./backup.db                              # 校验备份完
 
 - `/healthz`：进程存活检查
 - `/readyz`：就绪检查（含 SQLite 读写与存储空间检查）
-- `/metrics`：Prometheus 监控指标
+- `/metrics`：Prometheus 监控指标（公网部署时建议在反向代理限制访问或通过 `APP_METRICS_TOKEN` 开启 Bearer 鉴权）
 - `/api/v1`：消息接入接口
 - `/api/admin/v1`：管理端接口
 

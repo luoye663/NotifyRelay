@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,13 +14,26 @@ import (
 
 func TestRecoverer(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	handler := Recoverer(logger)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	handler := RequestID(ids.Fixed("req-panic-1"), logger)(Recoverer(logger)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("test panic")
-	}))
+	})))
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/panic", nil))
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
+	}
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("recoverer returned invalid error envelope: %v body=%s", err, recorder.Body.String())
+	}
+	if envelope.Error.Code != "INTERNAL_ERROR" || envelope.Error.Message == "" || envelope.RequestID != "req-panic-1" {
+		t.Fatalf("unexpected envelope: %+v", envelope)
 	}
 }
 

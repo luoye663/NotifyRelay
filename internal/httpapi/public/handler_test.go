@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -430,6 +431,7 @@ func TestPlainTextMessageValidationAndErrors(t *testing.T) {
 	}{
 		{name: "empty body", path: "/messages?route_key=immediate", contentType: "text/plain", body: "", wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
 		{name: "unknown query param", path: "/messages?foo=bar", contentType: "text/plain", body: "hello", wantStatus: http.StatusBadRequest, wantCode: "INVALID_QUERY"},
+		{name: "also_apply_routes rejected in plain text", path: "/messages?also_apply_routes=true", contentType: "text/plain", body: "hello", wantStatus: http.StatusBadRequest, wantCode: "INVALID_QUERY"},
 		{name: "duplicate query param", path: "/messages?title=a&title=b", contentType: "text/plain", body: "hello", wantStatus: http.StatusBadRequest, wantCode: "INVALID_QUERY"},
 		{name: "invalid level", path: "/messages?level=fatal&route_key=immediate", contentType: "text/plain", body: "hello", wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
 		{name: "invalid content_format", path: "/messages?content_format=html&route_key=immediate", contentType: "text/plain", body: "hello", wantStatus: http.StatusUnprocessableEntity, wantCode: "VALIDATION_FAILED"},
@@ -448,6 +450,190 @@ func TestPlainTextMessageValidationAndErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestJSONEmptyContentAndIdempotencyKeyConflict(t *testing.T) {
+	handler, _, token := newHTTPIngestHarness(t, 1000)
+
+	empty := performPublicRequest(handler, token, "/messages", []byte(`{"title":"only title"}`), "")
+	if empty.Code != http.StatusUnprocessableEntity || !strings.Contains(empty.Body.String(), `"code":"VALIDATION_FAILED"`) {
+		t.Fatalf("empty content status=%d body=%s", empty.Code, empty.Body.String())
+	}
+
+	mismatch := performPublicRequest(handler, token, "/messages", []byte(`{"content":"body","idempotency_key":"body-key"}`), "header-key")
+	if mismatch.Code != http.StatusBadRequest || !strings.Contains(mismatch.Body.String(), `"code":"INVALID_PARAMS"`) {
+		t.Fatalf("idempotency mismatch status=%d body=%s", mismatch.Code, mismatch.Body.String())
+	}
+
+	matched := performPublicRequest(handler, token, "/messages", []byte(`{"content":"body","route_key":"immediate","idempotency_key":"same-key"}`), "same-key")
+	if matched.Code != http.StatusAccepted {
+		t.Fatalf("matched idempotency status=%d body=%s", matched.Code, matched.Body.String())
+	}
+	if !strings.HasPrefix(matched.Header().Get("Location"), "/api/v1/messages/") {
+		t.Fatalf("missing Location header: %q", matched.Header().Get("Location"))
+	}
+	if matched.Header().Get("X-RateLimit-Limit") != "1000" || matched.Header().Get("X-RateLimit-Remaining") == "" {
+		t.Fatalf("missing rate limit headers: limit=%q remaining=%q", matched.Header().Get("X-RateLimit-Limit"), matched.Header().Get("X-RateLimit-Remaining"))
+	}
+}
+
+func TestAlsoApplyRoutesInJSONBodyAndConflictCheck(t *testing.T) {
+	handler, _, token := newHTTPIngestHarness(t, 1000)
+
+	conflict := performPublicRequest(handler, token, "/messages?also_apply_routes=false", []byte(`{"content":"body","route_key":"immediate","channel_ids":["channel"],"also_apply_routes":true}`), "")
+	if conflict.Code != http.StatusBadRequest || !strings.Contains(conflict.Body.String(), `"code":"INVALID_PARAMS"`) {
+		t.Fatalf("also_apply_routes conflict status=%d body=%s", conflict.Code, conflict.Body.String())
+	}
+
+	bodyTrue := performPublicRequest(handler, token, "/messages", []byte(`{"content":"body","route_key":"immediate","channel_ids":["channel"],"also_apply_routes":true}`), "body-also-key")
+	if bodyTrue.Code != http.StatusAccepted {
+		t.Fatalf("body also_apply_routes status=%d body=%s", bodyTrue.Code, bodyTrue.Body.String())
+	}
+	// Retrying with query param instead of body field must produce the same idempotency hash.
+	queryTrue := performPublicRequest(handler, token, "/messages?also_apply_routes=true", []byte(`{"content":"body","route_key":"immediate","channel_ids":["channel"]}`), "body-also-key")
+	if queryTrue.Code != http.StatusAccepted || !strings.Contains(queryTrue.Body.String(), `"deduplicated":true`) {
+		t.Fatalf("query retry deduplication failed: status=%d body=%s", queryTrue.Code, queryTrue.Body.String())
+	}
+}
+
+func TestBatchRejectsUnsupportedMediaTypeAndBurstExceeded(t *testing.T) {
+	handler, _, token := newHTTPIngestHarness(t, 2)
+
+	wrongCT := httptest.NewRequest(http.MethodPost, "/messages/batch", strings.NewReader(`{"atomic":true,"messages":[{"content":"a"}]}`))
+	wrongCT.Header.Set("Authorization", "Bearer "+token)
+	wrongCT.Header.Set("Content-Type", "text/plain")
+	wrongRec := httptest.NewRecorder()
+	handler.ServeHTTP(wrongRec, wrongCT)
+	if wrongRec.Code != http.StatusUnsupportedMediaType || !strings.Contains(wrongRec.Body.String(), `"code":"UNSUPPORTED_MEDIA_TYPE"`) {
+		t.Fatalf("wrong content type status=%d body=%s", wrongRec.Code, wrongRec.Body.String())
+	}
+
+	burstBody := []byte(`{"atomic":true,"messages":[{"content":"1","route_key":"immediate"},{"content":"2","route_key":"immediate"},{"content":"3","route_key":"immediate"}]}`)
+	burstRec := performPublicRequest(handler, token, "/messages/batch", burstBody, "")
+	if burstRec.Code != http.StatusTooManyRequests || !strings.Contains(burstRec.Body.String(), `"burst_exceeded"`) || burstRec.Header().Get("Retry-After") != "" {
+		t.Fatalf("burst exceeded status=%d retry-after=%q body=%s", burstRec.Code, burstRec.Header().Get("Retry-After"), burstRec.Body.String())
+	}
+}
+
+func TestRateLimitDynamicRetryAfter(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1)
+	if _, err := db.Write.Exec(`UPDATE api_tokens SET rate_per_second=0.2, burst=1 WHERE id='token'`); err != nil {
+		t.Fatal(err)
+	}
+	first := performPublicRequest(handler, token, "/messages", []byte(`{"content":"one","route_key":"immediate"}`), "")
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first status=%d body=%s", first.Code, first.Body.String())
+	}
+	second := performPublicRequest(handler, token, "/messages", []byte(`{"content":"two","route_key":"immediate"}`), "")
+	if second.Code != http.StatusTooManyRequests || second.Header().Get("Retry-After") != "5" {
+		t.Fatalf("second status=%d retry-after=%q body=%s", second.Code, second.Header().Get("Retry-After"), second.Body.String())
+	}
+}
+
+func TestMessageStatusDeliverySummaryAndDBErrorMapping(t *testing.T) {
+	handler, _, token := newHTTPIngestHarness(t, 1000)
+
+	created := performPublicRequest(handler, token, "/messages", []byte(`{"content":"status check","route_key":"immediate"}`), "")
+	if created.Code != http.StatusAccepted {
+		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
+	}
+	var accepted struct {
+		Data struct {
+			MessageID string `json:"message_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/messages/"+accepted.Data.MessageID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status endpoint code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var statusResp struct {
+		Data ingest.MessageStatus `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatal(err)
+	}
+	if statusResp.Data.DeliveryCount != 1 || statusResp.Data.DeliverySummary.Pending != 1 {
+		t.Fatalf("unexpected delivery summary: %+v", statusResp.Data)
+	}
+
+	notFoundReq := httptest.NewRequest(http.MethodGet, "/messages/does-not-exist", nil)
+	notFoundReq.Header.Set("Authorization", "Bearer "+token)
+	notFoundRec := httptest.NewRecorder()
+	handler.ServeHTTP(notFoundRec, notFoundReq)
+	if notFoundRec.Code != http.StatusNotFound || !strings.Contains(notFoundRec.Body.String(), `"code":"NOT_FOUND"`) {
+		t.Fatalf("not found code=%d body=%s", notFoundRec.Code, notFoundRec.Body.String())
+	}
+
+	// Non-NotFound store errors must surface as 500 rather than 404.
+	ctx := context.Background()
+	db, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	errToken := "nr_live_status-err-test"
+	hash := sha256.Sum256([]byte(errToken))
+	now := time.Now().UnixMilli()
+	if _, err = db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('token','err','prefix',?,'["messages:read:self"]',100,100,?,?)`, hash[:], now, now); err != nil {
+		t.Fatal(err)
+	}
+	registry := routing.NewRegistry(httpEmptyLoader{})
+	_ = registry.Reload(ctx)
+	writer := ingest.NewWriter(httpErrorStatusStore{err: errors.New("sqlite io error")}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, ids.NewULIDGenerator(), 8)
+	defer writer.Close(ctx)
+	errHandler := New(auth.NewService(storage.AuthStore{DB: db}, clock.System{}, ids.NewULIDGenerator()), writer, clock.System{}).Routes()
+
+	errReq := httptest.NewRequest(http.MethodGet, "/messages/any", nil)
+	errReq.Header.Set("Authorization", "Bearer "+errToken)
+	errRec := httptest.NewRecorder()
+	errHandler.ServeHTTP(errRec, errReq)
+	if errRec.Code != http.StatusInternalServerError || !strings.Contains(errRec.Body.String(), `"code":"INTERNAL_ERROR"`) {
+		t.Fatalf("store error status=%d body=%s", errRec.Code, errRec.Body.String())
+	}
+}
+
+func TestInvalidAPITokenIPRateLimit(t *testing.T) {
+	handler, _, _ := newHTTPIngestHarness(t, 1000)
+	for range 60 {
+		req := httptest.NewRequest(http.MethodPost, "/messages", strings.NewReader(`{"content":"hi"}`))
+		req.RemoteAddr = "198.51.100.20:4321"
+		req.Header.Set("Authorization", "Bearer nr_live_wrong_token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 before limit, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+	blocked := httptest.NewRequest(http.MethodPost, "/messages", strings.NewReader(`{"content":"hi"}`))
+	blocked.RemoteAddr = "198.51.100.20:4321"
+	blocked.Header.Set("Authorization", "Bearer nr_live_wrong_token")
+	blocked.Header.Set("Content-Type", "application/json")
+	blockedRec := httptest.NewRecorder()
+	handler.ServeHTTP(blockedRec, blocked)
+	if blockedRec.Code != http.StatusTooManyRequests || blockedRec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 after 60 invalid auth attempts, got %d retry-after=%q body=%s", blockedRec.Code, blockedRec.Header().Get("Retry-After"), blockedRec.Body.String())
+	}
+}
+
+type httpErrorStatusStore struct{ err error }
+
+func (httpErrorStatusStore) DirectTargets(context.Context, []string) ([]routing.Target, error) {
+	return nil, nil
+}
+func (httpErrorStatusStore) Persist(context.Context, []ingest.PreparedCommand) []ingest.Result {
+	return nil
+}
+func (s httpErrorStatusStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
+	return ingest.MessageStatus{}, s.err
+}
+func (httpErrorStatusStore) Protected(context.Context, bool) error { return nil }
 
 type httpEmptyLoader struct{}
 

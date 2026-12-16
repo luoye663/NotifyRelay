@@ -350,8 +350,42 @@ func (s IngestStore) Status(ctx context.Context, tokenID, messageID string) (ing
 	var created, updated int64
 	err := s.DB.Read.QueryRowContext(ctx, `SELECT m.id,m.status,m.created_at_ms,m.updated_at_ms,(SELECT count(*) FROM deliveries d WHERE d.message_id=m.id),(SELECT count(*) FROM message_digest_targets i WHERE i.message_id=m.id) FROM messages m WHERE m.id=? AND m.api_token_id=?`, messageID, tokenID).Scan(&result.MessageID, &result.Status, &created, &updated, &result.DeliveryCount, &result.DigestTargetCount)
 	if errors.Is(err, sql.ErrNoRows) {
-		return result, ingest.ErrValidation
+		return result, ingest.ErrNotFound
+	}
+	if err != nil {
+		return result, err
+	}
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT status, count(*) FROM deliveries WHERE message_id=? GROUP BY status`, messageID)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return result, err
+		}
+		switch status {
+		case "pending":
+			result.DeliverySummary.Pending = count
+		case "processing":
+			result.DeliverySummary.Processing = count
+		case "retry":
+			result.DeliverySummary.Retry = count
+		case "succeeded":
+			result.DeliverySummary.Succeeded = count
+		case "dead":
+			result.DeliverySummary.Dead = count
+		case "cancelled":
+			result.DeliverySummary.Cancelled = count
+		case "skipped":
+			result.DeliverySummary.Skipped = count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return result, err
 	}
 	result.CreatedAt, result.UpdatedAt = fromMillis(created), fromMillis(updated)
-	return result, err
+	return result, nil
 }

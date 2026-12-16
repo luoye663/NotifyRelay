@@ -83,6 +83,44 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 	}
 }
 
+func TestMetricsEndpointBearerAuthentication(t *testing.T) {
+	database := openTestDatabase(t)
+	application, err := New(slog.New(slog.NewJSONHandler(io.Discard, nil)), clock.System{}, ids.Fixed("metrics-req-1"), database, testSecretManager(t), time.UTC, false, httpapi.Config{
+		BindLoopback: true,
+		MetricsToken: "secret-metrics-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := application.server.Handler
+
+	unauthReq := httptest.NewRequest(http.MethodGet, "http://notifyrelay.test/metrics", nil)
+	unauthReq.RemoteAddr = "127.0.0.1:1000"
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized || unauthRec.Header().Get("WWW-Authenticate") != "Bearer" || !strings.Contains(unauthRec.Body.String(), `"code":"UNAUTHORIZED"`) {
+		t.Fatalf("unauth metrics status=%d auth=%q body=%s", unauthRec.Code, unauthRec.Header().Get("WWW-Authenticate"), unauthRec.Body.String())
+	}
+
+	wrongReq := httptest.NewRequest(http.MethodGet, "http://notifyrelay.test/metrics", nil)
+	wrongReq.RemoteAddr = "127.0.0.1:1000"
+	wrongReq.Header.Set("Authorization", "Bearer wrong-token")
+	wrongRec := httptest.NewRecorder()
+	handler.ServeHTTP(wrongRec, wrongReq)
+	if wrongRec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token metrics status=%d body=%s", wrongRec.Code, wrongRec.Body.String())
+	}
+
+	okReq := httptest.NewRequest(http.MethodGet, "http://notifyrelay.test/metrics", nil)
+	okReq.RemoteAddr = "127.0.0.1:1000"
+	okReq.Header.Set("Authorization", "Bearer secret-metrics-token")
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK || !strings.Contains(okRec.Body.String(), "notifyrelay_http_requests_total") {
+		t.Fatalf("auth metrics status=%d body=%s", okRec.Code, okRec.Body.String())
+	}
+}
+
 func openTestDatabase(t *testing.T) *sqlite.Database {
 	t.Helper()
 	database, err := sqlite.Open(context.Background(), t.TempDir())

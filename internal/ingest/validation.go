@@ -20,7 +20,7 @@ func NormalizeRequest(input MessageInput, options Options, now time.Time) (Norma
 	if !utf8.ValidString(input.Title) || utf8.RuneCountInString(input.Title) > 256 {
 		return Normalized{}, validation("title")
 	}
-	if !utf8.ValidString(input.Content) || len([]byte(input.Content)) > 64<<10 {
+	if input.Content == "" || !utf8.ValidString(input.Content) || len([]byte(input.Content)) > 64<<10 {
 		return Normalized{}, validation("content")
 	}
 	if input.ContentFormat == "" {
@@ -102,8 +102,12 @@ func NormalizeRequest(input MessageInput, options Options, now time.Time) (Norma
 	if input.ScheduledAt != nil {
 		input.ScheduledAt = &scheduled
 	}
-	normalized := Normalized{MessageInput: input, Scheduled: scheduled, Created: now}
-	raw, err := canonical(normalized, options)
+	effectiveAlso := options.AlsoApplyRoutes
+	if input.AlsoApplyRoutes != nil {
+		effectiveAlso = *input.AlsoApplyRoutes
+	}
+	normalized := Normalized{MessageInput: input, AlsoApplyRoutes: effectiveAlso, Scheduled: scheduled, Created: now}
+	raw, err := canonical(normalized, Options{AlsoApplyRoutes: effectiveAlso})
 	if err != nil {
 		return Normalized{}, err
 	}
