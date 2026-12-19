@@ -17,8 +17,10 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/ingest"
+	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
@@ -55,9 +57,12 @@ func TestSimplePushGETAndPOST(t *testing.T) {
 			if strings.Contains(response.Body.String(), token) {
 				t.Fatal("response exposed API token")
 			}
-			var title, content, routeKey string
-			if err := db.Read.QueryRow(`SELECT title,content,route_key FROM messages`).Scan(&title, &content, &routeKey); err != nil {
+			var title, content, routeKey, tokenName, ip string
+			if err := db.Read.QueryRow(`SELECT title,content,route_key,token_name_snapshot,caller_ip FROM messages`).Scan(&title, &content, &routeKey, &tokenName, &ip); err != nil {
 				t.Fatal(err)
+			}
+			if tokenName != "public" || ip != "192.0.2.1" {
+				t.Fatalf("token=%q ip=%q", tokenName, ip)
 			}
 			if title != "部署完成" || content != "服务已恢复" || routeKey != "immediate" {
 				t.Fatalf("persisted title=%q content=%q route_key=%q", title, content, routeKey)
@@ -248,7 +253,7 @@ func TestAtomicBatch500ThroughPublicHandler(t *testing.T) {
 		t.Fatalf("batch items=%d", len(envelope.Data.Items))
 	}
 	var count int
-	if err = db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&count); err != nil || count != 500 {
+	if err = db.Read.QueryRow(`SELECT count(*) FROM messages WHERE token_name_snapshot='public' AND caller_ip='192.0.2.1'`).Scan(&count); err != nil || count != 500 {
 		t.Fatalf("message count=%d err=%v", count, err)
 	}
 }
@@ -661,3 +666,45 @@ func (s *httpBlockingStore) Status(context.Context, string, string) (ingest.Mess
 	return ingest.MessageStatus{}, nil
 }
 func (s *httpBlockingStore) Protected(context.Context, bool) error { return nil }
+
+func TestMessageCallerSnapshotSurvivesReplayAndTokenRemoval(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+	handler = middleware.Security()(handler)
+	send := func(ip string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/messages", strings.NewReader(`{"content":"deploy","route_key":"immediate"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "deploy-1")
+		req.Header.Set("X-Forwarded-For", ip)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+	send("2001:db8::42")
+	if _, err := db.Write.Exec(`UPDATE api_tokens SET name='renamed' WHERE id='token'`); err != nil {
+		t.Fatal(err)
+	}
+	send("192.0.2.9")
+	if _, err := db.Write.Exec(`UPDATE messages SET api_token_id=NULL WHERE api_token_id='token'; DELETE FROM api_tokens WHERE id='token'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	store := storage.ManagementStore{DB: db}
+	page, err := store.Messages(ctx, management.ListOptions{Limit: 10, Query: "deploy"})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("messages=%d err=%v", len(page.Items), err)
+	}
+	item := page.Items[0]
+	detail, err := store.Message(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []management.Message{item, detail} {
+		if msg.TokenName != "public" || msg.CallerIP != "2001:db8::42" {
+			t.Fatalf("token=%q ip=%q", msg.TokenName, msg.CallerIP)
+		}
+	}
+}

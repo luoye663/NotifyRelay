@@ -68,6 +68,8 @@ type ListOptions struct {
 
 type Message struct {
 	ID            string     `json:"id"`
+	TokenName     string     `json:"token_name"`
+	CallerIP      string     `json:"caller_ip"`
 	RequestID     string     `json:"request_id"`
 	Source        string     `json:"source"`
 	RouteKey      string     `json:"route_key"`

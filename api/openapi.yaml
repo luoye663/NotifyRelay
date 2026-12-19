@@ -620,6 +620,7 @@ paths:
   /api/admin/v1/messages:
     get:
       operationId: listMessages
+      description: Each message includes token_name (the saved token display name) and caller_ip (IPv4 or IPv6), both strings. Unavailable values are empty strings.
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
@@ -676,6 +677,7 @@ paths:
   /api/admin/v1/messages/{id}:
     get:
       operationId: getMessage
+      description: The message includes token_name (the saved token display name) and caller_ip (IPv4 or IPv6), both strings. Unavailable values are empty strings.
       parameters: [{ $ref: "#/components/parameters/ID" }]
       responses:
         "200": { $ref: "#/components/responses/Success" }

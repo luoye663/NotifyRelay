@@ -6,6 +6,8 @@ export interface Page<T> {
 }
 
 export interface MessageItem {
+  token_name: string;
+  caller_ip: string;
   id: string;
   request_id: string;
   source: string;

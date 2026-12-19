@@ -99,6 +99,8 @@ const deadDelivery = {
 const sampleMessage = {
   id: "msg-ok",
   request_id: "req-msg-1",
+  token_name: "部署流水线",
+  caller_ip: "2001:db8::42",
   source: "ci",
   route_key: "ops",
   title: "Deploy Completed",
@@ -252,6 +254,18 @@ describe("Cross-page ID links and detail deep-linking", () => {
       expect(within(dialog).getByText("投递详情")).toBeInTheDocument();
       expect(within(dialog).getByText("del-dead")).toBeInTheDocument();
     });
+  });
+
+  it("shows the saved caller in both the message row and detail", async () => {
+    mockCommonFetch();
+    renderWithRoutes("/messages");
+    const row = await screen.findByRole("row", { name: /Deploy Completed/ });
+    expect(within(row).getByText("部署流水线")).toBeInTheDocument();
+    expect(within(row).getByText("2001:db8::42")).toBeInTheDocument();
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("部署流水线")).toBeInTheDocument();
+    expect(within(dialog).getByText("2001:db8::42")).toBeInTheDocument();
   });
 
   it("links from /messages detail to /deliveries filtered by message_id", async () => {

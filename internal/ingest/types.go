@@ -57,6 +57,7 @@ type Command struct {
 	Atomic               bool
 	Options              Options
 	RequestID            string
+	CallerIP             string
 	HeaderIdempotencyKey string
 	ResultCh             chan Result
 }
@@ -102,6 +103,7 @@ type PreparedMessage struct {
 }
 type PreparedCommand struct {
 	Auth     auth.APIToken
+	CallerIP string
 	Messages []PreparedMessage
 	Results  []MessageResult
 	Err      error
