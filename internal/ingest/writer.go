@@ -215,7 +215,7 @@ func (w *Writer) process(commands []Command) {
 }
 
 func (w *Writer) prepare(command Command) PreparedCommand {
-	result := PreparedCommand{Auth: command.Auth}
+	result := PreparedCommand{Auth: command.Auth, CallerIP: command.CallerIP}
 	if !command.Atomic || len(command.Inputs) == 0 || len(command.Inputs) > MaxBatchMessages {
 		result.Err = validation("atomic or messages")
 		return result

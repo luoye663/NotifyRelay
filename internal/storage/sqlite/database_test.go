@@ -50,8 +50,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 7 {
-		t.Fatalf("migration count = %d, want 7", count)
+	if count != 8 {
+		t.Fatalf("migration count = %d, want 8", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {
@@ -417,5 +417,31 @@ func assertFTSCount(t *testing.T, db *sql.DB, query string, want int) {
 	}
 	if count != want {
 		t.Fatalf("FTS query %q count = %d, want %d", query, count, want)
+	}
+}
+
+func TestMessageCallerMigration(t *testing.T) {
+	db := openTestDatabase(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`ALTER TABLE messages DROP COLUMN caller_ip`,
+		`ALTER TABLE messages DROP COLUMN token_name_snapshot`,
+		`DELETE FROM schema_migrations WHERE version=8`,
+		`INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('token','监控','prefix',x'01',1,1)`,
+		`INSERT INTO messages(id,api_token_id,request_id,content,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('old','token','req','body',1,1,1),('system',NULL,'req2','body',1,1,1)`,
+	} {
+		if _, err := db.Write.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(ctx, db.Write); err != nil {
+		t.Fatal(err)
+	}
+	store := ManagementStore{DB: db}
+	for id, want := range map[string]string{"old": "监控", "system": ""} {
+		msg, err := store.Message(ctx, id)
+		if err != nil || msg.TokenName != want || msg.CallerIP != "" {
+			t.Fatalf("%s: token=%q ip=%q err=%v", id, msg.TokenName, msg.CallerIP, err)
+		}
 	}
 }

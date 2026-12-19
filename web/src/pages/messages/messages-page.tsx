@@ -440,11 +440,13 @@ export function MessagesPage() {
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase">
               <tr>
                 <th className="px-4 py-2.5 font-medium">级别</th>
                 <th className="px-4 py-2.5 font-medium">消息</th>
                 <th className="px-4 py-2.5 font-medium">来源</th>
+                <th className="px-4 py-2.5 font-medium normal-case">Token</th>
+                <th className="px-4 py-2.5 font-medium">调用者 IP</th>
                 <th className="px-4 py-2.5 font-medium">状态</th>
                 <th className="px-4 py-2.5 font-medium">接入时间</th>
                 <th className="px-4 py-2.5 font-medium">消息 ID</th>
@@ -471,7 +473,7 @@ export function MessagesPage() {
                   <td className="px-4 py-3">
                     <StatusBadge status={item.level} />
                   </td>
-                  <td className="max-w-md px-4 py-3 xl:max-w-xl">
+                  <td className="max-w-64 min-w-44 px-4 py-3 2xl:max-w-md">
                     <p className="truncate font-medium text-foreground">
                       {item.title || "(无标题)"}
                     </p>
@@ -479,8 +481,20 @@ export function MessagesPage() {
                       {truncateText(item.content, 110) || "-"}
                     </p>
                   </td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground">
+                  <td
+                    className="max-w-36 truncate px-4 py-3 text-xs text-muted-foreground"
+                    title={item.source}
+                  >
                     {item.source || "-"}
+                  </td>
+                  <td
+                    className="max-w-40 truncate px-4 py-3 text-xs"
+                    title={item.token_name}
+                  >
+                    {item.token_name || "-"}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs whitespace-nowrap text-muted-foreground">
+                    {item.caller_ip || "-"}
                   </td>
                   <td className="px-4 py-3">
                     <StatusBadge status={item.status} />
@@ -586,6 +600,18 @@ export function MessagesPage() {
                     <dt className="text-muted-foreground">请求 ID</dt>
                     <dd className="mt-1 truncate font-mono text-foreground">
                       {selected.request_id}
+                    </dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground">Token</dt>
+                    <dd className="mt-1 font-medium wrap-anywhere text-foreground">
+                      {selected.token_name || "-"}
+                    </dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground">调用者 IP</dt>
+                    <dd className="mt-1 font-mono wrap-anywhere text-foreground">
+                      {selected.caller_ip || "-"}
                     </dd>
                   </div>
                 </dl>

@@ -312,7 +312,7 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.APIT
 			}
 		}
 	}
-	command := ingest.Command{Auth: token, Inputs: inputs, Atomic: true, Options: ingest.Options{AlsoApplyRoutes: also}, RequestID: appmiddleware.RequestIDFromContext(r.Context()), HeaderIdempotencyKey: strings.TrimSpace(headerKey), ResultCh: resultCh}
+	command := ingest.Command{Auth: token, Inputs: inputs, Atomic: true, Options: ingest.Options{AlsoApplyRoutes: also}, RequestID: appmiddleware.RequestIDFromContext(r.Context()), CallerIP: auth.RequestClientIP(r), HeaderIdempotencyKey: strings.TrimSpace(headerKey), ResultCh: resultCh}
 	if err := h.writer.Submit(command); err != nil {
 		w.Header().Set("Retry-After", "1")
 		response.Error(w, r, http.StatusServiceUnavailable, "QUEUE_INGEST_OVERLOADED", "接入队列繁忙", nil)

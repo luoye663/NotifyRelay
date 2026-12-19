@@ -27,8 +27,10 @@ type ManagementStore struct {
 	Disk     *operations.DiskMonitor
 }
 
+const messageSelect = `SELECT m.id,m.token_name_snapshot,m.caller_ip,m.request_id,m.source,m.route_key,m.title,m.content,m.content_format,m.level,m.url,m.status,m.tags_json,m.metadata_json,m.matched_rules_json,m.scheduled_at_ms,m.expires_at_ms,m.created_at_ms,m.updated_at_ms FROM messages m`
+
 func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptions) (management.Page[management.Message], error) {
-	query := `SELECT m.id,m.request_id,m.source,m.route_key,m.title,m.content,m.content_format,m.level,m.url,m.status,m.tags_json,m.metadata_json,m.matched_rules_json,m.scheduled_at_ms,m.expires_at_ms,m.created_at_ms,m.updated_at_ms FROM messages m`
+	query := messageSelect
 	where, args := []string{"1=1"}, []any{}
 	if opts.Query != "" {
 		match, err := safeFTS(opts.Query)
@@ -99,7 +101,7 @@ func scanMessage(row scanner) (management.Message, error) {
 	var tags, metadata, rules string
 	var scheduled, created, updated int64
 	var expires sql.NullInt64
-	err := row.Scan(&item.ID, &item.RequestID, &item.Source, &item.RouteKey, &item.Title, &item.Content, &item.ContentFormat, &item.Level, &item.URL, &item.Status, &tags, &metadata, &rules, &scheduled, &expires, &created, &updated)
+	err := row.Scan(&item.ID, &item.TokenName, &item.CallerIP, &item.RequestID, &item.Source, &item.RouteKey, &item.Title, &item.Content, &item.ContentFormat, &item.Level, &item.URL, &item.Status, &tags, &metadata, &rules, &scheduled, &expires, &created, &updated)
 	if err != nil {
 		return item, err
 	}
@@ -116,7 +118,7 @@ func scanMessage(row scanner) (management.Message, error) {
 func managementTime(ms int64) *time.Time { value := time.UnixMilli(ms).UTC(); return &value }
 
 func (s ManagementStore) Message(ctx context.Context, id string) (management.Message, error) {
-	item, err := scanMessage(s.DB.Read.QueryRowContext(ctx, `SELECT id,request_id,source,route_key,title,content,content_format,level,url,status,tags_json,metadata_json,matched_rules_json,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms FROM messages WHERE id=?`, id))
+	item, err := scanMessage(s.DB.Read.QueryRowContext(ctx, messageSelect+` WHERE m.id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, management.ErrNotFound
 	}
