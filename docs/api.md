@@ -1,55 +1,93 @@
-# NotifyRelay API
+# API 接入
 
-The complete machine-readable contract is [`api/openapi.yaml`](../api/openapi.yaml). All API responses use JSON; unknown `/api` routes return the same JSON error envelope and never the SPA HTML.
+[返回首页](../README.md) · [快速上手](getting-started.md) · [OpenAPI 定义](../api/openapi.yaml) · [消息生命周期](architecture.md)
 
-## Authentication
+## 业务令牌与权限
 
-Administrator endpoints under `/api/admin/v1` use a same-origin session cookie. Mutating requests require the `X-CSRF-Token` value supplied by setup/login and exposed in the strict same-site CSRF cookie. Sensitive maintenance and backup operations additionally require a short-lived, one-use `X-Reauth-Token`. Revealing encrypted API tokens requires unlocking the password-wrapped token vault via `POST /api/admin/v1/api-tokens/unlock` and sending the resulting short-lived, session-bound `X-Token-Vault-Grant` header to `POST /api/admin/v1/api-tokens/{id}/reveal` (configurable TTL via `token_reveal_ttl_seconds`, default 120s; immediately revocable via `POST /api/admin/v1/api-tokens/lock`).
+在控制台创建令牌，通过 `Authorization: Bearer YOUR_TOKEN` 发送。下文假设已创建匹配 `operations` 的路由。令牌可以设置过期时间、速率、突发容量、默认路由键和无路由时的拒绝策略。
 
-Ingest endpoints under `/api/v1` use `Authorization: Bearer <token>`. Tokens can carry `messages:send`, `messages:read:self`, `messages:send:direct`, and `messages:send:routes-and-direct` scopes, channel allowlists, a default route key, no-route rejection, and independent rate limits.
+| 操作 | 所需权限 |
+|---|---|
+| 提交消息 | `messages:send` |
+| 查询当前令牌创建的消息 | `messages:read:self` |
+| 指定 `channel_ids` 直发 | 发送权限加 `messages:send:direct`，所有通道须在令牌白名单中 |
+| 直发并同时应用路由 | 满足直发条件，再增加 `messages:send:routes-and-direct` 并设 `also_apply_routes: true` |
 
-The simple `/api/v1/push` endpoint also accepts the Token in its `token` parameter. If both parameter and Bearer credentials are supplied, they must match.
+`also_apply_routes` 也可通过查询参数传入。请求体与查询参数冲突时返回 `400`。
 
-## Envelopes
+## 单条消息
 
-Successful responses contain `data` and `request_id`. Errors contain `error.code`, a safe `error.message`, optional field `details`, and `request_id`:
+```bash
+curl --fail-with-body -i http://127.0.0.1:8080/api/v1/messages \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: deploy-123' \
+  --data '{"title":"部署完成","content":"健康检查通过","level":"success","source":"deploy","route_key":"operations","metadata":{"Service":"api"}}'
+```
+
+- `content` 必填，支持文本和 Markdown。`level` 可选 `debug`、`info`、`success`、`warning`、`error`、`critical`，默认为 `info`。
+- 最多添加 32 个标签。`metadata` 可传递模板变量，示例中的 `Service` 对应 `{{ .Service }}`。链接使用 HTTP 或 HTTPS。定时发送最多提前 30 天，过期时间须晚于计划发送时间。
+- 单条请求体上限为 1 MiB。可用请求头 `Idempotency-Key` 或正文 `idempotency_key`，同时传入时值须一致。同一令牌用相同键提交相同规范化内容会复用消息，内容冲突返回 `409`。幂等记录随消息清理。
+
+### 纯文本与管道
+
+```bash
+printf '服务已就绪\n' | curl --fail-with-body \
+  'http://127.0.0.1:8080/api/v1/messages?title=deploy-complete&route_key=operations&level=success' \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  -H 'Content-Type: text/plain; charset=utf-8' --data-binary @-
+```
+
+正文作为 `content`。`title`、`route_key`、`level`、`source`、`content_format` 可通过查询参数或对应的 `X-Title`、`X-Route-Key`、`X-Level`、`X-Source`、`X-Content-Format` 请求头传入，查询参数优先。中文标题推荐使用 JSON 或经过 URL 编码的查询参数。
+
+### 简化推送
+
+```bash
+curl --fail-with-body http://127.0.0.1:8080/api/v1/push \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  --data-urlencode 'title=服务恢复' \
+  --data-urlencode 'content=各项指标已恢复正常' \
+  --data-urlencode 'route_key=operations'
+```
+
+`POST /api/v1/push` 接收表单，`GET /api/v1/push` 接收同名查询参数。仅 `content` 为必填消息字段，省略路由键时使用令牌默认值。参数 `token` 也可用于鉴权，与 Bearer 同时提供时须一致。接口拒绝未知参数和重复参数。优先使用 POST 和请求头，避免令牌及正文进入 URL 日志。需要幂等重试时使用标准消息接口。
+
+## 原子批量提交
+
+```bash
+curl --fail-with-body http://127.0.0.1:8080/api/v1/messages/batch \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  -H 'Content-Type: application/json' \
+  --data '{"atomic":true,"messages":[
+    {"content":"节点 A 上线","route_key":"operations","idempotency_key":"node-a-123"},
+    {"content":"节点 B 上线","route_key":"operations","idempotency_key":"node-b-123"}
+  ]}'
+```
+
+每批 1–500 条，整个 JSON 请求体上限为 10 MiB，须设置 `atomic: true`。同一批次一起提交或回滚，成功响应的 `data.items` 包含各条消息结果。
+
+## 响应与排错
+
+写入 SQLite 后返回 `202 Accepted`。单条响应的 `Location` 指向 `GET /api/v1/messages/{id}`，使用原令牌查询，查看 `delivery_summary` 中各状态的数量。无匹配目标且令牌允许接收时，消息状态为 `no_route`。
+
+成功响应含 `data` 和 `request_id`。错误响应含错误码、消息、可选详情和请求 ID。排查时可使用响应头 `X-Request-ID` 关联日志。
 
 ```json
 {"error":{"code":"VALIDATION_FAILED","message":"消息参数不合法"},"request_id":"01..."}
 ```
 
-The server also returns `X-Request-ID`. Clients may supply a valid request ID; otherwise NotifyRelay creates one.
+| HTTP 状态 | 处理方法 |
+|---|---|
+| 400、415、422 | 按错误详情检查参数冲突、媒体类型与字段格式 |
+| 401、403 | 检查令牌、有效期、权限和通道白名单 |
+| 409 | 核对幂等键对应的原始请求 |
+| 429 | 查看 `X-RateLimit-Limit`、`X-RateLimit-Remaining` 和 `Retry-After`。若 `details.reason` 为 `burst_exceeded`，需拆分批次或调整突发容量 |
+| 503 | 检查服务就绪状态、积压和磁盘空间，按 `Retry-After` 退避 |
 
-## Message Ingest
+同一 IP 多次使用无效令牌也会触发限流。遇到超时或临时错误，重试时保留原幂等键和内容。
 
-Submit one message:
+## 管理接口
 
-```bash
-curl --fail-with-body https://notifyrelay.example.com/api/v1/messages \
-  -H 'Authorization: Bearer YOUR_TOKEN' \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: deployment-123' \
-  --data '{"title":"Deploy complete","content":"api v1 is healthy","level":"success","source":"deploy","route_key":"operations"}'
-```
+`/api/admin/v1` 使用同源会话 Cookie。写请求携带初始化或登录时取得的 `X-CSRF-Token`。敏感维护与备份操作还需要一次性 `X-Reauth-Token`。分页请求直接使用响应返回的游标。
 
-`POST /api/v1/messages` and `POST /api/v1/messages/batch` return `202` only after durable SQLite commit. Single-message `202` responses include a `Location` header pointing to `/api/v1/messages/{id}`. `POST /api/v1/messages` also accepts `Content-Type: text/plain` (the raw body is used as non-empty `content`, while `title`, `route_key`, `level`, `source`, and `content_format` can be passed via URL query parameters or `X-Title` / `X-Route-Key` / `X-Level` / `X-Source` / `X-Content-Format` headers, with query parameters taking precedence; prefer URL query parameters or JSON for non-ASCII titles because intermediaries may reject non-ASCII headers). Batch requests require `Content-Type: application/json` (when provided), `atomic: true`, and 1-500 messages. A single request may use the `Idempotency-Key` header or body `idempotency_key` (if both are supplied, they must match); reuse with different normalized content returns `409`. Idempotency records follow the message retention policy (`completed_days` / `dead_days`). Direct `channel_ids` require direct-send scope and token allowlist permission. Setting `also_apply_routes: true` in the JSON body (or `?also_apply_routes=true` for backward compatibility; conflicting query/body values return `400`) requires the combined direct/routes scope.
-
-For clients that only need the core fields, use the URL-encoded simple endpoint:
-
-```bash
-curl --fail-with-body https://notifyrelay.example.com/api/v1/push \
-  --data-urlencode 'token=YOUR_TOKEN' \
-  --data-urlencode 'title=Deploy complete' \
-  --data-urlencode 'content=api v1 is healthy' \
-  --data-urlencode 'route_key=operations'
-```
-
-`GET /api/v1/push` accepts the same four fields as query parameters. `content` is required and non-empty; `title` and `route_key` are optional, and an omitted route key uses the Token default. Unknown or repeated parameters are rejected. Prefer POST because GET credentials and message content can be retained in browser history and intermediary access logs, URL length is deployment-dependent, and either method can create duplicates when retried.
-
-Messages require non-empty `content` (text or Markdown), accept levels `debug`, `info`, `success`, `warning`, `error`, or `critical`, up to 32 tags, bounded metadata, optional HTTPS/HTTP URL, schedule up to 30 days ahead, and an expiry after the schedule. `GET /api/v1/messages/{id}` requires `messages:read:self`, only exposes messages created by that token, and includes `delivery_summary` counts by delivery status.
-
-Ingest responses include `X-RateLimit-Limit` and `X-RateLimit-Remaining`. Respect `Retry-After` on `429` and `503`. If a batch size exceeds the token's `burst` limit, the request returns `429` with `details.reason="burst_exceeded"` without `Retry-After`. Repeated invalid API token attempts from the same IP are also rate-limited (`429`). A `202` response does not mean provider delivery has completed; inspect status or administrator delivery views.
-
-## Administrator API
-
-The administrator API covers setup/authentication, sessions, API tokens, provider definitions, channels and tests, templates and preview, routing and match tests, messages, deliveries/dead letters/replay, digest buckets, dashboard, settings, audit logs, server-sent events, maintenance, and backups. Pagination cursors are opaque; do not parse or construct them.
+查看可恢复的令牌时，向 `POST /api/admin/v1/api-tokens/unlock` 提交管理员密码，再将短期授权放入 `X-Token-Vault-Grant` 请求头，调用 `POST /api/admin/v1/api-tokens/{id}/reveal`。授权绑定当前会话，默认有效 120 秒，可通过 `POST /api/admin/v1/api-tokens/lock` 提前锁定。

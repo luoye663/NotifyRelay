@@ -1,82 +1,74 @@
-# NotifyRelay Operations
+# 运维指南
 
-## Before Deployment
+[返回首页](../README.md) · [部署指南](deployment.md) · [配置参考](configuration.md) · [安全策略](../SECURITY.md)
 
-- Run `notifyd doctor --full --data-dir /data` and confirm WAL, foreign keys, permissions, free space, and `integrity_check=ok`.
-- Keep the data directory on local reliable storage with one NotifyRelay instance. Ensure the service user can create, rename, and remove files there.
-- Back up `/data/master.key` separately using restricted secret storage. Database backups do not include it.
-- Put the service behind HTTPS and confirm `/readyz` before directing ingest traffic to it.
-- Verify the release with `sha256sum -c dist/SHA256SUMS` and record `notifyd version` output. It includes the version, commit, build time, Go runtime, and SQLite version.
+下文使用容器内的数据路径 `/data`。Linux 安装脚本使用 `/var/lib/notifyrelay`。请以服务账号操作对应数据目录，容器内的命令可通过 `docker compose exec notifyrelay /app/notifyd` 调用。
 
-## Container Deployment
+## 日常检查
 
-`docker compose up -d` starts the GHCR image with the persistent `notifyrelay-data` named volume and publishes HTTP on host loopback port 8080 by default. Set a random `APP_SETUP_TOKEN` before first setup and pin `NOTIFYRELAY_VERSION` to an exact production version. The Compose stack does not include TLS; put it behind a controlled same-host HTTPS reverse proxy and keep the backend port inaccessible to untrusted clients.
+```bash
+docker compose logs -f --tail=200 notifyrelay
+docker compose exec notifyrelay /app/notifyd version
+docker compose exec notifyrelay /app/notifyd doctor --full --data-dir /data
+docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
+```
 
-The image runs as non-root UID/GID `65532`. A named volume is initialized with usable ownership by the image runtime. For a host bind mount, create an empty local directory, assign it to `65532:65532`, and restrict access before startup. Never place the active database on NFS or a shared multi-writer volume, and never run two NotifyRelay containers against one data directory.
+| 端点 | 用途 |
+|---|---|
+| `/healthz` | 检查进程存活，供容器健康检查使用 |
+| `/readyz` | 检查 SQLite 读写、迁移、WAL、外键、数据目录、后台组件和存储保护，返回 200 后再接入流量 |
+| `/metrics` | Prometheus 指标，使用内网访问或 `APP_METRICS_TOKEN` 保护 |
 
-The container health check runs `notifyd healthcheck` against the process-only `/healthz` endpoint. It does not open SQLite or run an integrity check. `/readyz` remains the traffic readiness endpoint, while `notifyd doctor` is reserved for operator diagnostics. NotifyRelay accepts a valid single-value `X-Forwarded-Proto` and a single-IP `X-Forwarded-For`, so the reverse proxy must overwrite both headers. Do not expose port 8080 directly to the public internet.
+通道故障可独立于服务就绪状态发生。监控时同时关注非成功请求、接入队列深度、最老积压时长、重试、死信、通道阻塞、摘要桶数量、SQLite 忙等待、WAL 增长和剩余磁盘空间。启用指标鉴权后，Prometheus 可通过 `authorization.credentials_file` 提供令牌。
 
-## Upgrades
+### 排查投递积压
 
-1. Create and verify a database backup, and separately verify access to the matching master key.
-2. Pull or build the new image and verify its SHA-256/release provenance.
-3. Stop the old container cleanly. Keep the persistent data volume intact.
-4. Start one new container; forward-only migrations run during database open.
-5. Confirm `/readyz`, `notifyd doctor --full --data-dir /data`, the reported version, and a Fake channel test before restoring traffic.
+对比 `notifyrelay_queue_stage_duration_seconds` 的 `stage` 标签。
 
-Downgrades are not supported after a newer migration has been applied. Restore a pre-upgrade database and its matching master key instead.
+| 阶段 | 统计范围 | 排查方向 |
+|---|---|---|
+| `claim` | 独立领取事务，含空轮询 | SQLite 写连接等待和任务积压 |
+| `send` | 一次通道调用，含配置和载荷解析 | 平台响应、网络、代理和超时 |
+| `complete` | 一批结果写回，含同一事务中的补领和失败后逐条回退 | 写连接竞争、磁盘延迟和批量大小 |
 
-## Health And Metrics
+合并事务只计入 `complete`。由于每批大小不同，使用 `notifyrelay_deliveries_total` 的增长速率衡量吞吐量。
 
-`/healthz` is a pure process liveness check. `/readyz` validates SQLite reads and writes, current migrations, WAL and foreign keys, the writable data directory, active ingest/queue/digest components, and critical storage protection. Provider failures do not fail readiness.
-
-Prometheus scrapes `/metrics`. Alert on sustained non-2xx request rates, ingest depth, retries/dead deliveries, oldest queue age, blocked channels, SQLite busy events, WAL growth, open digest growth, and disk free space. Critical storage protection activates when DB plus WAL reaches `max_database_bytes`, either free-space minimum is crossed, or the filesystem probe fails. Ingest, readiness, Dashboard, logs, and `system.warning` use the same cached snapshot and rule.
-
-When the queue grows, compare the `stage` series of `notifyrelay_queue_stage_duration_seconds`. Each `claim` observation covers a standalone claim transaction, including empty polls. Each `send` observation covers one provider call including configuration and payload decoding. Each `complete` observation covers one result batch, including any tasks claimed in the same transaction and any fallback to individual writes. A combined transaction contributes only to `complete`. Claim and completion times include waiting for SQLite's write connection. Use `notifyrelay_deliveries_total` for delivery throughput because batch sizes vary.
-
-To avoid exposing `/metrics` publicly through a reverse proxy, either restrict `location = /metrics` to internal IPs at the proxy or set `APP_METRICS_TOKEN` (`--metrics-token`) so `/metrics` requires `Authorization: Bearer <token>` (supported natively in Prometheus via `authorization.credentials` / `authorization.credentials_file`).
-
-## Maintenance
-
-The service runs `PRAGMA wal_checkpoint(PASSIVE)` every five minutes and during graceful shutdown. It runs `PRAGMA optimize` daily. It never runs online full `VACUUM`.
-
-Administrators can run checkpoint and integrity check from Settings after entering their password again. Re-auth tokens expire after five minutes, are bound to one session, and are consumed once.
-
-## Backups
-
-Create and verify an online backup while NotifyRelay is running:
+## 在线备份
 
 ```bash
 notifyd backup create --data-dir /data --output /secure/notifyrelay-20260801T120000.db
 notifyd backup verify /secure/notifyrelay-20260801T120000.db
 ```
 
-The create command uses SQLite's online `VACUUM INTO` path, refuses overwrite and symlink outputs, removes partial files, forces every backup file to mode `0600`, and verifies integrity and migrations. The API generates names only under `/data/backups` and secures that directory to mode `0700`; CLI output files are `0600` without changing an existing user-selected parent directory. Backups contain message bodies, audit data, encrypted configuration, and authentication hashes, but never `/data/master.key`; store the backup and a separate protected copy of the master key as independent sensitive assets.
+选择服务账号可写的受限目录及新文件名。备份使用 SQLite `VACUUM INTO`，拒绝覆盖文件和写入符号链接，完成后校验完整性与迁移记录。备份文件权限为 `0600`。控制台创建的备份位于数据目录下的 `backups/`，目录权限为 `0700`。
 
-## Restore
+将校验后的备份复制到独立存储。数据库备份不含 `master.key`，须单独保存匹配的密钥。通过 `APP_MASTER_KEY` 配置时，请确认可以从密钥管理系统取回原值。
 
-1. Stop NotifyRelay and confirm no `notifyd` process is using the data directory.
-2. Run `notifyd backup verify PATH`.
-3. Preserve the current `notifyrelay.db`, `notifyrelay.db-wal`, and `notifyrelay.db-shm` outside the data directory.
-4. Remove stale WAL/SHM only after the service is stopped, then place the verified backup at `/data/notifyrelay.db` with service ownership and mode `0600`.
-5. Restore the matching `master.key` separately with mode `0600`.
-6. Start NotifyRelay, check `/readyz`, run `notifyd doctor --full --data-dir /data`, and test one Fake channel before restoring traffic.
+## 升级与停机
 
-There is intentionally no online restore API.
+1. 核对目标版本，创建并验证备份，确认主密钥可用。二进制部署在下载目录执行 `sha256sum -c SHA256SUMS`。
+2. Compose 部署在 `.env` 中更新 `NOTIFYRELAY_VERSION`，执行 `docker compose pull`，再执行 `docker compose up -d`。systemd 部署使用[安装脚本](deployment.md)指定目标版本。
+3. 服务启动时自动向前迁移。需要手动迁移时，停服后使用新版本运行 `notifyd migrate up --data-dir /data`。
+4. 检查 `notifyd version`、`/readyz` 和 `notifyd doctor --full --data-dir /data`，确认 `integrity_check=ok`，测试 Fake 通道后恢复流量。回退旧版本时恢复升级前的备份和密钥。
 
-## Retention
+手动停机可执行 `docker compose down`（保留命名卷）或 `sudo systemctl stop notifyrelay`。收到 SIGTERM 或 SIGINT 后服务退出就绪状态，停止接入，处理在途请求，停止领取新任务，等待发送结束并执行检查点。超时留下的租约由下次启动恢复。
 
-Every hour the cleaner removes terminal messages in transactions of at most 1000 messages. Defaults are seven days for succeeded/cancelled data, 30 days for dead data, 90 days for audit logs, and immediate cleanup of expired administrator sessions. Flushed digest history with any dead output uses 30 days; successful or cancelled digest history uses seven days. Pure digest source messages are removed only after every linked bucket reaches a terminal state and its retention expires. Pending, retry, processing, open/processing/error digest, samples, and active leases are excluded. Normal, channel-test, system-digest output, and idempotency records follow the same terminal outcome policy. Changes to retention and queue/storage protection settings are effective without restart.
+## 离线恢复
 
-## Disk Full Runbook
+1. 停止服务，确认没有进程使用数据目录，运行 `notifyd backup verify PATH` 校验备份。
+2. 将原 `notifyrelay.db` 和关联的 `notifyrelay.db-wal`、`notifyrelay.db-shm` 一起移到数据目录之外保留，避免旧日志与恢复后的数据库混用。
+3. 将备份复制为数据目录中的 `notifyrelay.db`，恢复匹配的主密钥。数据库和密钥文件由服务账号持有，权限设为 `0600`。
+4. 启动一个实例，执行升级后的检查步骤，测试真实通道前先核对恢复时间点的待投递任务。
 
-1. Confirm `notifyrelay_disk_free_bytes`, `notifyrelay_db_bytes`, and `notifyrelay_wal_bytes`; check filesystem capacity and inode availability.
-2. Keep ingest protection active. Do not delete the live DB, WAL, or SHM files.
-3. Remove unrelated files or move old verified backups off the filesystem.
-4. Run a PASSIVE checkpoint. If it remains busy, locate long readers rather than forcing a destructive checkpoint.
-5. Verify retention settings and run the integrity check after space is recovered.
-6. Confirm `/readyz` returns 200 and ingest resumes. Investigate recurring database/WAL growth before increasing thresholds.
+## 维护与数据保留
 
-## Graceful Shutdown
+服务每 5 分钟及正常关闭时执行 `PRAGMA wal_checkpoint(PASSIVE)`，每日执行 `PRAGMA optimize`。在系统设置中可手动执行检查点和完整性检查。敏感操作需再次输入密码，一次性授权绑定会话，有效期为 5 分钟。
 
-Send SIGTERM or SIGINT. NotifyRelay marks itself not ready, stops HTTP intake, drains ingest, stops digest and delivery claims, waits for provider calls, flushes authentication activity, stops maintenance, performs a final PASSIVE checkpoint, and then the main process closes SQLite. A timeout leaves durable leases for startup recovery.
+清理任务每小时运行，每个事务最多处理 1,000 条消息。成功和取消记录默认保留 7 天，死信 30 天，审计日志 90 天。幂等记录随消息清理。摘要输出存在死信时按死信期限保留，纯摘要来源消息需等关联桶全部结束并超过保留期限后清理。正在处理的任务、活动租约和未结束的摘要桶会保留。
+
+## 磁盘空间不足
+
+1. 查看 `notifyrelay_disk_free_bytes`、`notifyrelay_db_bytes`、`notifyrelay_wal_bytes`，检查磁盘容量、inode 和服务账号权限。数据库加 WAL 达到上限、任一剩余空间低于阈值或磁盘探测失败均会触发保护。
+2. 保持接入保护，将已验证的旧备份移出当前磁盘，清理无关文件。运行中的数据库、WAL 和 SHM 需保持完整。
+3. 执行 PASSIVE 检查点，持续忙时查找长时间占用的读事务。空间恢复后检查数据保留策略和数据库完整性。
+4. 确认 `/readyz` 返回 200，观察接入恢复及 WAL 增长趋势。

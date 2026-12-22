@@ -1,5 +1,7 @@
 # NotifyRelay Web
 
+[返回首页](../README.md) · [本地开发](../docs/development.md)
+
 使用 **React 19 + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui (Radix UI) + lucide-react + sonner** 构建的管理控制台前端。
 
 ## 开发与构建
@@ -18,7 +20,7 @@ pnpm --dir=web run test --run
 pnpm --dir=web run build
 ```
 
-可通过环境变量 `NOTIFYRELAY_API_TARGET` 指定后端地址：
+可通过环境变量 `NOTIFYRELAY_API_TARGET` 指定后端地址。
 
 ```bash
 NOTIFYRELAY_API_TARGET=http://127.0.0.1:8080 pnpm --dir=web run dev

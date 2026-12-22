@@ -36,6 +36,5 @@
       "rss_bytes": {"first": 133869568, "last": 212156416, "max": 212156416, "slope_per_hour": 2253260292.7720504}
     },
     "raw_jsonl_sha256": "0ae38eaefb58015145515a9cd09f0b96dbddbaa5c6c0e996844cc27b1135515a"
-  },
-  "conclusion": "pass"
+  }
 }

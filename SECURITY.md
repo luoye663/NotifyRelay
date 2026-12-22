@@ -1,35 +1,26 @@
-# Security Policy
+# 安全策略
 
-## Reporting a Vulnerability
+[返回首页](README.md) · [部署指南](docs/deployment.md) · [备份与恢复](docs/operations.md)
 
-Do not open a public issue for a suspected vulnerability or include credentials, message content, database files, backups, or exploit details in public channels.
+## 私密报告漏洞
 
-Until the project publishes a dedicated reporting endpoint, the operator or repository owner must replace `<SECURITY_REPORT_URL>` with a private, access-controlled issue form or security advisory URL before offering a public deployment. Submit the affected version, impact, reproduction steps, and a minimal redacted proof to that private channel. Do not send live secrets.
+请通过 [GitHub 私密漏洞报告](https://github.com/luoye663/NotifyRelay/security/advisories/new) 提交受影响的版本或提交号、部署方式、影响范围、复现步骤和最小化的脱敏示例。请勿在公开 Issue 中披露漏洞细节，报告中请移除真实凭据、业务消息、数据库和备份文件。
 
-The expected initial acknowledgement is within 3 business days. Triage status should be provided within 7 business days, followed by coordinated remediation and disclosure timing based on severity. These are response targets, not a guarantee from an unstaffed deployment.
+## 凭据与数据
 
-## Supported Versions
+- 使用自动生成的 `master.key`，或通过 `APP_MASTER_KEY` 提供经过 Base64 编码的 32 字节随机密钥。将主密钥与数据库分开备份，恢复加密通道配置需要匹配的密钥。
+- 将数据目录的访问权限限定为服务账号。数据库和备份包含消息、审计数据、认证哈希和通道配置，启用 Turnstile 时还包含明文 Secret Key。
+- 将 Webhook 地址、签名密钥、SMTP 密码、代理地址、各类令牌和会话 Cookie 作为敏感信息处理。疑似泄露时立即轮换对应凭据，并检查审计记录。
+- 初始化完成后移除 `APP_SETUP_TOKEN`。按业务分配令牌，只授予所需权限，直发时限制允许使用的通道。
 
-Security fixes are made on the current `v1` development line and the latest released `v1.x` version when releases exist. Older snapshots and locally modified builds are unsupported unless their operator backports the fix.
+## 网络部署
 
-## Secret Handling
+在受控的反向代理终止 TLS，限制后端端口只允许可信代理访问。代理应覆盖 `Host`、`X-Forwarded-Proto` 和 `X-Forwarded-For`，客户端地址只传一个 IP。地址重复、格式错误或包含代理链时，服务回退到直接连接方的地址。将 `/metrics` 限制在监控网络内，或配置 `APP_METRICS_TOKEN`。
 
-- Generate `APP_MASTER_KEY` from 32 random bytes and provide it as Base64, or protect the generated `data/master.key` file. Never commit or log it.
-- Back up the SQLite database and master key separately through access-controlled channels. A database backup contains message data, audit history, authentication hashes, and encrypted provider configuration. The key is required to recover encrypted channel secrets.
-- Keep the data directory private to the service account. API-created backup directories are mode `0700` and backup files are mode `0600`; independently supplied CLI parent directories remain the operator's responsibility.
-- Webhook URLs, bot tokens, SMTP passwords, API tokens, session cookies, setup tokens, re-auth tokens, proxy URLs, and signing secrets must not be placed in logs, issue reports, metrics labels, or audit summaries. Rotate a secret immediately if exposure is suspected.
-- Treat response excerpts and template previews as potentially sensitive administrator data even though known credentials are redacted.
+通用 Webhook 每次发送和重定向前都会校验目标与 DNS 解析结果，直接连接时还会检查拨号地址。跨源重定向会移除敏感请求头。开启私网访问后可访问回环、RFC1918 和 IPv6 ULA 地址，仍会拦截元数据地址、链路本地地址、共享地址空间、组播及保留地址等目标。
 
-## Network Deployment
+启用出站代理后，代理负责最终的 DNS 解析和连接。请使用可信代理，在代理侧同样限制目标网络及云元数据服务。
 
-Terminate TLS at NotifyRelay or at a controlled reverse proxy. Plain HTTP does not receive HSTS and must not be exposed to untrusted networks. NotifyRelay accepts a valid single-value `X-Forwarded-Proto` for HTTPS detection and a single-IP `X-Forwarded-For` for the client address. The proxy must overwrite these headers, and network controls must prevent untrusted clients from connecting directly to the backend port. Chained, repeated, or malformed client-address headers fall back to the direct peer address.
+## 日志与诊断
 
-Generic webhook targets are DNS-resolved and every answer is checked before sending and again at direct dial. Redirect targets are checked on every hop, and sensitive headers are removed across origins. Private targets are disabled by default. Enabling them permits only loopback, RFC1918, and IPv6 ULA destinations; metadata, link-local, CGNAT, multicast, unspecified, and reserved ranges remain blocked.
-
-When an administrator enables the outbound HTTP proxy, NotifyRelay validates Generic Webhook destination URLs and their current DNS answers before each request and redirect. The proxy performs the final destination DNS resolution and connection, so DNS pinning at dial time cannot be enforced by NotifyRelay in proxy mode. Use only a trusted egress proxy that independently enforces destination and metadata restrictions.
-
-## Logging and Diagnostics
-
-Production logs record bounded operational identifiers, controlled status values, and request paths without query strings or bodies. Authorization, Cookie, and Set-Cookie values are never intentionally logged. Sensitive structured keys, credential patterns, URL path tokens, and sensitive query values pass through the common redactor. Panic recovery records a stack but does not dump the HTTP request.
-
-API errors use stable public codes and do not include SQL, local file paths, stack traces, outbound URLs, or provider credentials. Metrics use controlled low-cardinality labels and never message content or secrets.
+生产日志记录请求路径、标识和状态，省略查询字符串与请求正文。排障时优先提供请求 ID、时间、错误码及版本。分享日志、响应节选、模板预览或截图前，检查其中的消息内容、URL 和身份信息。
