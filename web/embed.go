@@ -87,6 +87,12 @@ func NewHandler(root fs.FS) http.Handler {
 				return
 			}
 		}
+		// 发布后旧页面可能仍引用已移除的资源，避免代理将入口 HTML 缓存为脚本或样式。
+		if strings.HasPrefix(path, "assets/") {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
 		if len(index) == 0 {
 			http.NotFound(w, r)
 			return

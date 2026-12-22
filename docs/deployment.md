@@ -154,7 +154,7 @@ server {
     ssl_certificate /etc/nginx/tls/fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/privkey.pem;
 
-    # 1. 带哈希的静态资源：缓存 3 天
+    # 1. 带哈希的静态资源沿用 notifyd 返回的缓存策略
     location ^~ /assets/ {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
@@ -162,8 +162,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-For $remote_addr;
 
-        proxy_hide_header Cache-Control;
-        add_header Cache-Control "public, max-age=259200, immutable" always;
+        proxy_cache off;
     }
 
     # 2. 管理端 SSE 事件流：关闭缓冲，避免代理卡住推送
@@ -188,6 +187,7 @@ server {
     # 4. 页面与 API
     location / {
         client_max_body_size 10m;
+        proxy_cache off;
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
@@ -198,4 +198,5 @@ server {
 ```
 
 - 推荐开启 HTTP/2（`listen 443 ssl http2`），管理端 SSE 与常规 API 请求可复用同一连接。
+- 直接访问 `/channels` 等页面时，notifyd 会返回前端入口 HTML。请将页面路径原样转发，并让浏览器重新验证入口 HTML。带哈希的静态资源由 notifyd 设置长期缓存，避免在 Nginx 中覆盖缺失资源的缓存策略。
 - `Host`、`X-Forwarded-Proto` 和 `X-Forwarded-For` 需按示例覆盖为单值。使用 `$remote_addr` 传递客户端 IP，并限制 `8080` 端口仅允许受信任的反向代理访问。
