@@ -917,7 +917,7 @@ export function ChannelsPage() {
                   className={cn(
                     "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors",
                     pendingPolicy === option.value
-                      ? "border-foreground bg-muted/40"
+                      ? "border-primary bg-primary/5"
                       : "border-border hover:bg-muted/20",
                   )}
                 >
@@ -927,7 +927,7 @@ export function ChannelsPage() {
                     value={option.value}
                     checked={pendingPolicy === option.value}
                     onChange={() => setPendingPolicy(option.value)}
-                    className="mt-0.5 accent-zinc-900 dark:accent-zinc-100"
+                    className="mt-0.5 accent-primary"
                   />
                   <div>
                     <p className="text-sm font-medium text-foreground">
