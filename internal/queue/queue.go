@@ -136,6 +136,11 @@ type Store interface {
 	Batch(context.Context, []string, bool, Actor, time.Time, func() (string, error)) ([]string, error)
 }
 
+// 批量写回必须原子提交，失败后调度器会逐条重试。
+type batchCompleter interface {
+	CompleteBatch(context.Context, []Completion) error
+}
+
 type Jitter func(time.Duration) time.Duration
 
 type Manager struct {
@@ -164,15 +169,17 @@ type Manager struct {
 }
 
 type runtime struct {
-	channel                                             Channel
-	cancel                                              context.CancelFunc
-	manager                                             *Manager
-	limiter                                             *tokenBucket
-	mu                                                  sync.Mutex
-	completionMu                                        sync.Mutex
-	inflight, failures, retryableFailures, circuitLevel int
-	lastSuccessPersist                                  time.Time
-	wake                                                chan struct{}
+	channel   Channel
+	cancel    context.CancelFunc
+	manager   *Manager
+	limiter   *tokenBucket
+	mu        sync.Mutex
+	pending   []sendOutcome
+	flushing  bool
+	inflight  int
+	health    runtimeHealth
+	collected chan struct{}
+	wake      chan struct{}
 }
 
 type runtimeHealth struct {
@@ -243,7 +250,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	m.runtimes = make(map[string]*runtime, len(channels))
 	for _, channel := range channels {
 		rctx, cancel := context.WithCancel(m.ctx)
-		r := &runtime{channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), failures: channel.ConsecutiveFailures, wake: make(chan struct{}, 1)}
+		r := &runtime{channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), health: runtimeHealth{failures: channel.ConsecutiveFailures}, wake: make(chan struct{}, 1)}
 		m.runtimes[channel.ID] = r
 		m.schedulers.Add(1)
 		go func() { defer m.schedulers.Done(); r.run(rctx) }()
@@ -421,7 +428,9 @@ func (r *runtime) run(ctx context.Context) {
 		if lease > 180*time.Second {
 			lease = 180 * time.Second
 		}
+		started := time.Now()
 		items, err := r.manager.store.ClaimDue(ctx, r.channel.ID, r.manager.owner, allowed, now, now.Add(lease))
+		r.observeStage("claim", started)
 		unused := allowed
 		if err == nil {
 			unused -= len(items)
@@ -452,14 +461,15 @@ func (r *runtime) run(ctx context.Context) {
 		if len(items) > 0 {
 			faultinject.Point("claim")
 		}
-		for _, item := range items {
-			r.mu.Lock()
-			r.inflight++
-			r.mu.Unlock()
-			r.manager.workers.Add(1)
-			go r.work(item)
-		}
 		if len(items) > 0 {
+			// 启动发送前一次性预留整批名额，快速返回的任务也能看到完整并发数。
+			r.mu.Lock()
+			r.inflight += len(items)
+			r.mu.Unlock()
+			r.manager.workers.Add(len(items))
+			for _, item := range items {
+				go r.work(item)
+			}
 			r.manager.signalLeaseChange()
 			immediate = true
 			continue
@@ -504,25 +514,109 @@ func resetTimer(timer *time.Timer, delay time.Duration) (*time.Timer, <-chan tim
 	return timer, timer.C
 }
 
+type sendOutcome struct {
+	item     ClaimedDelivery
+	result   providers.SendResult
+	finished time.Time
+}
+
+func (r *runtime) observeStage(stage string, started time.Time) {
+	if m := r.manager.metrics; m != nil {
+		m.QueueStage.WithLabelValues(stage).Observe(time.Since(started).Seconds())
+	}
+}
+
 func (r *runtime) work(item ClaimedDelivery) {
 	defer r.manager.workers.Done()
-	defer func() {
-		r.mu.Lock()
-		r.inflight--
+	faultinject.Point("send")
+	started := time.Now()
+	result := r.send(item)
+	r.observeStage("send", started)
+	r.mu.Lock()
+	r.pending = append(r.pending, sendOutcome{item, result, r.manager.clock.Now()})
+	if r.flushing {
+		if r.collected != nil && len(r.pending) == r.inflight {
+			close(r.collected)
+			r.collected = nil
+		}
 		r.mu.Unlock()
+		return
+	}
+	// 首个完成的 worker 负责排空本通道结果，关闭或热更新时仍由 workers 等待它。
+	// 未提交结果占用原有名额，避免写库变慢时无限堆积或提前绕过熔断。
+	r.flushing = true
+	// 全部发送结束即提交。遇到慢请求时只短暂等待，避免阻塞已返回的结果。
+	if r.inflight > 1 {
+		collected := make(chan struct{})
+		r.collected = collected
+		r.mu.Unlock()
+		select {
+		case <-collected:
+		case <-time.After(500 * time.Microsecond):
+		}
+		r.mu.Lock()
+		r.collected = nil
+	}
+	for len(r.pending) > 0 {
+		batch := r.pending
+		r.pending = nil
+		r.mu.Unlock()
+		started := time.Now()
+		r.flush(batch)
+		r.observeStage("complete", started)
+		r.mu.Lock()
+		r.inflight -= len(batch)
 		r.notify()
 		r.manager.signalLeaseChange()
-	}()
-	faultinject.Point("send")
-	result := r.send(item)
-	r.completionMu.Lock()
-	defer r.completionMu.Unlock()
-	now := r.manager.clock.Now()
+	}
+	r.flushing = false
+	r.mu.Unlock()
+}
+
+// 只有写回协程访问健康状态。先在副本上依次计算熔断和重试，提交成功后才生效。
+func (r *runtime) flush(batch []sendOutcome) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if store, ok := r.manager.store.(batchCompleter); ok && len(batch) > 1 {
+		candidate := r.health
+		items := make([]Completion, len(batch))
+		for i, out := range batch {
+			items[i] = r.classify(out, &candidate)
+		}
+		err := store.CompleteBatch(ctx, items)
+		if err == nil {
+			r.health = candidate
+			for i, item := range items {
+				r.completed(batch[i], item)
+			}
+			return
+		}
+		// 整批已回滚，跳过失效租约后必须基于实际提交顺序重算后续结果。
+		if !errors.Is(err, ErrStaleLease) {
+			r.manager.logger.Warn("delivery batch failed", "component", "queue", "error", err)
+		}
+	}
+	for _, out := range batch {
+		candidate := r.health
+		completion := r.classify(out, &candidate)
+		updated, err := r.manager.store.Complete(ctx, completion)
+		if err != nil {
+			r.manager.logger.Error("delivery completion failed", "component", "queue", "delivery_id", out.item.ID, "error", err)
+			continue
+		}
+		if !updated {
+			r.manager.logger.Warn("stale delivery completion ignored", "component", "queue", "delivery_id", out.item.ID)
+			continue
+		}
+		r.health = candidate
+		r.completed(out, completion)
+	}
+}
+
+func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion {
+	item, result, now := out.item, out.result, out.finished
 	retryable := r.retryable(result, item.RetryPolicy)
 	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
-	r.mu.Lock()
-	candidate := runtimeHealth{failures: r.failures, retryableFailures: r.retryableFailures, circuitLevel: r.circuitLevel, lastSuccessPersist: r.lastSuccessPersist}
-	r.mu.Unlock()
 	if result.Err != nil {
 		completion.ErrorMessage = result.Err.Error()
 	}
@@ -578,17 +672,11 @@ func (r *runtime) work(item ClaimedDelivery) {
 			completion.BlockedUntil = later(completion.BlockedUntil, now.Add(block))
 		}
 	}
-	completeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	updated, err := r.manager.store.Complete(completeCtx, completion)
-	if err != nil {
-		r.manager.logger.Error("delivery completion failed", "component", "queue", "delivery_id", item.ID, "error", err)
-		return
-	}
-	if !updated {
-		r.manager.logger.Warn("stale delivery completion ignored", "component", "queue", "delivery_id", item.ID)
-		return
-	}
+	return completion
+}
+
+func (r *runtime) completed(out sendOutcome, completion Completion) {
+	item, result, now := out.item, out.result, out.finished
 	faultinject.Point("complete")
 	if r.manager.metrics != nil {
 		r.manager.metrics.Deliveries.WithLabelValues(r.channel.ProviderType, completion.Outcome).Inc()
@@ -597,9 +685,6 @@ func (r *runtime) work(item ClaimedDelivery) {
 			r.manager.metrics.DeliveryRetries.WithLabelValues(r.channel.ProviderType, retryReason(result)).Inc()
 		}
 	}
-	r.mu.Lock()
-	r.failures, r.retryableFailures, r.circuitLevel, r.lastSuccessPersist = candidate.failures, candidate.retryableFailures, candidate.circuitLevel, candidate.lastSuccessPersist
-	r.mu.Unlock()
 	if r.manager.onCompleted != nil {
 		r.manager.onCompleted(completion)
 	}

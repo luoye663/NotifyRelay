@@ -35,6 +35,15 @@ func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	return items, rows.Err()
 }
 
+// 部分索引的条件必须与查询一致。过期清理有批次上限，领取时仍需校验有效期。
+const claimFilter = `
+    AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts
+    AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))
+    ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?`
+
+const claimDueSQL = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_claim WHERE d.channel_id=?` + claimFilter
+const claimTestDueSQL = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_test_claim WHERE d.channel_id=? AND d.kind='test'` + claimFilter
+
 func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit int, now, leaseUntil time.Time) ([]queue.ClaimedDelivery, error) {
 	items := []queue.ClaimedDelivery{}
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
@@ -47,22 +56,22 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 		} else if err != nil {
 			return err
 		}
-		due := `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_channel_due WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)) ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?`
+		due := claimDueSQL
 		if !enabled {
-			due = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_test_due WHERE d.channel_id=? AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)) ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?`
+			due = claimTestDueSQL
 		}
-		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,first_attempt_at_ms=coalesce(first_attempt_at_ms,?),updated_at_ms=? WHERE id IN (`+due+`) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,first_attempt_at_ms,retry_policy_id`, owner, millis(leaseUntil), millis(now), millis(now), channelID, millis(now), millis(now), limit)
+		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,first_attempt_at_ms=coalesce(first_attempt_at_ms,?),updated_at_ms=? WHERE id IN (`+due+`) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,retry_policy_id`, owner, millis(leaseUntil), millis(now), millis(now), channelID, millis(now), millis(now), limit)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var item queue.ClaimedDelivery
-			var lease, started int64
-			if err := rows.Scan(&item.ID, &item.MessageID, &item.ChannelID, &item.Kind, &item.ProviderType, &item.PayloadJSON, &item.LeaseToken, &item.AttemptNo, &item.MaxAttempts, &lease, &started, &item.RetryPolicyID); err != nil {
+			var lease int64
+			if err := rows.Scan(&item.ID, &item.MessageID, &item.ChannelID, &item.Kind, &item.ProviderType, &item.PayloadJSON, &item.LeaseToken, &item.AttemptNo, &item.MaxAttempts, &lease, &item.RetryPolicyID); err != nil {
 				return err
 			}
-			item.LeaseUntil, item.StartedAt = fromMillis(lease), fromMillis(started)
+			item.LeaseUntil, item.StartedAt = fromMillis(lease), now
 			items = append(items, item)
 		}
 		if err := rows.Err(); err != nil {
@@ -89,13 +98,16 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 			}
 			items[index].RetryPolicy = policy
 		}
-		for _, item := range items {
-			attemptID := fmt.Sprintf("%s:%d", item.ID, item.AttemptNo)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO delivery_attempts(id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms) VALUES(?,?,?,?,?,'running',?)`, attemptID, item.ID, item.AttemptNo, item.LeaseToken, millis(item.StartedAt), millis(item.StartedAt)); err != nil {
-				return err
-			}
+		if len(items) == 0 {
+			return nil
 		}
-		return nil
+		args := make([]any, 0, len(items)*6)
+		for _, item := range items {
+			args = append(args, fmt.Sprintf("%s:%d", item.ID, item.AttemptNo), item.ID, item.AttemptNo, item.LeaseToken, millis(now), millis(now))
+		}
+		// 重试的计时从本次领取开始，first_attempt_at_ms 仍记录首次尝试。
+		_, err = tx.ExecContext(ctx, `INSERT INTO delivery_attempts(id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms) VALUES `+valueRows("(?,?,?,?,?,'running',?)", len(items)), args...)
+		return err
 	})
 	return items, err
 }
@@ -173,62 +185,98 @@ func (s QueueStore) NextLeaseExpiry(ctx context.Context) (time.Time, bool, error
 }
 
 func (s QueueStore) Complete(ctx context.Context, item queue.Completion) (bool, error) {
-	updated := false
-	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	err := s.CompleteBatch(ctx, []queue.Completion{item})
+	if errors.Is(err, queue.ErrStaleLease) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// 同一批结果按顺序更新通道健康状态。租约失效时回滚整批，由调度器逐条重算。
+func (s QueueStore) CompleteBatch(ctx context.Context, items []queue.Completion) error {
+	if len(items) == 0 {
+		return nil
+	}
+	deliveries := make([]any, 0, 9*len(items))
+	attempts := make([]any, 0, 11*len(items))
+	ids := make([]any, 0, len(items))
+	var latest int64
+	for _, item := range items {
 		status := "dead"
+		var available, retryAfter any
+		code, message := item.ErrorCode, safeError(item.ErrorMessage)
 		if item.Outcome == "success" {
-			status = "succeeded"
+			status, code, message = "succeeded", "", ""
 		} else if item.Outcome == "retry" {
-			status = "retry"
+			status, available = "retry", millis(item.AvailableAt)
 		}
-		var available any
-		if status == "retry" {
-			available = millis(item.AvailableAt)
-		}
-		var deliveryErrorCode, deliveryErrorMessage string
-		if status != "succeeded" {
-			deliveryErrorCode = item.ErrorCode
-			deliveryErrorMessage = safeError(item.ErrorMessage)
-		}
-		result, err := tx.ExecContext(ctx, `UPDATE deliveries SET status=?,available_at_ms=coalesce(?,available_at_ms),lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,completed_at_ms=CASE WHEN ? IN ('succeeded','dead') THEN ? ELSE NULL END,provider_message_id=nullif(?,''),last_error_code=nullif(?,''),last_error_message=nullif(?,''),last_http_status=nullif(?,0),updated_at_ms=? WHERE id=? AND status='processing' AND lease_token=?`, status, available, status, millis(item.FinishedAt), item.ProviderMessageID, deliveryErrorCode, deliveryErrorMessage, item.HTTPStatus, millis(item.FinishedAt), item.DeliveryID, item.LeaseToken)
-		if err != nil {
-			return err
-		}
-		affected, _ := result.RowsAffected()
-		if affected == 0 {
-			return nil
-		}
-		updated = true
-		var started int64
-		if err := tx.QueryRowContext(ctx, `SELECT started_at_ms FROM delivery_attempts WHERE delivery_id=? AND lease_token=? AND outcome='running'`, item.DeliveryID, item.LeaseToken).Scan(&started); err != nil {
-			return err
-		}
-		duration := millis(item.FinishedAt) - started
-		var retryAfter any
 		if !item.RetryAfter.IsZero() {
 			retryAfter = millis(item.RetryAfter)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE delivery_attempts SET finished_at_ms=?,duration_ms=?,outcome=?,retryable=?,retry_after_ms=?,http_status=nullif(?,0),provider_code=nullif(?,''),provider_message_id=nullif(?,''),error_message=nullif(?,''),response_excerpt=nullif(?, '') WHERE delivery_id=? AND lease_token=? AND outcome='running'`, millis(item.FinishedAt), duration, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, item.ErrorCode, item.ProviderMessageID, safeError(item.ErrorMessage), safeExcerpt(item.ResponseExcerpt), item.DeliveryID, item.LeaseToken)
+		finished := millis(item.FinishedAt)
+		latest = max(latest, finished)
+		ids = append(ids, item.DeliveryID)
+		deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, status, available, finished, item.ProviderMessageID, code, message, item.HTTPStatus)
+		attempts = append(attempts, item.DeliveryID, item.LeaseToken, finished, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, item.ErrorCode, item.ProviderMessageID, safeError(item.ErrorMessage), safeExcerpt(item.ResponseExcerpt))
+	}
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		// 用租约约束两次批量更新。影响行数不足说明有过期、重复或缺失记录。
+		result, err := tx.ExecContext(ctx, `WITH b(did,token,state,available,finished,provider_id,code,message,http) AS (VALUES `+valueRows("(?,?,?,?,?,?,?,?,?)", len(items))+`)
+            UPDATE deliveries SET status=b.state,available_at_ms=coalesce(b.available,available_at_ms),
+                lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,
+                completed_at_ms=CASE WHEN b.state!='retry' THEN b.finished END,
+                provider_message_id=nullif(b.provider_id,''),last_error_code=nullif(b.code,''),
+                last_error_message=nullif(b.message,''),last_http_status=nullif(b.http,0),updated_at_ms=b.finished
+            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token`, deliveries...)
 		if err != nil {
 			return err
 		}
-		if item.Outcome == "success" {
-			if item.PersistHealth {
-				_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status='healthy',consecutive_failures=0,blocked_until_ms=NULL,last_success_at_ms=?,last_error_code=NULL,last_error_message=NULL,updated_at_ms=? WHERE id=?`, millis(item.FinishedAt), millis(item.FinishedAt), item.ChannelID)
-			}
-		} else {
-			var blocked any
-			if !item.BlockedUntil.IsZero() {
-				blocked = millis(item.BlockedUntil)
-			}
-			_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status=?,consecutive_failures=?,blocked_until_ms=CASE WHEN ? IS NULL THEN blocked_until_ms WHEN blocked_until_ms IS NULL OR blocked_until_ms<? THEN ? ELSE blocked_until_ms END,last_error_at_ms=?,last_error_code=nullif(?,''),last_error_message=nullif(?,''),updated_at_ms=? WHERE id=?`, item.HealthStatus, item.ConsecutiveFailures, blocked, blocked, blocked, millis(item.FinishedAt), item.ErrorCode, safeError(item.ErrorMessage), millis(item.FinishedAt), item.ChannelID)
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != int64(len(items)) {
+			return queue.ErrStaleLease
 		}
+		result, err = tx.ExecContext(ctx, `WITH b(did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES `+valueRows("(?,?,?,?,?,?,?,?,?,?,?)", len(items))+`)
+            UPDATE delivery_attempts SET finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
+                outcome=b.state,retryable=b.can_retry,retry_after_ms=b.after_ms,http_status=nullif(b.http,0),
+                provider_code=nullif(b.code,''),provider_message_id=nullif(b.provider_id,''),
+                error_message=nullif(b.message,''),response_excerpt=nullif(b.excerpt,'')
+            FROM b WHERE delivery_id=b.did AND lease_token=b.token AND outcome='running'`, attempts...)
 		if err != nil {
 			return err
 		}
-		return reconcileMessage(ctx, tx, item.DeliveryID, millis(item.FinishedAt))
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != int64(len(items)) {
+			return sql.ErrNoRows
+		}
+		for _, item := range items {
+			if err := persistChannelHealth(ctx, tx, item); err != nil {
+				return err
+			}
+		}
+		return reconcileMessages(ctx, tx, ids, latest)
 	})
-	return updated, err
+}
+
+func valueRows(row string, n int) string {
+	return strings.TrimSuffix(strings.Repeat(row+",", n), ",")
+}
+
+func persistChannelHealth(ctx context.Context, tx *sql.Tx, item queue.Completion) error {
+	var err error
+	if item.Outcome == "success" {
+		if item.PersistHealth {
+			_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status='healthy',consecutive_failures=0,blocked_until_ms=NULL,last_success_at_ms=?,last_error_code=NULL,last_error_message=NULL,updated_at_ms=? WHERE id=?`, millis(item.FinishedAt), millis(item.FinishedAt), item.ChannelID)
+		}
+	} else {
+		var blocked any
+		if !item.BlockedUntil.IsZero() {
+			blocked = millis(item.BlockedUntil)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status=?,consecutive_failures=?,blocked_until_ms=CASE WHEN ? IS NULL THEN blocked_until_ms WHEN blocked_until_ms IS NULL OR blocked_until_ms<? THEN ? ELSE blocked_until_ms END,last_error_at_ms=?,last_error_code=nullif(?,''),last_error_message=nullif(?,''),updated_at_ms=? WHERE id=?`, item.HealthStatus, item.ConsecutiveFailures, blocked, blocked, blocked, millis(item.FinishedAt), item.ErrorCode, safeError(item.ErrorMessage), millis(item.FinishedAt), item.ChannelID)
+	}
+	return err
 }
 
 func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int, backoff func(int, retrypolicy.Policy) time.Duration) (int, error) {
@@ -480,13 +528,14 @@ func scanDelivery(row scanner) (queue.Delivery, error) {
 	return d, nil
 }
 
+// 限制单次写事务的清理量。剩余过期任务由 NextWake 立即唤醒继续处理。
 func cancelExpired(ctx context.Context, tx *sql.Tx, channelID string, now int64) error {
-	rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='MESSAGE_EXPIRED',last_error_message='message expired',updated_at_ms=? WHERE id IN (SELECT d.id FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id WHERE m.expires_at_ms<=? AND d.channel_id=? AND d.status IN ('pending','retry')) RETURNING id`, now, now, now, channelID)
+	rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='MESSAGE_EXPIRED',last_error_message='message expired',updated_at_ms=? WHERE id IN (SELECT d.id FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id WHERE m.expires_at_ms<=? AND d.channel_id=? AND d.status IN ('pending','retry') LIMIT 128) RETURNING id`, now, now, now, channelID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	ids := []string{}
+	var ids []any
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
@@ -494,15 +543,22 @@ func cancelExpired(ctx context.Context, tx *sql.Tx, channelID string, now int64)
 		}
 		ids = append(ids, id)
 	}
-	for _, id := range ids {
-		if err := reconcileMessage(ctx, tx, id, now); err != nil {
-			return err
-		}
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	return rows.Err()
+	if len(ids) == 0 {
+		return nil
+	}
+	return reconcileMessages(ctx, tx, ids, now)
 }
+
 func reconcileMessage(ctx context.Context, tx *sql.Tx, deliveryID string, now int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE messages SET status=(SELECT CASE WHEN sum(CASE WHEN status IN ('pending','processing','retry') THEN 1 ELSE 0 END)>0 THEN 'routed' WHEN sum(CASE WHEN status='cancelled' THEN 1 ELSE 0 END)=count(*) THEN 'cancelled' WHEN sum(CASE WHEN status IN ('succeeded','skipped') THEN 1 ELSE 0 END)=count(*) THEN 'completed' WHEN sum(CASE WHEN status='dead' THEN 1 ELSE 0 END)=count(*) THEN 'failed' ELSE 'partial' END FROM deliveries WHERE message_id=messages.id),updated_at_ms=? WHERE id=(SELECT message_id FROM deliveries WHERE id=?)`, now, deliveryID)
+	return reconcileMessages(ctx, tx, []any{deliveryID}, now)
+}
+
+// 同一消息可能对应多个投递，等整批状态更新完毕后按消息去重聚合。
+func reconcileMessages(ctx context.Context, tx *sql.Tx, ids []any, now int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE messages SET status=(SELECT CASE WHEN sum(CASE WHEN status IN ('pending','processing','retry') THEN 1 ELSE 0 END)>0 THEN 'routed' WHEN sum(CASE WHEN status='cancelled' THEN 1 ELSE 0 END)=count(*) THEN 'cancelled' WHEN sum(CASE WHEN status IN ('succeeded','skipped') THEN 1 ELSE 0 END)=count(*) THEN 'completed' WHEN sum(CASE WHEN status='dead' THEN 1 ELSE 0 END)=count(*) THEN 'failed' ELSE 'partial' END FROM deliveries WHERE message_id=messages.id),updated_at_ms=? WHERE id IN (SELECT message_id FROM deliveries WHERE id IN (`+valueRows("?", len(ids))+`))`, append([]any{now}, ids...)...)
 	return err
 }
 func cancelOne(ctx context.Context, tx *sql.Tx, id string, actor queue.Actor, now time.Time) error {

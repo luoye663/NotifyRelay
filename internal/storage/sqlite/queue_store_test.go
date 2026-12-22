@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -505,5 +506,118 @@ func seedAdditionalDelivery(t *testing.T, db *Database, channelID, deliveryID, k
 	_, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'fake',1,'pending','{}','hash',?,?,?,?)`, deliveryID, messageID, channelID, kind, channelID, max, millis(now), millis(now), millis(now))
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClaimOrderAndBatchLeaseRollback(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "old", "normal", true, 3, now.Add(-time.Minute))
+	for _, id := range []string{"future", "exhausted", "urgent", "retry"} {
+		seedAdditionalDelivery(t, db, "channel", id, "normal", 3, now, nil)
+	}
+	_, err := db.Write.Exec(`UPDATE deliveries SET priority=CASE id WHEN 'old' THEN 0 WHEN 'urgent' THEN 1 WHEN 'retry' THEN 1 ELSE 2 END,
+		attempt_count=CASE id WHEN 'exhausted' THEN max_attempts WHEN 'retry' THEN 1 ELSE 0 END,
+		status=CASE id WHEN 'retry' THEN 'retry' ELSE status END,
+		available_at_ms=CASE id WHEN 'future' THEN available_at_ms+1 ELSE available_at_ms END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	items, err := store.ClaimDue(t.Context(), "channel", "owner", 2, now, now.Add(time.Minute))
+	if err != nil || len(items) != 2 {
+		t.Fatalf("claim: %+v %v", items, err)
+	}
+	var batch []queue.Completion
+	for _, item := range items {
+		c := queue.Completion{ChannelID: "channel", DeliveryID: item.ID, LeaseToken: item.LeaseToken, FinishedAt: now.Add(time.Second), Outcome: "success"}
+		switch item.ID {
+		case "urgent":
+			c.PersistHealth = true
+		case "retry":
+			c.Outcome = "retry"
+			c.AvailableAt = now.Add(time.Minute)
+			c.Retryable = true
+			c.HealthStatus = "degraded"
+			c.ConsecutiveFailures = 1
+		default:
+			t.Fatalf("unexpected claim %s", item.ID)
+		}
+		batch = append(batch, c)
+	}
+	token := batch[1].LeaseToken
+	batch[1].LeaseToken = "stale"
+	if err := store.CompleteBatch(t.Context(), batch); !errors.Is(err, queue.ErrStaleLease) {
+		t.Fatalf("stale batch: %v", err)
+	}
+	for _, item := range items {
+		d, err := store.Get(t.Context(), item.ID)
+		if err != nil || d.Status != "processing" || len(d.Attempts) != 1 || d.Attempts[0].Outcome != "running" {
+			t.Fatalf("rollback: %+v %v", d, err)
+		}
+	}
+	batch[1].LeaseToken = token
+	if err := store.CompleteBatch(t.Context(), batch); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"urgent": "succeeded", "retry": "retry"} {
+		d, err := store.Get(t.Context(), id)
+		if err != nil || d.Status != want || len(d.Attempts) != 1 || d.Attempts[0].DurationMS == nil || *d.Attempts[0].DurationMS != 1000 {
+			t.Fatalf("batch result: %+v %v", d, err)
+		}
+	}
+}
+
+func TestClaimPlanAvoidsBacklogSort(t *testing.T) {
+	db := openTestDatabase(t)
+	for _, query := range []string{claimDueSQL, claimTestDueSQL} {
+		rows, err := db.Read.Query("EXPLAIN QUERY PLAN "+query, "channel", 1, 1, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(detail, "TEMP B-TREE") {
+				t.Fatalf("claim sorts backlog: %s", detail)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestExpiredBacklogIsBoundedAndCannotBeClaimed(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "channel", "valid", "normal", true, 3, now)
+	if _, err := db.Write.Exec(`
+		WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<129)
+		INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms)
+		SELECT 'expired-'||n,'expired-'||n,'expired','routed',1,2,1,1 FROM seq;
+			INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
+			SELECT id,id,'channel','channel','fake',1,'pending','{}','hash',3,1,1,1 FROM messages WHERE expires_at_ms=2`); err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	items, err := store.ClaimDue(t.Context(), "channel", "owner", 32, now, now.Add(time.Minute))
+	if err != nil || len(items) != 1 || items[0].ID != "valid" {
+		t.Fatalf("claim: %+v %v", items, err)
+	}
+	next, ok, err := store.NextWake(t.Context(), "channel", now)
+	if err != nil || !ok || next.After(now) {
+		t.Fatalf("remaining expiry wake: %v %v %v", next, ok, err)
+	}
+	if _, err := store.ClaimDue(t.Context(), "channel", "owner", 32, now, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.Read.QueryRow("SELECT count(*) FROM messages WHERE status='cancelled'").Scan(&n); err != nil || n != 129 {
+		t.Fatalf("cancelled=%d err=%v", n, err)
 	}
 }
