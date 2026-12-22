@@ -168,6 +168,10 @@ describe("App authentication gate", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("link", { current: "page" })).toBe(active);
     expect(active).toHaveAccessibleName("概览");
+    expect(active).not.toHaveClass("hover:bg-gray-100");
+    expect(screen.getByRole("link", { name: "通知通道" })).toHaveClass(
+      "hover:bg-gray-100",
+    );
     expect(
       screen.getByRole("button", { name: "本地实例，版本 v1.2.3" }),
     ).toBeInTheDocument();

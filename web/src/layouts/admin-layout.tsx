@@ -245,34 +245,30 @@ function SidebarNav({
             </div>
             {group.items.map((item) => {
               const Icon = item.icon;
+              // TooltipTrigger 会合并子元素的 className，需传入字符串，避免选中项也应用悬停背景。
+              const isActive = currentItem === item;
               return (
                 <Tooltip key={item.to}>
                   <TooltipTrigger asChild>
                     <NavLink
                       to={item.to}
                       end={item.end}
-                      className={({ isActive }) =>
-                        cn(
-                          "group grid grid-cols-[min(2.25rem,100%)_1fr] items-center overflow-hidden rounded-md py-1.5 text-[13px] font-medium transition-colors",
-                          isActive
-                            ? "text-indigo-700 dark:text-foreground"
-                            : "text-muted-foreground hover:bg-gray-100 hover:text-foreground dark:hover:bg-card/60",
-                        )
-                      }
-                    >
-                      {({ isActive }) => (
-                        <>
-                          <Icon
-                            className={cn(
-                              "size-4 justify-self-center stroke-[1.8] transition-colors",
-                              isActive
-                                ? cn("text-indigo-600", item.darkAccent)
-                                : "text-slate-500 group-hover:text-foreground dark:text-muted-foreground/85",
-                            )}
-                          />
-                          <span className="nr-sidebar-label">{item.label}</span>
-                        </>
+                      className={cn(
+                        "group grid grid-cols-[min(2.25rem,100%)_1fr] items-center overflow-hidden rounded-md py-1.5 text-[13px] font-medium transition-colors",
+                        isActive
+                          ? "text-indigo-700 dark:text-foreground"
+                          : "text-muted-foreground hover:bg-gray-100 hover:text-foreground dark:hover:bg-card/60",
                       )}
+                    >
+                      <Icon
+                        className={cn(
+                          "size-4 justify-self-center stroke-[1.8] transition-colors",
+                          isActive
+                            ? cn("text-indigo-600", item.darkAccent)
+                            : "text-slate-500 group-hover:text-foreground dark:text-muted-foreground/85",
+                        )}
+                      />
+                      <span className="nr-sidebar-label">{item.label}</span>
                     </NavLink>
                   </TooltipTrigger>
                   {collapsed && (
