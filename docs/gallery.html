@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>控制台预览 · NotifyRelay</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f6f7fa; color: #192336; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 1220px; margin: auto; padding: 5vh 4vw; }
+    header { margin-bottom: 2rem; }
+    strong { color: #5438d4; }
+    h1 { margin: .25rem 0; font-size: clamp(1.6rem, 4vw, 2.4rem); }
+    p { margin: 0; color: #546179; }
+    section { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; }
+    button { font: inherit; cursor: pointer; color: inherit; border: 0; border-radius: 8px; }
+    button:focus-visible { outline: 3px solid #9482ff; outline-offset: 3px; }
+    section button { background: white; padding: 0 0 12px; overflow: hidden; text-align: left; font-weight: 600; box-shadow: 0 1px 6px #13284915; }
+    section button:hover { color: #5438d4; box-shadow: 0 2px 15px #5438d425; }
+    section img { display: block; width: 100%; margin-bottom: 12px; cursor: zoom-in; }
+    section span { padding-left: 16px; }
+    body:has(dialog[open]) { overflow: hidden; }
+    dialog { width: 96vw; height: 94dvh; max-width: none; max-height: none; padding: 0; border: 0; background: transparent; color: white; }
+    dialog[open] { display: flex; flex-direction: column; }
+    dialog::backdrop { background: #090e1bf5; }
+    nav { display: flex; gap: 8px; align-items: center; justify-content: center; padding: 12px 0; flex-wrap: wrap; }
+    nav button { background: #30384d; padding: 10px 14px; }
+    nav button:hover { background: #5941d9; }
+    #caption { margin-right: auto; }
+    #viewport { flex: 1; overflow: auto; }
+    #viewport img { display: block; width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
+    #viewport.full img { width: auto; height: auto; cursor: zoom-out; }
+    @media (max-width: 670px) {
+      #caption { width: 100%; text-align: center; }
+      nav button { padding: 10px 8px; font-size: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <strong>NotifyRelay</strong>
+      <h1>控制台预览</h1>
+      <p>点击截图放大，使用左右方向键切换，按 Esc 关闭。</p>
+    </header>
+    <section aria-label="控制台截图"></section>
+  </main>
+  <dialog aria-labelledby="caption">
+    <div id="viewport"><img alt=""></div>
+    <nav aria-label="浏览截图">
+      <span id="caption" aria-live="polite"></span>
+      <button id="prev">上一张</button>
+      <button id="zoom">原始尺寸</button>
+      <button id="next">下一张</button>
+      <button id="close" autofocus>关闭</button>
+    </nav>
+  </dialog>
+  <script>
+    const slides = [
+      ['202612_000av', '控制台概览'],
+      ['202612_000aw', '通知通道'],
+      ['202612_000ax', '编辑 Telegram 通道'],
+      ['202612_000ay', '消息模板'],
+      ['202612_000az', '模板编辑与预览'],
+      ['202612_000b0', '路由规则'],
+      ['202612_000b1', '路由草稿测试'],
+      ['202612_000b2', '访问令牌'],
+      ['WYL8B0nlMJ', '消息记录'],
+      ['202612_000b4', '投递任务'],
+      ['202612_000b5', '重试与熔断设置']
+    ];
+    const gallery = document.querySelector('section');
+    const dialog = document.querySelector('dialog');
+    const viewport = document.querySelector('#viewport');
+    const photo = viewport.querySelector('img');
+    const zoom = document.querySelector('#zoom');
+    let current = 0;
+
+    function setZoom(full) {
+      viewport.classList.toggle('full', full);
+      viewport.scrollTo(0, 0);
+      zoom.textContent = full ? '适应窗口' : '原始尺寸';
+    }
+
+    function show(index) {
+      current = (index + slides.length) % slides.length;
+      const [file, title] = slides[current];
+      photo.src = 'img/' + file + '.png';
+      photo.alt = title;
+      document.querySelector('#caption').textContent = (current + 1) + ' / ' + slides.length + '　' + title;
+      setZoom(false);
+      if (!dialog.open) dialog.showModal();
+    }
+
+    slides.forEach(([file, title], index) => {
+      const button = document.createElement('button');
+      const image = new Image();
+      image.src = 'img/' + file + '.png';
+      image.alt = '';
+      const label = document.createElement('span');
+      label.textContent = title;
+      button.append(image, label);
+      button.onclick = () => show(index);
+      gallery.append(button);
+    });
+    document.querySelector('#prev').onclick = () => show(current - 1);
+    document.querySelector('#next').onclick = () => show(current + 1);
+    document.querySelector('#close').onclick = () => dialog.close();
+    zoom.onclick = photo.onclick = () => setZoom(!viewport.classList.contains('full'));
+    dialog.onclick = event => {
+      if (event.target === dialog) dialog.close();
+    };
+    dialog.onkeydown = event => {
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        show(current + (event.key === 'ArrowLeft' ? -1 : 1));
+      }
+    };
+  </script>
+</body>
+</html>

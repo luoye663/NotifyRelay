@@ -1,6 +1,29 @@
 NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并异步投递。Go 二进制文件包含管理控制台，消息和投递记录保存在本地 SQLite 数据库中。
 
-[快速上手](docs/getting-started.md) · [部署指南](docs/deployment.md) · [API 参考](docs/api.md) · [架构设计](docs/architecture.md) · [性能报告](docs/performance-report.md)
+[界面预览](#界面预览) · [快速上手](docs/getting-started.md) · [部署指南](docs/deployment.md) · [API 参考](docs/api.md) · [架构设计](docs/architecture.md) · [性能报告](docs/performance-report.md)
+
+## 界面预览
+
+[![NotifyRelay 控制台概览，展示消息统计、资源趋势、队列积压和通道健康状态](docs/img/202612_000av.png)](docs/img/202612_000av.png?raw=1)
+
+<details>
+<summary>展开更多截图 · 通道、模板、路由、访问令牌与投递记录</summary>
+
+| 通知通道 | 编辑 Telegram 通道 |
+|:---:|:---:|
+| [![通道列表与健康状态](docs/img/202612_000aw.png)](docs/img/202612_000aw.png?raw=1) | [![配置 Telegram 机器人、目标会话和发送限额](docs/img/202612_000ax.png)](docs/img/202612_000ax.png?raw=1) |
+| **消息模板** | **模板编辑与预览** |
+| [![按平台管理消息模板](docs/img/202612_000ay.png)](docs/img/202612_000ay.png?raw=1) | [![编辑模板并预览渲染结果](docs/img/202612_000az.png)](docs/img/202612_000az.png?raw=1) |
+| **路由规则** | **路由草稿测试** |
+| [![查看路由优先级和启用状态](docs/img/202612_000b0.png)](docs/img/202612_000b0.png?raw=1) | [![配置匹配条件与投递目标并测试路由](docs/img/202612_000b1.png)](docs/img/202612_000b1.png?raw=1) |
+| **访问令牌** | **消息记录** |
+| [![管理 API 令牌及其权限和有效期](docs/img/202612_000b2.png)](docs/img/202612_000b2.png?raw=1) | [![按条件检索消息与处理状态](docs/img/WYL8B0nlMJ.png)](docs/img/WYL8B0nlMJ.png?raw=1) |
+| **投递任务** | **重试与熔断设置** |
+| [![查看通道投递结果和响应状态码](docs/img/202612_000b4.png)](docs/img/202612_000b4.png?raw=1) | [![设置退避间隔与熔断策略](docs/img/202612_000b5.png)](docs/img/202612_000b5.png?raw=1) |
+
+</details>
+
+下载仓库后，用浏览器打开 [`docs/gallery.html`](docs/gallery.html) 可在灯箱中放大和切换截图。
 
 ## 核心功能
 
