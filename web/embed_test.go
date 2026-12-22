@@ -18,6 +18,7 @@ func TestHandlerServesAssetsAndFallsBackToIndex(t *testing.T) {
 		want string
 	}{
 		{path: "/assets/app.js", want: "console.log('app')"},
+		{path: "/channels", want: "<html>notifyrelay</html>"},
 		{path: "/channels/new", want: "<html>notifyrelay</html>"},
 	} {
 		recorder := httptest.NewRecorder()
@@ -25,6 +26,15 @@ func TestHandlerServesAssetsAndFallsBackToIndex(t *testing.T) {
 		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), test.want) {
 			t.Fatalf("GET %s = %d %q", test.path, recorder.Code, recorder.Body.String())
 		}
+	}
+}
+
+func TestHandlerDoesNotCacheMissingAssetsAsHTML(t *testing.T) {
+	handler := NewHandler(fstest.MapFS{"index.html": {Data: []byte("<html>notifyrelay</html>")}})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/index-old.js", nil))
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(rec.Body.String(), "<html>") {
+		t.Fatalf("missing asset = %d %v %q", rec.Code, rec.Header(), rec.Body.String())
 	}
 }
 
