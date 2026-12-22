@@ -144,6 +144,65 @@
   background: color-mix(in srgb, var(--muted-foreground) 50%, transparent);
 }
 
+/* 侧栏宽度由 flex 布局直接分配给主内容区。 */
+.nr-sidebar {
+  --collapsed-center: calc((3.5rem - 1px) / 2);
+  --sidebar-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  transition: width 280ms var(--sidebar-ease);
+}
+
+.nr-sidebar .nr-sidebar-header {
+  padding-inline: calc(var(--collapsed-center) - 0.875rem);
+}
+
+.nr-sidebar-label {
+  white-space: nowrap;
+}
+
+.nr-divider {
+  opacity: 0;
+}
+
+.nr-sidebar .nr-nav-indicator {
+  transition: transform 250ms var(--sidebar-ease);
+}
+
+.nr-sidebar .nr-sidebar-label {
+  transition:
+    opacity 180ms var(--sidebar-ease) 80ms,
+    transform 180ms var(--sidebar-ease) 80ms,
+    background-color 250ms var(--sidebar-ease);
+}
+
+.nr-sidebar[data-collapsed="true"] .nr-sidebar-label {
+  opacity: 0;
+  transform: translateX(-4px);
+  transition-delay: 0ms;
+  transition-duration: 150ms;
+}
+
+.nr-sidebar .nr-divider {
+  transition: opacity 150ms var(--sidebar-ease);
+}
+
+.nr-sidebar[data-collapsed="true"] .nr-divider {
+  opacity: 1;
+  transition-delay: 100ms;
+}
+
+.nr-instance {
+  padding-left: 0.375rem;
+}
+
+.nr-sidebar .nr-instance {
+  transition: padding-left 280ms var(--sidebar-ease);
+}
+
+.nr-sidebar[data-collapsed="true"] .nr-instance {
+  /* 使用折叠后的中线，避免百分比随侧栏宽度变化导致状态点往返移动。 */
+  padding-left: calc(var(--collapsed-center) - 0.5rem - 0.25rem);
+}
+
 /* Global topbar loading progress bar */
 @keyframes nr-topbar-slide {
   0% {
@@ -259,6 +318,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .nr-sidebar,
+  .nr-sidebar * {
+    transition: none !important;
+  }
+
   .nr-topbar-bar-indicator {
     animation: none;
     width: 100%;

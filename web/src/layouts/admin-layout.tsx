@@ -179,6 +179,115 @@ function RouteFallback() {
   );
 }
 
+function SidebarNav({
+  collapsed,
+  currentItem,
+}: {
+  collapsed: boolean;
+  currentItem?: NavItem;
+}) {
+  const { pathname } = useLocation();
+  const listRef = React.useRef<HTMLDivElement>(null);
+  const indicatorRef = React.useRef<HTMLDivElement>(null);
+
+  React.useLayoutEffect(() => {
+    const list = listRef.current!;
+    const indicator = indicatorRef.current!;
+    const active = list.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!active) {
+      indicator.hidden = true;
+      return;
+    }
+
+    // 指示器与链接共用滚动容器，按相对位置计算可保留小数像素，滚动时无需重新定位。
+    const align = () => {
+      const rect = active.getBoundingClientRect();
+      indicator.hidden = !rect.height;
+      if (indicator.hidden) return;
+      indicator.style.height = `${rect.height}px`;
+      indicator.style.transform = `translateY(${rect.top - list.getBoundingClientRect().top}px)`;
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(list);
+    observer.observe(active);
+    return () => observer.disconnect();
+  }, [pathname]);
+
+  return (
+    <nav
+      aria-label="管理端导航"
+      className="flex-1 overflow-x-hidden overflow-y-auto px-2.5 py-4"
+    >
+      <div ref={listRef} className="relative flex flex-col gap-5">
+        <div
+          ref={indicatorRef}
+          aria-hidden="true"
+          className="nr-nav-indicator pointer-events-none absolute inset-x-0 top-0 rounded-md bg-indigo-50 dark:bg-card dark:shadow-xs dark:ring-1 dark:ring-border/90"
+        >
+          <span
+            className={cn(
+              "nr-sidebar-label absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-indigo-600",
+              currentItem?.darkBar,
+            )}
+          />
+        </div>
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label} className="relative space-y-0.5">
+            <div className="relative overflow-hidden">
+              <p className="nr-sidebar-label px-2.5 pb-1 text-[11px] font-medium tracking-wider text-muted-foreground/85 uppercase">
+                {group.label}
+              </p>
+              <span
+                aria-hidden="true"
+                className="nr-divider absolute inset-0 m-auto h-px w-4 bg-border"
+              />
+            </div>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              return (
+                <Tooltip key={item.to}>
+                  <TooltipTrigger asChild>
+                    <NavLink
+                      to={item.to}
+                      end={item.end}
+                      className={({ isActive }) =>
+                        cn(
+                          "group grid grid-cols-[min(2.25rem,100%)_1fr] items-center overflow-hidden rounded-md py-1.5 text-[13px] font-medium transition-colors",
+                          isActive
+                            ? "text-indigo-700 dark:text-foreground"
+                            : "text-muted-foreground hover:bg-gray-100 hover:text-foreground dark:hover:bg-card/60",
+                        )
+                      }
+                    >
+                      {({ isActive }) => (
+                        <>
+                          <Icon
+                            className={cn(
+                              "size-4 justify-self-center stroke-[1.8] transition-colors",
+                              isActive
+                                ? cn("text-indigo-600", item.darkAccent)
+                                : "text-slate-500 group-hover:text-foreground dark:text-muted-foreground/85",
+                            )}
+                          />
+                          <span className="nr-sidebar-label">{item.label}</span>
+                        </>
+                      )}
+                    </NavLink>
+                  </TooltipTrigger>
+                  {collapsed && (
+                    <TooltipContent side="right">{item.label}</TooltipContent>
+                  )}
+                </Tooltip>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 export function AdminLayout() {
   const { user, buildInfo, logout } = useAuth();
   const { mode, label: themeLabel, cycleMode } = useTheme();
@@ -224,18 +333,8 @@ export function AdminLayout() {
 
   const renderNavContent = (isCollapsed: boolean) => (
     <div className="flex h-full flex-col">
-      <div
-        className={cn(
-          "flex h-13 shrink-0 items-center border-b border-border px-3",
-          isCollapsed ? "justify-center" : "justify-between",
-        )}
-      >
-        <div
-          className={cn(
-            "flex items-center gap-2.5 overflow-hidden",
-            isCollapsed && "hidden",
-          )}
-        >
+      <div className="flex h-13 shrink-0 items-center border-b border-border nr-sidebar-header px-3">
+        <div className="nr-sidebar-label flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
           <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-card">
             <img src="/favicon.svg" alt="" className="size-4" />
           </span>
@@ -251,7 +350,8 @@ export function AdminLayout() {
         <Button
           variant="ghost"
           size="icon-sm"
-          className="hidden lg:inline-flex"
+          className="hidden shrink-0 lg:inline-flex"
+          aria-expanded={!isCollapsed}
           title={isCollapsed ? "展开导航" : "收起导航"}
           aria-label={isCollapsed ? "展开导航" : "收起导航"}
           onClick={() => setCollapsed((prev) => !prev)}
@@ -270,177 +370,69 @@ export function AdminLayout() {
         </Button>
       </div>
 
-      <nav
-        aria-label="管理端导航"
-        className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4"
-      >
-        {NAV_GROUPS.map((group) => (
-          <div key={group.label} className="space-y-0.5">
-            {!isCollapsed && (
-              <p className="px-2.5 pb-1 text-[11px] font-medium tracking-wider text-muted-foreground/85 uppercase">
-                {group.label}
-              </p>
-            )}
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const link = (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  className={({ isActive }) =>
-                    cn(
-                      "group relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors",
-                      isCollapsed && "justify-center px-0",
-                      isActive
-                        ? "bg-indigo-50 text-indigo-700 dark:bg-card dark:text-foreground dark:shadow-xs dark:ring-1 dark:ring-border/90"
-                        : "text-muted-foreground hover:bg-gray-100 hover:text-foreground dark:hover:bg-card/60",
-                    )
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      {isActive && !isCollapsed && (
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r-full bg-indigo-600",
-                            item.darkBar,
-                          )}
-                        />
-                      )}
-                      <Icon
-                        className={cn(
-                          "size-4 shrink-0 stroke-[1.8] transition-colors",
-                          isActive
-                            ? cn("text-indigo-600", item.darkAccent)
-                            : "text-slate-500 group-hover:text-foreground dark:text-muted-foreground/85",
-                        )}
-                      />
-                      {!isCollapsed && (
-                        <span className="truncate">{item.label}</span>
-                      )}
-                    </>
-                  )}
-                </NavLink>
-              );
+      <SidebarNav collapsed={isCollapsed} currentItem={currentItem} />
 
-              if (isCollapsed) {
-                return (
-                  <Tooltip key={item.to}>
-                    <TooltipTrigger asChild>{link}</TooltipTrigger>
-                    <TooltipContent side="right">{item.label}</TooltipContent>
-                  </Tooltip>
-                );
+      <footer className="shrink-0 border-t border-border px-2 py-3">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              tabIndex={isCollapsed || buildMeta.badge ? 0 : -1}
+              aria-label={
+                buildMeta.badge
+                  ? `本地实例，版本 ${buildMeta.badge}`
+                  : "本地实例"
               }
-              return link;
-            })}
-          </div>
-        ))}
-      </nav>
-
-      <footer
-        className={cn(
-          "border-t border-border py-3",
-          isCollapsed ? "flex justify-center px-2" : "px-3.5",
-        )}
-      >
-        {isCollapsed ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={
-                  buildMeta.badge
-                    ? `本地实例，版本 ${buildMeta.badge}`
-                    : "本地实例"
-                }
-                className="flex size-8 items-center justify-center rounded-md transition-colors hover:bg-gray-100 dark:hover:bg-card/60"
-              >
-                <span className="relative flex size-2 shrink-0">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
-                  <span className="relative inline-flex size-2 rounded-full bg-emerald-600 dark:bg-emerald-500" />
-                </span>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="right" className="space-y-0.5 py-1.5">
-              <p className="font-medium">本地实例</p>
-              {buildMeta.version && (
-                <p className="font-mono text-[11px] opacity-90">
-                  版本：{buildMeta.version}
-                </p>
+              className={cn(
+                "nr-instance flex w-full cursor-default items-center overflow-hidden rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                isCollapsed && "hover:bg-gray-100 dark:hover:bg-card/60",
               )}
-              {buildMeta.shortCommit && (
-                <p className="font-mono text-[11px] opacity-90">
-                  提交：{buildMeta.shortCommit}
-                </p>
-              )}
-              {buildMeta.buildTime && (
-                <p className="font-mono text-[11px] opacity-90">
-                  构建：{buildMeta.buildTime}
-                </p>
-              )}
-            </TooltipContent>
-          </Tooltip>
-        ) : buildMeta.badge ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <div
-                tabIndex={0}
-                className="flex cursor-default items-center gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <span className="relative flex size-2 shrink-0">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
-                  <span className="relative inline-flex size-2 rounded-full bg-emerald-600 dark:bg-emerald-500" />
-                </span>
-                <div className="min-w-0 flex-1 leading-tight">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="truncate text-xs font-medium text-foreground">
-                      本地实例
-                    </p>
+            >
+              <span className="relative flex size-2 shrink-0">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-50 motion-reduce:animate-none" />
+                <span className="relative size-2 rounded-full bg-emerald-600 dark:bg-emerald-500" />
+              </span>
+              <span className="nr-sidebar-label ml-2.5 min-w-0 flex-1 leading-tight">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground">
+                    本地实例
+                  </span>
+                  {buildMeta.badge && (
                     <span
                       data-testid="sidebar-version"
                       className="max-w-[120px] shrink-0 truncate rounded bg-muted/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground ring-1 ring-border/70"
                     >
                       {buildMeta.badge}
                     </span>
-                  </div>
-                  <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                    管理会话可用
-                  </p>
-                </div>
-              </div>
-            </TooltipTrigger>
+                  )}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                  管理会话可用
+                </span>
+              </span>
+            </button>
+          </TooltipTrigger>
+          {(isCollapsed || buildMeta.badge) && (
             <TooltipContent side="right" className="space-y-0.5 py-1.5">
-              <p className="font-mono text-[11px]">版本：{buildMeta.version}</p>
+              {isCollapsed && <p className="font-medium">本地实例</p>}
+              {buildMeta.version && (
+                <p className="font-mono text-[11px]">
+                  版本：{buildMeta.version}
+                </p>
+              )}
               {buildMeta.shortCommit && (
-                <p className="font-mono text-[11px] opacity-90">
+                <p className="font-mono text-[11px]">
                   提交：{buildMeta.shortCommit}
                 </p>
               )}
               {buildMeta.buildTime && (
-                <p className="font-mono text-[11px] opacity-90">
+                <p className="font-mono text-[11px]">
                   构建：{buildMeta.buildTime}
                 </p>
               )}
             </TooltipContent>
-          </Tooltip>
-        ) : (
-          <div className="flex items-center gap-2.5">
-            <span className="relative flex size-2 shrink-0">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
-              <span className="relative inline-flex size-2 rounded-full bg-emerald-600 dark:bg-emerald-500" />
-            </span>
-            <div className="min-w-0 leading-tight">
-              <p className="truncate text-xs font-medium text-foreground">
-                本地实例
-              </p>
-              <p className="truncate text-[11px] text-muted-foreground">
-                管理会话可用
-              </p>
-            </div>
-          </div>
-        )}
+          )}
+        </Tooltip>
       </footer>
     </div>
   );
@@ -457,8 +449,9 @@ export function AdminLayout() {
       {/* Desktop Sidebar */}
       <aside
         aria-label="主导航"
+        data-collapsed={collapsed}
         className={cn(
-          "sticky top-0 hidden h-screen shrink-0 border-r border-border bg-sidebar transition-[width] duration-200 lg:block",
+          "nr-sidebar sticky top-0 hidden h-screen shrink-0 border-r border-border bg-sidebar lg:block",
           collapsed ? "w-14" : "w-58",
         )}
       >
