@@ -92,9 +92,11 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	metrics := observability.NewMetrics()
 	application.metrics = metrics
 	queueManager.SetMetrics(metrics)
+	queueManager.SetOnBatch(func(at time.Time) {
+		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: at})
+	})
 	queueManager.SetOnCompleted(func(item queue.Completion) {
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
-		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: item.FinishedAt})
 		if item.Kind == "test" {
 			eventBus.Publish(events.Event{Type: "channel.test.updated", At: item.FinishedAt, Data: map[string]any{"channel_id": item.ChannelID, "delivery_id": item.DeliveryID}})
 		}

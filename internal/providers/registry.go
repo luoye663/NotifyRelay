@@ -12,6 +12,7 @@ var ErrProviderNotFound = errors.New("provider type not found")
 type Registry struct {
 	mu        sync.RWMutex
 	providers map[string]Provider
+	version   uint64
 }
 
 func NewRegistry() *Registry {
@@ -35,17 +36,24 @@ func (r *Registry) Register(provider Provider) error {
 		return fmt.Errorf("duplicate provider type %q", provider.Type())
 	}
 	r.providers[provider.Type()] = provider
+	r.version++
 	return nil
 }
 
 func (r *Registry) Provider(providerType string) (Provider, error) {
+	p, _, err := r.Snapshot(providerType)
+	return p, err
+}
+
+// Snapshot 在同一把读锁内获取实现与版本，代理或私网策略热更新后使旧配置缓存失效。
+func (r *Registry) Snapshot(providerType string) (Provider, uint64, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	provider, ok := r.providers[providerType]
 	if !ok {
-		return nil, ErrProviderNotFound
+		return nil, 0, ErrProviderNotFound
 	}
-	return provider, nil
+	return provider, r.version, nil
 }
 
 func (r *Registry) Definitions() []ProviderDefinition {
@@ -69,5 +77,6 @@ func (r *Registry) Replace(source *Registry) {
 	source.mu.RUnlock()
 	r.mu.Lock()
 	r.providers = items
+	r.version++
 	r.mu.Unlock()
 }

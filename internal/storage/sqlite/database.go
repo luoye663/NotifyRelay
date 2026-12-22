@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 
 	_ "modernc.org/sqlite"
 )
@@ -16,9 +18,11 @@ import (
 const Filename = "notifyrelay.db"
 
 type Database struct {
-	Read  *sql.DB
-	Write *sql.DB
-	Path  string
+	Read            *sql.DB
+	Write           *sql.DB
+	Path            string
+	queueStatements sync.Map // SQL 模板到 *sql.Stmt，随写连接池关闭
+	lastPolicy      atomic.Pointer[cachedPolicy]
 }
 
 func Open(ctx context.Context, dataDir string) (*Database, error) {

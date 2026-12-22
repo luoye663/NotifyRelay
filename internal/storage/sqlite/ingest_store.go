@@ -129,18 +129,25 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 	return results
 }
 
+const deliveryInsert = `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) VALUES `
+const deliveryRow = `(?,?,?,?,'normal',?,?,?,?, 'pending',?,?,?,?,?,?,?,(SELECT id FROM retry_policies WHERE active=1))`
+const deliveryGroup = 20
+const deliveryArgs = 15
+
 type ingestStatements struct {
-	counter, message, delivery *sql.Stmt
+	counter, message, delivery, group *sql.Stmt
+	enabled                           map[string]bool
 }
 
 func prepareIngestStatements(ctx context.Context, tx *sql.Tx) (*ingestStatements, error) {
-	result := &ingestStatements{}
+	// 同一写事务内通道状态不变，下一批事务重新查询。
+	result := &ingestStatements{enabled: make(map[string]bool)}
 	var err error
 	if result.counter, err = tx.PrepareContext(ctx, `SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`); err == nil {
 		result.message, err = tx.PrepareContext(ctx, `INSERT INTO messages(id,api_token_id,token_name_snapshot,caller_ip,request_id,source,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	}
 	if err == nil {
-		result.delivery, err = tx.PrepareContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) VALUES(?,?,?,?,'normal',?,?,?,?, 'pending',?,?,?,?,?,?,?,(SELECT id FROM retry_policies WHERE active=1))`)
+		result.delivery, err = tx.PrepareContext(ctx, deliveryInsert+deliveryRow)
 	}
 	if err != nil {
 		result.close()
@@ -158,6 +165,9 @@ func (s *ingestStatements) close() {
 	}
 	if s.message != nil {
 		_ = s.message.Close()
+	}
+	if s.group != nil {
+		_ = s.group.Close()
 	}
 	if s.delivery != nil {
 		_ = s.delivery.Close()
@@ -190,8 +200,37 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 	if err := statements.counter.QueryRowContext(ctx).Scan(&pending); err != nil {
 		return ingest.Result{}, err
 	}
+	// 合并同一命令内的投递插入，减少交替写消息全文索引和投递表的开销。
+	// 不跨越保存点或幂等查询，重复请求回查时必须能看到已创建的投递。
+	var buffered []any
+	flush := func() error {
+		if len(buffered) == deliveryGroup*deliveryArgs {
+			if statements.group == nil {
+				query := deliveryInsert + valueRows(deliveryRow, deliveryGroup)
+				stmt, err := tx.PrepareContext(ctx, query)
+				if err != nil {
+					return err
+				}
+				statements.group = stmt
+			}
+			if _, err := statements.group.ExecContext(ctx, buffered...); err != nil {
+				return err
+			}
+		} else {
+			for i := 0; i < len(buffered); i += deliveryArgs {
+				if _, err := statements.delivery.ExecContext(ctx, buffered[i:i+deliveryArgs]...); err != nil {
+					return err
+				}
+			}
+		}
+		buffered = buffered[:0]
+		return nil
+	}
 	for _, message := range command.Messages {
 		if message.Input.IdempotencyKey != "" {
+			if err := flush(); err != nil {
+				return ingest.Result{}, err
+			}
 			var id, hash, status string
 			err := tx.QueryRowContext(ctx, `SELECT id,idempotency_hash,status FROM messages WHERE api_token_id=? AND idempotency_key=?`, command.Auth.ID, message.Input.IdempotencyKey).Scan(&id, &hash, &status)
 			if err == nil {
@@ -208,7 +247,7 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 				return ingest.Result{}, err
 			}
 		}
-		if err := filterDisabledTargets(ctx, tx, &message, command.Auth.RejectIfNoRoute); err != nil {
+		if err := filterDisabledTargets(ctx, tx, statements.enabled, &message, command.Auth.RejectIfNoRoute); err != nil {
 			return ingest.Result{}, err
 		}
 		if pending+len(message.Deliveries) > maxPending {
@@ -224,9 +263,14 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 		}
 		for _, delivery := range message.Deliveries {
 			target := delivery.Target
-			_, err = statements.delivery.ExecContext(ctx, delivery.ID, message.ID, target.ChannelID, target.TemplateID, target.Channel.Name, target.Channel.ProviderType, target.Channel.ConfigVersion, target.Template.Version, target.DeliveryPriority, delivery.PayloadJSON, delivery.PayloadHash, delivery.MaxAttempts, millis(message.Input.Scheduled), millis(message.Input.Created), millis(message.Input.Created))
-			if err != nil {
-				return ingest.Result{}, err
+			if buffered == nil {
+				buffered = make([]any, 0, min(deliveryGroup, len(command.Messages))*deliveryArgs)
+			}
+			buffered = append(buffered, delivery.ID, message.ID, target.ChannelID, target.TemplateID, target.Channel.Name, target.Channel.ProviderType, target.Channel.ConfigVersion, target.Template.Version, target.DeliveryPriority, delivery.PayloadJSON, delivery.PayloadHash, delivery.MaxAttempts, millis(message.Input.Scheduled), millis(message.Input.Created), millis(message.Input.Created))
+			if len(buffered) == deliveryGroup*deliveryArgs {
+				if err := flush(); err != nil {
+					return ingest.Result{}, err
+				}
 			}
 		}
 		for _, digest := range message.Digests {
@@ -286,11 +330,13 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 		}
 		result.Messages = append(result.Messages, ingest.MessageResult{MessageID: message.ID, Status: message.Status, DeliveryCount: len(message.Deliveries), DigestTargetCount: len(message.Digests)})
 	}
+	if err := flush(); err != nil {
+		return ingest.Result{}, err
+	}
 	return result, nil
 }
 
-func filterDisabledTargets(ctx context.Context, tx *sql.Tx, message *ingest.PreparedMessage, rejectIfNoRoute bool) error {
-	enabled := map[string]bool{}
+func filterDisabledTargets(ctx context.Context, tx *sql.Tx, enabled map[string]bool, message *ingest.PreparedMessage, rejectIfNoRoute bool) error {
 	check := func(target routing.Target) (bool, error) {
 		value, exists := enabled[target.ChannelID]
 		if !exists {

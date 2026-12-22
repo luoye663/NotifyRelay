@@ -621,3 +621,63 @@ func TestExpiredBacklogIsBoundedAndCannotBeClaimed(t *testing.T) {
 		t.Fatalf("cancelled=%d err=%v", n, err)
 	}
 }
+
+func TestCompleteAndClaimHonorsBlockAndRollsBackInvalidPolicy(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.Now().Truncate(time.Millisecond)
+	seedQueueDelivery(t, db, "channel", "first", "normal", true, 3, now.Add(-time.Second))
+	seedAdditionalDelivery(t, db, "channel", "next", "normal", 3, now, nil)
+	store := QueueStore{DB: db}
+	req := queue.ClaimRequest{ChannelID: "channel", Owner: "worker", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)}
+	first, err := store.CompleteAndClaim(t.Context(), nil, req)
+	if err != nil || len(first) != 1 || first[0].ID != "first" {
+		t.Fatalf("initial claim=%+v err=%v", first, err)
+	}
+	batch := []queue.Completion{{DeliveryID: "first", ChannelID: "channel", LeaseToken: first[0].LeaseToken, FinishedAt: now, Outcome: "permanent_failure", HealthStatus: "degraded", ConsecutiveFailures: 1}}
+	if _, err := db.Write.Exec("UPDATE retry_policies SET policy_json='{}'"); err != nil {
+		t.Fatal(err)
+	}
+	// 已预热的策略缓存不能掩盖持久化内容变化。补领失败时，前一批写回也要回滚。
+	if items, err := store.CompleteAndClaim(t.Context(), batch, req); err == nil || len(items) != 0 {
+		t.Fatalf("invalid policy claim=%+v err=%v", items, err)
+	}
+	assertDeliveryStatus(t, db.Read, "first", "processing")
+	assertDeliveryStatus(t, db.Read, "next", "pending")
+	batch[0].BlockedUntil = now.Add(time.Minute)
+	if items, err := store.CompleteAndClaim(t.Context(), batch, req); err != nil || len(items) != 0 {
+		t.Fatalf("blocked claim=%+v err=%v", items, err)
+	}
+	assertDeliveryStatus(t, db.Read, "first", "dead")
+	assertDeliveryStatus(t, db.Read, "next", "pending")
+	assertPendingCounter(t, db, 1)
+}
+
+func TestCompleteAndClaimMultipleTargets(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.Now().Truncate(time.Millisecond)
+	seedQueueDelivery(t, db, "channel", "first", "normal", true, 3, now.Add(-time.Second))
+	seedAdditionalDelivery(t, db, "channel", "next", "normal", 3, now, nil)
+	if _, err := db.Write.Exec("UPDATE deliveries SET message_id='message-first' WHERE id='next'"); err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	req := queue.ClaimRequest{ChannelID: "channel", Owner: "worker", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)}
+	first, err := store.CompleteAndClaim(t.Context(), nil, req)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("initial claim=%+v err=%v", first, err)
+	}
+	next, err := store.CompleteAndClaim(t.Context(), []queue.Completion{{DeliveryID: first[0].ID, ChannelID: "channel", LeaseToken: first[0].LeaseToken, FinishedAt: now, Outcome: "success"}}, req)
+	if err != nil || len(next) != 1 || next[0].ID != "next" {
+		t.Fatalf("next claim=%+v err=%v", next, err)
+	}
+	var status string
+	if err := db.Read.QueryRow("SELECT status FROM messages WHERE id='message-first'").Scan(&status); err != nil || status != "routed" {
+		t.Fatalf("status=%s err=%v", status, err)
+	}
+	if updated, err := store.Complete(t.Context(), queue.Completion{DeliveryID: next[0].ID, ChannelID: "channel", LeaseToken: next[0].LeaseToken, FinishedAt: now, Outcome: "success"}); err != nil || !updated {
+		t.Fatalf("updated=%v err=%v", updated, err)
+	}
+	if err := db.Read.QueryRow("SELECT status FROM messages WHERE id='message-first'").Scan(&status); err != nil || status != "completed" {
+		t.Fatalf("status=%s err=%v", status, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -539,5 +540,45 @@ func assertStatus(t *testing.T, db *sqlite.Database, id, want string) {
 	}
 	if got != want {
 		t.Fatalf("status=%q, want %q", got, want)
+	}
+}
+
+type countingProvider struct {
+	fake.Provider
+	decoded atomic.Int32
+}
+
+func (p *countingProvider) DecodeConfig(raw []byte, secrets map[string]string) (any, error) {
+	p.decoded.Add(1)
+	return p.Provider.DecodeConfig(raw, secrets)
+}
+
+func TestRuntimeConfigSharedUntilReload(t *testing.T) {
+	db := openQueueDB(t)
+	now := time.Now()
+	seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
+	for i := range 8 {
+		seedRuntimeDelivery(t, db, "channel", fmt.Sprint(i), "normal", now)
+	}
+	p := &countingProvider{}
+	m := newManager(t, db, p)
+	startManager(t, m)
+	for i := range 8 {
+		waitStatus(t, db, fmt.Sprint(i), "succeeded")
+	}
+	if got := p.decoded.Load(); got != 1 {
+		t.Fatalf("decode count=%d", got)
+	}
+	if _, err := db.Write.Exec(`UPDATE channels SET config_json='{"mode":"permanent_failure","delay_ms":0}',config_version=config_version+1 WHERE id='channel'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seedRuntimeDelivery(t, db, "channel", "after", "normal", now)
+	m.Wake("channel")
+	waitStatus(t, db, "after", "dead")
+	if got := p.decoded.Load(); got != 2 {
+		t.Fatalf("decode count after reload=%d", got)
 	}
 }
