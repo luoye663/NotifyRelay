@@ -6,11 +6,18 @@
 
 ## Docker Compose
 
-在空目录中准备 [compose.yaml](../compose.yaml) 和 [.env.example](../.env.example)。以下命令会创建新的 `.env`，升级已有实例请使用[升级流程](operations.md)。
-
 镜像 `ghcr.io/luoye663/notifyrelay` 支持 `linux/amd64` 和 `linux/arm64`，以非 root 用户运行，数据持久化在 `/data`。
 
-1. 生成初始化令牌并保存配置。
+首次部署会创建新的 `.env`。已有实例请按[升级流程](operations.md)操作。
+
+1. 在空目录中下载 Compose 配置和环境变量示例。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/luoye663/NotifyRelay/main/compose.yaml -o compose.yaml
+curl -fsSL https://raw.githubusercontent.com/luoye663/NotifyRelay/main/.env.example -o .env.example
+```
+
+2. 生成初始化令牌并保存配置。
 
 ```bash
 umask 077
@@ -21,7 +28,7 @@ printf '初始化令牌：%s\n' "$setup_token"
 
 > 记下输出的初始化令牌，首次打开控制台创建管理员时需要填写。
 
-2. 启动服务并等待就绪。
+3. 启动服务并等待就绪。
 
 ```bash
 docker compose pull
