@@ -1,3 +1,13 @@
+# NotifyRelay
+
+![Go](https://img.shields.io/badge/Go-007D9C?style=flat-square&logo=go&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-164563?style=flat-square&logo=sqlite&logoColor=white)
+![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-6941D9?style=flat-square&logo=vite&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-087EA4?style=flat-square&logo=tailwindcss&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-1369BC?style=flat-square&logo=docker&logoColor=white)
+
 NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并异步投递。Go 二进制文件包含管理控制台，消息和投递记录保存在本地 SQLite 数据库中。
 
 [界面预览](#界面预览) · [快速上手](docs/getting-started.md) · [部署指南](docs/deployment.md) · [API 参考](docs/api.md) · [架构设计](docs/architecture.md) · [性能报告](docs/performance-report.md)
