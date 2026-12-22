@@ -11,6 +11,7 @@ const SchemaVersion = 1
 type Provider interface {
 	Type() string
 	Definition() ProviderDefinition
+	// DecodeConfig 返回的配置由同一通道并发只读使用。ValidateConfig 仅做静态校验，动态目的地址校验在每次 Send 时执行。
 	DecodeConfig(publicJSON []byte, secrets map[string]string) (any, error)
 	ValidateConfig(context.Context, any) error
 	MigrateConfig(context.Context, int, []byte) ([]byte, int, error)
@@ -106,6 +107,7 @@ type VisibilityRule struct {
 }
 
 // Render contracts are intentionally transport-neutral. Template compilation is stage 6.
+// RenderInput.Config 是只读的公开配置，可能在同一批次的多次渲染之间复用。
 type RenderInput struct {
 	Message any
 	Config  map[string]any

@@ -21,7 +21,6 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/operations"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
-	_ "modernc.org/sqlite"
 )
 
 type Backup struct {

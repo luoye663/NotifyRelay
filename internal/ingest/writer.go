@@ -41,6 +41,9 @@ type Writer struct {
 	done        chan struct{}
 	metrics     *observability.Metrics
 	onCommitted func([]string, bool)
+	// 仅由写入协程使用，按配置原文复用最近一次渲染的公开配置。
+	renderJSON   string
+	renderConfig map[string]any
 }
 
 func (w *Writer) SetMetrics(metrics *observability.Metrics)    { w.metrics = metrics }
@@ -220,6 +223,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		result.Err = validation("atomic or messages")
 		return result
 	}
+	result.Messages = make([]PreparedMessage, 0, len(command.Inputs))
 	now := w.clock.Now()
 	for index, input := range command.Inputs {
 		if index == 0 && command.HeaderIdempotencyKey != "" {
@@ -337,15 +341,18 @@ func (w *Writer) render(ctx context.Context, messageID string, input Normalized,
 	if err != nil {
 		return Delivery{}, err
 	}
-	publicConfig := map[string]any{}
-	if target.Channel.ConfigJSON != "" {
-		decoder := json.NewDecoder(strings.NewReader(target.Channel.ConfigJSON))
-		decoder.UseNumber()
-		if err := decoder.Decode(&publicConfig); err != nil {
-			return Delivery{}, errors.New("channel public configuration is invalid")
+	if raw := target.Channel.ConfigJSON; w.renderConfig == nil || raw != w.renderJSON {
+		config := map[string]any{}
+		if raw != "" {
+			decoder := json.NewDecoder(strings.NewReader(raw))
+			decoder.UseNumber()
+			if err := decoder.Decode(&config); err != nil {
+				return Delivery{}, errors.New("channel public configuration is invalid")
+			}
 		}
+		w.renderJSON, w.renderConfig = raw, config
 	}
-	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: publicConfig}, providers.CompiledTemplate{Value: output})
+	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: w.renderConfig}, providers.CompiledTemplate{Value: output})
 	if err != nil {
 		return Delivery{}, err
 	}

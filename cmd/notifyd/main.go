@@ -48,7 +48,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 			return errors.New("usage: notifyd version")
 		}
 		info := buildinfo.Current()
-		_, err := fmt.Fprintf(stdout, "notifyd %s\ncommit: %s\nbuild time: %s\nGo: %s\nSQLite: %s\n", info.Version, info.Commit, info.BuildTime, info.GoVersion, info.SQLite)
+		_, err := fmt.Fprintf(stdout, "notifyd %s\ncommit: %s\nbuild time: %s\nGo: %s\nSQLite: %s\nSQLite driver: %s\n", info.Version, info.Commit, info.BuildTime, info.GoVersion, info.SQLite, info.SQLiteDriver)
 		return err
 	case "healthcheck":
 		return runHealthcheck(ctx, args[1:], stderr)

@@ -45,6 +45,16 @@ type Channel struct {
 	ConsecutiveFailures          int
 }
 
+type ClaimRequest struct {
+	ChannelID, Owner string
+	Limit            int
+	Now, LeaseUntil  time.Time
+}
+
+type cycleStore interface {
+	CompleteAndClaim(context.Context, []Completion, ClaimRequest) ([]ClaimedDelivery, error)
+}
+
 type ClaimedDelivery struct {
 	ID, MessageID, ChannelID, Kind, ProviderType, PayloadJSON, LeaseToken, RetryPolicyID string
 	AttemptNo, MaxAttempts                                                               int
@@ -165,21 +175,26 @@ type Manager struct {
 	running      atomic.Bool
 	leaseWake    chan struct{}
 	onCompleted  func(Completion)
+	onBatch      func(time.Time)
 	metrics      *observability.Metrics
 }
 
 type runtime struct {
-	channel   Channel
-	cancel    context.CancelFunc
-	manager   *Manager
-	limiter   *tokenBucket
-	mu        sync.Mutex
-	pending   []sendOutcome
-	flushing  bool
-	inflight  int
-	health    runtimeHealth
-	collected chan struct{}
-	wake      chan struct{}
+	ctx           context.Context
+	configMu      sync.Mutex
+	configVersion uint64
+	config        any
+	channel       Channel
+	cancel        context.CancelFunc
+	manager       *Manager
+	limiter       *tokenBucket
+	mu            sync.Mutex
+	pending       []sendOutcome
+	flushing      bool
+	inflight      int
+	health        runtimeHealth
+	collected     chan struct{}
+	wake          chan struct{}
 }
 
 type runtimeHealth struct {
@@ -199,6 +214,7 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1)}
 }
 
+func (m *Manager) SetOnBatch(callback func(time.Time))       { m.onBatch = callback }
 func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = callback }
 func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
 
@@ -250,7 +266,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	m.runtimes = make(map[string]*runtime, len(channels))
 	for _, channel := range channels {
 		rctx, cancel := context.WithCancel(m.ctx)
-		r := &runtime{channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), health: runtimeHealth{failures: channel.ConsecutiveFailures}, wake: make(chan struct{}, 1)}
+		r := &runtime{ctx: rctx, channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), health: runtimeHealth{failures: channel.ConsecutiveFailures}, wake: make(chan struct{}, 1)}
 		m.runtimes[channel.ID] = r
 		m.schedulers.Add(1)
 		go func() { defer m.schedulers.Done(); r.run(rctx) }()
@@ -421,13 +437,7 @@ func (r *runtime) run(ctx context.Context) {
 			}
 			continue
 		}
-		lease := time.Duration(r.channel.TimeoutMS)*time.Millisecond + 30*time.Second
-		if lease < 60*time.Second {
-			lease = 60 * time.Second
-		}
-		if lease > 180*time.Second {
-			lease = 180 * time.Second
-		}
+		lease := r.leaseDuration()
 		started := time.Now()
 		items, err := r.manager.store.ClaimDue(ctx, r.channel.ID, r.manager.owner, allowed, now, now.Add(lease))
 		r.observeStage("claim", started)
@@ -459,18 +469,9 @@ func (r *runtime) run(ctx context.Context) {
 			r.manager.metrics.SchedulerRuns.WithLabelValues("queue", outcome).Inc()
 		}
 		if len(items) > 0 {
-			faultinject.Point("claim")
-		}
-		if len(items) > 0 {
-			// 启动发送前一次性预留整批名额，快速返回的任务也能看到完整并发数。
 			r.mu.Lock()
-			r.inflight += len(items)
+			r.launchLocked(items)
 			r.mu.Unlock()
-			r.manager.workers.Add(len(items))
-			for _, item := range items {
-				go r.work(item)
-			}
-			r.manager.signalLeaseChange()
 			immediate = true
 			continue
 		}
@@ -487,6 +488,21 @@ func (r *runtime) run(ctx context.Context) {
 			timerC = nil
 		}
 	}
+}
+
+func (r *runtime) leaseDuration() time.Duration {
+	return min(180*time.Second, max(60*time.Second, time.Duration(r.channel.TimeoutMS)*time.Millisecond+30*time.Second))
+}
+
+// 持锁预留整批名额，确保快速返回的任务看到完整并发数。
+func (r *runtime) launchLocked(items []ClaimedDelivery) {
+	faultinject.Point("claim")
+	r.inflight += len(items)
+	r.manager.workers.Add(len(items))
+	for _, item := range items {
+		go r.work(item)
+	}
+	r.manager.signalLeaseChange()
 }
 
 func (r *runtime) notify() {
@@ -533,6 +549,9 @@ func (r *runtime) work(item ClaimedDelivery) {
 	result := r.send(item)
 	r.observeStage("send", started)
 	r.mu.Lock()
+	if r.pending == nil {
+		r.pending = make([]sendOutcome, 0, r.inflight)
+	}
 	r.pending = append(r.pending, sendOutcome{item, result, r.manager.clock.Now()})
 	if r.flushing {
 		if r.collected != nil && len(r.pending) == r.inflight {
@@ -545,57 +564,66 @@ func (r *runtime) work(item ClaimedDelivery) {
 	// 首个完成的 worker 负责排空本通道结果，关闭或热更新时仍由 workers 等待它。
 	// 未提交结果占用原有名额，避免写库变慢时无限堆积或提前绕过熔断。
 	r.flushing = true
-	// 全部发送结束即提交。遇到慢请求时只短暂等待，避免阻塞已返回的结果。
-	if r.inflight > 1 {
-		collected := make(chan struct{})
-		r.collected = collected
-		r.mu.Unlock()
-		select {
-		case <-collected:
-		case <-time.After(500 * time.Microsecond):
-		}
-		r.mu.Lock()
-		r.collected = nil
-	}
 	for len(r.pending) > 0 {
+		// 每轮都允许同时返回的请求合并，避免一轮出现慢请求后持续碎化成小批。
+		if len(r.pending) < r.inflight {
+			collected := make(chan struct{})
+			r.collected = collected
+			r.mu.Unlock()
+			select {
+			case <-collected:
+			case <-time.After(2 * time.Millisecond):
+			}
+			r.mu.Lock()
+			r.collected = nil
+		}
 		batch := r.pending
 		r.pending = nil
 		r.mu.Unlock()
 		started := time.Now()
-		r.flush(batch)
+		next := r.flush(batch)
 		r.observeStage("complete", started)
 		r.mu.Lock()
 		r.inflight -= len(batch)
-		r.notify()
-		r.manager.signalLeaseChange()
+		if len(next) > 0 {
+			r.launchLocked(next)
+		} else {
+			r.manager.signalLeaseChange()
+		}
+		if r.inflight < r.channel.MaxConcurrency {
+			r.notify()
+		}
 	}
 	r.flushing = false
 	r.mu.Unlock()
 }
 
 // 只有写回协程访问健康状态。先在副本上依次计算熔断和重试，提交成功后才生效。
-func (r *runtime) flush(batch []sendOutcome) {
+func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if store, ok := r.manager.store.(batchCompleter); ok && len(batch) > 1 {
+	if store, ok := r.manager.store.(batchCompleter); ok && (len(batch) > 1 || r.channel.MaxConcurrency > 1) {
 		candidate := r.health
 		items := make([]Completion, len(batch))
 		for i, out := range batch {
 			items[i] = r.classify(out, &candidate)
 		}
-		err := store.CompleteBatch(ctx, items)
+		next, err := r.commitBatch(ctx, store, items)
 		if err == nil {
 			r.health = candidate
+			// 统计失效通知先入队，避免在大批投递事件填满订阅缓冲区时丢失。
+			r.batchCompleted(items[len(items)-1].FinishedAt)
 			for i, item := range items {
 				r.completed(batch[i], item)
 			}
-			return
+			return next
 		}
 		// 整批已回滚，跳过失效租约后必须基于实际提交顺序重算后续结果。
 		if !errors.Is(err, ErrStaleLease) {
 			r.manager.logger.Warn("delivery batch failed", "component", "queue", "error", err)
 		}
 	}
+	var last time.Time
 	for _, out := range batch {
 		candidate := r.health
 		completion := r.classify(out, &candidate)
@@ -610,7 +638,46 @@ func (r *runtime) flush(batch []sendOutcome) {
 		}
 		r.health = candidate
 		r.completed(out, completion)
+		last = completion.FinishedAt
 	}
+	r.batchCompleted(last)
+	return nil
+}
+
+func (r *runtime) batchCompleted(at time.Time) {
+	if !at.IsZero() && r.manager.onBatch != nil {
+		r.manager.onBatch(at)
+	}
+}
+
+func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch []Completion) ([]ClaimedDelivery, error) {
+	// 只复用本批仍在 inflight 中的名额。调度器只能领取剩余空位，
+	// 即使部分请求先完成，两条路径预留的并发名额也不会重叠。
+	cycle, ok := store.(cycleStore)
+	if !ok || r.ctx.Err() != nil {
+		return nil, store.CompleteBatch(ctx, batch)
+	}
+	r.mu.Lock()
+	now := r.manager.clock.Now()
+	allowed := r.limiter.take(now, len(batch))
+	r.mu.Unlock()
+	if allowed == 0 {
+		return nil, store.CompleteBatch(ctx, batch)
+	}
+	// 热更新或停机时取消补领，已发送的结果仍由独立的写回上下文提交。
+	cycleCtx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+	defer cancel()
+	next, err := cycle.CompleteAndClaim(cycleCtx, batch, ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(r.leaseDuration())})
+	r.mu.Lock()
+	r.limiter.refund(allowed - len(next))
+	r.mu.Unlock()
+	if err != nil && !errors.Is(err, ErrStaleLease) {
+		if r.ctx.Err() == nil {
+			r.manager.logger.Warn("claim during completion failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
+		}
+		return nil, store.CompleteBatch(ctx, batch)
+	}
+	return next, err
 }
 
 func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion {
@@ -717,26 +784,43 @@ func later(left, right time.Time) time.Time {
 	return left
 }
 
-func (r *runtime) send(item ClaimedDelivery) providers.SendResult {
-	provider, err := r.manager.providers.Provider(r.channel.ProviderType)
-	if err != nil {
-		return providers.SendResult{ProviderCode: "PROVIDER_NOT_FOUND", Err: err}
+// 每个通道运行实例持有自己的只读配置。全局代理和私网策略也可独立热更新，
+// 所以每次取当前 Provider，并且只在相同注册表版本下复用成功解码的配置。
+func (r *runtime) loadConfig(ctx context.Context, provider providers.Provider, version uint64) (any, providers.SendResult) {
+	r.configMu.Lock()
+	defer r.configMu.Unlock()
+	if r.configVersion == version && r.config != nil {
+		return r.config, providers.SendResult{}
 	}
+	var err error
 	values := map[string]string{}
 	if r.channel.CipherVersion != 0 {
 		values, err = r.manager.secrets.Decrypt(secrets.Ciphertext{Version: r.channel.CipherVersion, Nonce: r.channel.Nonce, Ciphertext: r.channel.Ciphertext}, secrets.ChannelAAD(r.channel.ID, r.channel.ProviderType))
 		if err != nil {
-			return providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: errors.New("channel secret could not be decrypted")}
+			return nil, providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: errors.New("channel secret could not be decrypted")}
 		}
 	}
 	config, err := provider.DecodeConfig([]byte(r.channel.ConfigJSON), values)
 	if err != nil {
-		return providers.SendResult{ProviderCode: "CONFIG_DECODE_FAILED", Err: err}
+		return nil, providers.SendResult{ProviderCode: "CONFIG_DECODE_FAILED", Err: err}
+	}
+	if err := provider.ValidateConfig(ctx, config); err != nil {
+		return nil, providers.SendResult{ProviderCode: "CONFIG_INVALID", Err: err}
+	}
+	r.configVersion, r.config = version, config
+	return config, providers.SendResult{}
+}
+
+func (r *runtime) send(item ClaimedDelivery) providers.SendResult {
+	provider, version, err := r.manager.providers.Snapshot(r.channel.ProviderType)
+	if err != nil {
+		return providers.SendResult{ProviderCode: "PROVIDER_NOT_FOUND", Err: err}
 	}
 	ctx, cancel := context.WithTimeout(r.manager.workCtx, time.Duration(r.channel.TimeoutMS)*time.Millisecond)
 	defer cancel()
-	if err := provider.ValidateConfig(ctx, config); err != nil {
-		return providers.SendResult{ProviderCode: "CONFIG_INVALID", Err: err}
+	config, failure := r.loadConfig(ctx, provider, version)
+	if failure.Err != nil {
+		return failure
 	}
 	var payload any
 	if err := json.Unmarshal([]byte(item.PayloadJSON), &payload); err != nil {

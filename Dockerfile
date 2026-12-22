@@ -8,7 +8,7 @@ RUN corepack enable && corepack prepare pnpm@11.5.1 --activate \
 COPY web/ ./
 RUN pnpm build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.5 AS go-build
+FROM golang:1.27.5 AS go-build
 WORKDIR /src
 ARG GOPROXY=https://proxy.golang.org|https://goproxy.cn|direct
 ENV GOPROXY=${GOPROXY}
@@ -24,9 +24,7 @@ ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 RUN --mount=type=cache,id=notifyrelay-go-mod,target=/go/pkg/mod \
     --mount=type=cache,id=notifyrelay-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
-    -ldflags "-s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=${VERSION} -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=${COMMIT} -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=${BUILD_TIME}" \
-    -o /out/notifyd ./cmd/notifyd \
+    make build-server SERVER_OUTPUT=/out/notifyd \
     && cd /out && sha256sum notifyd > notifyd.sha256
 RUN mkdir -p /out/data
 

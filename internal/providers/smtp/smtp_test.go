@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/mail"
 	"net/textproto"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -330,6 +331,28 @@ func TestRenderRejectsExpandedFinalPartsAndPayload(t *testing.T) {
 	result := provider.Send(context.Background(), cfg, oversized)
 	if result.ProviderCode != "PAYLOAD_INVALID" || result.Retryable || server.capture.calls.Load() != 0 {
 		t.Fatalf("defensive send result=%+v calls=%d", result, server.capture.calls.Load())
+	}
+}
+
+func TestSocketDeadlineBeforeContextTimer(t *testing.T) {
+	ctx := context.Background()
+	timeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	for _, result := range []providers.SendResult{
+		protocolFailure(ctx, "GREETING", timeout, true),
+		networkFailure(ctx, timeout, true),
+		networkFailure(ctx, fmt.Errorf("dial: %w", context.DeadlineExceeded), false),
+	} {
+		if result.ProviderCode != "TIMEOUT" || !result.Retryable {
+			t.Fatalf("deadline result = %+v", result)
+		}
+	}
+	if result := protocolFailure(ctx, "GREETING", io.EOF, true); result.ProviderCode != "SMTP_GREETING_IO_ERROR" {
+		t.Fatalf("unexpected EOF result = %+v", result)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if result := protocolFailure(ctx, "GREETING", timeout, true); result.ProviderCode != "CONTEXT_CANCELED" {
+		t.Fatalf("canceled result = %+v", result)
 	}
 }
 

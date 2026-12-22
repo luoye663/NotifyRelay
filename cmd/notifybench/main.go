@@ -20,7 +20,6 @@ import (
 	"time"
 
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
-	_ "modernc.org/sqlite"
 )
 
 type counts struct {

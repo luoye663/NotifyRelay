@@ -46,7 +46,12 @@ func TestSignalContextShutsDownServer(t *testing.T) {
 	for {
 		response, requestErr := client.Get("http://" + listener.Addr().String() + "/healthz")
 		if requestErr == nil {
+			// 读完探活响应，后续指标请求可复用同一连接，避免关闭时等待未发送请求的新连接。
+			_, readErr := io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
 			break
 		}
 		if time.Now().After(deadline) {

@@ -117,6 +117,11 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	if count != 0 {
 		t.Fatalf("atomic rollback left %d messages", count)
 	}
+	duplicate := ingest.MessageInput{Title: "within batch", Content: "body", RouteKey: "immediate", IdempotencyKey: "within-batch"}
+	sameBatch := submit(t, writer, token, []ingest.MessageInput{duplicate, duplicate})
+	if len(sameBatch.Messages) != 2 || !sameBatch.Messages[1].Deduplicated || sameBatch.Messages[1].MessageID != sameBatch.Messages[0].MessageID || sameBatch.Messages[1].DeliveryCount != 1 {
+		t.Fatalf("deduplicated delivery count=%+v", sameBatch.Messages)
+	}
 	inputs := make([]ingest.MessageInput, 500)
 	for index := range inputs {
 		inputs[index] = ingest.MessageInput{Title: fmt.Sprintf("batch-%d", index), Content: "body", RouteKey: "immediate"}
