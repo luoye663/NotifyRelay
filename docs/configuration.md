@@ -1,53 +1,51 @@
-# NotifyRelay Configuration
+# 配置参考
 
-NotifyRelay reads process configuration when `notifyd serve` starts. Command-line flags override environment variables. Invalid values stop startup with a field-specific error.
+[返回首页](../README.md) · [部署指南](deployment.md) · [通知通道](providers.md) · [安全策略](../SECURITY.md)
 
-## Process Settings
+## 进程配置
 
-| Environment | Flag | Default | Description |
+`notifyd serve` 启动时读取环境变量，命令行参数优先。修改进程配置后重启服务。Compose 使用[环境变量示例](../.env.example)，只有 [compose.yaml](../compose.yaml) 中引用的变量会影响容器。
+
+| 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
-| `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP listen address. |
-| `APP_DATA_DIR` | `--data-dir` | `./data` | Directory containing the database, WAL/SHM, backups, and generated master key. |
-| `APP_LOG_LEVEL` | `--log-level` | `info` | `debug`, `info`, `warn`, or `error`. |
-| `APP_LOG_FORMAT` | `--log-format` | `json` | Only structured JSON is supported. |
-| `APP_MASTER_KEY` | `--master-key` | generated file | Base64-encoded 32-byte key. Prefer the restricted `/data/master.key` file or a secret manager. |
-| `APP_SETUP_TOKEN` | `--setup-token` | empty | Required for first setup when binding beyond loopback. Generate a unique random value and remove it after setup. |
-| `APP_METRICS_TOKEN` | `--metrics-token` | empty | Optional Bearer token required to access `/metrics`. When empty, protect `/metrics` at the reverse proxy or network layer. |
-| `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | IANA timezone used by templates and initial UI settings. Timezone data is embedded in the binary. |
-| `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | Allows webhook targets resolving to private/special IP space. Keep disabled unless the network boundary is controlled. |
+| `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
+| `APP_DATA_DIR` | `--data-dir` | `./data` | 数据库、备份和生成的主密钥所在目录，容器内为 `/data` |
+| `APP_LOG_LEVEL` | `--log-level` | `info` | 可选 `debug`、`info`、`warn`、`error` |
+| `APP_LOG_FORMAT` | `--log-format` | `json` | 结构化 JSON 日志 |
+| `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机密钥的 Base64 编码 |
+| `APP_SETUP_TOKEN` | `--setup-token` | 空 | 监听非回环地址时首次创建管理员所需的令牌 |
+| `APP_METRICS_TOKEN` | `--metrics-token` | 空 | 设置后抓取 `/metrics` 需要 Bearer 令牌 |
+| `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | 初始时区，使用 IANA 时区名称 |
+| `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | 机器人和通用 Webhook 的私网访问初始设置 |
 
-`APP_MASTER_KEY`, `APP_SETUP_TOKEN`, and `APP_METRICS_TOKEN` are secrets. Do not commit them, place them in image layers, print them in logs, or reuse the examples in `.env.example`. Losing the master key makes encrypted channel secrets unrecoverable. Database backups do not contain it.
+Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后执行 `docker compose up -d --force-recreate`。
 
-## Runtime Settings
+## 运行时设置
 
-Administrators manage these settings from the application. Changes take effect without restarting the service:
+在控制台 **系统设置** 修改，保存后生效。已有的时区和私网访问设置优先于进程提供的初始值。下表列出常用字段，容量按字节传入。
 
-```json
-{
-  "retention": { "completed_days": 7, "dead_days": 30, "audit_days": 90 },
-  "queue": { "max_pending_deliveries": 200000, "max_open_digest_buckets": 10000 },
-  "storage": {
-    "max_database_bytes": 5368709120,
-    "min_free_disk_bytes": 2147483648,
-    "min_free_disk_percent": 10
-  },
-  "outbound": {
-    "allow_private_webhooks": false,
-     "use_outbound_proxy": false,
-    "proxy_url": ""
-  },
-  "ui": { "timezone": "Asia/Shanghai" }
-}
-```
+| 字段 | 默认值 | 说明 |
+|---|---:|---|
+| `completed_days` | 7 | 成功或取消记录保留天数 |
+| `dead_days` | 30 | 死信记录保留天数 |
+| `audit_days` | 90 | 审计记录保留天数 |
+| `max_pending_deliveries` | 200000 | 待处理与等待重试的任务上限 |
+| `max_open_digest_buckets` | 10000 | 同时打开的摘要桶上限 |
+| `max_database_bytes` | 5368709120 | 数据库与 WAL 合计上限，5 GiB |
+| `min_free_disk_bytes` | 2147483648 | 磁盘最少可用空间，2 GiB |
+| `min_free_disk_percent` | 10 | 磁盘最少可用百分比 |
+| `token_reveal_ttl_seconds` | 120 | 解锁令牌查看权限的有效秒数 |
 
-Storage thresholds activate ingest protection and readiness failure; they are not advisory limits. When enabled, the outbound HTTP proxy is used by HTTP notification providers and Generic Webhook. It does not bypass Generic Webhook private-target protection.
+存储阈值触发时，系统限制接入并使 `/readyz` 返回未就绪。处理方法见[运维指南](operations.md)。还可在系统设置中调整 `retry_policy`、运行指标采样间隔和历史保留时间。
 
-## Container Setup
+## 出站代理与私网目标
 
-Start with `.env.example`, set a freshly generated `APP_SETUP_TOKEN`, and pin `NOTIFYRELAY_VERSION`. The Compose file uses a named volume and publishes port 8080 on the host loopback address for a same-host proxy; it does not include TLS. Place it behind a controlled HTTPS proxy and prevent untrusted clients from connecting directly to the backend port. The proxy must overwrite `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For`; the last header must contain one client IP rather than a proxy chain.
+启用 `use_outbound_proxy`，将 `outbound_proxy_url` 设为带主机名的 HTTP 或 HTTPS 代理地址，例如 `http://proxy.example.com:3128`。地址中不能包含用户名或密码。保存后 HTTP 通道和 Turnstile 验证请求使用该代理。
+
+`allow_private_webhook_targets` 单独控制通用 Webhook 和机器人通道的私网访问。Telegram 保留独立的地址校验，SMTP 使用邮件协议。代理端也需要限制目标地址，详见[网络部署](../SECURITY.md)。
 
 ## Cloudflare Turnstile
 
-管理员可在“系统设置 > 登录安全”中动态启用 Cloudflare Turnstile。启用后，普通管理员登录必须完成挑战；首次初始化和已有会话不受影响。服务端验证请求使用全局出站 HTTP 代理设置，Cloudflare 验证服务不可达时登录会被拒绝。
+在 **系统设置 → 登录安全** 填写 Site Key 和 Secret Key 后启用。普通管理员登录需要通过挑战，首次初始化和已有会话不受影响。启用前请确认服务器能访问 Cloudflare 验证服务，验证服务不可达时登录会被拒绝。
 
-Site Key 会公开给登录页。Secret Key 不通过 API、审计或日志回显，但按当前存储策略以明文写入 SQLite `app_settings`，因此数据库和备份的读取者可以获得该密钥。
+Site Key 提供给登录页面。Secret Key 在 SQLite 的 `app_settings` 中以明文保存，管理接口隐藏其值。请限制数据库及备份的读取权限。

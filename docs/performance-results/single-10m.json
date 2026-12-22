@@ -53,6 +53,5 @@
   "source_sha256": {
     "load_json": "9dc631a6d6157d6390ad8c8460a4b34080f69ae62e3cdf8280d4032377036d87",
     "counts_json": "c6b1164bee4f6687fcd5b98ec113ba6c924ce128bb3fc269f627cd3be3da2410"
-  },
-  "conclusion": "pass"
+  }
 }

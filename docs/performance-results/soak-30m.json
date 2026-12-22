@@ -33,7 +33,5 @@
       "rss_bytes": {"first": 51539968, "last": 66588672, "max": 67403776, "slope_per_hour": 65490450.4141821}
     },
     "raw_jsonl_sha256": "8908145e56365cf915f7b92648d24e8a5e14b339232215032d5a0f0097753325"
-  },
-  "waiver": "24h未执行，按用户明确要求豁免",
-  "residual_risk": "30m evidence does not clear long-term RSS growth"
+  }
 }

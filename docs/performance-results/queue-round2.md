@@ -1,4 +1,6 @@
-# 第二轮队列性能对照
+# 队列优化与 SQLite 驱动对照数据
+
+[返回首页](../../README.md) · [性能报告](../performance-report.md)
 
 ## 百万条历史消息下的异步投递
 
@@ -13,7 +15,7 @@
 
 入队计时截至客户端收到全部响应。清空耗时从客户端退出开始，按约 100 毫秒间隔观察待处理、重试和处理中数量之和。消费速度为该阶段起始剩余量除以清空耗时。总耗时从客户端启动计到队列清空。每个版本记录一次完整运行，数字用于本机对照。
 
-服务端使用 Go 1.27.5，绑定两个逻辑 CPU，`GOMAXPROCS=2`，`GOMEMLIMIT=192MiB` 为软限制。两种驱动均开启 WAL、FULL 同步和外键。纯 Go 组使用项目默认的 modernc.org/sqlite v1.55.0，开启 CPU 采样。原生组通过临时 Go 构建覆盖文件将业务读写连接切换到 mattn/go-sqlite3 v1.14.53，启用 CGO 和 FTS5，未开启 CPU 采样。该轮原生组仅作性能对照，基线提交的发布构建使用纯 Go。
+服务端使用 Go 1.27.5，绑定两个逻辑 CPU，`GOMAXPROCS=2`，`GOMEMLIMIT=192MiB` 为软限制。两种驱动均开启 WAL、FULL 同步和外键。纯 Go 组使用当时默认的 modernc.org/sqlite v1.55.0，开启 CPU 采样。原生组通过临时 Go 构建覆盖文件将业务读写连接切换到 mattn/go-sqlite3 v1.14.53，启用 CGO 和 FTS5，未开启 CPU 采样。该轮原生组仅作性能对照，基线提交的发布构建使用纯 Go。
 
 ## CPU 采样和内存分配
 
@@ -27,9 +29,9 @@ GOMAXPROCS=2 /tmp/notifyrelay-queue.test -test.run '^$' -test.bench '^BenchmarkF
 go tool pprof -top -alloc_space /tmp/notifyrelay-queue.test /tmp/notifyrelay-queue.mem
 ```
 
-## CGO 分支静态构建复测
+## 静态构建复测
 
-在 `feat/cgo-sqlite` 分支上使用 Makefile 构建两个版本，沿用上述百万条历史快照和负载参数，均关闭 CPU 采样。两组各核对 50,000 个消息 ID，所有消息均有且只有一条成功投递和成功尝试记录。
+在引入 CGO 默认构建的版本（`504540b`）上使用 Makefile 构建两个版本，沿用上述百万条历史快照和负载参数，均关闭 CPU 采样。两组各核对 50,000 个消息 ID，所有消息均有且只有一条成功投递和成功尝试记录。
 
 | 静态构建 | 入队条/秒 | 每批 P95 毫秒 | 入队结束时剩余 | 清空秒数 | 消费条/秒 | 总耗时秒 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

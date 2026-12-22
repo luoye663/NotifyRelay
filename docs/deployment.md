@@ -1,0 +1,194 @@
+# 部署指南
+
+[返回首页](../README.md) · [配置参考](configuration.md) · [首次推送](getting-started.md) · [升级与恢复](operations.md)
+
+选择一种方式部署。同一数据目录只运行一个实例，使用支持文件锁的本地磁盘。对外服务时通过 HTTPS 反向代理访问控制台和 API。
+
+## Docker Compose
+
+在空目录中准备 [compose.yaml](../compose.yaml) 和 [.env.example](../.env.example)。以下命令会创建新的 `.env`，升级已有实例请使用[升级流程](operations.md)。
+
+镜像 `ghcr.io/luoye663/notifyrelay` 支持 `linux/amd64` 和 `linux/arm64`，以非 root 用户运行，数据持久化在 `/data`。
+
+1. 生成初始化令牌并保存配置。
+
+```bash
+umask 077
+setup_token="$(openssl rand -base64 32)"
+sed "s|^APP_SETUP_TOKEN=.*$|APP_SETUP_TOKEN=${setup_token}|" .env.example > .env
+printf '初始化令牌：%s\n' "$setup_token"
+```
+
+> 记下输出的初始化令牌，首次打开控制台创建管理员时需要填写。
+
+2. 启动服务并等待就绪。
+
+```bash
+docker compose pull
+docker compose up -d
+curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
+```
+
+Compose 默认将服务监听在宿主机 `127.0.0.1:8080`（供同机反向代理转发），镜像标签默认为 `latest`。生产环境建议在 `.env` 中将 `NOTIFYRELAY_VERSION` 固定为具体版本（如 `1.2.3`）。
+
+### 查看日志、更新和停机
+
+```bash
+# 查看日志
+docker compose logs -f --tail=200 notifyrelay
+
+# 更新版本（修改 .env 中的 NOTIFYRELAY_VERSION 后执行）
+docker compose pull && docker compose up -d
+
+# 停止服务（保留 notifyrelay-data 数据卷）
+docker compose down
+```
+
+容器以 UID/GID `65532:65532` 运行。使用宿主机目录挂载时，请提前为该用户授予数据目录的读写权限。数据卷包含数据库和自动生成的主密钥，备份时需[分开保存](operations.md)。
+
+## Linux 安装脚本（systemd）
+
+脚本首次安装时监听 `0.0.0.0:8080`。请先限制端口访问，使用同机反向代理时可将配置文件中的 `APP_BIND` 改为 `127.0.0.1:8080` 并重启服务。
+
+安装脚本适用于 Linux `amd64`。首次安装会校验发布包、创建专用用户与目录、生成初始化令牌并启动 systemd 服务。
+
+```bash
+curl --fail --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/luoye663/NotifyRelay/main/scripts/install.sh \
+  -o install-notifyrelay.sh
+sudo sh install-notifyrelay.sh
+```
+
+使用 `--version` 指定已发布的版本。原地升级会保留现有配置、数据库与主密钥。
+
+```bash
+sudo sh install-notifyrelay.sh --version v1.2.3
+```
+
+卸载默认保留数据，交互模式下可选择删除。`--purge` 会永久删除配置、数据和服务用户。
+
+```bash
+curl --fail --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/luoye663/NotifyRelay/main/scripts/uninstall.sh \
+  -o uninstall-notifyrelay.sh
+sudo sh uninstall-notifyrelay.sh
+```
+
+## Docker 命令行
+
+在终端中运行以下命令，保存输出的初始化令牌。
+
+```bash
+export APP_SETUP_TOKEN="$(openssl rand -base64 32)"
+printf '%s\n' "$APP_SETUP_TOKEN"
+docker volume create notifyrelay-data
+docker run -d \
+  --name notifyrelay \
+  --restart unless-stopped \
+  --read-only \
+  --user 65532:65532 \
+  --cap-drop ALL \
+  --security-opt no-new-privileges:true \
+  -p 127.0.0.1:8080:8080 \
+  -e APP_BIND=0.0.0.0:8080 \
+  -e APP_DATA_DIR=/data \
+  -e APP_SETUP_TOKEN \
+  -v notifyrelay-data:/data \
+  ghcr.io/luoye663/notifyrelay:latest
+```
+
+## 手动安装二进制（Linux amd64）
+
+从 [GitHub Releases](https://github.com/luoye663/NotifyRelay/releases) 选择已发布的版本，替换示例版本号。
+
+1. 下载并校验 `notifyd`。
+
+```bash
+version=v1.2.3
+curl -fLO "https://github.com/luoye663/NotifyRelay/releases/download/${version}/notifyrelay_linux_amd64.tar.gz"
+curl -fLO "https://github.com/luoye663/NotifyRelay/releases/download/${version}/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf notifyrelay_linux_amd64.tar.gz
+sudo install -m 0755 notifyd /usr/local/bin/notifyd
+notifyd version
+```
+
+2. 创建 `notifyrelay` 系统用户与同名组，将 `/var/lib/notifyrelay` 的属主设为 `notifyrelay:notifyrelay`、权限设为 `0700`。把压缩包中的 `notifyrelay.service` 安装到 `/etc/systemd/system/`。
+
+3. 创建 `/etc/notifyrelay/notifyrelay.env`，属主设为 `root:notifyrelay`，权限设为 `0640`。使用 `openssl rand -base64 32` 生成初始化令牌并替换示例值。
+
+```dotenv
+APP_BIND=127.0.0.1:8080
+APP_DATA_DIR=/var/lib/notifyrelay
+APP_LOG_LEVEL=info
+APP_LOG_FORMAT=json
+APP_TIMEZONE=Asia/Shanghai
+APP_SETUP_TOKEN=替换为随机令牌
+```
+
+4. 启动服务并检查就绪状态。
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now notifyrelay
+sudo systemctl status notifyrelay
+curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
+```
+
+## 反向代理（Nginx）
+
+使用 Nginx 终止 TLS。将以下示例中的域名、证书和私钥路径替换为实际值。静态资源使用独立缓存策略，管理端 SSE 事件流关闭缓冲。
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name notify.example.com;
+
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+
+    # 1. 带哈希的静态资源：缓存 3 天
+    location ^~ /assets/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=259200, immutable" always;
+    }
+
+    # 2. 管理端 SSE 事件流：关闭缓冲，避免代理卡住推送
+    location = /api/admin/v1/events {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+
+    # 3. 监控指标端点：默认禁止公网访问（如需外部 Prometheus 抓取，可放行指定内网 IP 或配置 APP_METRICS_TOKEN）
+    location = /metrics {
+        deny all;
+    }
+
+    # 4. 页面与 API
+    location / {
+        client_max_body_size 10m;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+}
+```
+
+- 推荐开启 HTTP/2（`listen 443 ssl http2`），管理端 SSE 与常规 API 请求可复用同一连接。
+- `Host`、`X-Forwarded-Proto` 和 `X-Forwarded-For` 需按示例覆盖为单值。使用 `$remote_addr` 传递客户端 IP，并限制 `8080` 端口仅允许受信任的反向代理访问。

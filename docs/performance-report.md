@@ -1,150 +1,72 @@
-# Stage 14 Performance, Stability, and Fault Report
+# 性能测试报告
 
-## Verdict
+[返回首页](../README.md) · [队列对照明细](performance-results/queue-round2.md) · [架构设计](architecture.md) · [运行监控](operations.md)
 
-Stage 14 interactive acceptance **passes**. The final 10-minute single-message run sustained 299.97 req/s with 26.83ms p95, the authoritative 10-minute digest run sustained 299.98 msg/s with exact bucket accounting, and the 5-minute atomic batch run sustained 299.82 msg/s. Every accepted ID in those runs was verified. SQLite busy errors and request errors were zero.
+## 百万条历史消息下的批量投递
 
-**24h未执行，按用户明确要求豁免。** The existing 30-minute soak is retained as supporting evidence, not as a substitute for long-term stability. Long-term RSS behavior remains a residual risk.
+在同一份含 100 万条历史消息的 SQLite 快照上，分别运行纯 Go 和 CGO 静态构建（`504540b`）。每次恢复快照后，4 个客户端并发提交共 500 次原子批量请求，每批 100 条。两组均逐条核对了 50,000 个消息 ID，每条消息有一次成功投递和一次成功尝试，结束时积压为零。
 
-Real Providers and external network endpoints were not used. SQLite remained WAL, `synchronous=FULL` (`2`), and `foreign_keys=ON` (`1`). Migrations `0001` and `0002` were not modified.
+| 指标 | 纯 Go，SQLite 3.53.3 | CGO，SQLite 3.54.1 |
+|---|---:|---:|
+| 入队速度（条/秒） | 3,204 | 6,324 |
+| 每批请求 P95（ms） | 237.37 | 115.68 |
+| 入队结束时积压（条） | 42,032 | 41,840 |
+| 清空积压（秒） | 11.11 | 7.98 |
+| 清空阶段消费速度（条/秒） | 3,785 | 5,246 |
+| 全程耗时（秒） | 26.74 | 15.91 |
+| 成功投递（条） | 50,000 | 50,000 |
 
-## Environment
+两组均使用 Go 1.27.5，绑定两个逻辑 CPU，设置 `GOMAXPROCS=2`、`GOMEMLIMIT=192MiB`，关闭 CPU 采样。SQLite 启用 WAL、`synchronous=FULL` 和外键。单一 Fake 通道的并发上限为 32，速率和突发容量均为 10,000，无模拟网络延迟。
 
-Evidence was collected on Ubuntu 22.04.5 LTS under WSL2, Linux 6.6.87.2 x86_64, an AMD Ryzen 9 5950X, 31.3 GiB RAM, and an ext4 virtual disk. Toolchains were Go 1.26.5, Node 22.22.3, and pnpm 11.5.1. Node is below the repository's Node 24 target, so pnpm emitted the expected engine warning.
+CGO 构建的全程耗时减少了 10.83 秒，约 40.5%。两套构建同时改变了驱动和 SQLite 引擎版本。外部平台的响应时间、限流和错误重试会影响实际投递速度。
 
-The WSL wall clock stepped backwards during some tests. Durations and rates use Go monotonic elapsed time. Production uses `clock.System{}`; the temporary process-wide stable clock experiment was removed because it would ignore legitimate NTP and host-suspend wall-clock movement. Digest ClaimGrace is the only production boundary mitigation.
+### 计时方法
 
-## Final Results
+- **入队速度**用提交条数除以客户端开始发送至收到全部响应的时间。P95 取批量 HTTP 请求延迟的第 95 百分位。
+- **积压**为 `pending`、`retry` 和 `processing` 的数量之和。客户端退出后约每 100 ms 检查一次，直到积压为零。
+- **清空阶段消费速度**用入队结束时的剩余条数除以清空秒数。入队期间已有任务完成，所以分子小于 50,000。
+- **全程耗时**从客户端开始提交算到队列清空。每种构建记录一次完整运行。
 
-| Scenario | Target / actual | Accepted / verified | Errors / busy | Actual rate | p95 | Result |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Single, concurrency 128, verify all | 600s / 600.023s | 179,990 / 179,990 | 0 / 0 | 299.972 req/s | 26.826ms | PASS |
-| Digest, concurrency 128, verify all | 600s / 600.008s | 179,993 / 179,993 | 0 / 0 | 299.984 msg/s | 20.018ms | PASS |
-| Atomic batch 500, verify all | 300s / 300.177s | 90,000 / 90,000 | 0 / 0 | 299.824 msg/s | 323.011ms/request | PASS |
-| Digest post-change smoke | 120s / 120.018s | 35,999 / 35,999 | 0 / 0 | 299.947 msg/s | 26.826ms | PASS |
-| Atomic batch post-change smoke | 120s / 120.222s | 36,000 / 36,000 | 0 / 0 | 299.447 msg/s | 188.858ms/request | PASS |
+## 队列优化前后
 
-Single and batch intentionally disabled the Fake Channel to isolate durable ingestion and used a test-only pending threshold of 1,000,000. Production defaults were unchanged. Digest enabled only the local Fake Provider.
+| 版本 | 入队（条/秒） | 清空阶段消费（条/秒） | 清空时间（秒） |
+|---|---:|---:|---:|
+| 初始版本 | 1,597 | 12.7 | 超过 30 |
+| 第一轮纯 Go（`781409c`） | 2,334 | 1,605 | 29.01 |
+| 第二轮纯 Go（`f5b17c0`） | 3,267 | 3,974 | 10.59 |
+| CGO 静态构建（`504540b`） | 6,324 | 5,246 | 7.98 |
 
-The final single database contained 180,494 messages and 180,493 deliveries, including bootstrap fixtures. Pending/retry actual and counter were both 180,493. There were no duplicate-delivery messages. Writer metrics recorded 180,495 accepted messages over 33,698 write transactions, 5.356 messages/transaction, 7.028ms mean write duration, and 245.62 process CPU-seconds.
+初始数据来自 256 MiB 容器硬限制下的历史测试，停止观察时还有 49,318 条积压，消费速度按观察窗口估算。两轮纯 Go 对照使用 192 MiB Go 内存软限制并开启 CPU 采样。比较两种驱动时采用开头的同条件静态构建结果。
 
-## Pending Counter
+第一轮调整领取索引，减少积压时的排序成本，并将任务结果、投递尝试和消息状态批量写回。第二轮将写回与补领合入一个事务，批量插入投递记录，复用预编译 SQL、通道配置和重试策略，合并 SSE 统计事件。
 
-The previous protection query counted every `pending`/`retry` delivery. On a migrated schema-2 database with 540,003 matching rows, the covering-index scan was about 33ms warm and 1022.77ms cold:
+两轮纯 Go 的 CPU 样本总时间从 33.68 秒降至 21.34 秒。预置 5,000 条待投递消息的独立队列基准中，每条投递平均分配量从 8,923 字节降至 5,814 字节，分配次数从 89 次降至 64 次。该基准只计调度至写回，详见[分组数据与采样命令](performance-results/queue-round2.md)。
 
-```text
-SEARCH deliveries USING COVERING INDEX idx_deliveries_dead (status=?)
+## 历史接入与稳定性测试
+
+环境为 WSL2 Ubuntu 22.04.5、Linux 6.6.87.2、Ryzen 9 5950X、31.3 GiB 内存、ext4 虚拟磁盘和 Go 1.26.5。使用单调时钟计时。单条和批量场景关闭 Fake 通道，将待处理上限调至 100 万以测量持久化接入。摘要和持续运行场景启用本地 Fake 通道。
+
+| 场景与原始数据 | 时长 | 已接收并核对（条） | 实际速率（条/秒） | 每次请求 P95（ms） |
+|---|---:|---:|---:|---:|
+| [单条](performance-results/single-10m.json) | 10 分钟 | 179,990 | 299.972 | 26.826 |
+| [摘要](performance-results/digest-10m.json) | 10 分钟 | 179,993 | 299.984 | 20.018 |
+| [原子批量，每批 500 条](performance-results/batch-5m.json) | 5 分钟 | 90,000 | 299.824 | 323.011 |
+| [持续运行](performance-results/soak-30m.json) | 30 分钟 | 8,999 | 4.999 | 16.469 |
+
+[故障恢复记录](performance-results/fault-regressions.json)覆盖接入、领取、发送和写回期间强制终止进程后的恢复。四组均核对了全部已接收消息，恢复后积压计数为零。将待处理上限设为 100 时，11,895 次过载请求返回 `503` 和 `Retry-After: 1`。长读事务释放后，最终检查点写回了全部 858 帧。
+
+其他数据包括[待处理计数分析](performance-results/pending-profile.json)、[单条请求采样](performance-results/single-profile.json)和[摘要与批量复测](performance-results/post-change-smoke.json)。
+
+## 运行测试
+
+按[开发指南](development.md)准备工具链，在 Linux 仓库根目录执行以下独立场景。脚本会构建程序，在本机启动临时服务并生成独立数据目录。可用 `PORT` 和 `RUN_DIR` 指定端口和空目录。
+
+```bash
+CONCURRENCY=128 bash scripts/perf-stage14.sh single 10m
+CONCURRENCY=128 bash scripts/perf-stage14.sh digest 10m
+bash scripts/perf-stage14.sh batch 5m
+bash scripts/perf-stage14.sh soak 30m
+bash scripts/perf-stage14.sh low-limit 40s
 ```
 
-Migration `0003_delivery_pending_counter.sql` creates one durable singleton counter initialized from existing rows. INSERT, status UPDATE, and DELETE triggers maintain it for every transition. The post-migration primary-key lookup was about 0.01ms and returned exactly 540,003:
-
-```text
-SEARCH delivery_queue_counters USING INTEGER PRIMARY KEY (rowid=?)
-```
-
-The hard limit is read and enforced inside the same write transaction as message persistence. Atomic 500 rollback, exact-boundary concurrency, claim to processing, retry return, terminal completion, RetryNow, replay, cancel, cascade deletion, retention deletion, and transaction rollback tests all preserve `counter = count(status IN ('pending','retry'))`.
-
-The existing global `idx_deliveries_due` and channel `idx_deliveries_channel_due` indexes are retained. EXPLAIN tests require normal Claim to use the channel index. `0003` additionally adds a partial message-expiry index and a partial test-delivery due index.
-
-## Single Profile
-
-The initial stage-14 single run failed at 237.16 req/s and 899.90ms p95 despite the O(1) pending counter. It accepted and verified all 142,411 IDs with zero errors. Its 6,280 writer transactions averaged 22.76 messages and 89.54ms each.
-
-A subsequent full CPU profile identified queue polling, not ingest persistence, as the remaining bottleneck:
-
-| Profile path | Cumulative CPU | Profile share |
-| --- | ---: | ---: |
-| `QueueStore.ClaimDue` | 421.34s | 71.53% |
-| `cancelExpired` | 120.85s | 20.52% |
-| `IngestStore.Persist` | 58.73s | 9.97% |
-| SQLite prepare/parser | 19.13s | 3.25% |
-| FTS savepoint/flush | 11.05s | 1.88% |
-
-The test disabled its Fake Channel, but Claim polled every 50ms. The SQL predicate `(channel enabled OR delivery kind=test)` repeatedly scanned the growing normal pending queue to prove no test delivery was due. The expiry join could also be reordered from the delivery side.
-
-Claim now reads enabled/archive/block state once in its write transaction. Enabled channels use the normal channel-due index. Disabled channels use a tiny partial `kind='test'` due index, preserving test-delivery behavior without scanning normal backlog. Expiry cancellation uses `messages.expires_at_ms` first with a forced CROSS JOIN order. A post-fix profile no longer showed Claim or expiry cancellation in its top 35 cumulative nodes.
-
-Per-command savepoints remain because they implement command isolation. Transaction-scoped prepared message, delivery, and counter statements remain. Profiling did not justify changing that isolation structure or weakening FTS search behavior.
-
-## Settings And Batching
-
-Management Settings are cached in process after the first successful database read. First load and UpdateSettings share one mutex, so a concurrent old read cannot overwrite an update. A successful API update refreshes the cache before returning and invalidates the dashboard cache. A 32-worker concurrent test produces one store read and verifies that the next Settings call immediately sees the update.
-
-Writer protection and persistence previously invoked Settings twice per writer transaction. They now use the in-process value after warmup.
-
-The 2-minute BatchWait comparison used the same 300 req/s, concurrency-128, verify-all scenario:
-
-| Wait | Accepted / verified | Rate | p95 | Transactions | Messages/tx | Mean write | CPU |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5ms | 36,000 / 36,000 | 299.921/s | 34.238ms | 8,216 | 4.443 | 8.966ms | 74.47s |
-| 10ms | 35,999 / 35,999 | 299.894/s | 37.748ms | 5,849 | 6.241 | 9.747ms | 72.81s |
-
-The authoritative allowed maximum of 10ms reduces transactions by 28.8% and CPU by 2.2%, while remaining below the 100ms p95 target. It is the selected production value and does not exceed the specification limit.
-
-## Digest Boundary
-
-Automatic Claim waits until `window_end + 1s`. Commands whose Created time is strictly before the stored WindowEnd can commit during that grace. Commands with `Created >= WindowEnd` are rejected. Manual close seals immediately and is not delayed by ClaimGrace. Tests cover all four states and ensure a bucket is claimed once.
-
-The authoritative digest database had 121 flushed buckets and exact accounting:
-
-```text
-179994 total = 12100 stored + 167894 dropped
-121 outputs = 121 succeeded
-pending/retry actual = counter = 0
-```
-
-One post-change System-clock smoke encountered 76 explicit 409 conflicts while the WSL wall clock moved backwards about 2.54 seconds during a 120-second monotonic run. Every one of its 35,920 accepted IDs verified and all bucket accounting was exact. A repeated 2-minute System-clock smoke passed with 35,999/35,999 and zero errors. This environment event is retained as residual timing risk; production time semantics were not changed to make the benchmark pass.
-
-## Fault Regressions
-
-Low-limit protection ran for 40.004s. It accepted and verified 104 messages, then returned 11,895 HTTP 503 responses, all `Retry-After: 1`. Pending/retry actual and counter stopped exactly at 100 and Dashboard emitted `QUEUE_BACKLOG`.
-
-Kill-9 recovery results:
-
-| Fault point | Accepted / verified | Final succeeded | Abandoned attempts | Counter | Duplicate logical delivery |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Ingest | 448 / 448 | 449 | 0 | 0 | 0 |
-| Claim | 450 / 450 | 450 | 1 | 0 | 0 |
-| Send | 449 / 449 | 449 | 2 | 0 | 0 |
-| Complete | 449 / 449 | 449 | 1 | 0 | 0 |
-
-The extra committed Ingest message is the allowed commit-before-response SIGKILL case, not a false 202. Real Providers remain at-least-once across the remote-send/local-complete boundary.
-
-The 60.028s WAL long-reader drill accepted and verified 17,998 messages. While held, PASSIVE checkpoint reported 34,401 log frames and 57 checkpointed. A release-time race reported one busy checkpoint result; after settling, checkpoint was 858/858. Ingest itself recorded no busy error and its counter matched 17,998.
-
-Disk-full behavior used an injected DiskProbe; the host disk was not filled. Critical storage made readiness fail and Ingest return HTTP 503 `INGEST_PROTECTED` with `Retry-After: 1`.
-
-## Historical Runs
-
-Earlier stage-14 runs are retained for comparison:
-
-| Scenario | Result | Key observation |
-| --- | --- | --- |
-| Single with active Fake, 10m | FAIL, 120.5 req/s | Provider Complete writes contended with ingestion |
-| Single isolated, 10m | FAIL, 186.1 req/s, p95 1205.95ms | Growth-dependent pending scan before `0003` |
-| Atomic batch, 30m | PASS, 539,500 verified, 298.5 msg/s | Durable atomic batching already met throughput |
-| Digest, 30m | PARTIAL, 536,326 verified, 3,641 explicit 409 | No loss, but pre-grace boundary race |
-| Short soak, 30m | PARTIAL, 8,999 verified at 5 msg/s | FD/goroutine stable; RSS inconclusive |
-
-The retained 30-minute soak had second-half FD slope 0/h and goroutine slope -1.09/h. RSS moved from 51.5MB to 66.6MB with a noisy +65.5MB/h regression. The final 10-minute single run's second-half RSS slope was about +2.4MB/h, but neither duration clears long-term memory behavior.
-
-## Capacity
-
-The final single database used 219,852,800 bytes for 180,493 immediate deliveries plus bootstrap data, about 1.2KB per message/delivery. At 300 msg/s with no drain, the production default 200,000 pending guard is reached in roughly 11 minutes. The pending guard is expected to engage before the default 5GiB database limit.
-
-Digest used 153,083,904 bytes for 179,994 assigned items while retaining 12,100 samples. Operators should size pending limits from measured Provider drain rate and alert before the hard guard. Raising the limit increases disk use and recovery time.
-
-## Evidence
-
-Committed, scrubbed JSON evidence:
-
-- [`performance-results/pending-profile.json`](performance-results/pending-profile.json)
-- [`performance-results/single-profile.json`](performance-results/single-profile.json)
-- [`performance-results/single-10m.json`](performance-results/single-10m.json)
-- [`performance-results/digest-10m.json`](performance-results/digest-10m.json)
-- [`performance-results/batch-5m.json`](performance-results/batch-5m.json)
-- [`performance-results/post-change-smoke.json`](performance-results/post-change-smoke.json)
-- [`performance-results/fault-regressions.json`](performance-results/fault-regressions.json)
-- [`performance-results/soak-30m.json`](performance-results/soak-30m.json)
-
-Large databases, keys, logs, raw JSONL, and CPU profiles are not committed. The small JSON evidence records hashes where raw-source traceability is useful; it contains no token, password, master key, hostname, or user identity.
+使用 `load.json` 检查请求延迟和消息核对结果，使用 `counts.json` 对照数据库计数。复测百万条历史消息场景时，另行准备相同快照和固定请求数的客户端，按上文设置批量大小、并发和通道限额，每组测试前恢复快照。
