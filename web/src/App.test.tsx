@@ -162,7 +162,12 @@ describe("App authentication gate", () => {
       expect(screen.getByTestId("sidebar-version")).toHaveTextContent("v1.2.3");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "收起导航" }));
+    const active = screen.getByRole("link", { current: "page" });
+    const toggle = screen.getByRole("button", { name: "收起导航" });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("link", { current: "page" })).toBe(active);
+    expect(active).toHaveAccessibleName("概览");
     expect(
       screen.getByRole("button", { name: "本地实例，版本 v1.2.3" }),
     ).toBeInTheDocument();
