@@ -445,3 +445,28 @@ func TestMessageCallerMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteConnectionSettingsAcrossPool(t *testing.T) {
+	db := openTestDatabase(t)
+	ctx := t.Context()
+	for _, pool := range []*sql.DB{db.Write, db.Read} {
+		// 同时持有所有连接，避免只验证连接池重复借出的第一条连接。
+		for range pool.Stats().MaxOpenConnections {
+			conn, err := pool.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			queryOnly := 0
+			if pool == db.Read {
+				queryOnly = 1
+			}
+			for name, want := range map[string]int{"query_only": queryOnly, "synchronous": 2, "foreign_keys": 1, "busy_timeout": 5000, "cache_size": -20000, "temp_store": 2, "wal_autocheckpoint": 1000, "journal_size_limit": 67108864} {
+				var got int
+				if err := conn.QueryRowContext(ctx, "PRAGMA "+name).Scan(&got); err != nil || got != want {
+					t.Fatalf("%s=%d want %d err=%v", name, got, want, err)
+				}
+			}
+		}
+	}
+}

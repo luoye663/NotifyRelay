@@ -12,7 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	_ "modernc.org/sqlite"
+	_ "github.com/luoye663/NotifyRelay/internal/sqlitedriver"
 )
 
 const Filename = "notifyrelay.db"

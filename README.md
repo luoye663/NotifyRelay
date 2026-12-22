@@ -342,6 +342,7 @@ notifyd backup verify ./backup.db                              # 校验备份完
 环境要求（版本锁定在 `.tool-versions`、`.nvmrc`、`go.mod` 和 `web/package.json`）：
 
 - Go `1.27.5`
+- 默认 CGO 构建需要 C 编译器，Linux 静态链接还需要 libc 开发文件（Debian 和 Ubuntu 可安装 `build-essential`）。
 - Node.js `24 LTS`
 - pnpm `11.5.1`（通过 Corepack 启用）
 
@@ -365,6 +366,21 @@ make test-race   # Go 竞态检测测试
 make check       # 执行全部提交前检查（含前端构建）
 make build       # 构建带内嵌前端资源的发布二进制与校验和
 ```
+
+### SQLite 驱动选择
+
+`make build`、`make run-api`、Docker 镜像和 Linux 发布包默认使用 CGO 原生 SQLite。构建时内嵌 SQLite，启用 FTS5 全文搜索并禁用动态扩展加载。Linux 发布二进制为静态链接，部署机器无需安装 SQLite 或 C 编译器。
+
+```bash
+make build                           # 默认 CGO 版
+./dist/notifyd version               # 查看 SQLite 版本和实际驱动
+make build SQLITE_DRIVER=purego      # 无 C 工具链或跨平台编译时使用
+make test-go SQLITE_DRIVER=purego    # 验证纯 Go 后端
+```
+
+直接执行 `go build`、`go run` 或 `go test` 时，未指定 `sqlite_fts5` 构建标签或禁用 CGO 都会使用纯 Go 驱动。建议通过 Makefile 构建以保持与发布包一致。
+
+两个驱动使用相同的 SQLite 文件和迁移记录。切换驱动前，备份数据库和 `master.key`，停止原服务，再使用相同的数据目录启动新版本。仅切换驱动无需导出或转换数据。
 
 ---
 
