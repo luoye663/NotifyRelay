@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/mail"
 	"net/textproto"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -628,9 +629,20 @@ func envelopeRecipients(cfg config) []string {
 	return result
 }
 
+func sessionContextError(ctx context.Context, err error) error {
+	if cause := ctx.Err(); cause != nil {
+		return cause
+	}
+	// 连接和上下文共用截止时间，网络轮询器可能先于上下文定时器报告超时。
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 func protocolFailure(ctx context.Context, phase string, err error, retry4xx bool) providers.SendResult {
-	if ctx.Err() != nil {
-		return contextFailure(ctx.Err())
+	if cause := sessionContextError(ctx, err); cause != nil {
+		return contextFailure(cause)
 	}
 	var smtpErr *textproto.Error
 	if errors.As(err, &smtpErr) {
@@ -662,8 +674,8 @@ func authFailure(ctx context.Context, err error) providers.SendResult {
 }
 
 func networkFailure(ctx context.Context, err error, tlsPhase bool) providers.SendResult {
-	if ctx.Err() != nil {
-		return contextFailure(ctx.Err())
+	if cause := sessionContextError(ctx, err); cause != nil {
+		return contextFailure(cause)
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
