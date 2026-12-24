@@ -1,4 +1,4 @@
-// Command notifypush is an NRP/1 interoperability tool. It prints each push as JSON.
+// Command notifypush is an NRP/2 interoperability tool. It prints each push as JSON.
 package main
 
 import (
@@ -72,26 +72,34 @@ func main() {
 	}
 }
 
+// 同时检查编码长度与末尾填充位，避免同一公钥指纹出现多种文本表示。
+func decode32(s string) ([]byte, bool) {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	return b, len(s) == 43 && err == nil && len(b) == 32
+}
+
 func run(ctx context.Context, path string, pair bool, opts options) error {
 	var st state
 	if pair {
 		var qr struct {
-			Version int    `json:"version"`
-			Device  string `json:"device_id"`
-			Address string `json:"address"`
-			Secret  string `json:"secret"`
-			Expires int64  `json:"expires_at"`
+			Version    int    `json:"version"`
+			Device     string `json:"device_id"`
+			Address    string `json:"address"`
+			Secret     string `json:"secret"`
+			ServerSPKI string `json:"server_spki_sha256"`
+			Expires    int64  `json:"expires_at"`
 		}
 		if err := json.NewDecoder(io.LimitReader(os.Stdin, 4096)).Decode(&qr); err != nil {
 			return err
 		}
-		seed, err := base64.RawURLEncoding.DecodeString(qr.Secret)
-		if err != nil || len(seed) != 32 || qr.Version != 1 || len(qr.Device) != 26 || qr.Expires <= time.Now().UnixMilli() {
+		seed, seedOK := decode32(qr.Secret)
+		_, pinOK := decode32(qr.ServerSPKI)
+		if !pinOK || !seedOK || qr.Version != 2 || len(qr.Device) != 26 || qr.Expires <= time.Now().UnixMilli() {
 			return errors.New("invalid or expired pairing")
 		}
 		st.Salt = make([]byte, 32)
 		rand.Read(st.Salt)
-		st.Credential = wire.Credential{Address: qr.Address, DeviceID: qr.Device, Key: wire.DeviceKey(seed, st.Salt)}
+		st.Credential = wire.Credential{ServerSPKI: qr.ServerSPKI, Address: qr.Address, DeviceID: qr.Device, Key: wire.DeviceKey(seed, st.Salt)}
 		// 在发送 AUTH 之前持久化，服务端提交后即使认证响应丢失也可重连。
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
@@ -108,14 +116,17 @@ func run(ctx context.Context, path string, pair bool, opts options) error {
 		if json.Unmarshal(data, &st) != nil || len(st.Key) != 32 {
 			return errors.New("invalid state file")
 		}
+		if _, ok := decode32(st.ServerSPKI); !ok {
+			return errors.New("missing or invalid server fingerprint, pair again with an NRP/2 code")
+		}
 	}
-	auth := &pb.Auth{Name: "notifypush", Os: "Go", Version: "1", Network: "wifi"}
+	auth := &pb.Auth{Name: "notifypush", Os: "Go", Version: "2", Network: "wifi"}
 	var salt []byte
 	if pair {
 		salt = st.Salt
 	}
 	client, err := wire.Dial(ctx, st.Credential, salt, auth)
-	if err != nil && !pair && len(st.Salt) == 32 {
+	if err != nil && !errors.Is(err, wire.ErrIdentity) && !pair && len(st.Salt) == 32 {
 		// 上一次配对可能在原子消费前中断。只使用原先保存在本机的密钥和盐重试。
 		client, err = wire.Dial(ctx, st.Credential, st.Salt, auth)
 	}

@@ -83,6 +83,8 @@ export interface SettingsData {
   push_public_addr: string;
   push_bind: string;
   push_listening: boolean;
+  push_server_spki_sha256?: string;
+  push_certificate_expires_at?: number;
   completed_days: number;
   dead_days: number;
   audit_days: number;

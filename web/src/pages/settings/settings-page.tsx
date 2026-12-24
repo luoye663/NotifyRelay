@@ -947,8 +947,8 @@ export function SettingsPage() {
                 <CardHeader>
                   <CardTitle>服务端推送端口</CardTitle>
                   <CardDescription>
-                    通过独立的 TCP 端口向 NotifyRelay
-                    客户端推送消息。保存后立即生效。
+                    通过独立 TCP
+                    端口加密推送。证书自动生成和续签，保存后立即生效。
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -997,9 +997,27 @@ export function SettingsPage() {
                       端口映射不同时填写宿主机端口。地址变更只影响新生成的配对码。
                     </p>
                   </div>
-                  <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-900 dark:text-amber-300">
-                    NRP/1 使用明文
-                    TCP，链路上的第三方可读取标题、正文和链接。关闭推送会断开设备连接，保留绑定，重新开启后补发有效期内的消息。
+                  {model.push_listening && model.push_server_spki_sha256 && (
+                    <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                          NRP/2 · TLS 加密已启用
+                        </span>
+                        <span className="text-muted-foreground">
+                          证书到期时间{" "}
+                          {formatDate(model.push_certificate_expires_at)}
+                        </span>
+                      </div>
+                      <p className="text-muted-foreground">
+                        服务器公钥指纹（SHA-256）
+                      </p>
+                      <code className="block select-all break-all">
+                        {model.push_server_spki_sha256}
+                      </code>
+                    </div>
+                  )}
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    关闭推送会断开连接并保留绑定。重新连接后自动补发有效期内的消息。
                   </p>
                   <Button
                     type="submit"

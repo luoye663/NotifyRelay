@@ -122,8 +122,8 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/messages \
 | 文档 | 内容 |
 |---|---|
 | [系统架构](docs/architecture.md) | 存储设计、消息生命周期与队列调度 |
-| [原生推送方案](docs/native-push-plan.md) | 架构、可靠投递、心跳和[压测结果](docs/performance-results/native-push.md) |
-| [NRP/1 协议](docs/push-protocol.md) | TCP、Protobuf、扫码认证和[Android 开发交接](docs/android-client.md) |
+| [原生推送方案](docs/native-push-plan.md) | 架构、可靠投递、心跳和[TLS 压测结果](docs/performance-results/nrp2-tls.md) |
+| [NRP/2 协议](docs/push-protocol.md) | 免配置 TLS、Protobuf、扫码配对和[Android 开发交接](docs/android-client.md) |
 | [本地开发](docs/development.md) | 环境、构建、测试、SQLite 驱动与通道扩展 |
 | [前端开发](web/README.md) | React 控制台、开发代理和前端检查 |
 | [性能报告](docs/performance-report.md) | 吞吐量、延迟、资源消耗与故障恢复 |

@@ -1,4 +1,4 @@
-// Package wire implements the NRP/1 framing shared by the server and diagnostic client.
+// Package wire implements the NRP/2 framing shared by the server and diagnostic client.
 package wire
 
 import (
@@ -36,11 +36,11 @@ const (
 	MaxBody    = 2 << 20
 )
 
-var ErrFrame = errors.New("invalid NRP/1 frame")
+var ErrFrame = errors.New("invalid NRP/2 frame")
 
 // DeviceKey 在首次握手前生成并持久化。即使客户端没收到 AUTH_OK，也能用此密钥恢复连接。
 func DeviceKey(seed, salt []byte) []byte {
-	key, err := hkdf.Key(sha256.New, seed, salt, "NRP/1 device", 32)
+	key, err := hkdf.Key(sha256.New, seed, salt, "NRP/2 device", 32)
 	if err != nil {
 		panic(err)
 	} // 固定输出长度，远小于 HKDF 上限。
@@ -55,11 +55,11 @@ func Keys(device, hello, challenge []byte) (c2s, s2c []byte) {
 		h.Write(b)
 	}
 	salt := h.Sum(nil)
-	c2s, err := hkdf.Key(sha256.New, device, salt, "NRP/1 c2s", 32)
+	c2s, err := hkdf.Key(sha256.New, device, salt, "NRP/2 c2s", 32)
 	if err != nil {
 		panic(err)
 	}
-	s2c, err = hkdf.Key(sha256.New, device, salt, "NRP/1 s2c", 32)
+	s2c, err = hkdf.Key(sha256.New, device, salt, "NRP/2 s2c", 32)
 	if err != nil {
 		panic(err)
 	}
@@ -79,11 +79,15 @@ type Frame struct {
 }
 
 func (s *Stream) valid(t byte, n uint32) bool {
-	if (s.Key == nil) != (s.Seq == 0) || s.Seq == ^uint64(0) {
+	if s.Seq == ^uint64(0) {
 		return false
 	}
 	if s.Seq == 0 {
-		return (t == Hello || t == Challenge) && n <= ControlMax
+		return s.Key == nil && (t == Hello || t == Challenge) && n <= ControlMax
+	}
+	// 只有第二帧携带设备密钥证明。之后的帧由 TLS 记录层保证完整性。
+	if s.Seq == 1 {
+		return len(s.Key) == 32 && (t == Auth || t == AuthOK) && n <= ControlMax
 	}
 	if t == Push {
 		return n <= MaxBody
@@ -91,7 +95,7 @@ func (s *Stream) valid(t byte, n uint32) bool {
 	if t == Ping || t == Pong || t == Sync {
 		return n == 0
 	}
-	return t >= Auth && t <= ReceiptOK && n <= ControlMax
+	return t >= Ping && t <= ReceiptOK && n <= ControlMax
 }
 
 func (s *Stream) Write(w io.Writer, t byte, m proto.Message) error {
@@ -106,13 +110,17 @@ func (s *Stream) WriteBytes(w io.Writer, t byte, b []byte) error {
 	if len(b) > MaxBody || !s.valid(t, uint32(len(b))) {
 		return ErrFrame
 	}
-	frame := make([]byte, HeaderSize, HeaderSize+len(b)+sha256.Size)
-	copy(frame, "NR\x01")
+	capacity := HeaderSize + len(b)
+	if s.Seq == 1 {
+		capacity += sha256.Size
+	}
+	frame := make([]byte, HeaderSize, capacity)
+	copy(frame, "NR\x02")
 	frame[3] = t
 	binary.BigEndian.PutUint32(frame[6:], uint32(len(b)))
 	binary.BigEndian.PutUint64(frame[10:], s.Seq+1)
 	frame = append(frame, b...)
-	if s.Key != nil {
+	if s.Seq == 1 {
 		mac := hmac.New(sha256.New, s.Key)
 		mac.Write(frame)
 		frame = mac.Sum(frame)
@@ -124,6 +132,7 @@ func (s *Stream) WriteBytes(w io.Writer, t byte, b []byte) error {
 	if n != len(frame) {
 		return io.ErrShortWrite
 	}
+	s.Key = nil
 	s.Seq++
 	return nil
 }
@@ -136,14 +145,14 @@ func (s *Stream) Read(r io.Reader, maxBody uint32) (Frame, error) {
 	t := header[3]
 	n := binary.BigEndian.Uint32(header[6:])
 	seq := binary.BigEndian.Uint64(header[10:])
-	if string(header[:3]) != "NR\x01" || header[4] != 0 || header[5] != 0 || n > maxBody || seq != s.Seq+1 || !s.valid(t, n) {
+	if string(header[:3]) != "NR\x02" || header[4] != 0 || header[5] != 0 || n > maxBody || seq != s.Seq+1 || !s.valid(t, n) {
 		return Frame{}, ErrFrame
 	}
 	b := make([]byte, n)
 	if _, err := io.ReadFull(r, b); err != nil {
 		return Frame{}, err
 	}
-	if s.Key != nil {
+	if s.Seq == 1 {
 		var tag [sha256.Size]byte
 		if _, err := io.ReadFull(r, tag[:]); err != nil {
 			return Frame{}, err
@@ -155,6 +164,7 @@ func (s *Stream) Read(r io.Reader, maxBody uint32) (Frame, error) {
 			return Frame{}, ErrFrame
 		}
 	}
+	s.Key = nil
 	s.Seq = seq
 	return Frame{Type: t, Seq: seq, Body: b}, nil
 }

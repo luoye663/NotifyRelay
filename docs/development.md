@@ -34,7 +34,7 @@ make build       # 构建带内嵌前端资源的发布二进制与校验和
 
 ## 原生推送联调
 
-常规构建直接使用仓库中的 Go 类型。修改 [push.proto](../api/push/v1/push.proto) 后，用 protoc 32.1 和 protoc-gen-go v1.36.8 重新生成并提交 `internal/push/pb/push.pb.go`。变更帧类型或字段时同步更新[协议文档](push-protocol.md)、[测试向量](../testdata/push/v1.json)和[客户端开发指南](android-client.md)。
+常规构建直接使用仓库中的 Go 类型。修改 [push.proto](../api/push/v1/push.proto) 后，用 protoc 32.1 和 protoc-gen-go v1.36.8 重新生成并提交 `internal/push/pb/push.pb.go`。变更帧类型或字段时同步更新[协议文档](push-protocol.md)、[测试向量](../testdata/push/v2.json)和[客户端开发指南](android-client.md)。
 
 ```bash
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.8

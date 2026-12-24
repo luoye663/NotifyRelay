@@ -138,12 +138,15 @@ type settingsView struct {
 	management.Settings
 	PushBind      string `json:"push_bind"`
 	PushListening bool   `json:"push_listening"`
+	PushSPKI      string `json:"push_server_spki_sha256,omitempty"`
+	PushCertUntil int64  `json:"push_certificate_expires_at,omitempty"`
 }
 
 func (h *Handler) settingsView(item management.Settings) settingsView {
 	view := settingsView{Settings: item.Public()}
 	if h.push != nil {
 		view.PushBind, view.PushListening = h.push.Bind(), h.push.Enabled()
+		view.PushSPKI, view.PushCertUntil = h.push.TLSIdentity()
 	}
 	return view
 }
@@ -181,6 +184,8 @@ func managementError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, management.ErrPushAddress):
 		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_ADDRESS", "请填写手机可达的推送地址，例如 push.example.org:26549，不含协议和路径")
+	case errors.Is(err, push.ErrIdentity):
+		apiError(w, r, http.StatusConflict, "PUSH_TLS_FAILED", "推送证书不可用，请检查系统时间、数据库及配套主密钥。设置未保存")
 	case errors.Is(err, push.ErrListen):
 		apiError(w, r, http.StatusConflict, "PUSH_BIND_FAILED", "无法启动推送监听，请检查绑定地址和端口占用。设置未保存")
 	case errors.Is(err, management.ErrInvalid):

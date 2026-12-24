@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 )
 
 var ErrListen = errors.New("cannot start push listener")
@@ -58,6 +59,12 @@ func (s *Service) Prepare(enabled bool, addr string) (func(bool), error) {
 			state.mu.Unlock()
 			return nil, fmt.Errorf("%w: %v", ErrListen, err)
 		}
+		if err := s.loadIdentity(context.Background(), time.Now()); err != nil {
+			ln.Close()
+			state.mu.Unlock()
+			s.log.Error("cannot load push TLS identity", "error", err)
+			return nil, fmt.Errorf("%w: %w", ErrIdentity, err)
+		}
 	}
 	return func(commit bool) {
 		defer state.mu.Unlock()
@@ -78,7 +85,7 @@ func (s *Service) Prepare(enabled bool, addr string) (func(bool), error) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		state.cancel, state.done = cancel, done
-		s.log.Warn("NRP/1 is active without transport encryption", "bind", ln.Addr().String())
+		s.log.Info("NRP/2 TLS listener started", "bind", ln.Addr().String())
 		go func() {
 			defer close(done)
 			if err := s.Serve(ctx, ln); err != nil {

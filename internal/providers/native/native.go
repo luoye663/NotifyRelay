@@ -21,7 +21,7 @@ type Provider struct{}
 func (Provider) Type() string { return Type }
 
 func (Provider) Definition() providers.ProviderDefinition {
-	return providers.ProviderDefinition{Type: Type, DisplayName: "NotifyRelay 客户端", Description: "扫码绑定一台设备，通过 TCP 接收通知。V1 明文传输，链路可见消息内容。", SchemaVersion: 1,
+	return providers.ProviderDefinition{Type: Type, DisplayName: "NotifyRelay 客户端", Description: "扫码绑定一台设备，通过 TLS 加密长连接接收通知。", SchemaVersion: 1,
 		Capabilities:     providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true},
 		Form:             providers.FormSchema{Version: 1, Sections: []providers.FormSection{{Key: "device", Title: "设备配对", Description: "保存通道后，点击「管理设备」生成配对二维码。", Fields: []providers.FormField{}}}},
 		DefaultRateLimit: providers.RateLimitConfig{RatePerSecond: 100, Burst: 100, MaxConcurrency: 4},

@@ -1,6 +1,6 @@
 # NotifyRelay 原生客户端推送系统开发方案 V1
 
-开发分支为 `feat/native-push`，基于 `feat/cgo-sqlite`。本文记录开发前确定的方案和验收目标。协议以 [NRP/1](push-protocol.md) 和 [Protobuf 定义](../api/push/v1/push.proto) 为准。
+开发分支为 `feat/native-push`，基于 `feat/cgo-sqlite`。本文记录 NRP/1 开发前的历史方案。加密选型见[讨论与决策](history/nrp2-tls/README.md)，当前协议以 [NRP/2](push-protocol.md) 和 [Protobuf 定义](../api/push/v1/push.proto) 为准。
 
 ## 一、开发目标与架构
 

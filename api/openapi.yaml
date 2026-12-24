@@ -1229,9 +1229,10 @@ components:
   schemas:
     PushPairing:
       type: object
-      required: [version, address, device_id, secret, expires_at]
+      required: [version, address, device_id, secret, expires_at, server_spki_sha256]
       properties:
-        version: { type: integer, const: 1 }
+        version: { type: integer, const: 2 }
+        server_spki_sha256: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: SHA-256 of DER SubjectPublicKeyInfo in unpadded Base64URL }
         address: { type: string, example: "push.example.org:26549" }
         device_id: { type: string, minLength: 26, maxLength: 26 }
         secret: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: Unpadded Base64URL seed }
@@ -1243,6 +1244,7 @@ components:
         enabled: { type: boolean, description: Whether the TCP service is enabled }
         paired: { type: boolean }
         online: { type: boolean }
+        tls_version: { type: string, enum: ["TLS 1.2", "TLS 1.3"] }
         name: { type: string }
         os: { type: string }
         version: { type: string }
@@ -1302,6 +1304,8 @@ components:
           description: Phone-reachable host:port for new pairing codes. Required when push_enabled is true.
         push_bind: { type: string, readOnly: true }
         push_listening: { type: boolean, readOnly: true }
+        push_server_spki_sha256: { type: string, readOnly: true, description: Push server public key fingerprint in unpadded Base64URL }
+        push_certificate_expires_at: { type: integer, format: int64, readOnly: true, description: Unix milliseconds }
         allow_private_webhook_targets: { type: boolean }
         use_outbound_proxy: { type: boolean }
         outbound_proxy_url:
