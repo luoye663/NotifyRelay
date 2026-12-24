@@ -15,6 +15,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	processconfig "github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/digest"
 	"github.com/luoye663/NotifyRelay/internal/events"
 	"github.com/luoye663/NotifyRelay/internal/httpapi"
@@ -38,7 +39,6 @@ const ShutdownTimeout = 30 * time.Second
 
 type App struct {
 	push           *push.Service
-	pushBind       string
 	logger         *slog.Logger
 	server         *http.Server
 	ready          atomic.Bool
@@ -69,11 +69,27 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	if len(options) > 0 {
 		opts = options[0]
 	}
+	defaults := processconfig.Defaults().Push
+	if opts.Push.Bind == "" {
+		opts.Push.Bind = defaults.Bind
+	}
+	if opts.Push.MaxConnections == 0 {
+		opts.Push.MaxConnections = defaults.MaxConnections
+	}
 	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
 	diskMonitor := operations.NewDiskMonitor(db.Path, opts.DiskProbe)
 	diskMonitor.Refresh(context.Background())
 	application.disk = diskMonitor
-	settingsStore := storage.ManagementStore{DB: db, Secrets: secretManager, Disk: diskMonitor, Defaults: management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MaxPendingDeliveries: 200000, MaxOpenDigestBuckets: 10000, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10, Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets}}
+	settingsStore := storage.ManagementStore{
+		DB: db, Secrets: secretManager, Disk: diskMonitor,
+		Defaults: management.Settings{
+			PushEnabled: opts.Push.Enabled, PushPublicAddr: opts.Push.PublicAddr,
+			CompletedDays: 7, DeadDays: 30, AuditDays: 90,
+			MaxPendingDeliveries: 200000, MaxOpenDigestBuckets: 10000,
+			MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10,
+			Timezone: templateLocation.String(), AllowPrivateWebhook: allowPrivateWebhookTargets,
+		},
+	}
 	runtimeSettings, err := settingsStore.RuntimeSettings(context.Background())
 	if err != nil {
 		return nil, err
@@ -95,19 +111,17 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	eventBus := events.NewBus()
 	metrics := observability.NewMetrics()
 	application.metrics = metrics
-	application.push = push.New(db, secretManager, opts.Push, metrics.Registry, logger)
+	// 环境变量只提供未保存时的初始值。实际启用状态由 TCP 监听器维护。
+	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
 	application.push.SetOnReceipts(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: at})
 	})
-	if opts.Push.Enabled {
-		application.pushBind = opts.Push.Bind
-	}
 	queueManager.SetMetrics(metrics)
 	queueManager.SetOnBatch(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: at})
 	})
 	queueManager.SetOnCompleted(func(item queue.Completion) {
-		if item.Outcome == "success" && opts.Push.Enabled {
+		if item.Outcome == "success" && application.push.Enabled() {
 			application.push.Wake(item.ChannelID)
 		}
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
@@ -133,6 +147,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestService := digest.NewService(digestStore, timeSource)
 	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
+	managementService.SetPrepareSettings(func(updated management.Settings) (func(bool), error) {
+		return application.push.Prepare(updated.PushEnabled, updated.PushPublicAddr)
+	})
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
 	})
@@ -215,19 +232,18 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	if err := a.digest.Start(ctx); err != nil {
 		return errors.Join(err, a.shutdown("digest_start_error"))
 	}
-	var pushErr <-chan error
-	stopPush := func() {}
-	if a.pushBind != "" {
-		ln, err := net.Listen("tcp", a.pushBind)
+	settings, err := a.settings(ctx)
+	if err != nil {
+		return errors.Join(err, listener.Close(), a.shutdown("settings_error"))
+	}
+	if settings.PushEnabled {
+		// 配置来自持久化设置。端口冲突时保留管理端，管理员可关闭推送或排除冲突后重新保存。
+		start, err := a.push.Prepare(true, settings.PushPublicAddr)
 		if err != nil {
-			return errors.Join(err, listener.Close(), a.shutdown("push_bind_error"))
+			a.logger.Error("push listener unavailable", "error", err)
+		} else {
+			start(true)
 		}
-		pushCtx, cancel := context.WithCancel(ctx)
-		stopPush = cancel
-		ch := make(chan error, 1)
-		pushErr = ch
-		go func() { ch <- a.push.Serve(pushCtx, ln) }()
-		a.logger.Warn("NRP/1 is active without transport encryption", "bind", ln.Addr().String())
 	}
 	a.maintenance.Start(ctx)
 	a.runtime.Start(ctx)
@@ -246,18 +262,11 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		if !errors.Is(err, http.ErrServerClosed) {
 			result = err
 		}
-	case err := <-pushErr:
-		pushErr = nil
-		trigger = "push_exit"
-		result = err
 	case <-ctx.Done():
 		trigger = "signal"
 	}
 	a.ready.Store(false)
-	stopPush()
-	if pushErr != nil {
-		result = errors.Join(result, <-pushErr)
-	}
+	a.push.Close()
 	if trigger != "server_exit" {
 		a.logger.Info("HTTP server shutting down", "component", "server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)

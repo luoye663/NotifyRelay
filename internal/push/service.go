@@ -22,6 +22,8 @@ type Options struct {
 }
 
 type Service struct {
+	listener   listenerState
+	configMu   sync.RWMutex
 	cfg        Options
 	db         *storage.Database
 	secrets    *secrets.Manager
@@ -36,7 +38,7 @@ type Service struct {
 }
 
 func New(db *storage.Database, keys *secrets.Manager, cfg Options, reg *prometheus.Registry, log *slog.Logger) *Service {
-	s := &Service{cfg: cfg, db: db, secrets: keys, log: log, live: make(map[string]*session), pending: make(chan receipt, 1024),
+	s := &Service{cfg: cfg, db: db, secrets: keys, log: log, live: make(map[string]*session),
 		counts:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_push_events_total", Help: "Native push events by bounded type."}, []string{"event"}),
 		latency: prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_push_ack_seconds", Help: "Time from inbox enqueue to first committed acknowledgement."})}
 	reg.MustRegister(s.counts, s.latency, prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "notifyrelay_push_online", Help: "Authenticated device sessions."}, func() float64 { s.mu.RLock(); defer s.mu.RUnlock(); return float64(len(s.live)) }),
@@ -92,6 +94,8 @@ func (l *limiter) allow(now time.Time, n int) bool {
 }
 
 func (s *Service) Serve(ctx context.Context, ln net.Listener) error {
+	// 每轮监听独享回执队列，旧队列会在所有连接退出后关闭并排空。
+	s.pending = make(chan receipt, 1024)
 	ctx, cancel := context.WithCancel(ctx)
 	var clients sync.WaitGroup
 	done := make(chan struct{})

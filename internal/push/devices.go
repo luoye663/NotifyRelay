@@ -41,7 +41,7 @@ type Status struct {
 }
 
 func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
-	st := Status{Enabled: s.cfg.Enabled}
+	st := Status{Enabled: s.Enabled()}
 	var id string
 	err := s.db.Read.QueryRowContext(ctx, `SELECT coalesce(p.id,''),p.paired_at_ms IS NOT NULL,coalesce(p.name,''),coalesce(p.os,''),coalesce(p.version,''),coalesce(p.pair_until_ms,0),
  (SELECT count(*) FROM push_inbox WHERE device_id=p.id AND cancelled=0 AND ack_ms IS NULL AND expires_ms>?)
@@ -72,6 +72,9 @@ func (s *Service) seal(id string, key []byte) (secrets.Ciphertext, error) {
 }
 
 func (s *Service) Pair(ctx context.Context, channel string, actor channels.Actor) (Pairing, error) {
+	// 签发二维码与切换地址互斥，不能在关闭后发出仍指向旧地址的配对码。
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
 	if !s.cfg.Enabled {
 		return Pairing{}, ErrState
 	}

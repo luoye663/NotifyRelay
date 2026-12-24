@@ -195,6 +195,38 @@ func applyEnvironment(cfg *Config, lookup LookupEnv) *FieldError {
 	return nil
 }
 
+// ValidPushAddress 与手机端的 host:port 解析约束保持一致。公开地址不能是
+// 通配监听地址，IPv6 必须用方括号包裹，域名不在保存时做 DNS 查询。
+func ValidPushAddress(addr string, public bool) bool {
+	host, port, err := net.SplitHostPort(addr)
+	n, portErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || portErr != nil || n == 0 || len(port) > 5 || len(host) > 253 {
+		return false
+	}
+	if host == "" {
+		return !public
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return (!public || !ip.IsUnspecified()) && (!strings.HasPrefix(addr, "[") || strings.Contains(host, ":"))
+	}
+	if strings.HasPrefix(addr, "[") {
+		return false
+	}
+	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	last := labels[len(labels)-1][0]
+	return len(labels) == 1 || last < '0' || last > '9'
+}
+
 func (c Config) Validate() error {
 	var errors ValidationErrors
 	_, portText, err := net.SplitHostPort(c.Bind)
@@ -206,17 +238,15 @@ func (c Config) Validate() error {
 			errors = append(errors, FieldError{"bind", "port must be between 1 and 65535"})
 		}
 	}
-	if c.Push.Enabled {
-		for _, field := range []struct{ name, addr string }{{"push_bind", c.Push.Bind}, {"push_public_addr", c.Push.PublicAddr}} {
-			host, port, splitErr := net.SplitHostPort(field.addr)
-			n, parseErr := strconv.Atoi(port)
-			if splitErr != nil || parseErr != nil || n < 1 || n > 65535 || strings.ContainsAny(host, " /?#@\r\n\t") || len(host) > 253 || (field.name == "push_public_addr" && (host == "" || net.ParseIP(host).IsUnspecified())) {
-				errors = append(errors, FieldError{field.name, "must be a valid host:port address"})
-			}
-		}
-		if c.Push.MaxConnections < 1 || c.Push.MaxConnections > 1000000 {
-			errors = append(errors, FieldError{"push_max_connections", "must be between 1 and 1000000"})
-		}
+	// 关闭状态也允许管理员随时开启，固定监听参数必须在启动时就有效。
+	if !ValidPushAddress(c.Push.Bind, false) {
+		errors = append(errors, FieldError{"push_bind", "must be a valid host:port address"})
+	}
+	if (c.Push.Enabled || c.Push.PublicAddr != "") && !ValidPushAddress(c.Push.PublicAddr, true) {
+		errors = append(errors, FieldError{"push_public_addr", "must be a valid host:port address"})
+	}
+	if c.Push.MaxConnections < 1 || c.Push.MaxConnections > 1000000 {
+		errors = append(errors, FieldError{"push_max_connections", "must be between 1 and 1000000"})
 	}
 	if strings.TrimSpace(c.DataDir) == "" {
 		errors = append(errors, FieldError{"data_dir", "must not be empty"})

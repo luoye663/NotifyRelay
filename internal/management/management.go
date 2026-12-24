@@ -15,13 +15,15 @@ import (
 	"unicode"
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
 var (
-	ErrInvalid  = errors.New("invalid management query")
-	ErrNotFound = errors.New("management resource not found")
-	ErrConflict = errors.New("management resource conflict")
+	ErrPushAddress = errors.New("invalid push public address")
+	ErrInvalid     = errors.New("invalid management query")
+	ErrNotFound    = errors.New("management resource not found")
+	ErrConflict    = errors.New("management resource conflict")
 )
 
 type Cursor struct {
@@ -119,6 +121,8 @@ type Dashboard struct {
 }
 
 type Settings struct {
+	PushEnabled    bool   `json:"push_enabled"`
+	PushPublicAddr string `json:"push_public_addr"`
 	// RetentionDays and BacklogWarningThreshold only read stage-11 JSON and
 	// requests. New responses persist the explicit stage-12 fields below.
 	RetentionDays                int                `json:"retention_days,omitempty"`
@@ -170,9 +174,11 @@ type Store interface {
 type Service struct {
 	store             Store
 	clock             clock.Clock
+	settingsWriteMu   sync.Mutex
 	settingsMu        sync.Mutex
 	settings          Settings
 	settingsSet       bool
+	prepareSettings   func(Settings) (func(bool), error)
 	onSettingsChanged func(context.Context, Settings) error
 	dashboardMu       sync.Mutex
 	dashboard         Dashboard
@@ -181,6 +187,13 @@ type Service struct {
 
 func New(store Store, timeSource clock.Clock) *Service {
 	return &Service{store: store, clock: timeSource}
+}
+
+// SetPrepareSettings 注册需要先预留资源、再随数据库提交或回滚的运行时设置。
+func (s *Service) SetPrepareSettings(prepare func(Settings) (func(bool), error)) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	s.prepareSettings = prepare
 }
 
 func (s *Service) SetOnSettingsChanged(callback func(context.Context, Settings) error) {
@@ -285,6 +298,10 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return value, err
 }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
+	value.PushPublicAddr = strings.TrimSpace(value.PushPublicAddr)
+	if (value.PushEnabled || value.PushPublicAddr != "") && !config.ValidPushAddress(value.PushPublicAddr, true) {
+		return Settings{}, ErrPushAddress
+	}
 	if value.RetryPolicy.IsZero() {
 		value.RetryPolicy = retrypolicy.Default()
 	}
@@ -343,24 +360,38 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 		return Settings{}, ErrInvalid
 	}
 	value.RetentionDays, value.BacklogWarningThreshold = 0, 0
+	// 预留、保存和切换按写入顺序串行执行。停服时要等设备和回执退出，
+	// 此时不持有设置缓存锁，避免阻塞普通消息接入和 HTTP 探活。
+	s.settingsWriteMu.Lock()
+	defer s.settingsWriteMu.Unlock()
 	s.settingsMu.Lock()
-	updated, err := s.store.UpdateSettings(ctx, value, actor, s.clock.Now())
-	if err == nil {
-		s.settings, s.settingsSet = updated, true
-	}
+	prepare, callback := s.prepareSettings, s.onSettingsChanged
 	s.settingsMu.Unlock()
-	if err == nil {
-		s.settingsMu.Lock()
-		callback := s.onSettingsChanged
-		s.settingsMu.Unlock()
-		if callback != nil {
-			if callbackErr := callback(ctx, updated); callbackErr != nil {
-				return Settings{}, callbackErr
-			}
+	var finish func(bool)
+	if prepare != nil {
+		var err error
+		finish, err = prepare(value)
+		if err != nil {
+			return Settings{}, err
 		}
-		s.dashboardMu.Lock()
-		s.dashboardAt = time.Time{}
-		s.dashboardMu.Unlock()
 	}
-	return updated, err
+	updated, err := s.store.UpdateSettings(ctx, value, actor, s.clock.Now())
+	if finish != nil {
+		finish(err == nil)
+	}
+	if err != nil {
+		return Settings{}, err
+	}
+	s.settingsMu.Lock()
+	s.settings, s.settingsSet = updated, true
+	s.settingsMu.Unlock()
+	if callback != nil {
+		if callbackErr := callback(ctx, updated); callbackErr != nil {
+			return Settings{}, callbackErr
+		}
+	}
+	s.dashboardMu.Lock()
+	s.dashboardAt = time.Time{}
+	s.dashboardMu.Unlock()
+	return updated, nil
 }
