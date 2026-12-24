@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,6 +28,7 @@ const (
 
 type session struct {
 	service         *Service
+	tlsVersion      string
 	conn            net.Conn
 	in, out         wire.Stream
 	channel, device string
@@ -67,14 +69,29 @@ func (c *session) config() *pb.Config {
 	return &pb.Config{HeartbeatSeconds: uint32(c.heartbeat.Load()), MinSeconds: 60, MaxSeconds: 1200, GraceSeconds: 60, TimeoutSeconds: 30, Window: window}
 }
 
-func (s *Service) login(ctx context.Context, conn net.Conn) (*session, error) {
+var errTLSHandshake = errors.New("TLS handshake failed")
+
+func (s *Service) login(ctx context.Context, conn *tls.Conn) (*session, error) {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
-	c := &session{service: s, conn: conn, wake: make(chan struct{}, 1), quit: make(chan string, 1), outstanding: make(map[string]flight), syncing: true, receipts: make(chan receiptResult, window)}
+	// TLS 与设备认证共用一次总超时，握手之前已占用限流名额。
+	start := time.Now()
+	err := conn.HandshakeContext(ctx)
+	s.handshakes.Observe(time.Since(start).Seconds())
+	if err != nil {
+		s.counts.WithLabelValues("tls_failed").Inc()
+		return nil, errTLSHandshake
+	}
+	s.counts.WithLabelValues("tls_success").Inc()
+	c := &session{
+		service: s, conn: conn, tlsVersion: tls.VersionName(conn.ConnectionState().Version),
+		wake: make(chan struct{}, 1), quit: make(chan string, 1),
+		outstanding: make(map[string]flight), syncing: true, receipts: make(chan receiptResult, window),
+	}
 	f, err := c.in.Read(conn, wire.ControlMax)
 	var h pb.Hello
 	if err != nil || f.Type != wire.Hello || proto.Unmarshal(f.Body, &h) != nil || len(h.ClientNonce) != 32 || len(h.DeviceId) != 26 {
@@ -140,7 +157,7 @@ func (c *session) send(t byte, m proto.Message) error {
 	return c.out.Write(c.conn, t, m)
 }
 
-// 每个会话只有 run 写 socket。读协程只解帧和验签，限制首字节到整帧的等待时间。
+// 每个会话只有 run 写 socket。读协程只解帧，限制首字节到整帧的等待时间。
 func (c *session) read(ctx context.Context, frames chan<- wire.Frame) {
 	defer close(frames)
 	r := bufio.NewReader(c.conn)

@@ -19,25 +19,27 @@ var ErrState = errors.New("device state conflict")
 var encoding = base64.RawURLEncoding
 
 type Pairing struct {
-	Version  int    `json:"version"`
-	Address  string `json:"address"`
-	DeviceID string `json:"device_id"`
-	Secret   string `json:"secret"`
-	Expires  int64  `json:"expires_at"`
+	Version    int    `json:"version"`
+	Address    string `json:"address"`
+	DeviceID   string `json:"device_id"`
+	Secret     string `json:"secret"`
+	Expires    int64  `json:"expires_at"`
+	ServerSPKI string `json:"server_spki_sha256"`
 }
 
 type Status struct {
-	Enabled   bool   `json:"enabled"`
-	Paired    bool   `json:"paired"`
-	Online    bool   `json:"online"`
-	Name      string `json:"name"`
-	OS        string `json:"os"`
-	Version   string `json:"version"`
-	Network   string `json:"network"`
-	Heartbeat int64  `json:"heartbeat_seconds"`
-	Last      int64  `json:"last_activity"`
-	Pending   int    `json:"pending"`
-	PairUntil int64  `json:"pair_until"`
+	Enabled    bool   `json:"enabled"`
+	Paired     bool   `json:"paired"`
+	Online     bool   `json:"online"`
+	Name       string `json:"name"`
+	OS         string `json:"os"`
+	Version    string `json:"version"`
+	Network    string `json:"network"`
+	Heartbeat  int64  `json:"heartbeat_seconds"`
+	Last       int64  `json:"last_activity"`
+	Pending    int    `json:"pending"`
+	TLSVersion string `json:"tls_version,omitempty"`
+	PairUntil  int64  `json:"pair_until"`
 }
 
 func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
@@ -54,6 +56,7 @@ func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
 	}
 	if c := s.find(channel); c != nil && c.device == id {
 		st.Online = true
+		st.TLSVersion = c.tlsVersion
 		st.Last = c.last.Load()
 		st.Network = c.auth.Network
 		st.Name, st.OS, st.Version = c.auth.Name, c.auth.Os, c.auth.Version
@@ -81,7 +84,11 @@ func (s *Service) Pair(ctx context.Context, channel string, actor channels.Actor
 	seed := make([]byte, 32)
 	rand.Read(seed)
 	id := rand.Text()
-	p := Pairing{1, s.cfg.PublicAddr, id, encoding.EncodeToString(seed), time.Now().Add(5 * time.Minute).UnixMilli()}
+	pin, expiry := s.TLSIdentity()
+	if pin == "" || expiry <= time.Now().UnixMilli() {
+		return Pairing{}, ErrState
+	}
+	p := Pairing{Version: 2, Address: s.cfg.PublicAddr, DeviceID: id, Secret: encoding.EncodeToString(seed), Expires: time.Now().Add(5 * time.Minute).UnixMilli(), ServerSPKI: pin}
 	sealed, err := s.seal(id, seed)
 	if err != nil {
 		return Pairing{}, err

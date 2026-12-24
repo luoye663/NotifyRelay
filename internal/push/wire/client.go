@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"net"
 	"time"
@@ -14,9 +15,10 @@ import (
 
 // Credential 是联调工具保存在本地的设备凭证，不经 TCP 传输。
 type Credential struct {
-	Address  string `json:"address"`
-	DeviceID string `json:"device_id"`
-	Key      []byte `json:"key"`
+	Address    string `json:"address"`
+	DeviceID   string `json:"device_id"`
+	Key        []byte `json:"key"`
+	ServerSPKI string `json:"server_spki_sha256"`
 }
 
 type Client struct {
@@ -31,7 +33,8 @@ func Dial(ctx context.Context, cred Credential, pairSalt []byte, auth *pb.Auth) 
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{Conn: conn}
+	secure := tls.Client(conn, clientTLS(cred.ServerSPKI))
+	c := &Client{Conn: secure}
 	ok := false
 	defer func() {
 		if !ok {
@@ -41,6 +44,10 @@ func Dial(ctx context.Context, cred Credential, pairSalt []byte, auth *pb.Auth) 
 	if err = conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return nil, err
 	}
+	if err = secure.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	conn = secure
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
 	raw, err := proto.Marshal(&pb.Hello{DeviceId: cred.DeviceID, ClientNonce: nonce, PairingSalt: pairSalt})

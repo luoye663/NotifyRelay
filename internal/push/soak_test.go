@@ -42,6 +42,10 @@ func startServer(t *testing.T, db *storage.Database, keys *secrets.Manager) (*Se
 		t.Fatal(err)
 	}
 	service := New(db, keys, Options{Enabled: true, PublicAddr: ln.Addr().String(), MaxConnections: 2000}, observability.NewMetrics().Registry, slog.Default())
+	if err := service.loadIdentity(t.Context(), time.Now()); err != nil {
+		ln.Close()
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- service.Serve(ctx, ln) }()
@@ -111,7 +115,7 @@ func invite(t *testing.T, s *Service, channel string) (wire.Credential, []byte) 
 	seed, _ := encoding.DecodeString(qr.Secret)
 	salt := make([]byte, 32)
 	rand.Read(salt)
-	return wire.Credential{DeviceID: qr.DeviceID, Address: qr.Address, Key: wire.DeviceKey(seed, salt)}, salt
+	return wire.Credential{ServerSPKI: qr.ServerSPKI, DeviceID: qr.DeviceID, Address: qr.Address, Key: wire.DeviceKey(seed, salt)}, salt
 }
 
 func connect(t *testing.T, cred wire.Credential, salt []byte) *wire.Client {

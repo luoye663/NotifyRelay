@@ -42,6 +42,10 @@ func (g *sequenceGenerator) New() (string, error) {
 }
 func testHandler(t *testing.T, config Config) http.Handler {
 	t.Helper()
+	return testHandlerWithPush(t, config, false)
+}
+func testHandlerWithPush(t *testing.T, config Config, enabled bool) http.Handler {
+	t.Helper()
 	database, err := sqlite.Open(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +78,15 @@ func testHandler(t *testing.T, config Config) http.Handler {
 		}
 		return time.Duration(settings.TokenRevealTTLSeconds) * time.Second
 	})
-	devices := push.New(database, manager, push.Options{Enabled: true, PublicAddr: "push.example.org:26549"}, observability.NewMetrics().Registry, logger)
+	devices := push.New(database, manager, push.Options{Bind: "127.0.0.1:0", MaxConnections: 4}, observability.NewMetrics().Registry, logger)
+	if enabled {
+		start, err := devices.Prepare(true, "push.example.org:26549")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start(true)
+		t.Cleanup(devices.Close)
+	}
 	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService, Management: managementService, Push: devices}).Routes()))
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
@@ -630,13 +642,15 @@ func TestAuthEndpointsReturnBuildInfo(t *testing.T) {
 }
 
 func TestPairingRequiresSingleUseReauthAndHidesSeed(t *testing.T) {
-	handler := testHandler(t, Config{BindLoopback: true})
+	handler := testHandlerWithPush(t, Config{BindLoopback: true}, true)
 	const remote = "127.0.0.1:1234"
 	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, remote, nil)
 	var body struct {
 		Data struct {
 			CSRF              string `json:"csrf_token"`
 			ID, Token, Secret string
+			Version           int
+			Fingerprint       string `json:"server_spki_sha256"`
 		}
 	}
 	if err := json.Unmarshal(setup.Body.Bytes(), &body); err != nil {
@@ -662,7 +676,7 @@ func TestPairingRequiresSingleUseReauthAndHidesSeed(t *testing.T) {
 	post("/auth/re-auth", `{"password":"correct horse battery"}`, http.StatusOK)
 	headers["X-Reauth-Token"] = body.Data.Token
 	pair := post(path+"/pair", "{}", http.StatusOK)
-	if pair.Header().Get("Cache-Control") != "no-store" || len(body.Data.Secret) != 43 {
+	if pair.Header().Get("Cache-Control") != "no-store" || len(body.Data.Secret) != 43 || body.Data.Version != 2 || len(body.Data.Fingerprint) != 43 {
 		t.Fatal("invalid QR response or cache policy")
 	}
 	seed := body.Data.Secret

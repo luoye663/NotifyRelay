@@ -3,10 +3,12 @@ package push
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,26 +24,29 @@ type Options struct {
 }
 
 type Service struct {
-	listener   listenerState
-	configMu   sync.RWMutex
-	cfg        Options
-	db         *storage.Database
-	secrets    *secrets.Manager
-	log        *slog.Logger
-	gate       sync.RWMutex // 会话更换与回执提交互斥，不在此锁内做网络 I/O。
-	mu         sync.RWMutex
-	live       map[string]*session
-	pending    chan receipt
-	counts     *prometheus.CounterVec
-	latency    prometheus.Histogram
-	onReceipts func(time.Time)
+	listener    listenerState
+	certificate atomic.Pointer[tls.Certificate]
+	handshakes  prometheus.Histogram
+	configMu    sync.RWMutex
+	cfg         Options
+	db          *storage.Database
+	secrets     *secrets.Manager
+	log         *slog.Logger
+	gate        sync.RWMutex // 会话更换与回执提交互斥，不在此锁内做网络 I/O。
+	mu          sync.RWMutex
+	live        map[string]*session
+	pending     chan receipt
+	counts      *prometheus.CounterVec
+	latency     prometheus.Histogram
+	onReceipts  func(time.Time)
 }
 
 func New(db *storage.Database, keys *secrets.Manager, cfg Options, reg *prometheus.Registry, log *slog.Logger) *Service {
 	s := &Service{cfg: cfg, db: db, secrets: keys, log: log, live: make(map[string]*session),
-		counts:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_push_events_total", Help: "Native push events by bounded type."}, []string{"event"}),
-		latency: prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_push_ack_seconds", Help: "Time from inbox enqueue to first committed acknowledgement."})}
-	reg.MustRegister(s.counts, s.latency, prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "notifyrelay_push_online", Help: "Authenticated device sessions."}, func() float64 { s.mu.RLock(); defer s.mu.RUnlock(); return float64(len(s.live)) }),
+		handshakes: prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_push_tls_handshake_seconds", Help: "Push TLS handshake duration, including rejected handshakes."}),
+		counts:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_push_events_total", Help: "Native push events by bounded type."}, []string{"event"}),
+		latency:    prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_push_ack_seconds", Help: "Time from inbox enqueue to first committed acknowledgement."})}
+	reg.MustRegister(s.handshakes, s.counts, s.latency, prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "notifyrelay_push_online", Help: "Authenticated device sessions."}, func() float64 { s.mu.RLock(); defer s.mu.RUnlock(); return float64(len(s.live)) }),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "notifyrelay_push_pending", Help: "Unacknowledged nonexpired inbox entries."}, func() float64 {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -95,9 +100,15 @@ func (l *limiter) allow(now time.Time, n int) bool {
 
 func (s *Service) Serve(ctx context.Context, ln net.Listener) error {
 	// 每轮监听独享回执队列，旧队列会在所有连接退出后关闭并排空。
+	if s.certificate.Load() == nil {
+		ln.Close()
+		return ErrIdentity
+	}
+	tlsConfig := s.serverTLS()
 	s.pending = make(chan receipt, 1024)
 	ctx, cancel := context.WithCancel(ctx)
 	var clients sync.WaitGroup
+	clients.Go(func() { s.maintainCertificate(ctx, ln.Close) })
 	done := make(chan struct{})
 	// 正常停机给已收回执独立的提交时间，磁盘故障时也限制整个队列的等待时间。
 	flushCtx, stopFlush := context.WithCancel(context.Background())
@@ -167,11 +178,13 @@ func (s *Service) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			// 未认证连接未注册到 live，停机时也要打断阻塞中的握手。
 			interrupt := context.AfterFunc(ctx, func() { conn.Close() })
-			c, err := s.login(ctx, conn)
+			c, err := s.login(ctx, tls.Server(conn, tlsConfig))
 			interrupt()
 			<-handshakes
 			if err != nil {
-				s.counts.WithLabelValues("auth_failed").Inc()
+				if !errors.Is(err, errTLSHandshake) {
+					s.counts.WithLabelValues("auth_failed").Inc()
+				}
 				return
 			}
 			defer func() {
