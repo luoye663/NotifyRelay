@@ -1,8 +1,15 @@
-# NotifyRelay Push Protocol 1（NRP/1）
+# NotifyRelay Push Protocol 2（NRP/2）
 
-[设计与验收目标](native-push-plan.md) · [Protobuf 定义](../api/push/v1/push.proto) · [互操作向量](../testdata/push/v1.json) · [Android 实现指南](android-client.md) · [部署](deployment.md#原生推送端口)
+[TLS 选型与验收目标](history/nrp2-tls/README.md) · [Protobuf 定义](../api/push/v1/push.proto) · [互操作向量](../testdata/push/v2.json) · [Android 实现指南](android-client.md) · [部署](deployment.md#原生推送端口)
 
-**安全边界**　NRP/1 直接使用明文 TCP。链路观察者可以读取标题、正文、链接、设备信息和回执。认证标签保护完整性，不提供机密性，无法阻止旁路读取、流量分析和断流。请避免传送验证码、令牌和私密消息。控制台应使用 HTTPS。二维码和设备状态文件都按密钥保管。
+**安全边界**　所有 NRP/2 帧通过 TLS 传输，服务端仍可处理消息正文。IP、流量长度和时序等元数据可能被观察。请通过可信控制台分发二维码，控制台和发送 API 对外使用 HTTPS。配对码和设备状态文件按密钥保管。
+
+### TLS 连接
+
+1. 直连 TCP 端口后立即进行 TLS 握手，禁止明文探测、降级或发送早期业务数据。Android 10 及以上与 Go 工具使用 TLS 1.3。Android 8、9 使用 TLS 1.2，仅允许 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`、`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`。
+2. 服务端出示一张 ECDSA P-256 自签名证书。客户端验证有效期和自签名，计算证书中 DER 编码的 SubjectPublicKeyInfo 的 SHA-256 摘要，必须与可信二维码中的指纹匹配。此处以公钥识别服务端，连接地址只用于拨号。禁止信任任意自签证书或在首次收到网络证书时自动绑定。
+3. 身份验证通过后再发送 HELLO。证书或指纹异常时断开并暂停重试，提示核对时间及服务器身份。正常续签沿用同一公钥。确需更换身份时，通过可信控制台重新配对。
+4. TLS 提供有序字节流。下文帧长度、标签和向量都描述加密前的 NRP 数据，单个帧可以跨越多条 TLS 记录。Protobuf 载荷继续使用原有 v1 消息定义。
 
 ## 1. 角色与状态
 
@@ -10,6 +17,7 @@
 
 ```text
 客户端                                  notifyd
+TLS 握手及服务器身份验证 <------------->
 HELLO       #1  ---------------------->
                 <---------------------- CHALLENGE #1
 AUTH        #2  ---------------------->
@@ -32,7 +40,8 @@ READ        #4  ---------------------->
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "server_spki_sha256": "5SeGLuRbrdax3BycniRY42h5Cni5O9bhsUXxpbDSUc0",
   "address": "push.example.org:26549",
   "device_id": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
   "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
@@ -40,11 +49,12 @@ READ        #4  ---------------------->
 }
 ```
 
-- `version` 必须是整数 1。`address` 为主机和十进制端口，IPv6 使用 `[地址]:端口`。`device_id` 为 26 字节不透明 ASCII 标识，区分大小写。
+- `version` 必须是整数 2。`address` 为主机和十进制端口，IPv6 使用 `[地址]:端口`。`device_id` 为 26 字节不透明 ASCII 标识，区分大小写。
+- `server_spki_sha256` 为 32 字节公钥摘要的 Base64URL 无填充编码。与设备凭证一起持久化，重连时再次验证。
 - `secret` 是 32 字节随机种子的 Base64URL 无填充编码。二维码有效期为 5 分钟，以服务端判定为准。所有时间戳均为 Unix 毫秒。
 - 首次配对时客户端生成随机 32 字节 `pairing_salt`，通过 RFC 5869 HKDF-SHA256 从原始种子派生 32 字节设备密钥。密钥和盐应在发送 AUTH 前一起安全落盘。二维码种子不参与后续重连，不经 TCP 传输。
 - 认证成功后服务端原子消费二维码，以主密钥加密保存设备密钥。客户端验证 AUTH_OK 后清除临时盐。若 AUTH_OK 丢失，先用设备密钥正常重连。若未成功且仍在配对期，可用保存的原盐和密钥重试首次配对。每次使用新连接和新随机数。
-- 同一通道重新签发配对码使旧码失效。已绑定通道需先解绑。二维码持有人在能观察配对握手时也能计算设备密钥，因此不能将二维码、种子或截图交给第三方。泄露后应撤销并重新绑定。
+- 同一通道重新签发配对码使旧码失效。已绑定通道需先解绑。持有未消费的配对码即可抢先绑定设备，禁止分享二维码、种子或截图。泄露后应撤销并重新绑定。
 
 ## 3. 帧格式
 
@@ -53,22 +63,22 @@ TCP 为字节流。每次读满 18 字节帧头，检查各字段和长度后再
 | 偏移量 | 字节数 | 字段与取值 |
 |---|---:|---|
 | 0 | 2 | Magic 固定为 `4e 52`（ASCII NR） |
-| 2 | 1 | Version 固定为 `01` |
+| 2 | 1 | Version 固定为 `02` |
 | 3 | 1 | Type 见下表 |
 | 4 | 2 | Flags 必须为零 |
 | 6 | 4 | Length 只计算 Protobuf 消息体字节数 |
 | 10 | 8 | Sequence 每个方向从 1 开始，每帧严格加 1 |
 | 18 | Length | Payload 原始字节 |
-| 18 + Length | 0 或 32 | HELLO、CHALLENGE 无标签，其余帧追加完整 HMAC-SHA256 |
+| 18 + Length | 0 或 32 | 仅 AUTH 和 AUTH_OK 追加完整 HMAC-SHA256 |
 
-控制帧上限为 4096 字节，只有服务端 PUSH 的消息体允许达到 2,097,152 字节。PING、PONG、SYNC 的 Length 必须为 0，线上总长各 50 字节。未协商压缩或加密。遇到非法帧头、重放、跳号、未知类型、错误方向、截断或标签不匹配，关闭连接并丢弃未验证数据。禁止扫描字节流寻找下一个 Magic。序号不得回绕。
+控制帧上限为 4096 字节，只有服务端 PUSH 的消息体允许达到 2,097,152 字节。PING、PONG、SYNC 的 Length 必须为 0，NRP 帧总长各 18 字节。未协商压缩。遇到非法帧头、重放、跳号、未知类型、错误方向、截断或标签不匹配，关闭连接并丢弃未验证数据。禁止扫描字节流寻找下一个 Magic。序号不得回绕。
 
 | Type | 方向 | Protobuf 类型 | 用途 |
 |---|---|---|---|
 | `01` HELLO | 客户端 → 服务端 | Hello | 设备 ID、32 字节 client_nonce、可选 pairing_salt |
 | `02` CHALLENGE | 服务端 → 客户端 | Challenge | 32 字节 server_nonce |
-| `03` AUTH | 客户端 → 服务端 | Auth | 首个带标签的上行帧，携带设备信息和期望心跳 |
-| `04` AUTH_OK | 服务端 → 客户端 | AuthOk | 首个带标签的下行帧，携带 device_id、Config |
+| `03` AUTH | 客户端 → 服务端 | Auth | 唯一带标签的上行帧，携带设备信息和期望心跳 |
+| `04` AUTH_OK | 服务端 → 客户端 | AuthOk | 唯一带标签的下行帧，携带 device_id、Config |
 | `05` PING | 双向 | 空 | 探测对端 |
 | `06` PONG | 双向 | 空 | 收到 PING 立即回复 |
 | `07` PUSH | 服务端 → 客户端 | Push | 新通知或离线补发 |
@@ -83,19 +93,19 @@ TCP 为字节流。每次读满 18 字节帧头，检查各字段和长度后再
 
 ## 4. 认证和帧完整性
 
-双方使用安全随机数发生器。每次连接各自生成新 nonce。正常重连的 Hello 省略 pairing_salt。握手从 TCP 建连起限时 10 秒。新连接只有通过认证才能替换原连接。
+双方使用安全随机数发生器。每次连接各自生成新 nonce。正常重连的 Hello 省略 pairing_salt。TLS 与设备认证从 TCP 建连起共用 10 秒。新连接只有通过认证才能替换原连接。
 
 以下 `HKDF(ikm, salt, info, n)` 包含 Extract 和 Expand，哈希函数均为 SHA-256。引号内为 ASCII，无尾部零字节。`H` 和 `C` 分别是线上 HELLO 和 CHALLENGE 的**原始消息体**，不包含帧头。保留原始字节，禁止反序列化后重新编码计算签名。`BE32` 产生四字节大端长度，`||` 表示拼接。
 
 ```text
-device_key   = HKDF(base64url_decode(secret), pairing_salt, "NRP/1 device", 32)
+device_key   = HKDF(base64url_decode(secret), pairing_salt, "NRP/2 device", 32)
 session_salt = SHA256(BE32(len(H)) || H || BE32(len(C)) || C)
-c2s_key      = HKDF(device_key, session_salt, "NRP/1 c2s", 32)
-s2c_key      = HKDF(device_key, session_salt, "NRP/1 s2c", 32)
+c2s_key      = HKDF(device_key, session_salt, "NRP/2 c2s", 32)
+s2c_key      = HKDF(device_key, session_salt, "NRP/2 s2c", 32)
 tag          = HMAC-SHA256(direction_key, header || payload)
 ```
 
-上行使用 c2s_key，下行使用 s2c_key。AUTH 的序号为 2，直接以该帧的 HMAC 证明持有密钥。先以常量时间比较标签，再解析消息体。客户端还要检查 AUTH_OK 的设备标识和配置。只有双方通过验证后，才能接受业务数据。服务端不通过未认证连接下发错误细节或注销指令。
+上行使用 c2s_key，下行使用 s2c_key。AUTH 的序号为 2，直接以该帧的 HMAC 证明持有密钥。AUTH 与 AUTH_OK 先以常量时间比较标签，再解析消息体。完成认证后丢弃方向密钥，后续帧由 TLS 提供完整性保护。客户端还要检查 AUTH_OK 的设备标识和配置。只有双方通过验证后，才能接受业务数据。服务端不通过未认证连接下发错误细节或注销指令。
 
 Auth 各字符串按 UTF-8 字节数限制。设备名最多 128，系统名和客户端版本各 64，网络类型 32。网络建议使用 `wifi`、`cellular` 或 `unknown`。连接的身份来自设备密钥，设备名等字段只作展示。避免上报个人信息。
 
@@ -128,7 +138,7 @@ AUTH 请求间隔为 0 时，`wifi` 采用 300 秒，其余网络采用 180 秒�
 
 ## 7. 联调与互操作
 
-[测试向量](../testdata/push/v1.json)包含一份二维码、设备密钥、会话盐、两个方向的密钥及完整帧的十六进制表示。使用固定时间验证示例，跳过样例二维码的现实时间过期判断。两个数组各自有序，按第 1 节交互，再发送 PING 并验证 PONG。Python Protobuf 生成的向量与 [Go 帧测试](../internal/push/wire/wire_test.go)逐字节核对。
+[测试向量](../testdata/push/v2.json)包含一份二维码、设备密钥、会话盐、两个方向的密钥及完整帧的十六进制表示。使用固定时间验证示例，跳过样例二维码的现实时间过期判断。两个数组各自有序，按第 1 节交互，再发送 PING 并验证 PONG。向量还含同一公钥的有效、过期测试证书（DER 的 Base64URL 无填充编码），用于验证指纹与有效期。握手认证和业务帧由 [Go 帧测试](../internal/push/wire/wire_test.go)逐字节核对。
 
 构建 `make build` 后，用扫码工具在本机将二维码原始 JSON 送入标准输入，或在受保护目录中使用仅自己可读的临时文件。只传入二维码对象本身，管理 API 的外层响应需先取 `data`。联调客户端将通知以 Protobuf JSON 打印到标准输出，64 位整数可能为字符串。不要将输出交给公共日志服务。
 
