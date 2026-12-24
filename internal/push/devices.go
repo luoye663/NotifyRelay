@@ -2,9 +2,12 @@ package push
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -19,15 +22,23 @@ var ErrState = errors.New("device state conflict")
 var encoding = base64.RawURLEncoding
 
 type Pairing struct {
-	Version    int    `json:"version"`
-	Address    string `json:"address"`
+	Version int `json:"version"`
+	Routes
 	DeviceID   string `json:"device_id"`
 	Secret     string `json:"secret"`
 	Expires    int64  `json:"expires_at"`
 	ServerSPKI string `json:"server_spki_sha256"`
 }
 
+type lineStats struct {
+	device, last string
+	switches     uint64
+}
+
 type Status struct {
+	Transport  string `json:"transport,omitempty"`
+	InnerTLS   bool   `json:"inner_tls"`
+	Switches   uint64 `json:"transport_switches"`
 	Enabled    bool   `json:"enabled"`
 	Paired     bool   `json:"paired"`
 	Online     bool   `json:"online"`
@@ -54,7 +65,15 @@ func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
 	if err != nil {
 		return st, err
 	}
-	if c := s.find(channel); c != nil && c.device == id {
+	s.mu.RLock()
+	stats := s.lines[channel]
+	c := s.live[channel]
+	s.mu.RUnlock()
+	if stats.device == id {
+		st.Switches = stats.switches
+	}
+	if c != nil && c.device == id {
+		st.Transport, st.InnerTLS = c.transport, c.innerTLS
 		st.Online = true
 		st.TLSVersion = c.tlsVersion
 		st.Last = c.last.Load()
@@ -88,7 +107,7 @@ func (s *Service) Pair(ctx context.Context, channel string, actor channels.Actor
 	if pin == "" || expiry <= time.Now().UnixMilli() {
 		return Pairing{}, ErrState
 	}
-	p := Pairing{Version: 2, Address: s.cfg.PublicAddr, DeviceID: id, Secret: encoding.EncodeToString(seed), Expires: time.Now().Add(5 * time.Minute).UnixMilli(), ServerSPKI: pin}
+	p := Pairing{Version: 3, Routes: s.routes.public(), DeviceID: id, Secret: encoding.EncodeToString(seed), Expires: time.Now().Add(5 * time.Minute).UnixMilli(), ServerSPKI: pin}
 	sealed, err := s.seal(id, seed)
 	if err != nil {
 		return Pairing{}, err
@@ -110,6 +129,65 @@ func (s *Service) Pair(ctx context.Context, channel string, actor channels.Actor
 		return Pairing{}, err
 	}
 	return p, nil
+}
+
+type RouteUpdate struct {
+	Version int    `json:"version"`
+	Kind    string `json:"kind"`
+	Payload string `json:"payload"`
+	MAC     string `json:"mac"`
+	Expires int64  `json:"expires_at"`
+}
+
+type routePayload struct {
+	Routes
+	DeviceID   string `json:"device_id"`
+	ServerSPKI string `json:"server_spki_sha256"`
+	Issued     int64  `json:"issued_at"`
+	Expires    int64  `json:"expires_at"`
+}
+
+// 在原始 JSON 字节上认证，手机无需重建字段顺序和转义方式。
+func routeMAC(key, payload []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("NRP/2 routes\x00"))
+	mac.Write(payload)
+	return mac.Sum(nil)
+}
+
+func (s *Service) UpdateCode(ctx context.Context, channel string, actor channels.Actor) (RouteUpdate, error) {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	pin, expiry := s.TLSIdentity()
+	if !s.cfg.Enabled || pin == "" || expiry <= time.Now().UnixMilli() {
+		return RouteUpdate{}, ErrState
+	}
+	var id string
+	err := s.db.Read.QueryRowContext(ctx, `SELECT p.id FROM push_devices p JOIN channels c ON c.id=p.channel_id
+ WHERE p.channel_id=? AND c.archived_at_ms IS NULL AND p.paired_at_ms IS NOT NULL`, channel).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RouteUpdate{}, ErrState
+	}
+	if err != nil {
+		return RouteUpdate{}, err
+	}
+	_, key, err := s.credential(ctx, &pb.Hello{DeviceId: id})
+	if errors.Is(err, sql.ErrNoRows) {
+		return RouteUpdate{}, ErrState
+	}
+	if err != nil {
+		return RouteUpdate{}, err
+	}
+	now := time.Now()
+	expires := now.Add(5 * time.Minute).UnixMilli()
+	raw, err := json.Marshal(routePayload{s.routes.public(), id, pin, now.UnixMilli(), expires})
+	if err != nil {
+		return RouteUpdate{}, err
+	}
+	if err = storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error { return audit(ctx, tx, channel, "routes", actor) }); err != nil {
+		return RouteUpdate{}, err
+	}
+	return RouteUpdate{3, "routes", encoding.EncodeToString(raw), encoding.EncodeToString(routeMAC(key, raw)), expires}, nil
 }
 
 func (s *Service) Manage(ctx context.Context, channel, action string, actor channels.Actor) error {

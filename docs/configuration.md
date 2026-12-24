@@ -11,8 +11,10 @@
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
 | `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 推送开关的初始值，保存系统设置后以数据库为准 |
 | `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 本机 TCP 监听地址，与 HTTP 分开 |
+| `APP_PUSH_WS_BIND` | `--push-ws-bind` | `127.0.0.1:26550` | 私有 WS 回源监听地址。Compose 在容器内使用 `0.0.0.0:26550` |
+| `APP_PUSH_WS_TRUSTED_PROXIES` | `--push-ws-trusted-proxies` | `127.0.0.1/32,::1/128` | 以逗号分隔的直接代理 CIDR，详见[真实来源地址](deployment.md#真实来源地址) |
 | `APP_PUSH_PUBLIC_ADDR` | `--push-public-addr` | 空 | 客户端连接地址的初始值，初始启用时必填，如 `push.example.org:26549` |
-| `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
+| `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 两端口共享，包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
 | `APP_DATA_DIR` | `--data-dir` | `./data` | 数据库、备份和生成的主密钥所在目录，容器内为 `/data` |
 | `APP_LOG_LEVEL` | `--log-level` | `info` | 可选 `debug`、`info`、`warn`、`error` |
 | `APP_LOG_FORMAT` | `--log-format` | `json` | 结构化 JSON 日志 |
@@ -22,7 +24,7 @@
 | `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | 初始时区，使用 IANA 时区名称 |
 | `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | 机器人和通用 Webhook 的私网访问初始设置 |
 
-Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_PUSH_PORT` 指定推送的宿主机 TCP 端口，默认 `26549`，容器内固定为 `26549`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后执行 `docker compose up -d --force-recreate`。
+Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_PUSH_PORT` 指定推送的宿主机 TCP 端口，默认 `26549`，容器内固定为 `26549`。`NOTIFYRELAY_WS_PORT` 默认为 `26550`，仅绑定宿主机 `127.0.0.1`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后执行 `docker compose up -d --force-recreate`。
 
 ## 运行时设置
 
@@ -30,8 +32,14 @@ Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFY
 
 | 字段 | 默认值 | 说明 |
 |---|---:|---|
-| `push_enabled` | `false` | 启停独立 TCP 推送服务。关闭会断开当前设备，保留绑定和离线收件箱 |
-| `push_public_addr` | 空 | 手机可达的主机和端口，例如 `push.example.org:26549` 或 `[2001:db8::1]:26549`。开启时必填，用于新配对码 |
+| `push_enabled` | `false` | 启停所选的推送线路。关闭会断开当前设备，保留绑定和离线收件箱 |
+| `push_transport_mode` | `tcp` | `tcp` 仅直连，`wss` 仅 WebSocket 回源，`auto` 同时开启，手机择一连接 |
+| `push_wss_url` | 空 | WSS 和自动模式启用时必填，如 `wss://push.example.org/v2/push`。路径固定，不带用户信息、查询串或片段 |
+| `push_wss_inner_tls` | `true` | 在 WSS 隧道内验证源站指纹并加密业务。改为关闭时 PUT 必须附带 `confirm_wss_proxy_access: true`，该确认字段不会保存 |
+| `push_wss_max_heartbeat` | `60` | WSS 心跳上限，30 至 1200 秒，应低于代理链最短空闲超时 |
+| `push_ws_bind` | `127.0.0.1:26550` | 只读，进程的 WS 监听地址 |
+| `push_tcp_listening`、`push_ws_listening` | `false` | 只读，两个端口各自的实际状态 |
+| `push_public_addr` | 空 | 手机可达的主机和端口，例如 `push.example.org:26549` 或 `[2001:db8::1]:26549`。TCP 和自动模式启用时必填，用于配对码及更新码 |
 | `push_bind` | `0.0.0.0:26549` | 只读，进程配置指定的监听地址 |
 | `push_listening` | `false` | 只读，当前进程是否正在监听推送端口 |
 | `completed_days` | 7 | 成功或取消记录保留天数 |

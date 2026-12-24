@@ -676,16 +676,74 @@ func TestPairingRequiresSingleUseReauthAndHidesSeed(t *testing.T) {
 	post("/auth/re-auth", `{"password":"correct horse battery"}`, http.StatusOK)
 	headers["X-Reauth-Token"] = body.Data.Token
 	pair := post(path+"/pair", "{}", http.StatusOK)
-	if pair.Header().Get("Cache-Control") != "no-store" || len(body.Data.Secret) != 43 || body.Data.Version != 2 || len(body.Data.Fingerprint) != 43 {
+	if pair.Header().Get("Cache-Control") != "no-store" || len(body.Data.Secret) != 43 || body.Data.Version != 3 || len(body.Data.Fingerprint) != 43 {
 		t.Fatal("invalid QR response or cache policy")
 	}
 	seed := body.Data.Secret
 	post(path+"/pair", "{}", http.StatusForbidden)
 	post(path+"/revoke", "{}", http.StatusForbidden)
+	post(path+"/routes", "{}", http.StatusForbidden)
 	status := request(handler, http.MethodGet, path, "", remote, headers)
 	if status.Code != 200 || strings.Contains(status.Body.String(), seed) || strings.Contains(status.Body.String(), `"secret"`) || !strings.Contains(status.Body.String(), `"paired":false`) {
 		t.Fatal("unexpected device status or exposed pairing secret")
 	}
 	post(path+"/cancel", "{}", http.StatusOK)
 	post(path+"/cancel", "{}", http.StatusConflict)
+}
+
+func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	const remote = "127.0.0.1:1234"
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, remote, nil)
+	var resp struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": resp.Data["csrf_token"].(string)}
+	settings := func(body map[string]any, want int) map[string]any {
+		t.Helper()
+		method := http.MethodGet
+		var raw []byte
+		if body != nil {
+			method = http.MethodPut
+			raw, _ = json.Marshal(body)
+		}
+		rec := request(handler, method, "/settings", string(raw), remote, headers)
+		if rec.Code != want {
+			t.Fatalf("got %d want %d", rec.Code, want)
+		}
+		resp.Data = nil
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Data
+	}
+	value := settings(nil, 200)
+	if value["push_wss_inner_tls"] != true || value["push_transport_mode"] != "tcp" || value["push_wss_max_heartbeat"] != float64(60) {
+		t.Fatal("unsafe push defaults")
+	}
+	value["push_enabled"], value["push_transport_mode"] = true, "wss"
+	settings(value, 422)
+	value["push_wss_url"] = "wss://push.example.org/v2/push"
+	value["push_wss_inner_tls"] = false
+	settings(value, 422)
+	if settings(nil, 200)["push_wss_inner_tls"] != true {
+		t.Fatal("unconfirmed downgrade persisted")
+	}
+	value["confirm_wss_proxy_access"] = true
+	value = settings(value, 200)
+	if _, ok := value["confirm_wss_proxy_access"]; ok {
+		t.Fatal("retained confirmation")
+	}
+	for _, key := range []string{"push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat"} {
+		delete(value, key)
+	}
+	saved := settings(value, 200)
+	if saved["push_transport_mode"] != "wss" || saved["push_wss_inner_tls"] != false || saved["push_wss_url"] != "wss://push.example.org/v2/push" {
+		t.Fatal("older client overwrote transport policy")
+	}
+	saved["push_transport_mode"] = "auto"
+	settings(saved, 422)
 }

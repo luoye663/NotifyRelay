@@ -8,6 +8,7 @@ import {
   type DeviceStatus,
   type Channel,
   type Pairing,
+  type RouteUpdate,
 } from "@/api/channels";
 import { managementAPI } from "@/api/management";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,18 @@ import {
 } from "@/components/ui/dialog";
 import { ErrorAlert } from "@/components/shared/page-header";
 
-type Action = "pair" | "cancel" | "disconnect" | "revoke" | "test";
+type Action = "routes" | "pair" | "cancel" | "disconnect" | "revoke" | "test";
+
+// 双线路的二维码更密。让每格占整数个物理像素，避免缩放造成边缘模糊和格宽不均。
+function sizeDeviceCode(node: SVGSVGElement | null) {
+  if (!node) return;
+  const cells = node.viewBox?.baseVal.width;
+  const available = Math.min(360, node.parentElement?.clientWidth ?? 0);
+  const scale = window.devicePixelRatio || 1;
+  if (cells && available >= cells) {
+    node.style.width = `${(Math.floor((available * scale) / cells) * cells) / scale}px`;
+  }
+}
 
 export function DeviceDialog({
   channel,
@@ -32,7 +44,8 @@ export function DeviceDialog({
   onClose: () => void;
 }) {
   const [status, setStatus] = React.useState<DeviceStatus>();
-  const [qr, setQr] = React.useState<Pairing>();
+  const [qr, setQr] = React.useState<Pairing | RouteUpdate>();
+  const [updating, setUpdating] = React.useState(false);
   const [password, setPassword] = React.useState("");
   const [revoking, setRevoking] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -53,9 +66,10 @@ export function DeviceDialog({
         setQr((prev) =>
           prev &&
           data.enabled &&
-          !data.paired &&
-          data.pair_until === prev.expires_at &&
-          data.pair_until > Date.now()
+          ("kind" in prev
+            ? data.paired
+            : !data.paired && data.pair_until === prev.expires_at) &&
+          prev.expires_at > Date.now()
             ? prev
             : undefined,
         );
@@ -91,10 +105,13 @@ export function DeviceDialog({
     setError("");
     try {
       const token =
-        action === "pair" || action === "revoke"
+        action === "pair" || action === "routes" || action === "revoke"
           ? (await managementAPI.reauth(password)).token
           : undefined;
-      if (action === "pair" && token) {
+      if (action === "routes") {
+        if (token) setQr(await deviceAPI.routes(channel.id, token));
+        setUpdating(false);
+      } else if (action === "pair" && token) {
         setQr(await deviceAPI.pair(channel.id, token));
       } else if (action === "test") {
         await channelAPI.action(channel.id, "test");
@@ -164,7 +181,14 @@ export function DeviceDialog({
               {Object.entries({
                 系统: status.os,
                 客户端版本: status.version,
-                传输加密: status.tls_version,
+                当前线路: status.transport?.toUpperCase(),
+                本次服务运行期间切换: status.transport_switches,
+                传输加密:
+                  status.transport === "wss"
+                    ? status.inner_tls
+                      ? `WSS + ${status.tls_version}`
+                      : "仅 WSS 外层"
+                    : status.tls_version,
                 当前网络: status.network,
                 心跳间隔: status.heartbeat_seconds
                   ? `${status.heartbeat_seconds} 秒`
@@ -176,11 +200,13 @@ export function DeviceDialog({
               }).map(([label, value]) => (
                 <div key={label}>
                   <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 break-all">{value || "—"}</dd>
+                  <dd className="mt-1 break-all">
+                    {value === 0 ? "0" : value || "—"}
+                  </dd>
                 </div>
               ))}
             </dl>
-            {!revoking && (
+            {!revoking && !updating && !qr && (
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
@@ -199,6 +225,14 @@ export function DeviceDialog({
                 </Button>
                 <Button
                   size="sm"
+                  variant="outline"
+                  disabled={busy || !status.enabled}
+                  onClick={() => setUpdating(true)}
+                >
+                  更新连接配置
+                </Button>
+                <Button
+                  size="sm"
                   variant="ghost"
                   className="ml-auto text-destructive"
                   disabled={busy}
@@ -210,16 +244,58 @@ export function DeviceDialog({
             )}
           </div>
         )}
-        {status && !status.paired && qr && (
+        {status?.paired && qr && "kind" in qr && (
           <div className="space-y-2 text-center">
             <QRCodeSVG
-              className="mx-auto max-w-full"
+              key={qr.expires_at}
+              ref={sizeDeviceCode}
+              className="mx-auto h-auto max-w-full"
               value={JSON.stringify(qr)}
-              size={264}
+              size={320}
+              marginSize={4}
+              title="连接配置更新二维码"
+            />
+            <p className="text-xs text-muted-foreground">
+              使用已绑定手机的「设置 → 更新连接配置」扫码，
+              {new Date(qr.expires_at).toLocaleTimeString()} 失效。
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setQr(undefined)}
+            >
+              完成
+            </Button>
+          </div>
+        )}
+        {status && !status.paired && qr && !("kind" in qr) && (
+          <div className="space-y-2 text-center">
+            <QRCodeSVG
+              key={qr.expires_at}
+              ref={sizeDeviceCode}
+              className="mx-auto h-auto max-w-full"
+              value={JSON.stringify(qr)}
+              size={320}
               marginSize={4}
               title="设备配对二维码"
             />
-            <p className="break-all font-mono text-xs">{qr.address}</p>
+            {qr.address && (
+              <p className="break-all font-mono text-xs">{qr.address}</p>
+            )}
+            {qr.wss_url && (
+              <>
+                <p className="break-all font-mono text-xs">{qr.wss_url}</p>
+                <p
+                  className={
+                    qr.inner_tls ? "text-xs" : "text-xs text-destructive"
+                  }
+                >
+                  {qr.inner_tls
+                    ? "WSS + 内层 TLS"
+                    : "仅 WSS 外层，代理可读取和篡改消息"}
+                </p>
+              </>
+            )}
             <p className="text-xs text-muted-foreground">服务器公钥指纹</p>
             <code className="block break-all text-xs">
               {qr.server_spki_sha256}
@@ -240,17 +316,21 @@ export function DeviceDialog({
         )}
         {status &&
           ((!status.paired && !qr && status.enabled) ||
-            (status.paired && revoking)) && (
+            (status.paired && (revoking || updating))) && (
             <form
               className="space-y-3"
               onSubmit={(e) => {
                 e.preventDefault();
-                void run(status.paired ? "revoke" : "pair");
+                void run(
+                  status.paired ? (updating ? "routes" : "revoke") : "pair",
+                );
               }}
             >
               <p className="text-sm">
                 {status.paired
-                  ? "解绑将停用该通道，撤销凭证并取消未接收的消息。"
+                  ? updating
+                    ? "更新码有效期 5 分钟，仅此设备可用。更新后保留绑定和历史消息。"
+                    : "解绑将停用该通道，撤销凭证并取消未接收的消息。"
                   : status.pair_until > Date.now()
                     ? "已有配对码，重新生成会使旧码失效。"
                     : "验证管理员身份后，生成有效期 5 分钟的配对二维码。"}
@@ -272,6 +352,7 @@ export function DeviceDialog({
                     disabled={busy}
                     onClick={() => {
                       setRevoking(false);
+                      setUpdating(false);
                       setPassword("");
                     }}
                   >
@@ -292,9 +373,13 @@ export function DeviceDialog({
                 <Button
                   type="submit"
                   disabled={busy || !password}
-                  variant={status.paired ? "destructive" : "default"}
+                  variant={revoking ? "destructive" : "default"}
                 >
-                  {status.paired ? "确认解绑" : "生成配对码"}
+                  {status.paired
+                    ? updating
+                      ? "生成更新码"
+                      : "确认解绑"
+                    : "生成配对码"}
                 </Button>
               </div>
             </form>

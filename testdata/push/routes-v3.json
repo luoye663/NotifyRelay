@@ -1,0 +1,20 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "data": {
+    "mode": "wss",
+    "wss_url": "wss://relay.example.org/v2/push",
+    "inner_tls": false,
+    "max_heartbeat": 45,
+    "device_id": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "server_spki_sha256": "5SeGLuRbrdax3BycniRY42h5Cni5O9bhsUXxpbDSUc0",
+    "issued_at": 1798156800000,
+    "expires_at": 1798157100000
+  },
+  "code": {
+    "version": 3,
+    "kind": "routes",
+    "payload": "eyJtb2RlIjoid3NzIiwid3NzX3VybCI6IndzczovL3JlbGF5LmV4YW1wbGUub3JnL3YyL3B1c2giLCJpbm5lcl90bHMiOmZhbHNlLCJtYXhfaGVhcnRiZWF0Ijo0NSwiZGV2aWNlX2lkIjoiQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVoiLCJzZXJ2ZXJfc3BraV9zaGEyNTYiOiI1U2VHTHVSYnJkYXgzQnljbmlSWTQyaDVDbmk1TzliaHNVWHhwYkRTVWMwIiwiaXNzdWVkX2F0IjoxNzk4MTU2ODAwMDAwLCJleHBpcmVzX2F0IjoxNzk4MTU3MTAwMDAwfQ",
+    "mac": "5ulET25vDL4NNNV7bDb1Y4JYOWROIyqGyH50D3Cuvic",
+    "expires_at": 1798157100000
+  }
+}

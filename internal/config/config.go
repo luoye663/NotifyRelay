@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +24,8 @@ const (
 type Push struct {
 	Enabled          bool
 	Bind, PublicAddr string
+	WSBind           string
+	TrustedProxies   []netip.Prefix
 	MaxConnections   int
 }
 
@@ -70,7 +74,7 @@ func (e ValidationErrors) Error() string {
 func Defaults() Config {
 	return Config{
 		Bind:      DefaultBind,
-		Push:      Push{Bind: "0.0.0.0:26549", MaxConnections: 2000},
+		Push:      Push{Bind: "0.0.0.0:26549", WSBind: "127.0.0.1:26550", MaxConnections: 2000},
 		DataDir:   DefaultDataDir,
 		LogLevel:  DefaultLogLevel,
 		LogFormat: DefaultLogFormat,
@@ -93,6 +97,8 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(output)
 	fs.StringVar(&cfg.Push.Bind, "push-bind", env("APP_PUSH_BIND", cfg.Push.Bind), "")
+	fs.StringVar(&cfg.Push.WSBind, "push-ws-bind", env("APP_PUSH_WS_BIND", cfg.Push.WSBind), "")
+	proxies := fs.String("push-ws-trusted-proxies", env("APP_PUSH_WS_TRUSTED_PROXIES", "127.0.0.1/32,::1/128"), "")
 	fs.StringVar(&cfg.Push.PublicAddr, "push-public-addr", env("APP_PUSH_PUBLIC_ADDR", ""), "")
 	maxConns := fs.String("push-max-connections", env("APP_PUSH_MAX_CONNECTIONS", strconv.Itoa(cfg.Push.MaxConnections)), "")
 	enabled := env("APP_PUSH_ENABLED", "false")
@@ -133,6 +139,17 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	cfg.Push.MaxConnections, err = strconv.Atoi(*maxConns)
 	if err != nil {
 		return Config{}, ValidationErrors{{"push_max_connections", "must be an integer"}}
+	}
+	for _, item := range strings.Split(*proxies, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(item)
+		if err != nil {
+			return Config{}, ValidationErrors{{"push_ws_trusted_proxies", "must be comma-separated CIDRs"}}
+		}
+		cfg.Push.TrustedProxies = append(cfg.Push.TrustedProxies, p.Masked())
 	}
 	privateFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -227,6 +244,22 @@ func ValidPushAddress(addr string, public bool) bool {
 	return len(labels) == 1 || last < '0' || last > '9'
 }
 
+// 固定公网路径，避免把凭证、查询参数或重定向目标写入二维码。
+func ValidWSSURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.HasPrefix(raw, "wss://") || u.User != nil || u.Path != "/v2/push" || raw != "wss://"+u.Host+u.Path {
+		return false
+	}
+	host := u.Host
+	if u.Port() == "" {
+		if strings.HasSuffix(host, ":") {
+			return false
+		}
+		host += ":443"
+	}
+	return ValidPushAddress(host, true)
+}
+
 func (c Config) Validate() error {
 	var errors ValidationErrors
 	_, portText, err := net.SplitHostPort(c.Bind)
@@ -239,6 +272,9 @@ func (c Config) Validate() error {
 		}
 	}
 	// 关闭状态也允许管理员随时开启，固定监听参数必须在启动时就有效。
+	if !ValidPushAddress(c.Push.WSBind, false) {
+		errors = append(errors, FieldError{"push_ws_bind", "must be a valid host:port address"})
+	}
 	if !ValidPushAddress(c.Push.Bind, false) {
 		errors = append(errors, FieldError{"push_bind", "must be a valid host:port address"})
 	}

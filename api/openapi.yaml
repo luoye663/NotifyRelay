@@ -310,6 +310,31 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/device/routes:
+    post:
+      operationId: signPushRouteUpdate
+      description: Issue a signed five-minute connection update for the paired device.
+      security: [{ adminSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+        - $ref: "#/components/parameters/Reauth"
+      responses:
+        "200":
+          description: Issue a signed five-minute connection update for the paired device.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, request_id]
+                properties:
+                  data: { $ref: "#/components/schemas/PushRouteUpdate" }
+                  request_id: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/channels/{id}/device/cancel:
     post:
       operationId: cancelPushDevice
@@ -1227,11 +1252,24 @@ components:
                 maxItems: 500
                 items: { $ref: "#/components/schemas/MessageInput" }
   schemas:
+    PushRouteUpdate:
+      type: object
+      required: [version, kind, payload, mac, expires_at]
+      properties:
+        version: { type: integer, const: 3 }
+        kind: { type: string, const: routes }
+        payload: { type: string, description: Unpadded Base64URL of the signed UTF-8 JSON bytes }
+        mac: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
+        expires_at: { type: integer, format: int64, description: Unix milliseconds }
     PushPairing:
       type: object
-      required: [version, address, device_id, secret, expires_at, server_spki_sha256]
+      required: [version, mode, inner_tls, max_heartbeat, device_id, secret, expires_at, server_spki_sha256]
       properties:
-        version: { type: integer, const: 2 }
+        version: { type: integer, const: 3 }
+        mode: { type: string, enum: [tcp, wss, auto] }
+        wss_url: { type: string, example: "wss://push.example.org/v2/push" }
+        inner_tls: { type: boolean, description: Require pinned origin TLS inside WSS }
+        max_heartbeat: { type: integer, minimum: 30, maximum: 1200 }
         server_spki_sha256: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: SHA-256 of DER SubjectPublicKeyInfo in unpadded Base64URL }
         address: { type: string, example: "push.example.org:26549" }
         device_id: { type: string, minLength: 26, maxLength: 26 }
@@ -1241,7 +1279,10 @@ components:
       type: object
       required: [enabled, paired, online, name, os, version, network, heartbeat_seconds, last_activity, pending, pair_until]
       properties:
-        enabled: { type: boolean, description: Whether the TCP service is enabled }
+        enabled: { type: boolean, description: Whether the push service is enabled }
+        transport: { type: string, enum: [tcp, wss] }
+        inner_tls: { type: boolean, description: True when the online session has pinned origin TLS }
+        transport_switches: { type: integer, minimum: 0, description: Changes between authenticated transports since process start }
         paired: { type: boolean }
         online: { type: boolean }
         tls_version: { type: string, enum: ["TLS 1.2", "TLS 1.3"] }
@@ -1298,10 +1339,18 @@ components:
         min_free_disk_percent: { type: number, minimum: 1, maximum: 100 }
         timezone: { type: string, maxLength: 128 }
         push_enabled: { type: boolean, default: false }
+        push_transport_mode: { type: string, enum: [tcp, wss, auto], default: tcp }
+        push_wss_url: { type: string, description: Required for WSS or automatic push when enabled, example: "wss://push.example.org/v2/push" }
+        push_wss_inner_tls: { type: boolean, default: true }
+        confirm_wss_proxy_access: { type: boolean, writeOnly: true, description: Required to disable origin TLS inside WSS }
+        push_wss_max_heartbeat: { type: integer, minimum: 30, maximum: 1200, default: 60 }
+        push_ws_bind: { type: string, readOnly: true }
+        push_tcp_listening: { type: boolean, readOnly: true }
+        push_ws_listening: { type: boolean, readOnly: true }
         push_public_addr:
           type: string
           maxLength: 261
-          description: Phone-reachable host:port for new pairing codes. Required when push_enabled is true.
+          description: Phone-reachable host:port for new pairing codes. Required for TCP or automatic push when enabled.
         push_bind: { type: string, readOnly: true }
         push_listening: { type: boolean, readOnly: true }
         push_server_spki_sha256: { type: string, readOnly: true, description: Push server public key fingerprint in unpadded Base64URL }

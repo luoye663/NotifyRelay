@@ -71,6 +71,7 @@ export function SettingsPage() {
   const [activeSection, setActiveSection] =
     React.useState<string>("retention-settings");
 
+  const initialInnerTLS = React.useRef(true);
   const initialRetryRef = React.useRef("");
 
   // Re-auth maintenance dialog
@@ -89,6 +90,7 @@ export function SettingsPage() {
         ]);
         if (controller.signal.aborted) return;
         setModel(settings);
+        initialInnerTLS.current = settings.push_wss_inner_tls;
         setBackups(backupRes.items);
         initialRetryRef.current = JSON.stringify(settings.retry_policy);
       } catch (reason) {
@@ -124,6 +126,17 @@ export function SettingsPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!model) return;
+    const expose = initialInnerTLS.current && !model.push_wss_inner_tls;
+    if (
+      expose &&
+      !(await confirm({
+        title: "关闭 WSS 内层 TLS？",
+        description:
+          "CDN 和反向代理将能读取和篡改通知、回执与跳转地址。请仅在信任整条代理链时关闭。已绑定的手机需要扫描连接配置更新码。",
+        confirmText: "确认关闭内层 TLS",
+      }))
+    )
+      return;
     const retryChanged =
       JSON.stringify(model.retry_policy) !== initialRetryRef.current;
     if (retryChanged) {
@@ -138,7 +151,10 @@ export function SettingsPage() {
     setBusy(true);
     setError("");
     try {
-      const updated = await managementAPI.updateSettings(model);
+      const updated = await managementAPI.updateSettings(
+        expose ? { ...model, confirm_wss_proxy_access: true } : model,
+      );
+      initialInnerTLS.current = updated.push_wss_inner_tls;
       setModel(updated);
       initialRetryRef.current = JSON.stringify(updated.retry_policy);
       toast.success("系统设置已保存");
@@ -947,26 +963,42 @@ export function SettingsPage() {
                 <CardHeader>
                   <CardTitle>服务端推送端口</CardTitle>
                   <CardDescription>
-                    通过独立 TCP
-                    端口加密推送。证书自动生成和续签，保存后立即生效。
+                    保存后立即调整监听端口。已有设备请在通道的「管理设备」中生成连接配置更新码。
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="flex items-center justify-between gap-4">
                     <div className="space-y-1">
                       <Label htmlFor="set-push-enabled">启用客户端推送</Label>
-                      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span
-                          className={cn(
-                            "size-2 rounded-full",
-                            model.push_listening
-                              ? "bg-emerald-500"
-                              : "bg-muted-foreground/50",
-                          )}
-                        />
-                        {model.push_listening ? "正在监听" : "未监听"}
-                        <code>{model.push_bind}</code>
-                      </p>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        {(["TCP", "WS"] as const).map((kind) => {
+                          const listening =
+                            kind === "TCP"
+                              ? model.push_tcp_listening
+                              : model.push_ws_listening;
+                          return (
+                            <span
+                              key={kind}
+                              className="flex flex-wrap items-center gap-1.5"
+                            >
+                              <span
+                                className={cn(
+                                  "size-2 rounded-full",
+                                  listening
+                                    ? "bg-emerald-500"
+                                    : "bg-muted-foreground/50",
+                                )}
+                              />
+                              {kind} {listening ? "正在监听" : "未监听"}{" "}
+                              <code>
+                                {kind === "TCP"
+                                  ? model.push_bind
+                                  : model.push_ws_bind}
+                              </code>
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
                     <Switch
                       id="set-push-enabled"
@@ -977,31 +1009,136 @@ export function SettingsPage() {
                       }
                     />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="set-push-addr">客户端连接地址</Label>
-                    <Input
-                      id="set-push-addr"
-                      autoComplete="off"
-                      spellCheck={false}
-                      required={model.push_enabled}
-                      maxLength={261}
-                      placeholder="push.example.org:26549"
-                      className="font-mono text-xs"
-                      value={model.push_public_addr}
-                      onChange={(e) =>
-                        updateModel({ push_public_addr: e.target.value })
-                      }
-                    />
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      填写手机可达的主机名或 IP 和端口，不含协议和路径。Docker
-                      端口映射不同时填写宿主机端口。地址变更只影响新生成的配对码。
+                  <fieldset disabled={busy} className="space-y-2">
+                    <legend className="text-sm font-medium">连接模式</legend>
+                    <div className="flex flex-wrap gap-2">
+                      {(
+                        [
+                          ["tcp", "仅 TCP"],
+                          ["wss", "仅 WSS"],
+                          ["auto", "自动选择"],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <Button
+                          key={mode}
+                          type="button"
+                          size="sm"
+                          aria-pressed={model.push_transport_mode === mode}
+                          variant={
+                            model.push_transport_mode === mode
+                              ? "default"
+                              : "outline"
+                          }
+                          onClick={() =>
+                            updateModel({ push_transport_mode: mode })
+                          }
+                        >
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {model.push_transport_mode === "auto"
+                        ? "手机首次优先直连，连续两次网络失败后切换线路。每种网络分别记住成功线路。"
+                        : model.push_transport_mode === "wss"
+                          ? "只启用 WS 回源端口，二维码中仅提供 WSS 地址。"
+                          : "手机直连服务器，自动管理 TLS 证书并校验公钥指纹。"}
                     </p>
-                  </div>
+                  </fieldset>
+                  {model.push_transport_mode !== "wss" && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="set-push-addr">TCP 客户端连接地址</Label>
+                      <Input
+                        id="set-push-addr"
+                        autoComplete="off"
+                        spellCheck={false}
+                        required={model.push_enabled}
+                        maxLength={261}
+                        placeholder="push.example.org:26549"
+                        className="font-mono text-xs"
+                        value={model.push_public_addr}
+                        onChange={(e) =>
+                          updateModel({ push_public_addr: e.target.value })
+                        }
+                      />
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        填写手机可达的主机名或 IP 和端口，不含协议和路径。Docker
+                        端口映射不同时填写宿主机端口。
+                      </p>
+                    </div>
+                  )}
+                  {model.push_transport_mode !== "tcp" && (
+                    <div className="space-y-4 rounded-md border p-3">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="set-wss-url">WSS 公网地址</Label>
+                        <Input
+                          id="set-wss-url"
+                          type="url"
+                          placeholder="wss://push.example.org/v2/push"
+                          className="font-mono text-xs"
+                          autoComplete="off"
+                          spellCheck={false}
+                          required={model.push_enabled}
+                          value={model.push_wss_url}
+                          onChange={(e) =>
+                            updateModel({ push_wss_url: e.target.value })
+                          }
+                        />
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          在 HTTPS 代理上配置可信证书，转发 /v2/push 的
+                          WebSocket 升级请求至内网 WS 端口。请勿公开回源端口。
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <Label htmlFor="set-wss-inner">
+                          WSS 内层 TLS（推荐）
+                        </Label>
+                        <Switch
+                          id="set-wss-inner"
+                          checked={model.push_wss_inner_tls}
+                          disabled={busy}
+                          onCheckedChange={(push_wss_inner_tls) =>
+                            updateModel({ push_wss_inner_tls })
+                          }
+                        />
+                      </div>
+                      {model.push_wss_inner_tls ? (
+                        <p className="text-xs text-muted-foreground">
+                          手机在 WSS 隧道内校验源站公钥，代理无法解密业务内容。
+                        </p>
+                      ) : (
+                        <p className="text-xs text-destructive" role="alert">
+                          仅外层加密。CDN 和反向代理可以读取和篡改消息。
+                        </p>
+                      )}
+                      <div className="space-y-1.5">
+                        <Label htmlFor="set-wss-heartbeat">
+                          WSS 心跳上限（秒）
+                        </Label>
+                        <Input
+                          id="set-wss-heartbeat"
+                          type="number"
+                          min={30}
+                          max={1200}
+                          required
+                          value={model.push_wss_max_heartbeat || ""}
+                          onChange={(e) =>
+                            updateModel({
+                              push_wss_max_heartbeat: Number(e.target.value),
+                            })
+                          }
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          可设 30 至 1200 秒。请低于代理空闲超时并预留网络延迟。
+                        </p>
+                      </div>
+                    </div>
+                  )}
                   {model.push_listening && model.push_server_spki_sha256 && (
                     <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                          NRP/2 · TLS 加密已启用
+                          NRP/2 · 源站 TLS 身份
                         </span>
                         <span className="text-muted-foreground">
                           证书到期时间{" "}

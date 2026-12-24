@@ -80,6 +80,13 @@ export interface RetryPolicy {
 
 export interface SettingsData {
   push_enabled: boolean;
+  push_transport_mode: "tcp" | "wss" | "auto";
+  push_wss_url: string;
+  push_wss_inner_tls: boolean;
+  push_wss_max_heartbeat: number;
+  push_ws_bind: string;
+  push_tcp_listening: boolean;
+  push_ws_listening: boolean;
   push_public_addr: string;
   push_bind: string;
   push_listening: boolean;
@@ -176,7 +183,9 @@ export const managementAPI = {
     ),
   settings: (signal?: AbortSignal) =>
     apiRequest<SettingsData>("/settings", signal ? { signal } : undefined),
-  updateSettings: (value: SettingsData) =>
+  updateSettings: (
+    value: SettingsData & { confirm_wss_proxy_access?: boolean },
+  ) =>
     apiRequest<SettingsData>("/settings", {
       method: "PUT",
       body: JSON.stringify(value),

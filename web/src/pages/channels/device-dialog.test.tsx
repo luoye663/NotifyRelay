@@ -109,3 +109,48 @@ it("keeps the revocation password during status polling and uses a fresh reauth 
   expect(revoke).toHaveBeenCalledWith("mobile", "revoke", "fresh");
   expect(close).toHaveBeenCalledOnce();
 });
+
+it("keeps a signed route update while paired and expires it even offline", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(deviceAPI, "status").mockResolvedValue({
+    ...status,
+    paired: true,
+    online: true,
+    transport: "wss",
+    inner_tls: false,
+    transport_switches: 2,
+  });
+  vi.spyOn(managementAPI, "reauth").mockResolvedValue({
+    token: "fresh",
+    expires_in_seconds: 60,
+  });
+  const update = vi.spyOn(deviceAPI, "routes").mockResolvedValue({
+    version: 3,
+    kind: "routes",
+    payload: "signed-config",
+    mac: "test-mac",
+    expires_at: Date.now() + 6000,
+  });
+  await act(async () => {
+    render(<DeviceDialog channel={channel} onClose={vi.fn()} />);
+  });
+  expect(screen.getByText("仅 WSS 外层")).toBeTruthy();
+  fireEvent.click(screen.getByText("更新连接配置"));
+  fireEvent.change(screen.getByLabelText("管理员密码"), {
+    target: { value: "password" },
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByText("生成更新码"));
+  });
+  expect(update).toHaveBeenCalledWith("mobile", "fresh");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3100);
+  });
+  expect(screen.getByTitle("连接配置更新二维码")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("signed-config");
+  vi.mocked(deviceAPI.status).mockRejectedValue(new Error("offline"));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(screen.queryByTitle("连接配置更新二维码")).toBeNull();
+});

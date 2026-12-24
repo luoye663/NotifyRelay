@@ -156,3 +156,21 @@ func TestPushAddressMatchesMobileEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestPushWSSSettings(t *testing.T) {
+	for _, addr := range []string{"wss://relay.example.org/v2/push", "wss://[2001:db8::1]:8443/v2/push", "wss://127.0.0.1:443/v2/push"} {
+		if !ValidWSSURL(addr) {
+			t.Errorf("valid address rejected: %q", addr)
+		}
+	}
+	for _, addr := range []string{"ws://relay/v2/push", "wss://host:0/v2/push", "wss://host:/v2/push", "wss://u@relay/v2/push", "wss://relay/v2/push?", "wss://relay/v2/push#", "wss://relay/v2/%70ush", "wss://[::]/v2/push", "wss://relay/v2/push/", "wss://relay/v2/push?token=x", "wss://relay:65536/v2/push"} {
+		if ValidWSSURL(addr) {
+			t.Errorf("invalid address accepted: %q", addr)
+		}
+	}
+	for _, arg := range []string{"--push-ws-bind=host", "--push-ws-trusted-proxies=unknown", "--push-ws-trusted-proxies=10.1.0.0/33"} {
+		if _, err := Load([]string{arg}, nil, io.Discard); err == nil {
+			t.Errorf("accepted %q", arg)
+		}
+	}
+}

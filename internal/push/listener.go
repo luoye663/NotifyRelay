@@ -7,105 +7,162 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/luoye663/NotifyRelay/internal/config"
 )
 
 var ErrListen = errors.New("cannot start push listener")
 
-// 监听器的生命周期与设备注册表分离。切换时先等旧连接和回执批处理退出，
-// 再允许下一次 Serve 使用同一组设备、指标及数据库。
-type listenerState struct {
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	done    chan struct{}
-	closing bool
+type Routes struct {
+	Mode         string `json:"mode"`
+	Address      string `json:"address,omitempty"`
+	WSSURL       string `json:"wss_url,omitempty"`
+	InnerTLS     bool   `json:"inner_tls"`
+	MaxHeartbeat int    `json:"max_heartbeat"`
 }
 
-func (s *Service) Bind() string { return s.cfg.Bind }
+func (r Routes) TCP() bool { return r.Mode == "tcp" || r.Mode == "auto" }
+func (r Routes) WS() bool  { return r.Mode == "wss" || r.Mode == "auto" }
 
+// 仅向设备发布允许使用的线路，尤其不能在仅 WSS 模式下泄露源站直连地址。
+func (r Routes) public() Routes {
+	if !r.TCP() {
+		r.Address = ""
+	}
+	if !r.WS() {
+		r.WSSURL = ""
+		r.InnerTLS = true
+		r.MaxHeartbeat = 1200
+	}
+	return r
+}
+
+type listenerState struct {
+	mu      sync.Mutex
+	closing bool
+	tcp, ws *endpoint
+	run     *pushRun
+}
+
+func (s *Service) Bind() string   { return s.cfg.Bind }
+func (s *Service) WSBind() string { return s.cfg.WSBind }
 func (s *Service) Enabled() bool {
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
 	return s.cfg.Enabled
 }
-
-func (s *Service) setEndpoint(enabled bool, addr string) {
-	s.configMu.Lock()
-	s.cfg.Enabled, s.cfg.PublicAddr = enabled, addr
-	s.configMu.Unlock()
+func (s *Service) Listening() (bool, bool) {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.cfg.Enabled && s.routes.TCP(), s.cfg.Enabled && s.routes.WS()
 }
 
-// Prepare 在设置落库前预留 TCP 端口，事务成功才启动协议处理。调用方必须
-// 在保存结束时调用返回的函数，传入提交结果；失败时旧监听器保持原状。
 func (s *Service) Prepare(enabled bool, addr string) (func(bool), error) {
+	return s.PrepareRoutes(enabled, Routes{Mode: "tcp", Address: addr, InnerTLS: true, MaxHeartbeat: 60})
+}
+
+// 先预留所有新增端口，再提交配置。任一端口冲突或数据库写入失败时旧监听完全保留。
+func (s *Service) PrepareRoutes(enabled bool, routes Routes) (func(bool), error) {
+	// 启动时直接读取持久化设置，也必须拒绝未知模式和损坏的线路策略。
+	if enabled && ((!routes.TCP() && !routes.WS()) ||
+		(routes.TCP() && !config.ValidPushAddress(routes.Address, true)) ||
+		(routes.WS() && (!config.ValidWSSURL(routes.WSSURL) || routes.MaxHeartbeat < 30 || routes.MaxHeartbeat > 1200))) {
+		return nil, fmt.Errorf("%w: invalid transport settings", ErrListen)
+	}
 	state := &s.listener
 	state.mu.Lock()
-	if state.closing {
+	var tcp, ws net.Listener
+	rollback := func() {
+		if tcp != nil {
+			tcp.Close()
+		}
+		if ws != nil {
+			ws.Close()
+		}
 		state.mu.Unlock()
+	}
+	if state.closing {
+		rollback()
 		return nil, ErrListen
 	}
-	if state.done != nil {
-		select {
-		case <-state.done:
-			state.cancel()
-			state.cancel, state.done = nil, nil
-		default:
-		}
+	var err error
+	if enabled && routes.TCP() && state.tcp == nil {
+		tcp, err = net.Listen("tcp", s.cfg.Bind)
 	}
-	var ln net.Listener
-	if enabled && state.done == nil {
-		var err error
-		ln, err = net.Listen("tcp", s.cfg.Bind)
-		if err != nil {
-			state.mu.Unlock()
-			return nil, fmt.Errorf("%w: %v", ErrListen, err)
-		}
+	if err == nil && enabled && routes.WS() && state.ws == nil {
+		ws, err = net.Listen("tcp", s.cfg.WSBind)
+	}
+	if err != nil {
+		rollback()
+		return nil, fmt.Errorf("%w: %v", ErrListen, err)
+	}
+	if enabled && state.run == nil {
 		if err := s.loadIdentity(context.Background(), time.Now()); err != nil {
-			ln.Close()
-			state.mu.Unlock()
+			rollback()
 			s.log.Error("cannot load push TLS identity", "error", err)
 			return nil, fmt.Errorf("%w: %w", ErrIdentity, err)
 		}
 	}
 	return func(commit bool) {
-		defer state.mu.Unlock()
 		if !commit {
-			if ln != nil {
-				ln.Close()
-			}
+			rollback()
 			return
 		}
+		defer state.mu.Unlock()
 		if !enabled {
 			s.stopLocked()
 			return
 		}
-		s.setEndpoint(true, addr)
-		if ln == nil {
-			return
+		if state.run == nil {
+			state.run = s.startRun()
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		state.cancel, state.done = cancel, done
-		s.log.Info("NRP/2 TLS listener started", "bind", ln.Addr().String())
-		go func() {
-			defer close(done)
-			if err := s.Serve(ctx, ln); err != nil {
-				s.setEndpoint(false, "")
-				s.log.Error("push listener stopped", "error", err)
+		s.configMu.Lock()
+		old := s.routes
+		s.cfg.Enabled, s.cfg.PublicAddr, s.routes = true, routes.Address, routes
+		s.configMu.Unlock()
+		if !routes.TCP() {
+			state.tcp.stop()
+			state.tcp = nil
+		}
+		if !routes.WS() {
+			state.ws.stop()
+			state.ws = nil
+		}
+		if tcp != nil {
+			state.tcp = state.run.start(tcp, false)
+		}
+		if ws != nil {
+			state.ws = state.run.start(ws, true)
+		}
+		// 安全策略变化时结束不符合新策略的连接，禁止协商降级。仅改地址不打断会话。
+		if routes.WS() && old.WS() && (old.InnerTLS != routes.InnerTLS || old.MaxHeartbeat != routes.MaxHeartbeat) {
+			s.mu.RLock()
+			for _, c := range s.live {
+				if c.transport == "wss" && (c.innerTLS != routes.InnerTLS || c.maxHeartbeat != uint32(routes.MaxHeartbeat)) {
+					c.stop("disconnect")
+				}
 			}
-		}()
+			s.mu.RUnlock()
+		}
 	}, nil
 }
 
 func (s *Service) stopLocked() {
-	s.setEndpoint(false, "")
-	if s.listener.cancel != nil {
-		s.listener.cancel()
-		<-s.listener.done
-		s.listener.cancel, s.listener.done = nil, nil
+	s.configMu.Lock()
+	s.cfg.Enabled = false
+	s.configMu.Unlock()
+	st := &s.listener
+	if st.run != nil {
+		timer := time.AfterFunc(5*time.Second, st.run.stopFlush)
+		defer timer.Stop()
+		st.tcp.stop()
+		st.ws.stop()
+		st.tcp, st.ws = nil, nil
+		st.run.finish()
+		st.run = nil
 	}
 }
 
-// Close 阻止关机时尚未完成的 HTTP 设置请求重新启动监听。
 func (s *Service) Close() {
 	s.listener.mu.Lock()
 	defer s.listener.mu.Unlock()
