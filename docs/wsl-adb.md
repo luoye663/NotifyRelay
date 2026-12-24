@@ -93,6 +93,8 @@ phone reverse --list
 
 ## 4. 调试与故障排查
 
+先在手机「设置 → 连接日志」打开「仅看异常」。如果失败在 TCP 连接阶段，检查设备端映射、Windows 到 WSL 的端口转发和服务端推送开关。若 TCP 已连通，再按日志检查 TLS 公钥指纹、证书时间或设备绑定。需要前后文时取消筛选，点击「复制日志」。
+
 ```bash
 pkg=com.notifyrelay.android.debug
 pid=$(phone shell pidof "$pkg" | tr -d '\r')
