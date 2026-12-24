@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
 )
@@ -28,6 +29,7 @@ type state struct {
 }
 
 type options struct {
+	transport   string
 	read, noAck bool
 	count       int
 }
@@ -35,6 +37,7 @@ type options struct {
 func main() {
 	var opts options
 	pair := flag.Bool("pair", false, "read one pairing JSON object from stdin, save credential to a new state file")
+	flag.StringVar(&opts.transport, "transport", "", "select tcp or wss for automatic mode (default tcp)")
 	flag.BoolVar(&opts.read, "read", false, "also mark each received notification read")
 	flag.BoolVar(&opts.noAck, "no-ack", false, "simulate loss of acknowledgement")
 	flag.IntVar(&opts.count, "count", 0, "stop after this many messages per device (0 = listen)")
@@ -82,32 +85,37 @@ func run(ctx context.Context, path string, pair bool, opts options) error {
 	var st state
 	if pair {
 		var qr struct {
-			Version    int    `json:"version"`
-			Device     string `json:"device_id"`
-			Address    string `json:"address"`
-			Secret     string `json:"secret"`
-			ServerSPKI string `json:"server_spki_sha256"`
-			Expires    int64  `json:"expires_at"`
+			MaxHeartbeat int    `json:"max_heartbeat"`
+			Version      int    `json:"version"`
+			Device       string `json:"device_id"`
+			Mode         string `json:"mode"`
+			WSSURL       string `json:"wss_url"`
+			InnerTLS     *bool  `json:"inner_tls"`
+			Address      string `json:"address"`
+			Secret       string `json:"secret"`
+			ServerSPKI   string `json:"server_spki_sha256"`
+			Expires      int64  `json:"expires_at"`
 		}
 		if err := json.NewDecoder(io.LimitReader(os.Stdin, 4096)).Decode(&qr); err != nil {
 			return err
 		}
 		seed, seedOK := decode32(qr.Secret)
 		_, pinOK := decode32(qr.ServerSPKI)
-		if !pinOK || !seedOK || qr.Version != 2 || len(qr.Device) != 26 || qr.Expires <= time.Now().UnixMilli() {
+		if qr.Version == 2 {
+			inner := true
+			qr.Mode, qr.WSSURL, qr.InnerTLS, qr.MaxHeartbeat = "tcp", "", &inner, 1200
+		}
+		if !pinOK || !seedOK || (qr.Version != 2 && qr.Version != 3) || qr.InnerTLS == nil ||
+			qr.MaxHeartbeat < 30 || qr.MaxHeartbeat > 1200 ||
+			(qr.Mode == "tcp" && (!*qr.InnerTLS || qr.WSSURL != "")) || (qr.Mode == "wss" && qr.Address != "") ||
+			(qr.Mode != "auto" && qr.Mode != "wss" && qr.Mode != "tcp") ||
+			(qr.Mode != "wss" && !config.ValidPushAddress(qr.Address, true)) ||
+			(qr.Mode != "tcp" && !config.ValidWSSURL(qr.WSSURL)) || len(qr.Device) != 26 || qr.Expires <= time.Now().UnixMilli() {
 			return errors.New("invalid or expired pairing")
 		}
 		st.Salt = make([]byte, 32)
 		rand.Read(st.Salt)
-		st.Credential = wire.Credential{ServerSPKI: qr.ServerSPKI, Address: qr.Address, DeviceID: qr.Device, Key: wire.DeviceKey(seed, st.Salt)}
-		// 在发送 AUTH 之前持久化，服务端提交后即使认证响应丢失也可重连。
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return err
-		}
-		if err = errors.Join(json.NewEncoder(f).Encode(st), f.Sync(), f.Close()); err != nil {
-			return err
-		}
+		st.Credential = wire.Credential{Mode: qr.Mode, WSSURL: qr.WSSURL, InnerTLS: *qr.InnerTLS, ServerSPKI: qr.ServerSPKI, Address: qr.Address, DeviceID: qr.Device, Key: wire.DeviceKey(seed, st.Salt)}
 	} else {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -119,6 +127,25 @@ func run(ctx context.Context, path string, pair bool, opts options) error {
 		if _, ok := decode32(st.ServerSPKI); !ok {
 			return errors.New("missing or invalid server fingerprint, pair again with an NRP/2 code")
 		}
+	}
+	if opts.transport != "" && (st.Mode != "auto" || (opts.transport != "tcp" && opts.transport != "wss")) {
+		return errors.New("-transport requires auto mode and tcp or wss")
+	}
+	if pair {
+		// 在发送 AUTH 之前持久化，服务端提交后即使认证响应丢失也可重连。
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(json.NewEncoder(f).Encode(st), f.Sync(), f.Close()); err != nil {
+			return err
+		}
+	}
+	if opts.transport != "" {
+		st.Mode = opts.transport
+	}
+	if st.Mode == "wss" && !st.InnerTLS {
+		fmt.Fprintln(os.Stderr, "warning: WSS proxy can read and modify messages")
 	}
 	auth := &pb.Auth{Name: "notifypush", Os: "Go", Version: "2", Network: "wifi"}
 	var salt []byte
