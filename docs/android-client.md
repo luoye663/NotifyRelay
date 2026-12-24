@@ -1,6 +1,6 @@
 # Android 客户端开发交接
 
-[NRP/1 契约](push-protocol.md) · [协议源文件](../api/push/v1/push.proto) · [测试向量](../testdata/push/v1.json) · [参考客户端](../cmd/notifypush/main.go) · [部署和配对](providers.md#notifyrelay-客户端)
+[WSL 真机调试](wsl-adb.md) · [NRP/1 契约](push-protocol.md) · [协议源文件](../api/push/v1/push.proto) · [测试向量](../testdata/push/v1.json) · [参考客户端](../cmd/notifypush/main.go) · [部署和配对](providers.md#notifyrelay-客户端)
 
 首版目标为扫码绑定一台手机，接收、离线补发、查看、点击跳转和已读同步。首版服务端只依赖独立 TCP 端口。二维码提供全部连接信息，客户端无需管理员账号和 HTTP 接口。
 

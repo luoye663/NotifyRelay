@@ -1,6 +1,6 @@
 # 本地开发
 
-[返回首页](../README.md) · [架构设计](architecture.md) · [前端开发](../web/README.md) · [发布流程](release-workflow.md)
+[返回首页](../README.md) · [架构设计](architecture.md) · [前端开发](../web/README.md) · [WSL 真机调试](wsl-adb.md) · [发布流程](release-workflow.md)
 
 ## 环境与启动
 
