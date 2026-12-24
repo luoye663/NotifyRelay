@@ -37,15 +37,17 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 
 | Prometheus 指标 | 含义 |
 |---|---|
-| `notifyrelay_push_tls_handshake_seconds` | TLS 握手耗时直方图，包含失败的握手 |
+| `notifyrelay_push_tls_handshake_seconds` | 源站 TLS 握手耗时，包含失败的握手。外层 WSS 握手耗时在代理上查看 |
 | `notifyrelay_push_online` | 当前认证成功的连接数 |
 | `notifyrelay_push_pending` | 未确认且仍有效的收件箱条数，查询失败返回 -1 |
 | `notifyrelay_push_ack_seconds` | 入箱至首次回执提交的耗时直方图，包括离线等待时间 |
-| `notifyrelay_push_events_total{event="…"}` | 按事件计数，包括 tls_created、tls_renewed、tls_identity_failed、tls_success、tls_failed、paired、reconnected、auth_failed、limited、accept_retry、heartbeat_timeout、connection_error、sync_push、keepalive_error |
+| `notifyrelay_push_events_total{event="…"}` | 按事件计数，包括 connected_tcp、connected_wss、transport_switch、wss_policy_mismatch、tls_created、tls_renewed、tls_identity_failed、tls_success、tls_failed、paired、reconnected、auth_failed、limited、accept_retry、heartbeat_timeout、connection_error、sync_push、keepalive_error |
 
 普通队列已清空但收件箱仍积压时，在通道「管理设备」中检查绑定和在线状态。集中重连导致 `limited` 增长时检查同一 NAT 出口的设备数、客户端退避和总连接上限。检查进程文件描述符限额，为 HTTP、数据库和日志留出余量。按服务端每个在线设备至少一个 TCP 文件描述符计算。
 
-`tls_failed` 统计握手失败，`auth_failed` 统计设备认证失败。若 `tls_identity_failed` 增长，检查密钥、磁盘和系统时间。设备管理 API 的 `tls_version` 仅在设备在线时返回。
+`tls_failed` 统计握手失败，`auth_failed` 统计设备认证失败。若 `tls_identity_failed` 增长，检查密钥、磁盘和系统时间。设备管理 API 的 `tls_version` 仅对在线的源站 TLS 会话返回。设备列表的切换次数按同一设备成功登录的线路变化累计，进程重启后清零。手机日志另记录连接失败导致的切换尝试。
+
+`wss_policy_mismatch` 增长时检查代理是否原样透传 `Sec-WebSocket-Protocol`，手机是否已扫描当前策略的更新码。WSS 周期性掉线时检查 CDN 和代理的空闲超时，降低心跳上限或调大代理超时。代理汇聚大量设备时应[配置真实来源地址](deployment.md#真实来源地址)。
 
 数据库备份包含加密的推送 TLS 身份和设备凭证，恢复时一并恢复匹配的 `master.key`。恢复旧备份可能恢复旧的绑定和未确认状态，重新开放端口前复核解绑记录。客户端须按投递 ID 去重。保留期清理会跳过仍有效且未确认的收件箱消息。
 
