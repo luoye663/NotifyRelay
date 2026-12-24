@@ -33,7 +33,13 @@ it.each(["paired", "disabled"])(
       .mockResolvedValueOnce({ ...status, pair_until: expires })
       .mockResolvedValue(
         state === "paired"
-          ? { ...status, paired: true, online: true, name: "Android" }
+          ? {
+              ...status,
+              paired: true,
+              online: true,
+              name: "Android",
+              tls_version: "TLS 1.3",
+            }
           : { ...status, enabled: false, pair_until: expires },
       );
     vi.spyOn(managementAPI, "reauth").mockResolvedValue({
@@ -41,7 +47,8 @@ it.each(["paired", "disabled"])(
       expires_in_seconds: 60,
     });
     const pair = vi.spyOn(deviceAPI, "pair").mockResolvedValue({
-      version: 1,
+      version: 2,
+      server_spki_sha256: "test-fingerprint",
       address: "example.org:26549",
       secret: "sensitive-test-seed",
       device_id: "device",
@@ -65,6 +72,7 @@ it.each(["paired", "disabled"])(
     expect(screen.queryByTitle("设备配对二维码")).toBeNull();
     if (state === "paired") {
       expect(screen.getByText("在线")).toBeTruthy();
+      expect(screen.getByText("TLS 1.3")).toBeTruthy();
     } else {
       expect(screen.queryByText("生成配对码")).toBeNull();
       expect(screen.getByRole("link").getAttribute("href")).toBe(

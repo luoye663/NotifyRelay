@@ -87,9 +87,11 @@ export interface DeviceStatus {
   last_activity: number;
   pending: number;
   pair_until: number;
+  tls_version?: string;
 }
 export interface Pairing {
-  version: number;
+  version: 2;
+  server_spki_sha256: string;
   address: string;
   device_id: string;
   secret: string;

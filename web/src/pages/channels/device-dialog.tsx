@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Smartphone, ShieldAlert } from "lucide-react";
+import { Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import {
   channelAPI,
@@ -128,15 +128,8 @@ export function DeviceDialog({
             <Smartphone className="size-4" />
             管理设备
           </DialogTitle>
-          <DialogDescription>{channel.name} · NRP/1</DialogDescription>
+          <DialogDescription>{channel.name} · NRP/2 · TLS</DialogDescription>
         </DialogHeader>
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-900 dark:text-amber-300">
-          <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-          <p>
-            TCP
-            推送未加密，链路上的第三方可读取标题、正文和链接。请避免发送敏感内容。
-          </p>
-        </div>
         <ErrorAlert message={error || loadError} />
         {!status && !loadError && <p className="text-sm">正在读取设备状态…</p>}
         {status && !status.enabled && (
@@ -171,6 +164,7 @@ export function DeviceDialog({
               {Object.entries({
                 系统: status.os,
                 客户端版本: status.version,
+                传输加密: status.tls_version,
                 当前网络: status.network,
                 心跳间隔: status.heartbeat_seconds
                   ? `${status.heartbeat_seconds} 秒`
@@ -221,11 +215,15 @@ export function DeviceDialog({
             <QRCodeSVG
               className="mx-auto max-w-full"
               value={JSON.stringify(qr)}
-              size={232}
+              size={264}
               marginSize={4}
               title="设备配对二维码"
             />
             <p className="break-all font-mono text-xs">{qr.address}</p>
+            <p className="text-xs text-muted-foreground">服务器公钥指纹</p>
+            <code className="block break-all text-xs">
+              {qr.server_spki_sha256}
+            </code>
             <p className="text-xs text-muted-foreground">
               请用客户端扫码，{new Date(qr.expires_at).toLocaleTimeString()}{" "}
               失效。请勿分享或截图。
