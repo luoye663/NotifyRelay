@@ -9,9 +9,9 @@
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
-| `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 开启独立的 NRP/1 明文 TCP 服务 |
+| `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 推送开关的初始值，保存系统设置后以数据库为准 |
 | `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 本机 TCP 监听地址，与 HTTP 分开 |
-| `APP_PUSH_PUBLIC_ADDR` | `--push-public-addr` | 空 | 启用后必填，写入二维码的客户端可达地址，如 `push.example.org:26549` |
+| `APP_PUSH_PUBLIC_ADDR` | `--push-public-addr` | 空 | 客户端连接地址的初始值，初始启用时必填，如 `push.example.org:26549` |
 | `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
 | `APP_DATA_DIR` | `--data-dir` | `./data` | 数据库、备份和生成的主密钥所在目录，容器内为 `/data` |
 | `APP_LOG_LEVEL` | `--log-level` | `info` | 可选 `debug`、`info`、`warn`、`error` |
@@ -22,14 +22,18 @@
 | `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | 初始时区，使用 IANA 时区名称 |
 | `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | 机器人和通用 Webhook 的私网访问初始设置 |
 
-Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后执行 `docker compose up -d --force-recreate`。
+Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_PUSH_PORT` 指定推送的宿主机 TCP 端口，默认 `26549`，容器内固定为 `26549`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后执行 `docker compose up -d --force-recreate`。
 
 ## 运行时设置
 
-在控制台 **系统设置** 修改，保存后生效。已有的时区和私网访问设置优先于进程提供的初始值。下表列出常用字段，容量按字节传入。
+在控制台 **系统设置** 修改，保存后生效。已有的推送开关、客户端连接地址、时区和私网访问设置优先于进程提供的初始值。下表列出常用字段，容量按字节传入。
 
 | 字段 | 默认值 | 说明 |
 |---|---:|---|
+| `push_enabled` | `false` | 启停独立 TCP 推送服务。关闭会断开当前设备，保留绑定和离线收件箱 |
+| `push_public_addr` | 空 | 手机可达的主机和端口，例如 `push.example.org:26549` 或 `[2001:db8::1]:26549`。开启时必填，用于新配对码 |
+| `push_bind` | `0.0.0.0:26549` | 只读，进程配置指定的监听地址 |
+| `push_listening` | `false` | 只读，当前进程是否正在监听推送端口 |
 | `completed_days` | 7 | 成功或取消记录保留天数 |
 | `dead_days` | 30 | 死信记录保留天数 |
 | `audit_days` | 90 | 审计记录保留天数 |

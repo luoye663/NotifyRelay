@@ -78,7 +78,7 @@ docker compose up -d
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
-默认端口仅供本机访问。远程部署请参考[反向代理与其他安装方式](docs/deployment.md)。
+Compose 默认将 HTTP 管理端口映射到本机，并发布 `26549/tcp` 供客户端推送使用。推送默认关闭，在[系统设置中开启](docs/deployment.md#原生推送端口)后才开始监听。远程部署请参考[反向代理与其他安装方式](docs/deployment.md)。
 
 ### 2. 配置第一条路由
 

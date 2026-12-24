@@ -43,7 +43,7 @@ COPY --from=go-build /out/notifyd /app/notifyd
 COPY --from=go-build /out/notifyd.sha256 /app/notifyd.sha256
 COPY --from=go-build --chown=65532:65532 /out/data /data
 VOLUME ["/data"]
-EXPOSE 8080
+EXPOSE 8080 26549/tcp
 USER nonroot:nonroot
 ENTRYPOINT ["/app/notifyd"]
 CMD ["serve", "--data-dir", "/data"]

@@ -36,7 +36,7 @@ docker compose up -d
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 ```
 
-Compose 默认将服务监听在宿主机 `127.0.0.1:8080`（供同机反向代理转发），镜像标签默认为 `latest`。生产环境建议在 `.env` 中将 `NOTIFYRELAY_VERSION` 固定为具体版本（如 `1.2.3`）。
+Compose 默认将 HTTP 映射到宿主机 `127.0.0.1:8080`，并发布 `26549/tcp`，应用默认关闭[原生推送](#原生推送端口)。镜像标签默认为 `latest`。生产环境建议在 `.env` 中将 `NOTIFYRELAY_VERSION` 固定为具体版本（如 `1.2.3`）。
 
 ### 查看日志、更新和停机
 
@@ -97,6 +97,7 @@ docker run -d \
   --cap-drop ALL \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8080:8080 \
+  -p 26549:26549/tcp \
   -e APP_BIND=0.0.0.0:8080 \
   -e APP_DATA_DIR=/data \
   -e APP_SETUP_TOKEN \
@@ -146,26 +147,30 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 
 **独立 TCP 端口上的 NRP/1 消息是明文。** 控制台的 HTTPS 只保护管理和业务 HTTP 请求。能观察推送链路的第三方可读消息、设备信息和链接。仅在认可这一风险时启用。不要把管理端、密钥文件或二维码暴露给未授权用户。
 
-使用包含 NRP/1 的服务端版本。在 Linux 服务现有环境文件或 Compose 的 `.env` 中配置以下参数。把示例域名替换为手机可达的主机名或 IP，填写真实外部端口。地址不含协议和路径。
+1. 在控制台进入 **系统设置 → 服务端推送端口**，打开「启用客户端推送」。
+2. 填写手机能访问的「客户端连接地址」，例如 `push.example.org:26549`。填写真实的外部端口，不含协议和路径。IPv6 使用 `[地址]:端口`。
+3. 点击「保存系统设置」，确认状态为「正在监听」。保存后立即生效，无需重启。重复保存或仅修改客户端连接地址不会断开已有会话。新地址只写入之后生成的配对码，已配对设备仍使用原地址。
 
-```dotenv
-APP_PUSH_ENABLED=true
-APP_PUSH_BIND=0.0.0.0:26549
-APP_PUSH_PUBLIC_ADDR=push.example.org:26549
-APP_PUSH_MAX_CONNECTIONS=2000
-```
+关闭开关并保存后，服务释放 TCP 监听端口，断开现有连接并停止签发二维码。设备绑定仍保留，启用的通道会继续入箱，恢复连接后补发有效期内的消息。需要暂停接收新任务时请另行停用通道。
 
-- Linux 使用 `sudo systemctl restart notifyrelay`。确保 HTTP 和 TCP 监听端口不冲突。TCP 端口绑定失败会使启动失败。
-- Docker Compose 使用同一版本的 [compose.push.yaml](../compose.push.yaml) 叠加配置。容器内固定监听 `0.0.0.0:26549`。如调整宿主机端口，设置 `NOTIFYRELAY_PUSH_PORT` 并同步修改公开地址。启动、更新和重建时使用相同的两个配置文件。
+### 端口映射和配置优先级
+
+- Docker Compose 默认发布 `26549:26549/tcp`，使用 `compose.yaml` 即可。旧的 `compose.push.yaml` 保留为空的兼容配置。升级时更新 Compose 文件并执行 `docker compose up -d`，使已存在的容器获得端口映射。
+- 如宿主机端口已占用，在 `.env` 中设置 `NOTIFYRELAY_PUSH_PORT=36549` 并重建容器。对应的客户端地址可填 `push.example.org:36549`。容器内监听地址保持为 `0.0.0.0:26549`。Docker 即使在应用关闭推送时也会预留映射端口。
+- Linux 直接部署可通过 `APP_PUSH_BIND` 指定本机地址。进程参数 `APP_PUSH_MAX_CONNECTIONS` 控制连接上限。修改这两项需重启进程。
+- `APP_PUSH_ENABLED` 和 `APP_PUSH_PUBLIC_ADDR` 提供初始值。后台保存后，数据库中的开关和地址优先，重启保留。配置示例见[配置参考](configuration.md#运行时设置)。
+- 按需配置防火墙和 NAT。使用四层 TCP 转发时，代理空闲超时建议大于 1290 秒。控制台和 API 的 HTTP 反向代理保持原配置。HTTP 出站代理不参与设备连接。
+
+### 检查监听状态
+
+系统设置显示进程实际监听状态。管理 API `GET /api/admin/v1/settings` 中，`push_enabled` 是已保存的开关，`push_listening` 是当前监听状态。启用时遇到端口冲突会拒绝本次保存并保留原设置。若进程重启时端口被占用，管理服务仍可访问，排除冲突后重新保存即可恢复。
+
+Docker 发布端口与应用监听相互独立。关闭推送时，容器内没有推送监听，客户端无法建立 NRP/1 会话。使用 `docker-proxy` 的主机可能先完成 TCP 握手再关闭连接，单看端口探测结果无法判断服务是否可用。可在 Linux 宿主机检查容器网络命名空间中的实际监听情况。
 
 ```bash
-docker compose -f compose.yaml -f compose.push.yaml config --quiet
-docker compose -f compose.yaml -f compose.push.yaml up -d
+pid=$(docker inspect -f '{{.State.Pid}}' "$(docker compose ps -q notifyrelay)")
+sudo nsenter --target "$pid" --net ss -ltn 'sport = :26549'
 ```
-
-- Docker 命令行在现有容器参数中追加 `-p 26549:26549/tcp` 和相应的环境变量。基础 Compose 默认只发布本机 HTTP 端口。
-- 放行所选 TCP 端口并设置必要的 NAT 转发。可使用四层 TCP 转发，代理的空闲超时建议大于 1290 秒。控制台和 API 的 HTTP 反向代理保持原配置。HTTP 出站代理不参与设备连接。
-- 只修改公开地址不会更新已经配对的客户端。建议使用稳定域名，迁移时保留旧地址到客户端切换完成。停用独立端口后已绑定通道仍会入箱，超过有效期的记录停止补发。需要暂停接收新任务时在控制台停用通道。
 
 接下来按[通道配置](providers.md#notifyrelay-客户端)配对。通过 `/metrics` 查看[在线与回执指标](operations.md#原生推送监控)。
 

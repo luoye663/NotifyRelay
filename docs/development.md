@@ -39,10 +39,10 @@ make build       # 构建带内嵌前端资源的发布二进制与校验和
 ```bash
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.8
 PATH="$(go env GOPATH)/bin:$PATH" make generate-push
-APP_PUSH_ENABLED=true APP_PUSH_BIND=127.0.0.1:26549 APP_PUSH_PUBLIC_ADDR=127.0.0.1:26549 make run-api
+APP_PUSH_BIND=127.0.0.1:26549 make run-api
 ```
 
-在另一终端用 `make run-web` 打开控制台。执行 `make build` 可得到 [notifypush](push-protocol.md#7-联调与互操作) 联调工具。真机需使用手机可访问的监听地址和公开地址。长时间负载测试仅在显式指定时执行，见[复现命令与数据](performance-results/native-push.md)。
+在另一终端用 `make run-web` 打开控制台。在「系统设置 → 服务端推送端口」填入 `127.0.0.1:26549` 并启用，适用于同机或 [ADB 反向转发](wsl-adb.md)。执行 `make build` 可得到 [notifypush](push-protocol.md#7-联调与互操作) 联调工具。真机需使用手机可访问的监听地址和公开地址。长时间负载测试仅在显式指定时执行，见[复现命令与数据](performance-results/native-push.md)。
 
 ## SQLite 驱动选择
 
