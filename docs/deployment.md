@@ -142,6 +142,33 @@ sudo systemctl status notifyrelay
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 ```
 
+## 原生推送端口
+
+**独立 TCP 端口上的 NRP/1 消息是明文。** 控制台的 HTTPS 只保护管理和业务 HTTP 请求。能观察推送链路的第三方可读消息、设备信息和链接。仅在认可这一风险时启用。不要把管理端、密钥文件或二维码暴露给未授权用户。
+
+使用包含 NRP/1 的服务端版本。在 Linux 服务现有环境文件或 Compose 的 `.env` 中配置以下参数。把示例域名替换为手机可达的主机名或 IP，填写真实外部端口。地址不含协议和路径。
+
+```dotenv
+APP_PUSH_ENABLED=true
+APP_PUSH_BIND=0.0.0.0:26549
+APP_PUSH_PUBLIC_ADDR=push.example.org:26549
+APP_PUSH_MAX_CONNECTIONS=2000
+```
+
+- Linux 使用 `sudo systemctl restart notifyrelay`。确保 HTTP 和 TCP 监听端口不冲突。TCP 端口绑定失败会使启动失败。
+- Docker Compose 使用同一版本的 [compose.push.yaml](../compose.push.yaml) 叠加配置。容器内固定监听 `0.0.0.0:26549`。如调整宿主机端口，设置 `NOTIFYRELAY_PUSH_PORT` 并同步修改公开地址。启动、更新和重建时使用相同的两个配置文件。
+
+```bash
+docker compose -f compose.yaml -f compose.push.yaml config --quiet
+docker compose -f compose.yaml -f compose.push.yaml up -d
+```
+
+- Docker 命令行在现有容器参数中追加 `-p 26549:26549/tcp` 和相应的环境变量。基础 Compose 默认只发布本机 HTTP 端口。
+- 放行所选 TCP 端口并设置必要的 NAT 转发。可使用四层 TCP 转发，代理的空闲超时建议大于 1290 秒。控制台和 API 的 HTTP 反向代理保持原配置。HTTP 出站代理不参与设备连接。
+- 只修改公开地址不会更新已经配对的客户端。建议使用稳定域名，迁移时保留旧地址到客户端切换完成。停用独立端口后已绑定通道仍会入箱，超过有效期的记录停止补发。需要暂停接收新任务时在控制台停用通道。
+
+接下来按[通道配置](providers.md#notifyrelay-客户端)配对。通过 `/metrics` 查看[在线与回执指标](operations.md#原生推送监控)。
+
 ## 反向代理（Nginx）
 
 使用 Nginx 终止 TLS。将以下示例中的域名、证书和私钥路径替换为实际值。静态资源使用独立缓存策略，管理端 SSE 事件流关闭缓冲。

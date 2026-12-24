@@ -1,0 +1,10 @@
+# 仅显式加载此文件时向宿主机发布明文 TCP 端口。
+services:
+  notifyrelay:
+    ports:
+      - "${NOTIFYRELAY_PUSH_PORT:-26549}:26549/tcp"
+    environment:
+      APP_PUSH_ENABLED: "${APP_PUSH_ENABLED:-false}"
+      APP_PUSH_BIND: "0.0.0.0:26549"
+      APP_PUSH_PUBLIC_ADDR: "${APP_PUSH_PUBLIC_ADDR:?请设置客户端可达的主机名和 TCP 端口}"
+      APP_PUSH_MAX_CONNECTIONS: "${APP_PUSH_MAX_CONNECTIONS:-2000}"

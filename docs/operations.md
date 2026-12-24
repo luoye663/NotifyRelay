@@ -33,6 +33,19 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 
 合并事务只计入 `complete`。由于每批大小不同，使用 `notifyrelay_deliveries_total` 的增长速率衡量吞吐量。
 
+## 原生推送监控
+
+| Prometheus 指标 | 含义 |
+|---|---|
+| `notifyrelay_push_online` | 当前认证成功的连接数 |
+| `notifyrelay_push_pending` | 未确认且仍有效的收件箱条数，查询失败返回 -1 |
+| `notifyrelay_push_ack_seconds` | 入箱至首次回执提交的耗时直方图，包括离线等待时间 |
+| `notifyrelay_push_events_total{event="…"}` | 按事件计数，包括 paired、reconnected、auth_failed、limited、accept_retry、heartbeat_timeout、connection_error、sync_push、keepalive_error |
+
+普通队列已清空但收件箱仍积压时，在通道「管理设备」中检查绑定和在线状态。集中重连导致 `limited` 增长时检查同一 NAT 出口的设备数、客户端退避和总连接上限。检查进程文件描述符限额，为 HTTP、数据库和日志留出余量。按服务端每个在线设备至少一个 TCP 文件描述符计算。
+
+数据库备份包含加密设备凭证，恢复时一并恢复匹配的 `master.key`。恢复旧备份可能恢复旧的绑定和未确认状态，重新开放端口前复核解绑记录。客户端须按投递 ID 去重。保留期清理会跳过仍有效且未确认的收件箱消息。
+
 ## 在线备份
 
 ```bash

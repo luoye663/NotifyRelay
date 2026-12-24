@@ -9,6 +9,10 @@
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
+| `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 开启独立的 NRP/1 明文 TCP 服务 |
+| `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 本机 TCP 监听地址，与 HTTP 分开 |
+| `APP_PUSH_PUBLIC_ADDR` | `--push-public-addr` | 空 | 启用后必填，写入二维码的客户端可达地址，如 `push.example.org:26549` |
+| `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
 | `APP_DATA_DIR` | `--data-dir` | `./data` | 数据库、备份和生成的主密钥所在目录，容器内为 `/data` |
 | `APP_LOG_LEVEL` | `--log-level` | `info` | 可选 `debug`、`info`、`warn`、`error` |
 | `APP_LOG_FORMAT` | `--log-format` | `json` | 结构化 JSON 日志 |

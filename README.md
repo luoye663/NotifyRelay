@@ -37,7 +37,7 @@ NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一�
 
 ## 核心功能
 
-- **多通道推送** — 支持 Telegram、SMTP 邮件、钉钉、飞书、企业微信和通用 Webhook，内置 Fake 通道供本地测试。
+- **多通道推送** — 支持 [NotifyRelay 原生客户端](docs/providers.md#notifyrelay-客户端)、Telegram、SMTP 邮件、钉钉、飞书、企业微信和通用 Webhook，内置 Fake 通道供本地测试。
 - **路由与模板** — 按来源、级别、标签等条件分发消息，在控制台预览模板、测试规则。
 - **摘要聚合** — 将同一时间窗口内的同类告警合并发送，减少重复通知。
 - **可靠投递** — 支持幂等接入、定时发送、通道限流、退避重试、熔断和死信重放。
@@ -122,6 +122,8 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/messages \
 | 文档 | 内容 |
 |---|---|
 | [系统架构](docs/architecture.md) | 存储设计、消息生命周期与队列调度 |
+| [原生推送方案](docs/native-push-plan.md) | 架构、可靠投递、心跳和[压测结果](docs/performance-results/native-push.md) |
+| [NRP/1 协议](docs/push-protocol.md) | TCP、Protobuf、扫码认证和[Android 开发交接](docs/android-client.md) |
 | [本地开发](docs/development.md) | 环境、构建、测试、SQLite 驱动与通道扩展 |
 | [前端开发](web/README.md) | React 控制台、开发代理和前端检查 |
 | [性能报告](docs/performance-report.md) | 吞吐量、延迟、资源消耗与故障恢复 |
