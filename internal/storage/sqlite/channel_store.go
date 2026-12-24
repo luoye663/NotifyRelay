@@ -82,6 +82,11 @@ func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configC
 
 func (s ChannelStore) SetEnabled(ctx context.Context, id string, enabled bool, now time.Time, audit channels.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		if enabled {
+			if err := requireDevice(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		result, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, boolInt(enabled), millis(now), id)
 		if err != nil {
 			return err
@@ -121,7 +126,7 @@ func (s ChannelStore) QueueSummary(ctx context.Context, id string) (channels.Que
 	return result, nil
 }
 
-func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, now time.Time, audit channels.Audit) (channels.DisableResult, error) {
+func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, revoke bool, now time.Time, audit channels.Audit) (channels.DisableResult, error) {
 	result := channels.DisableResult{Updated: true, PendingPolicy: pendingPolicy}
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		updated, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=0,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, millis(now), id)
@@ -136,6 +141,20 @@ func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, now
 			count(CASE WHEN kind<>'test' AND status='processing' THEN 1 END)
 			FROM deliveries WHERE channel_id=?`, id).Scan(&result.RetainedCount, &result.ProcessingCount); err != nil {
 			return err
+		}
+		// 撤销、停用、取消待发和审计必须在同一事务内完成，未绑定时回滚整个操作。
+		if revoke {
+			deleted, err := tx.ExecContext(ctx, "DELETE FROM push_devices WHERE channel_id=? AND paired_at_ms IS NOT NULL", id)
+			if err != nil {
+				return err
+			}
+			if n, _ := deleted.RowsAffected(); n != 1 {
+				return channels.ErrUnpaired
+			}
+		} else if pendingPolicy == "cancel" {
+			if _, err := tx.ExecContext(ctx, `UPDATE push_inbox SET cancelled=1 WHERE device_id=(SELECT id FROM push_devices WHERE channel_id=?) AND cancelled=0 AND ack_ms IS NULL AND delivery_id IN (SELECT id FROM deliveries WHERE channel_id=? AND kind<>'test')`, id, id); err != nil {
+				return err
+			}
 		}
 		if pendingPolicy == "cancel" && result.RetainedCount > 0 {
 			rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code='CHANNEL_DISABLED',last_error_message='channel disabled by administrator',updated_at_ms=? WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry') RETURNING id`, millis(now), millis(now), id)
@@ -232,6 +251,11 @@ func (s ChannelStore) CreateTest(ctx context.Context, item channels.TestEntry, a
 		} else if archived.Valid {
 			return channels.ErrArchived
 		}
+		if item.ProviderType == "notifyrelay" {
+			if err := requireDevice(ctx, tx, item.ChannelID); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO messages(id,request_id,source,title,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'routed',?,?,?)`, item.MessageID, item.RequestID, "system:channel_test", "NotifyRelay test", "Channel test delivery", millis(item.CreatedAt), millis(item.CreatedAt), millis(item.CreatedAt))
 		if err != nil {
 			return err
@@ -285,4 +309,17 @@ func insertChannelAudit(ctx context.Context, tx *sql.Tx, item channels.Audit) er
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,?,'channel',?,?,?,?,?)`, item.ID, nullString(item.ActorID), item.Action, nullString(item.ResourceID), nullString(item.RequestID), nullString(item.IPAddress), string(summary), millis(item.CreatedAt))
 	return err
+}
+
+// 在写事务内确认绑定，防止启用或测试与管理员解绑并发。
+func requireDevice(ctx context.Context, tx *sql.Tx, channel string) error {
+	var missing bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channels c WHERE c.id=? AND c.provider_type='notifyrelay' AND c.archived_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM push_devices WHERE channel_id=c.id AND paired_at_ms IS NOT NULL))`, channel).Scan(&missing)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return channels.ErrUnpaired
+	}
+	return nil
 }

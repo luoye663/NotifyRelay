@@ -1,0 +1,62 @@
+syntax = "proto3";
+package notifyrelay.push.v1;
+option go_package = "github.com/luoye663/NotifyRelay/internal/push/pb";
+option java_package = "com.notifyrelay.push.v1";
+option java_multiple_files = true;
+option java_outer_classname = "PushProtocol";
+
+// 消息类型由帧头指定，PING 和 PONG 不带正文。
+message Hello {
+  string device_id = 1;
+  bytes client_nonce = 2;
+  bytes pairing_salt = 3; // 仅首次配对提供，重连必须为空。
+}
+message Challenge { bytes server_nonce = 1; }
+message Auth {
+  string name = 1;
+  string os = 2;
+  string version = 3;
+  string network = 4;
+  uint32 heartbeat_seconds = 5;
+}
+message Config {
+  uint32 heartbeat_seconds = 1;
+  uint32 min_seconds = 2;
+  uint32 max_seconds = 3;
+  uint32 grace_seconds = 4;
+  uint32 timeout_seconds = 5;
+  uint32 window = 6;
+}
+message AuthOk {
+  string device_id = 1;
+  Config config = 2;
+}
+enum Format { TEXT = 0; MARKDOWN = 1; }
+enum Level { INFO = 0; DEBUG = 1; SUCCESS = 2; WARNING = 3; ERROR = 4; CRITICAL = 5; }
+message Action {
+  enum Kind { DETAIL = 0; URL = 1; APP = 2; }
+  Kind kind = 1;
+  string target = 2;
+}
+message Push {
+  string delivery_id = 1;
+  string message_id = 2;
+  uint64 sequence = 3;
+  string title = 4;
+  string body = 5;
+  Format format = 6;
+  Level level = 7;
+  string source = 8;
+  repeated string tags = 9;
+  int64 created_at = 10;
+  int64 expires_at = 11;
+  Action action = 12;
+  int64 enqueued_at = 13;
+}
+// ACK 和 READ 均使用明确的 ID 列表，不用高水位跳过尚未确认的消息。
+message Receipt { repeated string delivery_ids = 1; }
+message ReceiptOk { uint64 request_sequence = 1; }
+message Sync {}
+message SyncEnd { uint64 last_sequence = 1; }
+message Disconnect { string reason = 1; uint32 retry_after_seconds = 2; }
+message Error { string code = 1; }

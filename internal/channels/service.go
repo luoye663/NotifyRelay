@@ -20,6 +20,7 @@ import (
 )
 
 var (
+	ErrUnpaired          = errors.New("device not paired")
 	ErrNotFound          = errors.New("channel not found")
 	ErrArchived          = errors.New("channel is archived")
 	ErrProviderImmutable = errors.New("provider type is immutable")
@@ -118,7 +119,7 @@ type Store interface {
 	Update(context.Context, Channel, bool, Audit) error
 	SetEnabled(context.Context, string, bool, time.Time, Audit) error
 	QueueSummary(context.Context, string) (QueueSummary, error)
-	Disable(context.Context, string, string, time.Time, Audit) (DisableResult, error)
+	Disable(context.Context, string, string, bool, time.Time, Audit) (DisableResult, error)
 	Archive(context.Context, string, time.Time, Audit) error
 	CreateTest(context.Context, TestEntry, Audit) error
 }
@@ -131,10 +132,21 @@ type Service struct {
 	ids            ids.Generator
 	onChange       func(context.Context) error
 	onTestEnqueued func(string)
+	onStateChange  func(id, state string)
 }
 
 func (s *Service) SetOnChange(callback func(context.Context) error) { s.onChange = callback }
 func (s *Service) SetOnTestEnqueued(callback func(string))          { s.onTestEnqueued = callback }
+func (s *Service) SetOnStateChange(callback func(id, state string)) { s.onStateChange = callback }
+
+func (s *Service) stateChanged(ctx context.Context, id, state string) error {
+	// 数据已提交，先同步在线连接，即使后续路由重载失败也必须让旧会话失效。
+	if s.onStateChange != nil {
+		s.onStateChange(id, state)
+	}
+	return s.changed(ctx)
+}
+
 func (s *Service) changed(ctx context.Context) error {
 	if s.onChange != nil {
 		return s.onChange(ctx)
@@ -339,12 +351,29 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput, acto
 }
 
 func (s *Service) Enable(ctx context.Context, id string, actor Actor) error {
-	return s.setEnabled(ctx, id, true, actor)
+	now := s.clock.Now()
+	audit, err := s.audit(actor, "channel.enable", id, []string{"enabled"}, now)
+	if err != nil {
+		return err
+	}
+	if err := s.store.SetEnabled(ctx, id, true, now, audit); err != nil {
+		return err
+	}
+	return s.stateChanged(ctx, id, "enabled")
 }
 func (s *Service) QueueSummary(ctx context.Context, id string) (QueueSummary, error) {
 	return s.store.QueueSummary(ctx, id)
 }
 func (s *Service) Disable(ctx context.Context, id, pendingPolicy string, actor Actor) (DisableResult, error) {
+	return s.disable(ctx, id, pendingPolicy, false, actor)
+}
+
+func (s *Service) RevokeDevice(ctx context.Context, id string, actor Actor) error {
+	_, err := s.disable(ctx, id, "cancel", true, actor)
+	return err
+}
+
+func (s *Service) disable(ctx context.Context, id, pendingPolicy string, revoke bool, actor Actor) (DisableResult, error) {
 	if pendingPolicy == "" {
 		pendingPolicy = "cancel"
 	}
@@ -352,33 +381,22 @@ func (s *Service) Disable(ctx context.Context, id, pendingPolicy string, actor A
 		return DisableResult{}, ErrInvalid
 	}
 	now := s.clock.Now()
-	audit, err := s.audit(actor, "channel.disable", id, []string{"enabled", "pending_policy"}, now)
+	action, state := "channel.disable", "disabled"
+	if revoke {
+		action, state = "push.revoke", "revoke"
+	}
+	audit, err := s.audit(actor, action, id, []string{"enabled", "pending_policy"}, now)
 	if err != nil {
 		return DisableResult{}, err
 	}
-	result, err := s.store.Disable(ctx, id, pendingPolicy, now, audit)
+	result, err := s.store.Disable(ctx, id, pendingPolicy, revoke, now, audit)
 	if err != nil {
 		return DisableResult{}, err
 	}
-	if err := s.changed(ctx); err != nil {
+	if err := s.stateChanged(ctx, id, state); err != nil {
 		return DisableResult{}, err
 	}
 	return result, nil
-}
-func (s *Service) setEnabled(ctx context.Context, id string, enabled bool, actor Actor) error {
-	now := s.clock.Now()
-	action := "channel.disable"
-	if enabled {
-		action = "channel.enable"
-	}
-	audit, err := s.audit(actor, action, id, []string{"enabled"}, now)
-	if err != nil {
-		return err
-	}
-	if err := s.store.SetEnabled(ctx, id, enabled, now, audit); err != nil {
-		return err
-	}
-	return s.changed(ctx)
 }
 
 func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
@@ -390,7 +408,7 @@ func (s *Service) Archive(ctx context.Context, id string, actor Actor) error {
 	if err := s.store.Archive(ctx, id, now, audit); err != nil {
 		return err
 	}
-	return s.changed(ctx)
+	return s.stateChanged(ctx, id, "revoke")
 }
 
 func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, error) {
@@ -453,14 +471,16 @@ func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, err
 	}
 	now := s.clock.Now()
 	payload := `{"stage":5,"title":"NotifyRelay test","content":"Channel test delivery"}`
-	if item.ProviderType == "generic_webhook" || item.ProviderType == "telegram" || item.ProviderType == "smtp" || item.ProviderType == "dingtalk_robot" || item.ProviderType == "feishu_robot" || item.ProviderType == "wecom_robot" {
+	if item.ProviderType == "notifyrelay" || item.ProviderType == "generic_webhook" || item.ProviderType == "telegram" || item.ProviderType == "smtp" || item.ProviderType == "dingtalk_robot" || item.ProviderType == "feishu_robot" || item.ProviderType == "wecom_robot" {
 		provider, providerErr := s.providers.Provider(item.ProviderType)
 		if providerErr != nil {
 			return "", providerErr
 		}
 		format := "json"
 		body := payload
-		if item.ProviderType == "smtp" {
+		if item.ProviderType == "notifyrelay" {
+			format, body = "text", "Channel test delivery"
+		} else if item.ProviderType == "smtp" {
 			format, body = "text", "Channel test delivery"
 			if sendHTML, _ := item.Config["send_html"].(bool); sendHTML {
 				format, body = "html", "<p>Channel test delivery</p>"

@@ -25,6 +25,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/templates"
@@ -36,6 +37,7 @@ type Config struct {
 	SetupToken   string
 }
 type Handler struct {
+	push         *push.Service
 	auth         *auth.Service
 	channels     *channels.Service
 	providers    *providers.Registry
@@ -58,6 +60,7 @@ type turnstileVerifier interface {
 	Verify(context.Context, string, string, string, string, string) (bool, error)
 }
 type Dependencies struct {
+	Push        *push.Service
 	Routes      *routing.Service
 	Queue       *queue.Service
 	Digests     *digest.Service
@@ -72,6 +75,7 @@ type sessionKey struct{}
 func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) *Handler {
 	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config, turnstile: turnstile.New(), sseBySession: map[string]int{}, sseHeartbeat: 20 * time.Second}
 	if len(dependencies) > 0 {
+		handler.push = dependencies[0].Push
 		handler.routes = dependencies[0].Routes
 		handler.queue = dependencies[0].Queue
 		handler.digests = dependencies[0].Digests
@@ -104,6 +108,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/provider-types/{type}", h.providerType)
 		r.Get("/channels", h.listChannels)
 		r.Get("/channels/{id}", h.getChannel)
+		if h.push != nil {
+			r.Get("/channels/{id}/device", h.device)
+		}
 		r.Get("/channels/{id}/health", h.channelHealth)
 		r.Get("/channels/{id}/queue-summary", h.channelQueueSummary)
 		r.Get("/templates", h.listTemplates)
@@ -150,6 +157,9 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/api-tokens/{id}/revoke", h.revokeToken)
 			r.Delete("/api-tokens/{id}", h.deleteToken)
 			r.Post("/channels", h.createChannel)
+			if h.push != nil {
+				r.Post("/channels/{id}/device/{action}", h.device)
+			}
 			r.Put("/channels/{id}", h.updateChannel)
 			r.Post("/channels/{id}/enable", h.enableChannel)
 			r.Post("/channels/{id}/disable", h.disableChannel)

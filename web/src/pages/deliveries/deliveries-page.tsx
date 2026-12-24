@@ -41,6 +41,13 @@ import {
 } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 
+const DEVICE_STATES = {
+  read: "已读",
+  received: "已接收",
+  cancelled: "已取消",
+  expired: "已过期",
+  enqueued: "已入箱",
+} as const;
 const STATUSES = [
   "pending",
   "processing",
@@ -202,7 +209,11 @@ export function DeliveriesPage({
         const currentSelected = selectedRef.current;
         if (
           currentSelected &&
-          ["pending", "processing", "retry"].includes(currentSelected.status)
+          (["pending", "processing", "retry"].includes(
+            currentSelected.status,
+          ) ||
+            currentSelected.device_status === "enqueued" ||
+            currentSelected.device_status === "received")
         ) {
           const detail = await deliveryAPI.get(
             currentSelected.id,
@@ -701,6 +712,11 @@ export function DeliveriesPage({
                     </td>
                     <td className="px-4 py-3">
                       <StatusBadge status={item.status} />
+                      {item.device_status && (
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          设备 · {DEVICE_STATES[item.device_status]}
+                        </span>
+                      )}
                     </td>
                     <td className="max-w-[220px] px-4 py-3">
                       <p className="font-mono text-xs font-medium text-foreground">
@@ -838,6 +854,11 @@ export function DeliveriesPage({
                     <dt className="text-muted-foreground">状态</dt>
                     <dd className="mt-1">
                       <StatusBadge status={selected.status} />
+                      {selected.device_status && (
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          设备 · {DEVICE_STATES[selected.device_status]}
+                        </span>
+                      )}
                     </dd>
                   </div>
                   <div>

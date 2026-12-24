@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
 	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/push"
 )
 
 func queryInt64(r *http.Request, key string) (int64, error) {
@@ -131,31 +132,57 @@ func (h *Handler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, http.StatusOK, page)
 }
+
+// 监听地址由部署参数决定，运行状态来自当前进程。两者不接受客户端覆盖。
+type settingsView struct {
+	management.Settings
+	PushBind      string `json:"push_bind"`
+	PushListening bool   `json:"push_listening"`
+}
+
+func (h *Handler) settingsView(item management.Settings) settingsView {
+	view := settingsView{Settings: item.Public()}
+	if h.push != nil {
+		view.PushBind, view.PushListening = h.push.Bind(), h.push.Enabled()
+	}
+	return view
+}
+
 func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 	item, err := h.management.Settings(r.Context())
 	if err != nil {
 		managementError(w, r, err)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, item.Public())
+	response.JSON(w, r, http.StatusOK, h.settingsView(item))
 }
 func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
-	var item management.Settings
+	// 旧控制台保存其他设置时不会提交推送字段，沿用现值以免意外停服。
+	current, err := h.management.Settings(r.Context())
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	item := settingsView{Settings: management.Settings{PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr}}
 	if !decode(w, r, &item) {
 		return
 	}
 	session := currentSession(r)
 	client := h.client(r)
-	updated, err := h.management.UpdateSettings(r.Context(), item, management.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress})
+	updated, err := h.management.UpdateSettings(r.Context(), item.Settings, management.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress})
 	if err != nil {
 		managementError(w, r, err)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, updated.Public())
+	response.JSON(w, r, http.StatusOK, h.settingsView(updated))
 }
 
 func managementError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, management.ErrPushAddress):
+		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_ADDRESS", "请填写手机可达的推送地址，例如 push.example.org:26549，不含协议和路径")
+	case errors.Is(err, push.ErrListen):
+		apiError(w, r, http.StatusConflict, "PUSH_BIND_FAILED", "无法启动推送监听，请检查绑定地址和端口占用。设置未保存")
 	case errors.Is(err, management.ErrInvalid):
 		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "查询或设置参数不合法")
 	case errors.Is(err, management.ErrNotFound):

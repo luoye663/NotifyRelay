@@ -1,0 +1,186 @@
+package push
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"time"
+
+	"github.com/luoye663/NotifyRelay/internal/channels"
+	"github.com/luoye663/NotifyRelay/internal/push/pb"
+	"github.com/luoye663/NotifyRelay/internal/push/wire"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+)
+
+var ErrState = errors.New("device state conflict")
+var encoding = base64.RawURLEncoding
+
+type Pairing struct {
+	Version  int    `json:"version"`
+	Address  string `json:"address"`
+	DeviceID string `json:"device_id"`
+	Secret   string `json:"secret"`
+	Expires  int64  `json:"expires_at"`
+}
+
+type Status struct {
+	Enabled   bool   `json:"enabled"`
+	Paired    bool   `json:"paired"`
+	Online    bool   `json:"online"`
+	Name      string `json:"name"`
+	OS        string `json:"os"`
+	Version   string `json:"version"`
+	Network   string `json:"network"`
+	Heartbeat int64  `json:"heartbeat_seconds"`
+	Last      int64  `json:"last_activity"`
+	Pending   int    `json:"pending"`
+	PairUntil int64  `json:"pair_until"`
+}
+
+func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
+	st := Status{Enabled: s.Enabled()}
+	var id string
+	err := s.db.Read.QueryRowContext(ctx, `SELECT coalesce(p.id,''),p.paired_at_ms IS NOT NULL,coalesce(p.name,''),coalesce(p.os,''),coalesce(p.version,''),coalesce(p.pair_until_ms,0),
+ (SELECT count(*) FROM push_inbox WHERE device_id=p.id AND cancelled=0 AND ack_ms IS NULL AND expires_ms>?)
+ FROM channels c LEFT JOIN push_devices p ON p.channel_id=c.id WHERE c.id=? AND c.provider_type='notifyrelay' AND c.archived_at_ms IS NULL`, time.Now().UnixMilli(), channel).Scan(&id, &st.Paired, &st.Name, &st.OS, &st.Version, &st.PairUntil, &st.Pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, ErrState
+	}
+	if err != nil {
+		return st, err
+	}
+	if c := s.find(channel); c != nil && c.device == id {
+		st.Online = true
+		st.Last = c.last.Load()
+		st.Network = c.auth.Network
+		st.Name, st.OS, st.Version = c.auth.Name, c.auth.Os, c.auth.Version
+		st.Heartbeat = c.heartbeat.Load()
+	}
+	return st, nil
+}
+
+func audit(ctx context.Context, tx *sql.Tx, channel, action string, actor channels.Actor) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,?,'channel',?,?,?,?)`, actor.ID, "push."+action, channel, actor.RequestID, actor.IPAddress, time.Now().UnixMilli())
+	return err
+}
+
+func (s *Service) seal(id string, key []byte) (secrets.Ciphertext, error) {
+	return s.secrets.Encrypt(map[string]string{"key": encoding.EncodeToString(key)}, []byte("notifyrelay:push:"+id))
+}
+
+func (s *Service) Pair(ctx context.Context, channel string, actor channels.Actor) (Pairing, error) {
+	// 签发二维码与切换地址互斥，不能在关闭后发出仍指向旧地址的配对码。
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	if !s.cfg.Enabled {
+		return Pairing{}, ErrState
+	}
+	seed := make([]byte, 32)
+	rand.Read(seed)
+	id := rand.Text()
+	p := Pairing{1, s.cfg.PublicAddr, id, encoding.EncodeToString(seed), time.Now().Add(5 * time.Minute).UnixMilli()}
+	sealed, err := s.seal(id, seed)
+	if err != nil {
+		return Pairing{}, err
+	}
+	err = storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO push_devices(id,channel_id,cipher_version,nonce,ciphertext,pair_until_ms)
+   SELECT ?,id,?,?,?,? FROM channels WHERE id=? AND provider_type='notifyrelay' AND archived_at_ms IS NULL
+   ON CONFLICT(channel_id) DO UPDATE SET id=excluded.id,cipher_version=excluded.cipher_version,nonce=excluded.nonce,ciphertext=excluded.ciphertext,pair_until_ms=excluded.pair_until_ms
+   WHERE push_devices.paired_at_ms IS NULL`, id, sealed.Version, sealed.Nonce, sealed.Ciphertext, p.Expires, channel)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return ErrState
+		}
+		return audit(ctx, tx, channel, "pair", actor)
+	})
+	if err != nil {
+		return Pairing{}, err
+	}
+	return p, nil
+}
+
+func (s *Service) Manage(ctx context.Context, channel, action string, actor channels.Actor) error {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	err := storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
+		var query string
+		switch action {
+		case "cancel":
+			query = "DELETE FROM push_devices WHERE channel_id=? AND pair_until_ms IS NOT NULL"
+		case "disconnect":
+			if s.find(channel) == nil {
+				return ErrState
+			}
+			return audit(ctx, tx, channel, action, actor)
+		default:
+			return ErrState
+		}
+		res, err := tx.ExecContext(ctx, query, channel)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrState
+		}
+		return audit(ctx, tx, channel, action, actor)
+	})
+	if err == nil && action != "cancel" {
+		s.drop(channel, action)
+	}
+	return err
+}
+
+func (s *Service) credential(ctx context.Context, h *pb.Hello) (string, []byte, error) {
+	var channel string
+	var sealed secrets.Ciphertext
+	var until sql.NullInt64
+	err := s.db.Read.QueryRowContext(ctx, `SELECT channel_id,cipher_version,nonce,ciphertext,pair_until_ms FROM push_devices WHERE id=?`, h.DeviceId).Scan(&channel, &sealed.Version, &sealed.Nonce, &sealed.Ciphertext, &until)
+	if err != nil {
+		return "", nil, err
+	}
+	if (until.Valid && (until.Int64 <= time.Now().UnixMilli() || len(h.PairingSalt) != 32)) || (!until.Valid && len(h.PairingSalt) > 0) {
+		return "", nil, ErrState
+	}
+	values, err := s.secrets.Decrypt(sealed, []byte("notifyrelay:push:"+h.DeviceId))
+	if err != nil {
+		return "", nil, err
+	}
+	key, err := encoding.DecodeString(values["key"])
+	if err != nil || len(key) != 32 {
+		return "", nil, ErrState
+	}
+	if until.Valid {
+		key = wire.DeviceKey(key, h.PairingSalt)
+	}
+	return channel, key, nil
+}
+
+// 挑战期间允许管理员撤销或重发二维码，认证通过后再原子检查一次当前绑定。
+func (s *Service) activate(ctx context.Context, c *session, key []byte, pair bool) error {
+	if pair {
+		sealed, err := s.seal(c.device, key)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UnixMilli()
+		result, err := s.db.Write.ExecContext(ctx, `UPDATE push_devices SET paired_at_ms=?,pair_until_ms=NULL,cipher_version=?,nonce=?,ciphertext=?,name=?,os=?,version=? WHERE id=? AND pair_until_ms>?`, now, sealed.Version, sealed.Nonce, sealed.Ciphertext, c.auth.Name, c.auth.Os, c.auth.Version, c.device, now)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return ErrState
+		}
+	} else {
+		var found int
+		if err := s.db.Read.QueryRowContext(ctx, "SELECT 1 FROM push_devices WHERE id=? AND paired_at_ms IS NOT NULL", c.device).Scan(&found); err != nil {
+			return err
+		}
+	}
+	return nil
+}

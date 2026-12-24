@@ -271,7 +271,7 @@ func (s *Service) Delete(ctx context.Context, id string, actor Actor) error {
 	return s.changed(ctx)
 }
 func (s *Service) Preview(ctx context.Context, providerType string, draft Draft, message TemplateMessage) (PreviewResult, error) {
-	if err := s.validateProviderFormat(providerType, draft.Format); err != nil {
+	if err := s.validateProviderDraft(providerType, draft); err != nil {
 		return PreviewResult{}, err
 	}
 	var output providers.TemplateOutput
@@ -326,7 +326,7 @@ func (s *Service) prepare(input Input) (Template, error) {
 	if name == "" || len(name) > 128 || input.Draft.BodyTemplate == "" {
 		return Template{}, ErrInvalid
 	}
-	if err := s.validateProviderFormat(input.ProviderType, input.Draft.Format); err != nil {
+	if err := s.validateProviderDraft(input.ProviderType, input.Draft); err != nil {
 		return Template{}, err
 	}
 	if err := s.validateVariableDefinitions(input.ProviderType, input.Draft); err != nil {
@@ -397,7 +397,8 @@ func (s *Service) validateVariableDefinitions(providerType string, draft Draft) 
 }
 
 func renderFailure(err error) error { return fmt.Errorf("%w: %v", ErrRender, err) }
-func (s *Service) validateProviderFormat(providerType, format string) error {
+func (s *Service) validateProviderDraft(providerType string, draft Draft) error {
+	format := draft.Format
 	if providerType == "digest" {
 		if format != "digest" {
 			return ErrInvalid
@@ -407,6 +408,12 @@ func (s *Service) validateProviderFormat(providerType, format string) error {
 	provider, err := s.providers.Provider(providerType)
 	if err != nil {
 		return ErrInvalid
+	}
+	// 预览和保存使用同一套通道专属校验，避免无效点击动作进入正式路由。
+	if validator, ok := provider.(interface{ ValidateTemplate(Draft) error }); ok {
+		if err := validator.ValidateTemplate(draft); err != nil {
+			return renderFailure(err)
+		}
 	}
 	for _, allowed := range provider.Definition().SupportedFormats {
 		if format == allowed || format == "markdown_v2" && allowed == "markdown" || providerType == "feishu_robot" && (format == "post" || format == "card") {
@@ -467,7 +474,7 @@ func outputLimit(provider string) int {
 		return 30000
 	case "generic_webhook":
 		return 256 << 10
-	case "smtp":
+	case "smtp", "notifyrelay":
 		return HardOutputBytes
 	default:
 		return 64 << 10

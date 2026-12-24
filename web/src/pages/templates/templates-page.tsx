@@ -1062,6 +1062,7 @@ export function TemplatesPage() {
                         setDraft((prev) => ({
                           ...prev,
                           provider_type: nextProvider,
+                          extra_template_fields: {},
                           format: nextFormats.includes(prev.format)
                             ? prev.format
                             : (nextFormats[0] ?? "text"),
@@ -1162,6 +1163,66 @@ export function TemplatesPage() {
                       }
                     />
                   </div>
+                  {draft.provider_type === "notifyrelay" && (
+                    <>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="push-action">点击通知时</Label>
+                        <NativeSelect
+                          id="push-action"
+                          disabled={isBuiltinPreview}
+                          value={draft.extra_template_fields.action || "detail"}
+                          onChange={(e) => {
+                            const action = e.target.value;
+                            setDraft((p) => ({
+                              ...p,
+                              extra_template_fields: {
+                                action,
+                                target: action === "url" ? "{{ .URL }}" : "",
+                              },
+                            }));
+                          }}
+                        >
+                          <option value="detail">查看消息详情</option>
+                          <option value="url">打开链接</option>
+                          <option value="app">启动应用</option>
+                        </NativeSelect>
+                      </div>
+                      {["url", "app"].includes(
+                        draft.extra_template_fields.action,
+                      ) && (
+                        <div className="space-y-1.5">
+                          <Label htmlFor="push-target">
+                            {draft.extra_template_fields.action === "app"
+                              ? "Android 应用包名"
+                              : "HTTP / HTTPS 链接模板"}
+                          </Label>
+                          <Input
+                            id="push-target"
+                            readOnly={isBuiltinPreview}
+                            required
+                            placeholder={
+                              draft.extra_template_fields.action === "app"
+                                ? "com.example.app"
+                                : "{{ .URL }}"
+                            }
+                            value={draft.extra_template_fields.target ?? ""}
+                            onChange={(e) =>
+                              setDraft((p) => ({
+                                ...p,
+                                extra_template_fields: {
+                                  ...p.extra_template_fields,
+                                  target: e.target.value,
+                                },
+                              }))
+                            }
+                          />
+                          <p className="text-xs text-muted-foreground">
+                            目标不可用时，客户端显示消息详情。
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  )}
                   <div className="space-y-1.5">
                     <Label htmlFor="tpl-body">正文模板 *</Label>
                     <Textarea
@@ -1606,6 +1667,9 @@ export function TemplatesPage() {
 
                   <ErrorAlert message={previewError} />
 
+                  {draft.provider_type === "notifyrelay" && preview && (
+                    <ActionPreview payload={preview.payload} />
+                  )}
                   {preview?.warning && (
                     <Badge
                       variant="warning"
@@ -1636,5 +1700,20 @@ export function TemplatesPage() {
         </div>
       )}
     </section>
+  );
+}
+
+function ActionPreview({ payload }: { payload: unknown }) {
+  const action = (payload as { action?: { kind?: number; target?: string } })
+    ?.action;
+  return (
+    <p className="rounded-md bg-muted p-3 text-xs break-all">
+      点击通知将
+      {action?.kind === 1
+        ? "打开链接 " + action.target
+        : action?.kind === 2
+          ? "启动应用 " + action.target
+          : "查看消息详情"}
+    </p>
   );
 }

@@ -1,6 +1,6 @@
 # 本地开发
 
-[返回首页](../README.md) · [架构设计](architecture.md) · [前端开发](../web/README.md) · [发布流程](release-workflow.md)
+[返回首页](../README.md) · [架构设计](architecture.md) · [前端开发](../web/README.md) · [WSL 真机调试](wsl-adb.md) · [发布流程](release-workflow.md)
 
 ## 环境与启动
 
@@ -31,6 +31,18 @@ make test-race   # Go 竞态检测测试
 make check       # 执行全部提交前检查（含前端构建）
 make build       # 构建带内嵌前端资源的发布二进制与校验和
 ```
+
+## 原生推送联调
+
+常规构建直接使用仓库中的 Go 类型。修改 [push.proto](../api/push/v1/push.proto) 后，用 protoc 32.1 和 protoc-gen-go v1.36.8 重新生成并提交 `internal/push/pb/push.pb.go`。变更帧类型或字段时同步更新[协议文档](push-protocol.md)、[测试向量](../testdata/push/v1.json)和[客户端开发指南](android-client.md)。
+
+```bash
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.8
+PATH="$(go env GOPATH)/bin:$PATH" make generate-push
+APP_PUSH_BIND=127.0.0.1:26549 make run-api
+```
+
+在另一终端用 `make run-web` 打开控制台。在「系统设置 → 服务端推送端口」填入 `127.0.0.1:26549` 并启用，适用于同机或 [ADB 反向转发](wsl-adb.md)。执行 `make build` 可得到 [notifypush](push-protocol.md#7-联调与互操作) 联调工具。真机需使用手机可访问的监听地址和公开地址。长时间负载测试仅在显式指定时执行，见[复现命令与数据](performance-results/native-push.md)。
 
 ## SQLite 驱动选择
 

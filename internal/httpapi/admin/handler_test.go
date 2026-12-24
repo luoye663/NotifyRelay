@@ -20,7 +20,9 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	appmiddleware "github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
 	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
@@ -72,7 +74,8 @@ func testHandler(t *testing.T, config Config) http.Handler {
 		}
 		return time.Duration(settings.TokenRevealTTLSeconds) * time.Second
 	})
-	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService, Management: managementService}).Routes()))
+	devices := push.New(database, manager, push.Options{Enabled: true, PublicAddr: "push.example.org:26549"}, observability.NewMetrics().Registry, logger)
+	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService, Management: managementService, Push: devices}).Routes()))
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -624,4 +627,51 @@ func TestAuthEndpointsReturnBuildInfo(t *testing.T) {
 		t.Fatalf("/auth/login status = %d body=%s", loginResp.Code, loginResp.Body.String())
 	}
 	assertBuildInfo(t, loginResp.Body.Bytes(), "login")
+}
+
+func TestPairingRequiresSingleUseReauthAndHidesSeed(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	const remote = "127.0.0.1:1234"
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, remote, nil)
+	var body struct {
+		Data struct {
+			CSRF              string `json:"csrf_token"`
+			ID, Token, Secret string
+		}
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String()}
+	post := func(path, input string, expected int) *httptest.ResponseRecorder {
+		t.Helper()
+		result := request(handler, http.MethodPost, path, input, remote, headers)
+		if result.Code != expected {
+			t.Fatalf("%s: %d want %d", path, result.Code, expected)
+		}
+		if err := json.Unmarshal(result.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	post("/channels/test/device/pair", "{}", http.StatusForbidden)
+	headers["X-CSRF-Token"] = body.Data.CSRF
+	post("/channels", `{"name":"device","provider_type":"notifyrelay","config":{}}`, http.StatusCreated)
+	path := "/channels/" + body.Data.ID + "/device"
+	post(path+"/pair", "{}", http.StatusForbidden)
+	post("/auth/re-auth", `{"password":"correct horse battery"}`, http.StatusOK)
+	headers["X-Reauth-Token"] = body.Data.Token
+	pair := post(path+"/pair", "{}", http.StatusOK)
+	if pair.Header().Get("Cache-Control") != "no-store" || len(body.Data.Secret) != 43 {
+		t.Fatal("invalid QR response or cache policy")
+	}
+	seed := body.Data.Secret
+	post(path+"/pair", "{}", http.StatusForbidden)
+	post(path+"/revoke", "{}", http.StatusForbidden)
+	status := request(handler, http.MethodGet, path, "", remote, headers)
+	if status.Code != 200 || strings.Contains(status.Body.String(), seed) || strings.Contains(status.Body.String(), `"secret"`) || !strings.Contains(status.Body.String(), `"paired":false`) {
+		t.Fatal("unexpected device status or exposed pairing secret")
+	}
+	post(path+"/cancel", "{}", http.StatusOK)
+	post(path+"/cancel", "{}", http.StatusConflict)
 }

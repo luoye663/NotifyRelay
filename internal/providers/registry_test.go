@@ -17,10 +17,10 @@ func TestBuiltinsHaveCompleteDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := registry.Definitions()
-	if len(definitions) != 7 {
+	if len(definitions) != 8 {
 		t.Fatalf("definition count = %d", len(definitions))
 	}
-	expected := map[string]bool{"telegram": false, "smtp": false, "dingtalk_robot": false, "feishu_robot": false, "wecom_robot": false, "generic_webhook": false, "fake": false}
+	expected := map[string]bool{"notifyrelay": false, "telegram": false, "smtp": false, "dingtalk_robot": false, "feishu_robot": false, "wecom_robot": false, "generic_webhook": false, "fake": false}
 	for _, definition := range definitions {
 		if _, ok := expected[definition.Type]; !ok {
 			t.Fatalf("unexpected provider %q", definition.Type)

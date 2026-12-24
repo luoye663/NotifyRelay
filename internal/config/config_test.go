@@ -120,3 +120,39 @@ func TestRemovedProxyEnvironmentIsIgnoredAndFlagsAreRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestPushConfiguration(t *testing.T) {
+	defaults, err := Load(nil, nil, io.Discard)
+	if err != nil || defaults.Push.Enabled || defaults.Push.MaxConnections != 2000 || defaults.Push.Bind != "0.0.0.0:26549" {
+		t.Fatalf("defaults=%+v err=%v", defaults.Push, err)
+	}
+	env := map[string]string{"APP_PUSH_ENABLED": "true", "APP_PUSH_PUBLIC_ADDR": "example.com:26549", "APP_PUSH_MAX_CONNECTIONS": "128"}
+	lookup := func(key string) (string, bool) { val, ok := env[key]; return val, ok }
+	cfg, err := Load([]string{"--push-bind", "[::1]:26550", "--push-max-connections", "64"}, lookup, io.Discard)
+	if err != nil || !cfg.Push.Enabled || cfg.Push.Bind != "[::1]:26550" || cfg.Push.PublicAddr != "example.com:26549" || cfg.Push.MaxConnections != 64 {
+		t.Fatalf("effective config=%+v err=%v", cfg.Push, err)
+	}
+	for _, args := range [][]string{{"--push-public-addr="}, {"--push-public-addr=0.0.0.0:1"}, {"--push-public-addr=http://host:77"}, {"--push-max-connections=0"}, {"--push-bind=:65536"}} {
+		if _, err := Load(args, lookup, io.Discard); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
+func TestPushAddressMatchesMobileEndpoint(t *testing.T) {
+	for _, addr := range []string{"relay.internal:26549", "localhost:80", "127.0.0.1:1", "[2001:db8::1]:65535"} {
+		if !ValidPushAddress(addr, true) {
+			t.Errorf("valid address rejected: %s", addr)
+		}
+	}
+	for _, addr := range []string{"", ":26549", "0.0.0.0:1", "[::]:1", "tcp://example.org:123", "foo@bar:1", "a..b:1", "foo:0", "bad:65536", "a:1/x", "host:-1", "host:000001", "x:1?foo", "fe80::1:80", "[not-ip]:80", "example.org:abc"} {
+		if ValidPushAddress(addr, true) {
+			t.Errorf("invalid public address accepted: %s", addr)
+		}
+	}
+	for _, args := range [][]string{{"--push-bind", "127.0.0.1:0"}, {"--push-max-connections", "0"}} {
+		if _, err := Load(args, nil, io.Discard); err == nil {
+			t.Errorf("invalid listener default accepted while disabled: %v", args)
+		}
+	}
+}

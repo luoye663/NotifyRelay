@@ -239,12 +239,14 @@ ORDER BY b.updated_at_ms,b.id LIMIT 1000)`, deadBefore, completedBefore)
 			result, execErr := tx.ExecContext(ctx, `DELETE FROM messages WHERE id IN (
 SELECT m.id FROM messages m
 WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status IN ('pending','retry','processing'))
+  AND NOT EXISTS (SELECT 1 FROM deliveries d JOIN push_inbox i ON i.delivery_id=d.id
+                  WHERE d.message_id=m.id AND i.cancelled=0 AND i.ack_ms IS NULL AND i.expires_ms>?)
   AND NOT EXISTS (SELECT 1 FROM message_digest_targets dt WHERE dt.message_id=m.id)
   AND NOT EXISTS (SELECT 1 FROM digest_bucket_items i WHERE i.message_id=m.id)
   AND ((m.status IN ('completed','cancelled','no_route','aggregated') AND m.updated_at_ms<?)
        OR (m.status IN ('failed','partial') AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?)
        OR (m.status IN ('failed','partial') AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?))
-ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, completedBefore, deadBefore, completedBefore)
+ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, now.UnixMilli(), completedBefore, deadBefore, completedBefore)
 			if execErr != nil {
 				return execErr
 			}
@@ -259,6 +261,9 @@ ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, completedBefore, deadBefore, complet
 		if deleted < 1000 {
 			break
 		}
+	}
+	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM push_devices WHERE pair_until_ms<=?`, now.UnixMilli()); err != nil {
+		return total, err
 	}
 	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at_ms<?`, now.AddDate(0, 0, -settings.AuditDays).UnixMilli()); err != nil {
 		return total, err

@@ -11,6 +11,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/push/pb"
 	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 )
@@ -54,7 +55,7 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 11 {
+	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 12 {
 		t.Fatalf("built-ins=%d err=%v", count, err)
 	}
 	var digestVersion int
@@ -138,5 +139,51 @@ func TestProviderPreviewContracts(t *testing.T) {
 	}
 	if _, err := service.Preview(ctx, "fake", templates.Draft{Format: "text", BodyTemplate: strings.Repeat("x", 70<<10)}, message); err == nil || !strings.Contains(err.Error(), "provider limit") {
 		t.Fatalf("oversize error=%v", err)
+	}
+}
+
+func TestNativeClickActions(t *testing.T) {
+	service, _ := testService(t)
+	message := templates.SampleMessage()
+	for _, tc := range []struct {
+		action, target string
+		kind           pb.Action_Kind
+		want           string
+	}{
+		{"detail", "", pb.Action_DETAIL, ""},
+		{"url", "{{ .URL }}", pb.Action_URL, message.URL},
+		{"url", "https://example.org/events", pb.Action_URL, "https://example.org/events"},
+		{"app", "com.example.alerts", pb.Action_APP, "com.example.alerts"},
+	} {
+		draft := templates.Draft{Format: "markdown", TitleTemplate: "{{ .Title }}", BodyTemplate: "{{ .Content }}", ExtraTemplateFields: map[string]string{"action": tc.action, "target": tc.target}}
+		result, err := service.Preview(t.Context(), "notifyrelay", draft, message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := result.Payload.(*pb.Push)
+		if p.Action.Kind != tc.kind || p.Action.Target != tc.want || p.Level != pb.Level_WARNING || p.Format != pb.Format_MARKDOWN || p.Title != message.Title || p.Source != message.Source || len(p.Tags) != len(message.Tags) {
+			t.Fatalf("unexpected preview: %v", p)
+		}
+		if tc.target == "{{ .URL }}" {
+			missing := message
+			missing.URL = ""
+			result, err = service.Preview(t.Context(), "notifyrelay", draft, missing)
+			if err != nil || result.Payload.(*pb.Push).Action.Kind != pb.Action_DETAIL {
+				t.Fatalf("missing URL: %v", err)
+			}
+		}
+	}
+	for _, fields := range []map[string]string{
+		{"action": "app", "target": "{{ .Source }}"},
+		{"action": "app", "target": "com.example/.MainActivity"},
+		{"action": "url", "target": "https://user:pass@example.org"},
+		{"action": "url", "target": "intent://example.org"},
+		{"action": "url", "target": "https://example.org/{{ .Content }}"},
+		{"action": "{{ .Level }}"},
+	} {
+		input := templates.Input{Name: "invalid action", ProviderType: "notifyrelay", Draft: templates.Draft{Format: "text", BodyTemplate: "body", ExtraTemplateFields: fields}}
+		if _, err := service.Create(t.Context(), input, templates.Actor{}); !errors.Is(err, templates.ErrRender) {
+			t.Fatalf("accepted action %v: %v", fields, err)
+		}
 	}
 }

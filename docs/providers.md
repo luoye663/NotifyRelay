@@ -8,6 +8,7 @@
 
 | 通道类型 | 主要配置 | 消息格式与选项 |
 |---|---|---|
+| [NotifyRelay 客户端](#notifyrelay-客户端) `notifyrelay` | 保存后在「管理设备」中扫码配对 | 文本、Markdown，点击查看详情、打开链接或启动 Android 应用 |
 | Telegram `telegram` | `bot_token`、`chat_id` | 文本、HTML、MarkdownV2，可指定话题、静默通知、内容保护和 HTTPS API 基址 |
 | 邮件 `smtp` | `host`、`port`、`security`、`from_address`、`to` | 文本、HTML，支持抄送、密送、回复地址和发件人名称 |
 | 钉钉 `dingtalk_robot` | `webhook_url` | 文本、Markdown，支持加签和按手机号或用户 ID 提醒 |
@@ -17,6 +18,23 @@
 | 本地测试 `fake` | `mode` | 模拟成功、超时、限流、服务端错误或永久失败，不连接外部平台 |
 
 控制台通过 `GET /api/admin/v1/provider-types` 读取当前版本的字段、默认值、显示条件和校验规则。通道的密钥字段加密保存，查询时仅返回掩码状态。编辑时省略密钥或留空可保留原值。
+
+## NotifyRelay 客户端
+
+1. [启用原生推送端口](deployment.md#原生推送端口)，确认客户端能连接二维码上显示的地址。NRP/1 使用明文 TCP，避免发送敏感内容。
+2. 创建「NotifyRelay 客户端」通道。配置对象为空 `{}`。保存后在「管理设备」内输入管理员密码生成二维码，有效期 5 分钟。二维码仅生成时返回一次，关闭弹窗后可重新签发。
+3. 用兼容 [NRP/1](push-protocol.md) 的客户端扫描。每个通道绑定一台设备。在线时可以查看网络、当前心跳间隔与最后上行时间。离线时可查看绑定时的设备信息和待接收数。
+4. 点击「测试发送」。确认在投递任务中看到「设备 · 已接收」，再启用通道。API 直发优先使用内置文本模板，点击打开详情。要指定动作，请创建自定义模板并绑定到路由目标。
+5. 测试断网恢复可用「断开连接」，原凭证仍然有效。更换设备请用「解除绑定」，会停用通道并取消原绑定的未接收消息。完成新配对后重新启用。已保存在原设备上的内容需要在该设备上清理。
+
+| 点击动作 | 模板 extra_template_fields |
+|---|---|
+| 详情（默认） | `{"action":"detail"}` |
+| 打开消息 URL | `{"action":"url","target":"{{ .URL }}"}`，消息缺少可用 URL 时显示详情 |
+| 打开固定链接 | `{"action":"url","target":"https://example.org/dashboard"}` |
+| 启动应用 | `{"action":"app","target":"com.example.app"}`，由手机检查是否可启动 |
+
+队列状态 `succeeded` 表示已完成本地入箱事务。单独的 `device_status` 为 `enqueued`（已入箱）、`received`（客户端已持久化）、`read`（已读）、`expired`（已过期）或 `cancelled`（已取消）。手机离线不消耗投递重试次数。有效期为入箱后 7 天，若消息指定更早的过期时间则以其为准。普通停用选择保留时暂停下发，重新启用后补发仍有效的消息。
 
 ## 连接设置
 

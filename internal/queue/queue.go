@@ -55,6 +55,11 @@ type cycleStore interface {
 	CompleteAndClaim(context.Context, []Completion, ClaimRequest) ([]ClaimedDelivery, error)
 }
 
+// 本地入箱没有远程调用的耗时，允许存储层将多个通道的短事务合并提交。
+type groupedCycleStore interface {
+	GroupedCycle(context.Context, []Completion, ClaimRequest) ([]ClaimedDelivery, error)
+}
+
 type ClaimedDelivery struct {
 	ID, MessageID, ChannelID, Kind, ProviderType, PayloadJSON, LeaseToken, RetryPolicyID string
 	AttemptNo, MaxAttempts                                                               int
@@ -90,6 +95,7 @@ type Attempt struct {
 }
 
 type Delivery struct {
+	DeviceStatus       string     `json:"device_status,omitempty"`
 	ID                 string     `json:"id"`
 	MessageID          string     `json:"message_id"`
 	ChannelID          string     `json:"channel_id"`
@@ -439,7 +445,14 @@ func (r *runtime) run(ctx context.Context) {
 		}
 		lease := r.leaseDuration()
 		started := time.Now()
-		items, err := r.manager.store.ClaimDue(ctx, r.channel.ID, r.manager.owner, allowed, now, now.Add(lease))
+		req := ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(lease)}
+		var items []ClaimedDelivery
+		var err error
+		if grouped, ok := r.manager.store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
+			items, err = grouped.GroupedCycle(ctx, nil, req)
+		} else {
+			items, err = r.manager.store.ClaimDue(ctx, req.ChannelID, req.Owner, req.Limit, req.Now, req.LeaseUntil)
+		}
 		r.observeStage("claim", started)
 		unused := allowed
 		if err == nil {
@@ -667,7 +680,11 @@ func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch [
 	// 热更新或停机时取消补领，已发送的结果仍由独立的写回上下文提交。
 	cycleCtx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 	defer cancel()
-	next, err := cycle.CompleteAndClaim(cycleCtx, batch, ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(r.leaseDuration())})
+	commit := cycle.CompleteAndClaim
+	if grouped, ok := store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
+		commit = grouped.GroupedCycle
+	}
+	next, err := commit(cycleCtx, batch, ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(r.leaseDuration())})
 	r.mu.Lock()
 	r.limiter.refund(allowed - len(next))
 	r.mu.Unlock()

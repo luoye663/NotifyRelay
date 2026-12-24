@@ -23,6 +23,8 @@ type Database struct {
 	Path            string
 	queueStatements sync.Map // SQL 模板到 *sql.Stmt，随写连接池关闭
 	lastPolicy      atomic.Pointer[cachedPolicy]
+	groupMu         sync.Mutex
+	group           *cycleGroup
 }
 
 func Open(ctx context.Context, dataDir string) (*Database, error) {

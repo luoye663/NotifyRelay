@@ -79,6 +79,10 @@ export interface RetryPolicy {
 }
 
 export interface SettingsData {
+  push_enabled: boolean;
+  push_public_addr: string;
+  push_bind: string;
+  push_listening: boolean;
   completed_days: number;
   dead_days: number;
   audit_days: number;

@@ -19,7 +19,14 @@ const (
 	DefaultTimezone  = "Asia/Shanghai"
 )
 
+type Push struct {
+	Enabled          bool
+	Bind, PublicAddr string
+	MaxConnections   int
+}
+
 type Config struct {
+	Push                       Push
 	Bind                       string
 	DataDir                    string
 	LogLevel                   string
@@ -63,6 +70,7 @@ func (e ValidationErrors) Error() string {
 func Defaults() Config {
 	return Config{
 		Bind:      DefaultBind,
+		Push:      Push{Bind: "0.0.0.0:26549", MaxConnections: 2000},
 		DataDir:   DefaultDataDir,
 		LogLevel:  DefaultLogLevel,
 		LogFormat: DefaultLogFormat,
@@ -73,9 +81,22 @@ func Defaults() Config {
 func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	cfg := Defaults()
 	environmentError := applyEnvironment(&cfg, lookup)
+	env := func(key, fallback string) string {
+		if lookup != nil {
+			if v, ok := lookup(key); ok {
+				return v
+			}
+		}
+		return fallback
+	}
 
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(output)
+	fs.StringVar(&cfg.Push.Bind, "push-bind", env("APP_PUSH_BIND", cfg.Push.Bind), "")
+	fs.StringVar(&cfg.Push.PublicAddr, "push-public-addr", env("APP_PUSH_PUBLIC_ADDR", ""), "")
+	maxConns := fs.String("push-max-connections", env("APP_PUSH_MAX_CONNECTIONS", strconv.Itoa(cfg.Push.MaxConnections)), "")
+	enabled := env("APP_PUSH_ENABLED", "false")
+	fs.BoolVar(&cfg.Push.Enabled, "push-enabled", enabled == "true", "")
 	fs.Usage = func() {}
 	values := map[string]*string{}
 	for _, item := range []struct {
@@ -108,14 +129,28 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 		"master-key": &cfg.MasterKey, "setup-token": &cfg.SetupToken,
 		"metrics-token": &cfg.MetricsToken, "timezone": &cfg.Timezone,
 	}
+	var err error
+	cfg.Push.MaxConnections, err = strconv.Atoi(*maxConns)
+	if err != nil {
+		return Config{}, ValidationErrors{{"push_max_connections", "must be an integer"}}
+	}
 	privateFlagSet := false
 	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "push-") {
+			if f.Name == "push-enabled" {
+				enabled = f.Value.String()
+			}
+			return
+		}
 		if f.Name == "allow-private-webhook-targets" {
 			privateFlagSet = true
 			return
 		}
 		*destinations[f.Name] = *values[f.Name]
 	})
+	if enabled != "true" && enabled != "false" {
+		return Config{}, ValidationErrors{{"push_enabled", "must be true or false"}}
+	}
 	if environmentError != nil && !privateFlagSet {
 		return Config{}, ValidationErrors{*environmentError}
 	}
@@ -160,6 +195,38 @@ func applyEnvironment(cfg *Config, lookup LookupEnv) *FieldError {
 	return nil
 }
 
+// ValidPushAddress 与手机端的 host:port 解析约束保持一致。公开地址不能是
+// 通配监听地址，IPv6 必须用方括号包裹，域名不在保存时做 DNS 查询。
+func ValidPushAddress(addr string, public bool) bool {
+	host, port, err := net.SplitHostPort(addr)
+	n, portErr := strconv.ParseUint(port, 10, 16)
+	if err != nil || portErr != nil || n == 0 || len(port) > 5 || len(host) > 253 {
+		return false
+	}
+	if host == "" {
+		return !public
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return (!public || !ip.IsUnspecified()) && (!strings.HasPrefix(addr, "[") || strings.Contains(host, ":"))
+	}
+	if strings.HasPrefix(addr, "[") {
+		return false
+	}
+	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	last := labels[len(labels)-1][0]
+	return len(labels) == 1 || last < '0' || last > '9'
+}
+
 func (c Config) Validate() error {
 	var errors ValidationErrors
 	_, portText, err := net.SplitHostPort(c.Bind)
@@ -170,6 +237,16 @@ func (c Config) Validate() error {
 		if portErr != nil || port < 1 || port > 65535 {
 			errors = append(errors, FieldError{"bind", "port must be between 1 and 65535"})
 		}
+	}
+	// 关闭状态也允许管理员随时开启，固定监听参数必须在启动时就有效。
+	if !ValidPushAddress(c.Push.Bind, false) {
+		errors = append(errors, FieldError{"push_bind", "must be a valid host:port address"})
+	}
+	if (c.Push.Enabled || c.Push.PublicAddr != "") && !ValidPushAddress(c.Push.PublicAddr, true) {
+		errors = append(errors, FieldError{"push_public_addr", "must be a valid host:port address"})
+	}
+	if c.Push.MaxConnections < 1 || c.Push.MaxConnections > 1000000 {
+		errors = append(errors, FieldError{"push_max_connections", "must be between 1 and 1000000"})
 	}
 	if strings.TrimSpace(c.DataDir) == "" {
 		errors = append(errors, FieldError{"data_dir", "must not be empty"})

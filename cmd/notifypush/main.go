@@ -1,0 +1,237 @@
+// Command notifypush is an NRP/1 interoperability tool. It prints each push as JSON.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/luoye663/NotifyRelay/internal/push/pb"
+	"github.com/luoye663/NotifyRelay/internal/push/wire"
+)
+
+type state struct {
+	wire.Credential
+	Salt []byte `json:"pairing_salt,omitempty"`
+}
+
+type options struct {
+	read, noAck bool
+	count       int
+}
+
+func main() {
+	var opts options
+	pair := flag.Bool("pair", false, "read one pairing JSON object from stdin, save credential to a new state file")
+	flag.BoolVar(&opts.read, "read", false, "also mark each received notification read")
+	flag.BoolVar(&opts.noAck, "no-ack", false, "simulate loss of acknowledgement")
+	flag.IntVar(&opts.count, "count", 0, "stop after this many messages per device (0 = listen)")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "notifypush [flags] STATE_FILE [STATE_FILE ...]")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	if flag.NArg() == 0 || (*pair && flag.NArg() != 1) || (opts.read && opts.noAck) || opts.count < 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	errs := make(chan error, flag.NArg())
+	var wg sync.WaitGroup
+	for i, path := range flag.Args() {
+		if i > 0 && i%40 == 0 {
+			time.Sleep(time.Second)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := run(ctx, path, *pair, opts); err != nil && ctx.Err() == nil {
+				errs <- fmt.Errorf("%s: %w", path, err)
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, path string, pair bool, opts options) error {
+	var st state
+	if pair {
+		var qr struct {
+			Version int    `json:"version"`
+			Device  string `json:"device_id"`
+			Address string `json:"address"`
+			Secret  string `json:"secret"`
+			Expires int64  `json:"expires_at"`
+		}
+		if err := json.NewDecoder(io.LimitReader(os.Stdin, 4096)).Decode(&qr); err != nil {
+			return err
+		}
+		seed, err := base64.RawURLEncoding.DecodeString(qr.Secret)
+		if err != nil || len(seed) != 32 || qr.Version != 1 || len(qr.Device) != 26 || qr.Expires <= time.Now().UnixMilli() {
+			return errors.New("invalid or expired pairing")
+		}
+		st.Salt = make([]byte, 32)
+		rand.Read(st.Salt)
+		st.Credential = wire.Credential{Address: qr.Address, DeviceID: qr.Device, Key: wire.DeviceKey(seed, st.Salt)}
+		// 在发送 AUTH 之前持久化，服务端提交后即使认证响应丢失也可重连。
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(json.NewEncoder(f).Encode(st), f.Sync(), f.Close()); err != nil {
+			return err
+		}
+	} else {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if json.Unmarshal(data, &st) != nil || len(st.Key) != 32 {
+			return errors.New("invalid state file")
+		}
+	}
+	auth := &pb.Auth{Name: "notifypush", Os: "Go", Version: "1", Network: "wifi"}
+	var salt []byte
+	if pair {
+		salt = st.Salt
+	}
+	client, err := wire.Dial(ctx, st.Credential, salt, auth)
+	if err != nil && !pair && len(st.Salt) == 32 {
+		// 上一次配对可能在原子消费前中断。只使用原先保存在本机的密钥和盐重试。
+		client, err = wire.Dial(ctx, st.Credential, st.Salt, auth)
+	}
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	fmt.Fprintln(os.Stderr, "connected", path)
+	return listen(ctx, client, opts)
+}
+
+func listen(ctx context.Context, c *wire.Client, opts options) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	events := make(chan wire.Frame, 8)
+	errs := make(chan error, 1)
+	go func() {
+		defer close(events)
+		for {
+			frame, err := c.In.Read(c, wire.MaxBody)
+			if err != nil {
+				errs <- err
+				return
+			}
+			select {
+			case events <- frame:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	interval := time.Duration(c.Config.HeartbeatSeconds) * time.Second
+	heartbeat := time.NewTimer(interval)
+	defer heartbeat.Stop()
+	ping := false
+	received := 0
+	var last uint64
+	send := func(t byte, m proto.Message) error {
+		if err := c.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return err
+		}
+		return c.Out.Write(c, t, m)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-heartbeat.C:
+			if ping {
+				return errors.New("heartbeat timed out")
+			}
+			if err := send(wire.Ping, nil); err != nil {
+				return err
+			}
+			ping = true
+			heartbeat.Reset(30 * time.Second)
+		case frame, ok := <-events:
+			if !ok {
+				return <-errs
+			}
+			ping = false
+			heartbeat.Reset(interval)
+			switch frame.Type {
+			case wire.Push:
+				if opts.count > 0 && received >= opts.count {
+					continue
+				}
+				var p pb.Push
+				if err := proto.Unmarshal(frame.Body, &p); err != nil {
+					return err
+				}
+				data, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&p)
+				if err != nil {
+					return err
+				}
+				if _, err = fmt.Println(string(data)); err != nil {
+					return err
+				}
+				received++
+				if opts.noAck {
+					if received == opts.count {
+						return nil
+					}
+					continue
+				}
+				ack := &pb.Receipt{DeliveryIds: []string{p.DeliveryId}}
+				if err = send(wire.Ack, ack); err != nil {
+					return err
+				}
+				if opts.read {
+					if err = send(wire.Read, ack); err != nil {
+						return err
+					}
+				}
+				last = c.Out.Seq
+			case wire.ReceiptOK:
+				var receipt pb.ReceiptOk
+				if err := proto.Unmarshal(frame.Body, &receipt); err != nil {
+					return err
+				}
+				if received == opts.count && received > 0 && receipt.RequestSequence == last {
+					return nil
+				}
+			case wire.Ping:
+				if err := send(wire.Pong, nil); err != nil {
+					return err
+				}
+			case wire.Disconnect:
+				var msg pb.Disconnect
+				if err := proto.Unmarshal(frame.Body, &msg); err != nil {
+					return err
+				}
+				return fmt.Errorf("disconnected: %s", msg.Reason)
+			case wire.Error:
+				return errors.New("server rejected request")
+			}
+		}
+	}
+}

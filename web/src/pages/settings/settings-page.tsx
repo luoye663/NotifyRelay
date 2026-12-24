@@ -26,6 +26,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -46,6 +47,7 @@ const SECTIONS = [
   { id: "login-security-settings", label: "登录安全" },
   { id: "capacity-settings", label: "队列与存储" },
   { id: "retry-settings", label: "重试与熔断" },
+  { id: "push-settings", label: "服务端推送端口" },
   { id: "runtime-settings", label: "运行环境" },
   { id: "maintenance-settings", label: "维护与备份" },
 ] as const;
@@ -101,6 +103,13 @@ export function SettingsPage() {
       controller.abort();
     };
   }, []);
+
+  React.useEffect(() => {
+    if (!loading && window.location.hash === "#push-settings") {
+      setActiveSection("push-settings");
+      document.getElementById("push-settings")?.scrollIntoView();
+    }
+  }, [loading]);
 
   const updateModel = (patch: Partial<SettingsData>) => {
     setModel((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -931,6 +940,76 @@ export function SettingsPage() {
                       </Button>
                     </div>
                   </div>
+                </CardContent>
+              </Card>
+
+              <Card id="push-settings" className="scroll-mt-20">
+                <CardHeader>
+                  <CardTitle>服务端推送端口</CardTitle>
+                  <CardDescription>
+                    通过独立的 TCP 端口向 NotifyRelay
+                    客户端推送消息。保存后立即生效。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <Label htmlFor="set-push-enabled">启用客户端推送</Label>
+                      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span
+                          className={cn(
+                            "size-2 rounded-full",
+                            model.push_listening
+                              ? "bg-emerald-500"
+                              : "bg-muted-foreground/50",
+                          )}
+                        />
+                        {model.push_listening ? "正在监听" : "未监听"}
+                        <code>{model.push_bind}</code>
+                      </p>
+                    </div>
+                    <Switch
+                      id="set-push-enabled"
+                      checked={model.push_enabled}
+                      disabled={busy}
+                      onCheckedChange={(checked) =>
+                        updateModel({ push_enabled: checked })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="set-push-addr">客户端连接地址</Label>
+                    <Input
+                      id="set-push-addr"
+                      autoComplete="off"
+                      spellCheck={false}
+                      required={model.push_enabled}
+                      maxLength={261}
+                      placeholder="push.example.org:26549"
+                      className="font-mono text-xs"
+                      value={model.push_public_addr}
+                      onChange={(e) =>
+                        updateModel({ push_public_addr: e.target.value })
+                      }
+                    />
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      填写手机可达的主机名或 IP 和端口，不含协议和路径。Docker
+                      端口映射不同时填写宿主机端口。地址变更只影响新生成的配对码。
+                    </p>
+                  </div>
+                  <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-900 dark:text-amber-300">
+                    NRP/1 使用明文
+                    TCP，链路上的第三方可读取标题、正文和链接。关闭推送会断开设备连接，保留绑定，重新开启后补发有效期内的消息。
+                  </p>
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                  >
+                    {busy ? <Loader2 className="animate-spin" /> : <Save />}
+                    保存系统设置
+                  </Button>
                 </CardContent>
               </Card>
 

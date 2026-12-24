@@ -1,0 +1,3 @@
+# 兼容旧版的双文件启动命令。推送端口映射现已包含在 compose.yaml 中。
+services:
+  notifyrelay: {}
