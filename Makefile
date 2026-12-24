@@ -1,4 +1,4 @@
-.PHONY: build-server test-go vet-go vuln-go bootstrap fmt fmt-check lint test test-race web-test web-build security-check check build run-api run-web docker-build clean
+.PHONY: generate-push build-server test-go vet-go vuln-go bootstrap fmt fmt-check lint test test-race web-test web-build security-check check build run-api run-web docker-build clean
 
 VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null || printf dev)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
@@ -20,6 +20,9 @@ GO_SQLITE_ENV = CGO_ENABLED=0
 else
 $(error SQLITE_DRIVER must be cgo or purego)
 endif
+
+generate-push: ## Regenerate Go types from the NRP/1 schema
+	protoc --go_out=. --go_opt=module=github.com/luoye663/NotifyRelay api/push/v1/push.proto
 
 bootstrap: ## Check toolchain and install frontend dependencies
 	./scripts/check-toolchain.sh
@@ -70,8 +73,9 @@ build-server: ## Build notifyd using the existing embedded web assets
 build: web-build ## Build release binaries with embedded web assets and checksums
 	$(MAKE) build-server
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(GO_METADATA)' -o dist/notifyload ./cmd/notifyload
+	CGO_ENABLED=0 go build -trimpath -ldflags '$(GO_METADATA)' -o dist/notifypush ./cmd/notifypush
 	$(GO_SQLITE_ENV) go build $(GO_SQLITE_TAGS) -trimpath -ldflags '$(GO_LDFLAGS)' -o dist/notifybench ./cmd/notifybench
-	sha256sum dist/notifyd dist/notifyload dist/notifybench > dist/SHA256SUMS
+	sha256sum dist/notifyd dist/notifyload dist/notifybench dist/notifypush > dist/SHA256SUMS
 
 run-api: ## Start the Go API development server
 	$(GO_SQLITE_ENV) go run $(GO_SQLITE_TAGS) ./cmd/notifyd serve --bind 127.0.0.1:26548 --data-dir ./data

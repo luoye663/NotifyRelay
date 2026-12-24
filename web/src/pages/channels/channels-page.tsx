@@ -12,6 +12,7 @@ import {
   Save,
   Send,
 } from "lucide-react";
+import { DeviceDialog } from "./device-dialog";
 import { toast } from "sonner";
 import {
   channelAPI,
@@ -69,6 +70,7 @@ import { HealthDot, LifecycleBadge } from "@/components/shared/status-badge";
 export function ChannelsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const confirm = useConfirm();
+  const [device, setDevice] = React.useState<Channel>();
 
   const [providers, setProviders] = React.useState<ProviderDefinition[]>([]);
   const [channels, setChannels] = React.useState<Channel[]>([]);
@@ -287,7 +289,10 @@ export function ChannelsPage() {
         max_attempts: maxAttempts,
       };
       if (editing) await channelAPI.update(editing.id, payload);
-      else await channelAPI.create(payload);
+      else {
+        const created = await channelAPI.create(payload);
+        if (created.provider_type === "notifyrelay") setDevice(created);
+      }
       toast.success(editing ? "通道已更新" : "通道已创建，默认保持禁用");
       setMode("list");
       await reloadChannels();
@@ -580,11 +585,22 @@ export function ChannelsPage() {
                           <p className="truncate text-xs font-medium text-foreground">
                             {providerLabel}
                           </p>
-                          {providerLabel !== item.provider_type && (
-                            <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                              {item.provider_type}
-                            </p>
-                          )}
+                          {item.provider_type === "notifyrelay" &&
+                            !archived && (
+                              <button
+                                type="button"
+                                className="cursor-pointer text-xs font-medium text-primary underline-offset-4 hover:underline"
+                                onClick={() => setDevice(item)}
+                              >
+                                管理设备
+                              </button>
+                            )}
+                          {(archived || item.provider_type !== "notifyrelay") &&
+                            providerLabel !== item.provider_type && (
+                              <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                                {item.provider_type}
+                              </p>
+                            )}
                         </td>
                         <td className="px-4 py-3.5 whitespace-nowrap">
                           <LifecycleBadge
@@ -849,6 +865,15 @@ export function ChannelsPage() {
         </form>
       )}
 
+      {device && (
+        <DeviceDialog
+          channel={device}
+          onClose={() => {
+            setDevice(undefined);
+            void reloadChannels();
+          }}
+        />
+      )}
       {/* Disable Channel Dialog */}
       <Dialog
         open={Boolean(pendingDisable)}

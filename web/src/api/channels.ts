@@ -74,3 +74,45 @@ export const channelAPI = {
       body: JSON.stringify({ pending_policy: pendingPolicy }),
     }),
 };
+
+export interface DeviceStatus {
+  enabled: boolean;
+  paired: boolean;
+  online: boolean;
+  name: string;
+  os: string;
+  version: string;
+  network: string;
+  heartbeat_seconds: number;
+  last_activity: number;
+  pending: number;
+  pair_until: number;
+}
+export interface Pairing {
+  version: number;
+  address: string;
+  device_id: string;
+  secret: string;
+  expires_at: number;
+}
+export const deviceAPI = {
+  status: (id: string, signal?: AbortSignal) =>
+    apiRequest<DeviceStatus>(`/channels/${id}/device`, {
+      silent: true,
+      signal,
+    }),
+  pair: (id: string, token: string) =>
+    apiRequest<Pairing>(`/channels/${id}/device/pair`, {
+      method: "POST",
+      headers: { "X-Reauth-Token": token },
+    }),
+  action: (
+    id: string,
+    action: "cancel" | "disconnect" | "revoke",
+    token?: string,
+  ) =>
+    apiRequest<{ updated: boolean }>(`/channels/${id}/device/${action}`, {
+      method: "POST",
+      headers: token ? { "X-Reauth-Token": token } : {},
+    }),
+};

@@ -155,6 +155,7 @@ export interface Attempt {
 }
 
 export interface Delivery {
+  device_status?: "read" | "received" | "cancelled" | "expired" | "enqueued";
   id: string;
   message_id: string;
   channel_id: string;

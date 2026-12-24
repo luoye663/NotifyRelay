@@ -23,6 +23,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/maintenance"
 	"github.com/luoye663/NotifyRelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 )
@@ -170,7 +171,7 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	}
 	application, err := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, templateLocation, cfg.AllowPrivateWebhookTargets, httpapi.Config{
 		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken, MetricsToken: cfg.MetricsToken,
-	})
+	}, app.Options{Push: push.Options(cfg.Push)})
 	if err != nil {
 		return errors.Join(fmt.Errorf("initialize application: %w", err), listener.Close(), database.Close())
 	}

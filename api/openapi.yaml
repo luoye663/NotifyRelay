@@ -262,6 +262,94 @@ paths:
         - $ref: "#/components/parameters/CSRF"
       responses:
         "201": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/channels/{id}/device:
+    get:
+      operationId: getPushDevice
+      description: Read binding, connection, and pending inbox status
+      security: [{ adminSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+      responses:
+        "200":
+          description: Read binding, connection, and pending inbox status
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, request_id]
+                properties:
+                  data: { $ref: "#/components/schemas/PushDevice" }
+                  request_id: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/device/pair:
+    post:
+      operationId: pairPushDevice
+      description: Issue a one-time QR payload valid for five minutes. The seed must remain confidential.
+      security: [{ adminSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+        - $ref: "#/components/parameters/Reauth"
+      responses:
+        "200":
+          description: Issue a one-time QR payload valid for five minutes. The seed must remain confidential.
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, request_id]
+                properties:
+                  data: { $ref: "#/components/schemas/PushPairing" }
+                  request_id: { type: string }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/device/cancel:
+    post:
+      operationId: cancelPushDevice
+      description: Invalidate a pending QR payload
+      security: [{ adminSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/device/disconnect:
+    post:
+      operationId: disconnectPushDevice
+      description: Disconnect the current session without revoking its credentials
+      security: [{ adminSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/channels/{id}/device/revoke:
+    post:
+      operationId: revokePushDevice
+      description: Disable the channel, cancel pending deliveries, and revoke the device atomically
+      security: [{ adminSession: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - $ref: "#/components/parameters/CSRF"
+        - $ref: "#/components/parameters/Reauth"
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/admin/v1/channels/{id}/test:
     post:
       operationId: testChannel
@@ -329,13 +417,35 @@ paths:
             schema: { type: integer, format: int64, minimum: 0 },
           }
       responses:
-        "200": { $ref: "#/components/responses/Success" }
+        "200":
+          description: Delivery records including optional native inbox state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: "#/components/schemas/Delivery" }
+                      next_cursor: { type: string }
   /api/admin/v1/deliveries/{id}:
     get:
       operationId: getDelivery
       parameters: [{ $ref: "#/components/parameters/ID" }]
       responses:
-        "200": { $ref: "#/components/responses/Success" }
+        "200":
+          description: Delivery records including optional native inbox state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string }
+                  data: { $ref: "#/components/schemas/Delivery" }
         "404": { $ref: "#/components/responses/Error" }
   /api/admin/v1/deliveries/{id}/retry-now:
     post:
@@ -908,6 +1018,10 @@ paths:
         "503": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
+    adminSession:
+      type: apiKey
+      in: cookie
+      name: notifyrelay_session
     bearerAuth:
       type: http
       scheme: bearer
@@ -1112,6 +1226,38 @@ components:
                 maxItems: 500
                 items: { $ref: "#/components/schemas/MessageInput" }
   schemas:
+    PushPairing:
+      type: object
+      required: [version, address, device_id, secret, expires_at]
+      properties:
+        version: { type: integer, const: 1 }
+        address: { type: string, example: "push.example.org:26549" }
+        device_id: { type: string, minLength: 26, maxLength: 26 }
+        secret: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: Unpadded Base64URL seed }
+        expires_at: { type: integer, format: int64, description: Unix milliseconds }
+    PushDevice:
+      type: object
+      required: [enabled, paired, online, name, os, version, network, heartbeat_seconds, last_activity, pending, pair_until]
+      properties:
+        enabled: { type: boolean, description: Whether the TCP service is enabled }
+        paired: { type: boolean }
+        online: { type: boolean }
+        name: { type: string }
+        os: { type: string }
+        version: { type: string }
+        network: { type: string }
+        heartbeat_seconds: { type: integer, minimum: 0 }
+        last_activity: { type: integer, format: int64, description: Unix milliseconds or zero if offline }
+        pending: { type: integer, minimum: 0 }
+        pair_until: { type: integer, format: int64, description: QR expiry in Unix milliseconds or zero }
+    Delivery:
+      type: object
+      properties:
+        device_status:
+          type: string
+          description: Native push inbox state after queue completion
+          enum: [enqueued, received, read, expired, cancelled]
+      additionalProperties: true
     SystemSettings:
       type: object
       additionalProperties: false

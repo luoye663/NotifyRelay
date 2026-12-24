@@ -152,6 +152,8 @@ func (h *Handler) channelActor(r *http.Request) channels.Actor {
 func (h *Handler) channelError(w http.ResponseWriter, r *http.Request, err error) {
 	var fields providers.ValidationErrors
 	switch {
+	case errors.Is(err, channels.ErrUnpaired):
+		apiError(w, r, http.StatusConflict, "DEVICE_UNPAIRED", "请先在「管理设备」中完成扫码配对")
 	case errors.Is(err, channels.ErrNotFound):
 		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "通道不存在")
 	case errors.Is(err, channels.ErrArchived):

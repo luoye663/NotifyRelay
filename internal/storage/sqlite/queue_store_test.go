@@ -681,3 +681,51 @@ func TestCompleteAndClaimMultipleTargets(t *testing.T) {
 		t.Fatalf("status=%s err=%v", status, err)
 	}
 }
+
+func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
+	db := openTestDatabase(t)
+	store := QueueStore{DB: db}
+	now := time.Now()
+	// 同一轮有一个租约失效。其他通道应正常完成并只领取各自预留的下一条任务。
+	type input struct {
+		req      queue.ClaimRequest
+		finished queue.Completion
+	}
+	var inputs []input
+	for _, channel := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		seedQueueDelivery(t, db, channel, channel+"1", "normal", true, 3, now)
+		items, err := store.ClaimDue(t.Context(), channel, "worker", 1, now, now.Add(time.Minute))
+		if err != nil || len(items) != 1 {
+			t.Fatalf("setup claim: %v %v", items, err)
+		}
+		seedAdditionalDelivery(t, db, channel, channel+"2", "normal", 3, now, nil)
+		inputs = append(inputs, input{
+			queue.ClaimRequest{ChannelID: channel, Owner: "worker", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)},
+			queue.Completion{ChannelID: channel, DeliveryID: items[0].ID, LeaseToken: items[0].LeaseToken, Outcome: "success", FinishedAt: now},
+		})
+	}
+	inputs[0].finished.LeaseToken = "wrong"
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for i, c := range inputs {
+		workers.Go(func() {
+			<-start
+			items, err := store.GroupedCycle(t.Context(), []queue.Completion{c.finished}, c.req)
+			if i == 0 {
+				if !errors.Is(err, queue.ErrStaleLease) || len(items) != 0 {
+					t.Errorf("stale claim=%v error=%v", items, err)
+				}
+				return
+			}
+			if err != nil || len(items) != 1 || items[0].ID != c.req.ChannelID+"2" {
+				t.Errorf("channel %s received %v err=%v", c.req.ChannelID, items, err)
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	var complete, attempts int
+	if err := db.Read.QueryRow("SELECT count(*),sum(attempt_count) FROM deliveries WHERE status='succeeded'").Scan(&complete, &attempts); err != nil || complete != 7 || attempts != 7 {
+		t.Fatalf("complete=%d attempts=%d err=%v", complete, attempts, err)
+	}
+}

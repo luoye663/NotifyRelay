@@ -10,6 +10,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers/fake"
 	"github.com/luoye663/NotifyRelay/internal/providers/feishu"
 	"github.com/luoye663/NotifyRelay/internal/providers/genericwebhook"
+	"github.com/luoye663/NotifyRelay/internal/providers/native"
 	"github.com/luoye663/NotifyRelay/internal/providers/outbound"
 	"github.com/luoye663/NotifyRelay/internal/providers/smtp"
 	"github.com/luoye663/NotifyRelay/internal/providers/telegram"
@@ -37,6 +38,7 @@ func NewRegistryWithOptions(options RegistryOptions) (*providers.Registry, error
 		telegramPolicy.ProxyURL = parsed
 	}
 	items := []providers.Provider{
+		native.Provider{},
 		telegram.New(telegramDefinition(), telegram.Options{Policy: telegramPolicy}), smtp.New(smtpDefinition(), smtp.Options{}),
 		dingtalk.New(dingtalkDefinition(), dingtalk.Options{Policy: webhookPolicy}),
 		feishu.New(feishuDefinition(), feishu.Options{Policy: webhookPolicy}),

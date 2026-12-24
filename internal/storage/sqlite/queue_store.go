@@ -75,41 +75,107 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 
 // 同一事务先持久化结果和通道健康状态，再按最新熔断状态领取。提交前禁止启动发送。
 func (s QueueStore) CompleteAndClaim(ctx context.Context, batch []queue.Completion, req queue.ClaimRequest) ([]queue.ClaimedDelivery, error) {
+	c := queueCycle{ctx: ctx, req: req}
+	if err := s.runCycles(ctx, batch, []*queueCycle{&c}); err != nil {
+		return nil, err
+	}
+	return c.items, nil
+}
+
+type queueCycle struct {
+	ctx   context.Context
+	req   queue.ClaimRequest
+	items []queue.ClaimedDelivery
+}
+
+type cycleGroup struct {
+	requests    []*queueCycle
+	completions []queue.Completion
+	done        chan struct{}
+	err         error
+}
+
+// GroupedCycle 将同一数据库上同时唤醒的原生通道合并，减少 WAL 的同步次数。
+// 首个调用方负责提交。每个调度器仍独立预留并发和限流名额，并等待提交后再启动投递。
+func (s QueueStore) GroupedCycle(ctx context.Context, batch []queue.Completion, req queue.ClaimRequest) ([]queue.ClaimedDelivery, error) {
+	if len(batch) > 16 || req.Limit > 16 {
+		return s.CompleteAndClaim(ctx, batch, req)
+	}
+	c := &queueCycle{ctx: ctx, req: req}
+	db := s.DB
+	db.groupMu.Lock()
+	group := db.group
+	leader := group == nil
+	if leader {
+		group = &cycleGroup{done: make(chan struct{})}
+		db.group = group
+	}
+	group.requests = append(group.requests, c)
+	group.completions = append(group.completions, batch...)
+	if len(group.requests) >= 32 || len(group.completions) >= 64 {
+		db.group = nil
+	}
+	db.groupMu.Unlock()
+	if leader {
+		time.Sleep(time.Millisecond)
+		db.groupMu.Lock()
+		if db.group == group {
+			db.group = nil
+		}
+		db.groupMu.Unlock()
+		group.err = s.runCycles(ctx, group.completions, group.requests)
+		close(group.done)
+	} else {
+		<-group.done
+	}
+	// 过期租约、取消或单通道错误会令整批回滚。拆回原事务逐通道核对，隔离故障。
+	if group.err != nil {
+		if len(group.requests) == 1 || ctx.Err() != nil {
+			return nil, group.err
+		}
+		return s.CompleteAndClaim(ctx, batch, req)
+	}
+	return c.items, nil
+}
+
+func (s QueueStore) runCycles(ctx context.Context, batch []queue.Completion, cycles []*queueCycle) error {
 	var claim, testClaim *sql.Stmt
 	var err error
-	if req.Limit > 0 {
+	for _, c := range cycles {
+		if c.req.Limit <= 0 {
+			continue
+		}
 		claim, err = s.prepare(ctx, claimSQL(claimDueSQL))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		testClaim, err = s.prepare(ctx, claimSQL(claimTestDueSQL))
 		if err != nil {
-			return nil, err
+			return err
 		}
-	}
-	var items []queue.ClaimedDelivery
-	if req.Limit > 0 {
-		items = make([]queue.ClaimedDelivery, 0, min(req.Limit, 64))
+		break
 	}
 	finish, err := s.prepareCompletions(ctx, batch)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	err = WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		if finish != nil {
 			if err := finish(tx); err != nil {
 				return err
 			}
 		}
-		if req.Limit <= 0 {
-			return nil
+		for _, c := range cycles {
+			if c.req.Limit <= 0 {
+				continue
+			}
+			c.items = make([]queue.ClaimedDelivery, 0, min(c.req.Limit, 64))
+			if err := s.claim(c.ctx, tx, c.req, claim, testClaim, &c.items); err != nil {
+				return err
+			}
 		}
-		return s.claim(ctx, tx, req, claim, testClaim, &items)
+		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimRequest, claim, testClaim *sql.Stmt, claimed *[]queue.ClaimedDelivery) error {
@@ -615,13 +681,18 @@ func requireDead(ctx context.Context, tx *sql.Tx, id string) error {
 	return nil
 }
 
-const deliverySelect = `SELECT d.id,d.message_id,d.channel_id,d.channel_name_snapshot,d.provider_type_snapshot,d.kind,d.status,coalesce(d.replay_of_delivery_id,''),d.priority,d.attempt_count,d.max_attempts,d.retry_policy_id,d.available_at_ms,d.lease_until_ms,d.first_attempt_at_ms,d.completed_at_ms,coalesce(d.provider_message_id,''),coalesce(d.last_error_code,''),coalesce(d.last_error_message,''),d.last_http_status,d.created_at_ms,d.updated_at_ms FROM deliveries d`
+const deliverySelect = `SELECT d.id,d.message_id,d.channel_id,d.channel_name_snapshot,d.provider_type_snapshot,d.kind,d.status,coalesce(d.replay_of_delivery_id,''),d.priority,d.attempt_count,d.max_attempts,d.retry_policy_id,d.available_at_ms,d.lease_until_ms,d.first_attempt_at_ms,d.completed_at_ms,coalesce(d.provider_message_id,''),coalesce(d.last_error_code,''),coalesce(d.last_error_message,''),d.last_http_status,d.created_at_ms,d.updated_at_ms,
+ CASE WHEN d.provider_type_snapshot='notifyrelay' THEN coalesce((SELECT CASE
+ WHEN read_ms IS NOT NULL THEN 'read' WHEN ack_ms IS NOT NULL THEN 'received'
+ WHEN cancelled=1 THEN 'cancelled' WHEN expires_ms<=unixepoch('subsec')*1000 THEN 'expired'
+ ELSE 'enqueued' END FROM push_inbox WHERE delivery_id=d.id),'') ELSE '' END
+ FROM deliveries d`
 
 func scanDelivery(row scanner) (queue.Delivery, error) {
 	var d queue.Delivery
 	var available, created, updated int64
 	var lease, first, completed, httpStatus sql.NullInt64
-	err := row.Scan(&d.ID, &d.MessageID, &d.ChannelID, &d.ChannelName, &d.ProviderType, &d.Kind, &d.Status, &d.ReplayOfDeliveryID, &d.Priority, &d.AttemptCount, &d.MaxAttempts, &d.RetryPolicyID, &available, &lease, &first, &completed, &d.ProviderMessageID, &d.LastErrorCode, &d.LastErrorMessage, &httpStatus, &created, &updated)
+	err := row.Scan(&d.ID, &d.MessageID, &d.ChannelID, &d.ChannelName, &d.ProviderType, &d.Kind, &d.Status, &d.ReplayOfDeliveryID, &d.Priority, &d.AttemptCount, &d.MaxAttempts, &d.RetryPolicyID, &available, &lease, &first, &completed, &d.ProviderMessageID, &d.LastErrorCode, &d.LastErrorMessage, &httpStatus, &created, &updated, &d.DeviceStatus)
 	if err != nil {
 		return d, err
 	}

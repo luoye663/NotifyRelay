@@ -26,6 +26,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
+	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
@@ -36,6 +37,8 @@ import (
 const ShutdownTimeout = 30 * time.Second
 
 type App struct {
+	push           *push.Service
+	pushBind       string
 	logger         *slog.Logger
 	server         *http.Server
 	ready          atomic.Bool
@@ -56,6 +59,7 @@ type App struct {
 }
 
 type Options struct {
+	Push      push.Options
 	DiskProbe operations.DiskProbe
 }
 
@@ -91,11 +95,21 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	eventBus := events.NewBus()
 	metrics := observability.NewMetrics()
 	application.metrics = metrics
+	application.push = push.New(db, secretManager, opts.Push, metrics.Registry, logger)
+	application.push.SetOnReceipts(func(at time.Time) {
+		eventBus.Publish(events.Event{Type: "delivery.updated", At: at})
+	})
+	if opts.Push.Enabled {
+		application.pushBind = opts.Push.Bind
+	}
 	queueManager.SetMetrics(metrics)
 	queueManager.SetOnBatch(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: at})
 	})
 	queueManager.SetOnCompleted(func(item queue.Completion) {
+		if item.Outcome == "success" && opts.Push.Enabled {
+			application.push.Wake(item.ChannelID)
+		}
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
 		if item.Kind == "test" {
 			eventBus.Publish(events.Event{Type: "channel.test.updated", At: item.FinishedAt, Data: map[string]any{"channel_id": item.ChannelID, "delivery_id": item.DeliveryID}})
@@ -140,6 +154,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		return nil, err
 	}
 	routeService := routing.NewService(routeStore, routeRegistry, timeSource, generator)
+	channelService.SetOnStateChange(application.push.ChannelChanged)
 	channelService.SetOnChange(func(ctx context.Context) error {
 		return errors.Join(routeRegistry.Reload(ctx), queueManager.Reload(ctx))
 	})
@@ -153,7 +168,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		}
 	})
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Push: application.push, Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -200,6 +215,20 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	if err := a.digest.Start(ctx); err != nil {
 		return errors.Join(err, a.shutdown("digest_start_error"))
 	}
+	var pushErr <-chan error
+	stopPush := func() {}
+	if a.pushBind != "" {
+		ln, err := net.Listen("tcp", a.pushBind)
+		if err != nil {
+			return errors.Join(err, listener.Close(), a.shutdown("push_bind_error"))
+		}
+		pushCtx, cancel := context.WithCancel(ctx)
+		stopPush = cancel
+		ch := make(chan error, 1)
+		pushErr = ch
+		go func() { ch <- a.push.Serve(pushCtx, ln) }()
+		a.logger.Warn("NRP/1 is active without transport encryption", "bind", ln.Addr().String())
+	}
 	a.maintenance.Start(ctx)
 	a.runtime.Start(ctx)
 	a.ready.Store(true)
@@ -217,9 +246,19 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		if !errors.Is(err, http.ErrServerClosed) {
 			result = err
 		}
+	case err := <-pushErr:
+		pushErr = nil
+		trigger = "push_exit"
+		result = err
 	case <-ctx.Done():
 		trigger = "signal"
-		a.ready.Store(false)
+	}
+	a.ready.Store(false)
+	stopPush()
+	if pushErr != nil {
+		result = errors.Join(result, <-pushErr)
+	}
+	if trigger != "server_exit" {
 		a.logger.Info("HTTP server shutting down", "component", "server")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 		shutdownErr := a.server.Shutdown(shutdownCtx)
@@ -231,7 +270,7 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		if errors.Is(serverErr, http.ErrServerClosed) {
 			serverErr = nil
 		}
-		result = errors.Join(shutdownErr, serverErr)
+		result = errors.Join(result, shutdownErr, serverErr)
 		if shutdownErr == nil && serverErr == nil {
 			a.logger.Info("HTTP server stopped", "component", "server")
 		}
