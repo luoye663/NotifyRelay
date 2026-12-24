@@ -25,6 +25,17 @@ import { ErrorAlert } from "@/components/shared/page-header";
 
 type Action = "routes" | "pair" | "cancel" | "disconnect" | "revoke" | "test";
 
+// 双线路的二维码更密。让每格占整数个物理像素，避免缩放造成边缘模糊和格宽不均。
+function sizeDeviceCode(node: SVGSVGElement | null) {
+  if (!node) return;
+  const cells = node.viewBox?.baseVal.width;
+  const available = Math.min(360, node.parentElement?.clientWidth ?? 0);
+  const scale = window.devicePixelRatio || 1;
+  if (cells && available >= cells) {
+    node.style.width = `${(Math.floor((available * scale) / cells) * cells) / scale}px`;
+  }
+}
+
 export function DeviceDialog({
   channel,
   onClose,
@@ -236,7 +247,9 @@ export function DeviceDialog({
         {status?.paired && qr && "kind" in qr && (
           <div className="space-y-2 text-center">
             <QRCodeSVG
-              className="mx-auto max-w-full"
+              key={qr.expires_at}
+              ref={sizeDeviceCode}
+              className="mx-auto h-auto max-w-full"
               value={JSON.stringify(qr)}
               size={320}
               marginSize={4}
@@ -258,9 +271,11 @@ export function DeviceDialog({
         {status && !status.paired && qr && !("kind" in qr) && (
           <div className="space-y-2 text-center">
             <QRCodeSVG
-              className="mx-auto max-w-full"
+              key={qr.expires_at}
+              ref={sizeDeviceCode}
+              className="mx-auto h-auto max-w-full"
               value={JSON.stringify(qr)}
-              size={264}
+              size={320}
               marginSize={4}
               title="设备配对二维码"
             />
