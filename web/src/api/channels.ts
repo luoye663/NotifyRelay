@@ -88,16 +88,35 @@ export interface DeviceStatus {
   pending: number;
   pair_until: number;
   tls_version?: string;
+  transport?: "tcp" | "wss";
+  transport_switches?: number;
+  inner_tls?: boolean;
 }
 export interface Pairing {
-  version: 2;
+  version: 2 | 3;
   server_spki_sha256: string;
-  address: string;
+  address?: string;
+  mode?: "tcp" | "wss" | "auto";
+  wss_url?: string;
+  inner_tls?: boolean;
+  max_heartbeat?: number;
   device_id: string;
   secret: string;
   expires_at: number;
 }
+export interface RouteUpdate {
+  version: 3;
+  kind: "routes";
+  payload: string;
+  mac: string;
+  expires_at: number;
+}
 export const deviceAPI = {
+  routes: (id: string, token: string) =>
+    apiRequest<RouteUpdate>(`/channels/${id}/device/routes`, {
+      method: "POST",
+      headers: { "X-Reauth-Token": token },
+    }),
   status: (id: string, signal?: AbortSignal) =>
     apiRequest<DeviceStatus>(`/channels/${id}/device`, {
       silent: true,
