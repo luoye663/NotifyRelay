@@ -112,7 +112,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	metrics := observability.NewMetrics()
 	application.metrics = metrics
 	// 环境变量只提供未保存时的初始值。实际启用状态由 TCP 监听器维护。
-	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
+	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, WSBind: opts.Push.WSBind, TrustedProxies: opts.Push.TrustedProxies, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
 	application.push.SetOnReceipts(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: at})
 	})
@@ -148,7 +148,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
 	managementService.SetPrepareSettings(func(updated management.Settings) (func(bool), error) {
-		return application.push.Prepare(updated.PushEnabled, updated.PushPublicAddr)
+		return application.push.PrepareRoutes(updated.PushEnabled, pushRoutes(updated))
 	})
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
@@ -223,6 +223,10 @@ func (a *App) Ready(ctx context.Context) bool {
 	return a.disk != nil && !operations.EvaluateStorage(a.disk.Snapshot(), settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent).Critical
 }
 
+func pushRoutes(v management.Settings) push.Routes {
+	return push.Routes{Mode: v.PushTransportMode, Address: v.PushPublicAddr, WSSURL: v.PushWSSURL, InnerTLS: v.PushWSSInnerTLS, MaxHeartbeat: v.PushWSSMaxHeartbeat}
+}
+
 func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	startedAt := time.Now()
 	a.logger.Info("service startup started", "component", "lifecycle", "phase", "startup")
@@ -238,7 +242,7 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	}
 	if settings.PushEnabled {
 		// 配置来自持久化设置。端口冲突时保留管理端，管理员可关闭推送或排除冲突后重新保存。
-		start, err := a.push.Prepare(true, settings.PushPublicAddr)
+		start, err := a.push.PrepareRoutes(true, pushRoutes(settings))
 		if err != nil {
 			a.logger.Error("push listener unavailable", "error", err)
 		} else {

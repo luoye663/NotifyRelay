@@ -1,0 +1,285 @@
+package push
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/luoye663/NotifyRelay/internal/push/wire"
+)
+
+// 两个监听器共享连接、未认证握手和来源速率限额，以及唯一回执队列。
+type pushRun struct {
+	s                  *Service
+	tls                *tls.Config
+	active, handshakes chan struct{}
+	mu                 sync.Mutex
+	ips                map[string]int
+	reset              time.Time
+	cancel, stopFlush  context.CancelFunc
+	done, maintained   chan struct{}
+}
+
+func (s *Service) startRun() *pushRun {
+	ctx, cancel := context.WithCancel(context.Background())
+	flush, stopFlush := context.WithCancel(context.Background())
+	r := &pushRun{s: s, tls: s.serverTLS(), active: make(chan struct{}, s.cfg.MaxConnections), handshakes: make(chan struct{}, min(256, s.cfg.MaxConnections)), ips: map[string]int{}, cancel: cancel, stopFlush: stopFlush, done: make(chan struct{}), maintained: make(chan struct{})}
+	s.pending = make(chan receipt, 1024)
+	go func() { defer close(r.done); s.batchReceipts(flush) }()
+	go func() {
+		defer close(r.maintained)
+		s.maintainCertificate(ctx, func() error { go r.fail(nil, ErrIdentity); return nil })
+	}()
+	return r
+}
+
+func (r *pushRun) finish() {
+	r.cancel()
+	<-r.maintained
+	close(r.s.pending)
+	<-r.done
+	r.stopFlush()
+}
+
+func (r *pushRun) fail(e *endpoint, err error) {
+	s := r.s
+	st := &s.listener
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.run == r && (e == nil || st.tcp == e || st.ws == e) {
+		s.log.Error("push listener stopped", "error", err)
+		s.stopLocked()
+	}
+}
+
+type endpoint struct {
+	net.Listener
+	*pushRun
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	clients sync.WaitGroup
+}
+
+func (r *pushRun) start(ln net.Listener, ws bool) *endpoint {
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &endpoint{Listener: ln, pushRun: r, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	r.s.log.Info("NRP/2 listener started", "websocket", ws, "bind", ln.Addr().String())
+	go func() {
+		var err error
+		if ws {
+			err = e.serveWS()
+		} else {
+			err = e.serveTCP()
+		}
+		close(e.done)
+		if ctx.Err() == nil {
+			r.fail(e, err)
+		}
+	}()
+	return e
+}
+
+func (e *endpoint) stop() {
+	if e == nil {
+		return
+	}
+	e.cancel()
+	e.Listener.Close()
+	<-e.done
+	e.clients.Wait()
+}
+
+type slot struct {
+	net.Conn
+	e                  *endpoint
+	handshake, release sync.Once
+}
+
+func (c *slot) authenticated() { c.handshake.Do(func() { <-c.e.handshakes }) }
+func (c *slot) finish()        { c.release.Do(func() { c.authenticated(); <-c.e.active; c.e.clients.Done() }) }
+
+func (e *endpoint) Accept() (net.Conn, error) {
+	for {
+		c, err := e.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if !e.reserve() {
+			c.Close()
+			e.s.counts.WithLabelValues("limited").Inc()
+			continue
+		}
+		if tcp, ok := c.(*net.TCPConn); ok && tcp.SetKeepAlive(false) != nil {
+			e.s.counts.WithLabelValues("keepalive_error").Inc()
+		}
+		e.clients.Add(1)
+		return &slot{Conn: c, e: e}, nil
+	}
+}
+
+func (r *pushRun) reserve() bool {
+	select {
+	case r.active <- struct{}{}:
+	default:
+		return false
+	}
+	select {
+	case r.handshakes <- struct{}{}:
+		return true
+	default:
+		<-r.active
+		return false
+	}
+}
+
+func (r *pushRun) allow(addr string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if !now.Before(r.reset) {
+		clear(r.ips)
+		r.reset = now.Add(time.Second)
+	}
+	if r.ips[addr] >= 64 {
+		r.s.counts.WithLabelValues("limited").Inc()
+		return false
+	}
+	r.ips[addr]++
+	return true
+}
+
+func (e *endpoint) serveTCP() error {
+	var retry time.Duration
+	for {
+		conn, err := e.Accept()
+		if err != nil {
+			var transient net.Error
+			if !errors.As(err, &transient) || !transient.Temporary() {
+				return err
+			}
+			retry = min(time.Second, max(5*time.Millisecond, 2*retry))
+			e.s.counts.WithLabelValues("accept_retry").Inc()
+			select {
+			case <-e.ctx.Done():
+				return nil
+			case <-time.After(retry):
+				continue
+			}
+		}
+		retry = 0
+		raw := conn.(*slot)
+		host, _, _ := net.SplitHostPort(raw.RemoteAddr().String())
+		if !e.allow(host) {
+			raw.Close()
+			raw.finish()
+			continue
+		}
+		go func() {
+			defer raw.finish()
+			defer raw.Close()
+			e.handle(raw, raw, "tcp", true, 1200)
+		}()
+	}
+}
+
+type connKey struct{}
+
+func (e *endpoint) serveWS() error {
+	// HTTP 头读取也占用握手名额。升级之后 HTTP Server 不再跟踪该连接，由会话负责排空。
+	srv := &http.Server{Handler: http.HandlerFunc(e.upgrade), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 8192,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, c.(*slot))
+		},
+		ConnState: func(c net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				c.(*slot).finish()
+			}
+		},
+	}
+	srv.SetKeepAlivesEnabled(false)
+	defer srv.Close()
+	return srv.Serve(e)
+}
+
+func (s *Service) source(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	for _, p := range s.cfg.TrustedProxies {
+		if p.Contains(peer.Unmap()) {
+			// 仅接受最后一跳明确覆盖的单个地址，拒绝使用客户端拼接的转发链。
+			ips := r.Header.Values("X-Forwarded-For")
+			if len(ips) == 1 {
+				if ip, err := netip.ParseAddr(ips[0]); err == nil && ip.Zone() == "" {
+					return ip.Unmap().String()
+				}
+			}
+			break
+		}
+	}
+	return peer.Unmap().String()
+}
+
+func (e *endpoint) upgrade(w http.ResponseWriter, req *http.Request) {
+	if req.Method != "GET" || req.RequestURI != wire.WSPath || req.ContentLength != 0 || len(req.TransferEncoding) != 0 {
+		http.NotFound(w, req)
+		return
+	}
+	if !e.allow(e.s.source(req)) {
+		http.Error(w, "busy", http.StatusTooManyRequests)
+		return
+	}
+	e.s.configMu.RLock()
+	route := e.s.routes
+	e.s.configMu.RUnlock()
+	protocol := wire.Subprotocol(route.InnerTLS)
+	if !route.WS() || len(req.Header.Values("Sec-WebSocket-Protocol")) != 1 || req.Header.Get("Sec-WebSocket-Protocol") != protocol {
+		e.s.counts.WithLabelValues("wss_policy_mismatch").Inc()
+		http.Error(w, "transport policy mismatch", http.StatusConflict)
+		return
+	}
+	raw := req.Context().Value(connKey{}).(*slot)
+	ws, err := websocket.Accept(w, req, &websocket.AcceptOptions{Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return
+	}
+	defer raw.finish()
+	defer ws.CloseNow()
+	e.handle(raw, wire.WebSocketStream(ws), "wss", route.InnerTLS, uint32(route.MaxHeartbeat))
+}
+
+func (e *endpoint) handle(raw *slot, conn net.Conn, transport string, inner bool, maximum uint32) {
+	s := e.s
+	interrupt := context.AfterFunc(e.ctx, func() { raw.Close() })
+	if inner {
+		conn = tls.Server(conn, e.tls)
+	}
+	c, err := s.login(e.ctx, conn, transport, inner, maximum)
+	interrupt()
+	raw.authenticated()
+	if err != nil {
+		if !errors.Is(err, errTLSHandshake) {
+			s.counts.WithLabelValues("auth_failed").Inc()
+		}
+		return
+	}
+	defer func() {
+		s.mu.Lock()
+		if s.live[c.channel] == c {
+			delete(s.live, c.channel)
+		}
+		s.mu.Unlock()
+	}()
+	if err := c.run(e.ctx); err != nil && !errors.Is(err, net.ErrClosed) {
+		s.counts.WithLabelValues("connection_error").Inc()
+	}
+}

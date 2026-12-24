@@ -27,23 +27,26 @@ const (
 )
 
 type session struct {
-	service         *Service
-	tlsVersion      string
-	conn            net.Conn
-	in, out         wire.Stream
-	channel, device string
-	auth            pb.Auth
-	heartbeat, last atomic.Int64
-	rescan          atomic.Bool
-	wake            chan struct{}
-	quit            chan string
-	cursor          uint64
-	outstanding     map[string]flight
-	bytes           int
-	syncing         bool
-	blocked         bool
-	receipts        chan receiptResult
-	processing      int
+	service                    *Service
+	tlsVersion                 string
+	transport                  string
+	innerTLS                   bool
+	minHeartbeat, maxHeartbeat uint32
+	conn                       net.Conn
+	in, out                    wire.Stream
+	channel, device            string
+	auth                       pb.Auth
+	heartbeat, last            atomic.Int64
+	rescan                     atomic.Bool
+	wake                       chan struct{}
+	quit                       chan string
+	cursor                     uint64
+	outstanding                map[string]flight
+	bytes                      int
+	syncing                    bool
+	blocked                    bool
+	receipts                   chan receiptResult
+	processing                 int
 }
 
 type flight struct {
@@ -66,12 +69,12 @@ func (c *session) stop(reason string) {
 }
 
 func (c *session) config() *pb.Config {
-	return &pb.Config{HeartbeatSeconds: uint32(c.heartbeat.Load()), MinSeconds: 60, MaxSeconds: 1200, GraceSeconds: 60, TimeoutSeconds: 30, Window: window}
+	return &pb.Config{HeartbeatSeconds: uint32(c.heartbeat.Load()), MinSeconds: c.minHeartbeat, MaxSeconds: c.maxHeartbeat, GraceSeconds: 60, TimeoutSeconds: 30, Window: window}
 }
 
 var errTLSHandshake = errors.New("TLS handshake failed")
 
-func (s *Service) login(ctx context.Context, conn *tls.Conn) (*session, error) {
+func (s *Service) login(ctx context.Context, conn net.Conn, transport string, inner bool, maximum uint32) (*session, error) {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
@@ -79,16 +82,24 @@ func (s *Service) login(ctx context.Context, conn *tls.Conn) (*session, error) {
 		return nil, err
 	}
 	// TLS 与设备认证共用一次总超时，握手之前已占用限流名额。
-	start := time.Now()
-	err := conn.HandshakeContext(ctx)
-	s.handshakes.Observe(time.Since(start).Seconds())
-	if err != nil {
-		s.counts.WithLabelValues("tls_failed").Inc()
-		return nil, errTLSHandshake
+	version := ""
+	if secure, ok := conn.(*tls.Conn); ok {
+		start := time.Now()
+		err := secure.HandshakeContext(ctx)
+		s.handshakes.Observe(time.Since(start).Seconds())
+		if err != nil {
+			s.counts.WithLabelValues("tls_failed").Inc()
+			return nil, errTLSHandshake
+		}
+		version = tls.VersionName(secure.ConnectionState().Version)
+		s.counts.WithLabelValues("tls_success").Inc()
 	}
-	s.counts.WithLabelValues("tls_success").Inc()
+	minimum := uint32(60)
+	if transport == "wss" {
+		minimum = 30
+	}
 	c := &session{
-		service: s, conn: conn, tlsVersion: tls.VersionName(conn.ConnectionState().Version),
+		service: s, conn: conn, tlsVersion: version, transport: transport, innerTLS: inner, minHeartbeat: minimum, maxHeartbeat: maximum,
 		wake: make(chan struct{}, 1), quit: make(chan string, 1),
 		outstanding: make(map[string]flight), syncing: true, receipts: make(chan receiptResult, window),
 	}
@@ -127,17 +138,34 @@ func (s *Service) login(ctx context.Context, conn *tls.Conn) (*session, error) {
 			interval = 300
 		}
 	}
-	c.heartbeat.Store(int64(min(max(interval, 60), 1200)))
+	c.heartbeat.Store(int64(min(max(interval, minimum), maximum)))
 	c.last.Store(time.Now().UnixMilli())
 	pair := len(h.PairingSalt) > 0
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	// 升级和认证之间可能切换策略，必须在消费配对码之前再次确认。
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	if !s.cfg.Enabled || (transport == "tcp" && !s.routes.TCP()) || (transport == "wss" && (!s.routes.WS() || inner != s.routes.InnerTLS || maximum != uint32(s.routes.MaxHeartbeat))) {
+		return nil, ErrState
+	}
 	if err = s.activate(ctx, c, key, pair); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	old := s.live[channel]
 	s.live[channel] = c
+	stats := s.lines[channel]
+	if stats.device != c.device {
+		stats = lineStats{device: c.device}
+	}
+	if stats.last != "" && stats.last != transport {
+		stats.switches++
+		s.counts.WithLabelValues("transport_switch").Inc()
+	}
+	stats.last = transport
+	s.lines[channel] = stats
+	s.counts.WithLabelValues("connected_" + transport).Inc()
 	s.mu.Unlock()
 	if old != nil {
 		old.stop("replaced")
@@ -304,7 +332,7 @@ func (c *session) handle(ctx context.Context, f wire.Frame) error {
 		return nil
 	case wire.Config:
 		var cfg pb.Config
-		if proto.Unmarshal(f.Body, &cfg) != nil || cfg.HeartbeatSeconds < 60 || cfg.HeartbeatSeconds > 1200 {
+		if proto.Unmarshal(f.Body, &cfg) != nil || cfg.HeartbeatSeconds < c.minHeartbeat || cfg.HeartbeatSeconds > c.maxHeartbeat {
 			return wire.ErrFrame
 		}
 		c.heartbeat.Store(int64(cfg.HeartbeatSeconds))

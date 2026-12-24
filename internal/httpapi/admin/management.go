@@ -136,16 +136,22 @@ func (h *Handler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 // 监听地址由部署参数决定，运行状态来自当前进程。两者不接受客户端覆盖。
 type settingsView struct {
 	management.Settings
-	PushBind      string `json:"push_bind"`
-	PushListening bool   `json:"push_listening"`
-	PushSPKI      string `json:"push_server_spki_sha256,omitempty"`
-	PushCertUntil int64  `json:"push_certificate_expires_at,omitempty"`
+	ConfirmWSSProxyAccess bool   `json:"confirm_wss_proxy_access,omitempty"`
+	PushWSBind            string `json:"push_ws_bind"`
+	PushTCPListening      bool   `json:"push_tcp_listening"`
+	PushWSListening       bool   `json:"push_ws_listening"`
+	PushBind              string `json:"push_bind"`
+	PushListening         bool   `json:"push_listening"`
+	PushSPKI              string `json:"push_server_spki_sha256,omitempty"`
+	PushCertUntil         int64  `json:"push_certificate_expires_at,omitempty"`
 }
 
 func (h *Handler) settingsView(item management.Settings) settingsView {
 	view := settingsView{Settings: item.Public()}
 	if h.push != nil {
-		view.PushBind, view.PushListening = h.push.Bind(), h.push.Enabled()
+		view.PushBind, view.PushWSBind = h.push.Bind(), h.push.WSBind()
+		view.PushTCPListening, view.PushWSListening = h.push.Listening()
+		view.PushListening = view.PushTCPListening || view.PushWSListening
 		view.PushSPKI, view.PushCertUntil = h.push.TLSIdentity()
 	}
 	return view
@@ -166,8 +172,16 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		managementError(w, r, err)
 		return
 	}
-	item := settingsView{Settings: management.Settings{PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr}}
+	item := settingsView{Settings: management.Settings{
+		PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
+		PushTransportMode: current.PushTransportMode, PushWSSURL: current.PushWSSURL,
+		PushWSSInnerTLS: current.PushWSSInnerTLS, PushWSSMaxHeartbeat: current.PushWSSMaxHeartbeat,
+	}}
 	if !decode(w, r, &item) {
+		return
+	}
+	if current.PushWSSInnerTLS && !item.PushWSSInnerTLS && !item.ConfirmWSSProxyAccess {
+		apiError(w, r, http.StatusUnprocessableEntity, "WSS_CONFIRM_REQUIRED", "关闭内层 TLS 后代理可读取和篡改消息，请明确确认")
 		return
 	}
 	session := currentSession(r)
@@ -182,6 +196,8 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 
 func managementError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, management.ErrPushWSS):
+		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_WSS", "请检查连接模式、WSS 地址（如 wss://push.example.org/v2/push）和心跳上限（30 至 1200 秒）")
 	case errors.Is(err, management.ErrPushAddress):
 		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_ADDRESS", "请填写手机可达的推送地址，例如 push.example.org:26549，不含协议和路径")
 	case errors.Is(err, push.ErrIdentity):

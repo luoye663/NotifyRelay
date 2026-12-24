@@ -179,6 +179,12 @@ func TestPushRequiresTLSAndPinnedIdentity(t *testing.T) {
 }
 
 func TestTLSMaxPushAndReplay(t *testing.T) {
+	for _, mode := range []string{"tcp", "wss", "inner"} {
+		t.Run(mode, func(t *testing.T) { testMaxPushAndReplay(t, mode) })
+	}
+}
+
+func testMaxPushAndReplay(t *testing.T, mode string) {
 	db, keys := fixture(t, 1)
 	s, _ := startServer(t, db, keys)
 	cred, salt := invite(t, s, "ch-0")
@@ -204,8 +210,22 @@ func TestTLSMaxPushAndReplay(t *testing.T) {
 	if _, err := db.Write.Exec("UPDATE deliveries SET rendered_payload_json=json_set(rendered_payload_json,'$.body',?) WHERE id=?", msg.Body, msg.DeliveryId); err != nil {
 		t.Fatal(err)
 	}
+	// 先通过 TCP 激活，切换到新线路后仍需收到同一投递，并且只统计一次线路切换。
+	dial := func() *wire.Client { return connect(t, cred, nil) }
+	if mode != "tcp" {
+		proxy := startWSSProxy(t, s, mode == "inner")
+		cred.WSSURL = s.routes.WSSURL
+		cred.InnerTLS = s.routes.InnerTLS
+		dial = func() *wire.Client {
+			c, err := wire.DialWSS(t.Context(), cred, nil, &pb.Auth{}, proxy.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+	}
 	for i := 0; i < 2; i++ {
-		c = connect(t, cred, nil)
+		c = dial()
 		defer c.Close()
 		var got pb.Push
 		receive(t, c, wire.Push, &got)
@@ -219,5 +239,11 @@ func TestTLSMaxPushAndReplay(t *testing.T) {
 		send(t, c, wire.Ack, &pb.Receipt{DeliveryIds: []string{got.DeliveryId}})
 		receive(t, c, wire.SyncEnd, nil)
 		receiptOK(t, c, c.Out.Seq)
+	}
+	if mode != "tcp" {
+		st, err := s.Status(t.Context(), "ch-0")
+		if err != nil || st.Transport != "wss" || st.Switches != 1 {
+			t.Fatalf("unexpected status: %+v %v", st, err)
+		}
 	}
 }

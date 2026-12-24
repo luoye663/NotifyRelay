@@ -9,9 +9,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -46,17 +50,56 @@ func startServer(t *testing.T, db *storage.Database, keys *secrets.Manager) (*Se
 		ln.Close()
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- service.Serve(ctx, ln) }()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
+	run := service.startRun()
+	service.listener.run = run
+	service.listener.tcp = run.start(ln, false)
+	stop := sync.OnceFunc(service.Close)
 	t.Cleanup(stop)
 	return service, stop
+}
+
+// 真正终止外层 HTTPS 的反向代理，转发到独立的 WS 端口。
+func startWSSProxy(t *testing.T, s *Service, inner bool) *httptest.Server {
+	t.Helper()
+	s.cfg.WSBind = "127.0.0.1:0"
+	routes := Routes{Mode: "auto", Address: s.cfg.PublicAddr, WSSURL: "wss://localhost" + wire.WSPath, InnerTLS: inner, MaxHeartbeat: 60}
+	commit, err := s.PrepareRoutes(true, routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(true)
+	target := &url.URL{Scheme: "http", Host: s.listener.ws.Addr().String()}
+	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
+	t.Cleanup(proxy.Close)
+	routes.WSSURL = strings.Replace(proxy.URL, "https://", "wss://", 1) + wire.WSPath
+	commit, err = s.PrepareRoutes(true, routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(true)
+	return proxy
+}
+
+func soakDialer(t *testing.T, s *Service, transport string) func(wire.Credential, []byte) *wire.Client {
+	t.Helper()
+	switch transport {
+	case "", "tcp":
+		return func(cred wire.Credential, salt []byte) *wire.Client { return connect(t, cred, salt) }
+	case "wss", "inner":
+		proxy := startWSSProxy(t, s, transport == "inner")
+		return func(cred wire.Credential, salt []byte) *wire.Client {
+			t.Helper()
+			cred.WSSURL, cred.InnerTLS = s.routes.WSSURL, s.routes.InnerTLS
+			c, err := wire.DialWSS(t.Context(), cred, salt, &pb.Auth{Name: "test", Os: "Android", Version: "1", Network: "wifi", HeartbeatSeconds: 60}, proxy.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+	default:
+		t.Fatalf("unknown transport %q", transport)
+		return nil
+	}
 }
 
 func fixture(t *testing.T, n int) (*storage.Database, *secrets.Manager) {
@@ -172,6 +215,8 @@ func TestSoak(t *testing.T) {
 	}
 	db, keys := fixture(t, n)
 	s, stop := startServer(t, db, keys)
+	transport := os.Getenv("NOTIFYRELAY_PUSH_TRANSPORT")
+	dial := soakDialer(t, s, transport)
 	creds := make([]wire.Credential, n)
 	clients := make([]*wire.Client, n)
 	for i := range n {
@@ -180,7 +225,7 @@ func TestSoak(t *testing.T) {
 		}
 		cred, salt := invite(t, s, fmt.Sprintf("ch-%d", i))
 		creds[i] = cred
-		clients[i] = connect(t, cred, salt)
+		clients[i] = dial(cred, salt)
 	}
 	if mode != "single" {
 		prepareLoad(t, db)
@@ -352,7 +397,7 @@ func TestSoak(t *testing.T) {
 		if i > 0 && i%48 == 0 {
 			time.Sleep(time.Second)
 		}
-		clients[i] = connect(t, cred, nil)
+		clients[i] = dial(cred, nil)
 	}
 	report()
 	t.Logf("restored=%d elapsed=%s", n, time.Since(startReconn))
@@ -372,12 +417,20 @@ func TestHeartbeatTimeout(t *testing.T) {
 	if os.Getenv("NOTIFYRELAY_PUSH_SOAK") != "heartbeat" {
 		t.Skip("opt-in idle timeout test")
 	}
-	db, keys := fixture(t, 1)
-	s, _ := startServer(t, db, keys)
-	cred, salt := invite(t, s, "ch-0")
-	c := connect(t, cred, salt)
-	defer c.Close()
-	receive(t, c, wire.SyncEnd, nil)
+	for _, mode := range []string{"tcp", "wss", "inner"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			db, keys := fixture(t, 1)
+			s, _ := startServer(t, db, keys)
+			c := soakDialer(t, s, mode)(invite(t, s, "ch-0"))
+			defer c.Close()
+			receive(t, c, wire.SyncEnd, nil)
+			checkHeartbeatTimeout(t, c)
+		})
+	}
+}
+
+func checkHeartbeatTimeout(t *testing.T, c *wire.Client) {
 	start := time.Now()
 	if err := c.SetReadDeadline(start.Add(160 * time.Second)); err != nil {
 		t.Fatal(err)

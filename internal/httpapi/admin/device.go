@@ -18,11 +18,15 @@ func (h *Handler) device(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "":
 		data, err = h.push.Status(ctx, id)
-	case "pair":
+	case "pair", "routes":
 		if !h.requireReauth(w, r) {
 			return
 		}
-		data, err = h.push.Pair(ctx, id, actor)
+		if action == "routes" {
+			data, err = h.push.UpdateCode(ctx, id, actor)
+		} else {
+			data, err = h.push.Pair(ctx, id, actor)
+		}
 	case "revoke", "cancel", "disconnect":
 		if action == "revoke" {
 			if !h.requireReauth(w, r) {

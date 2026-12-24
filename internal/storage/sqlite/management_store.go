@@ -294,6 +294,9 @@ func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (manageme
 
 func (s ManagementStore) defaultSettings() management.Settings {
 	result := s.Defaults
+	if result.PushTransportMode == "" {
+		result.PushTransportMode, result.PushWSSInnerTLS, result.PushWSSMaxHeartbeat = "tcp", true, 60
+	}
 	if result.CompletedDays == 0 {
 		result.CompletedDays = 7
 	}
@@ -334,7 +337,7 @@ func (s ManagementStore) defaultSettings() management.Settings {
 		result.RetryPolicy = retrypolicy.Default()
 	}
 	result.Effective = []string{"completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent", "token_reveal_ttl_seconds", "retry_policy"}
-	result.Effective = append(result.Effective, "push_enabled", "push_public_addr", "turnstile_enabled", "turnstile_site_key", "turnstile_secret_configured")
+	result.Effective = append(result.Effective, "push_enabled", "push_public_addr", "push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat", "turnstile_enabled", "turnstile_site_key", "turnstile_secret_configured")
 	result.RestartRequired = []string{}
 	return result
 }

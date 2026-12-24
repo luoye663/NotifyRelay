@@ -4,9 +4,8 @@ package push
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"log/slog"
-	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +19,8 @@ import (
 type Options struct {
 	Enabled          bool
 	Bind, PublicAddr string
+	WSBind           string
+	TrustedProxies   []netip.Prefix
 	MaxConnections   int
 }
 
@@ -29,6 +30,8 @@ type Service struct {
 	handshakes  prometheus.Histogram
 	configMu    sync.RWMutex
 	cfg         Options
+	routes      Routes
+	lines       map[string]lineStats
 	db          *storage.Database
 	secrets     *secrets.Manager
 	log         *slog.Logger
@@ -42,7 +45,10 @@ type Service struct {
 }
 
 func New(db *storage.Database, keys *secrets.Manager, cfg Options, reg *prometheus.Registry, log *slog.Logger) *Service {
-	s := &Service{cfg: cfg, db: db, secrets: keys, log: log, live: make(map[string]*session),
+	if cfg.WSBind == "" {
+		cfg.WSBind = "127.0.0.1:26550"
+	}
+	s := &Service{cfg: cfg, routes: Routes{Mode: "tcp", Address: cfg.PublicAddr, InnerTLS: true, MaxHeartbeat: 60}, lines: make(map[string]lineStats), db: db, secrets: keys, log: log, live: make(map[string]*session),
 		handshakes: prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_push_tls_handshake_seconds", Help: "Push TLS handshake duration, including rejected handshakes."}),
 		counts:     prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_push_events_total", Help: "Native push events by bounded type."}, []string{"event"}),
 		latency:    prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_push_ack_seconds", Help: "Time from inbox enqueue to first committed acknowledgement."})}
@@ -78,6 +84,9 @@ func (s *Service) drop(channel, reason string) {
 	s.mu.Lock()
 	c := s.live[channel]
 	delete(s.live, channel)
+	if reason == "revoke" {
+		delete(s.lines, channel)
+	}
 	s.mu.Unlock()
 	if c != nil {
 		c.stop(reason)
@@ -96,109 +105,6 @@ func (l *limiter) allow(now time.Time, n int) bool {
 	}
 	l.count++
 	return l.count <= n
-}
-
-func (s *Service) Serve(ctx context.Context, ln net.Listener) error {
-	// 每轮监听独享回执队列，旧队列会在所有连接退出后关闭并排空。
-	if s.certificate.Load() == nil {
-		ln.Close()
-		return ErrIdentity
-	}
-	tlsConfig := s.serverTLS()
-	s.pending = make(chan receipt, 1024)
-	ctx, cancel := context.WithCancel(ctx)
-	var clients sync.WaitGroup
-	clients.Go(func() { s.maintainCertificate(ctx, ln.Close) })
-	done := make(chan struct{})
-	// 正常停机给已收回执独立的提交时间，磁盘故障时也限制整个队列的等待时间。
-	flushCtx, stopFlush := context.WithCancel(context.Background())
-	defer stopFlush()
-	go func() { defer close(done); s.batchReceipts(flushCtx) }()
-	active := make(chan struct{}, s.cfg.MaxConnections)
-	handshakes := make(chan struct{}, min(256, s.cfg.MaxConnections))
-	// 限速表每秒释放，拒绝连接不分配会话队列。
-	ips := map[string]int{}
-	var reset time.Time
-	stopAccept := context.AfterFunc(ctx, func() { ln.Close() })
-	defer func() {
-		stopAccept()
-		cancel()
-		timer := time.AfterFunc(5*time.Second, stopFlush)
-		defer timer.Stop()
-		ln.Close()
-		clients.Wait()
-		close(s.pending)
-		<-done
-	}()
-	var retry time.Duration
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			// 临时资源耗尽时保留已认证会话，避免空转或拖垮同进程的 HTTP 服务。
-			var transient net.Error
-			if !errors.As(err, &transient) || !transient.Temporary() {
-				return err
-			}
-			retry = min(time.Second, max(5*time.Millisecond, 2*retry))
-			s.counts.WithLabelValues("accept_retry").Inc()
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(retry):
-				continue
-			}
-		}
-		retry = 0
-		now := time.Now()
-		if now.After(reset) {
-			clear(ips)
-			reset = now.Add(time.Second)
-		}
-		host, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
-		if len(active) >= cap(active) || len(handshakes) >= cap(handshakes) || ips[host] >= 64 {
-			conn.Close()
-			s.counts.WithLabelValues("limited").Inc()
-			continue
-		}
-		ips[host]++
-		active <- struct{}{}
-		handshakes <- struct{}{}
-		clients.Add(1)
-		go func() {
-			defer clients.Done()
-			defer func() { <-active }()
-			defer conn.Close()
-			if tcp, ok := conn.(*net.TCPConn); ok {
-				if err := tcp.SetKeepAlive(false); err != nil {
-					s.counts.WithLabelValues("keepalive_error").Inc()
-				}
-			}
-			// 未认证连接未注册到 live，停机时也要打断阻塞中的握手。
-			interrupt := context.AfterFunc(ctx, func() { conn.Close() })
-			c, err := s.login(ctx, tls.Server(conn, tlsConfig))
-			interrupt()
-			<-handshakes
-			if err != nil {
-				if !errors.Is(err, errTLSHandshake) {
-					s.counts.WithLabelValues("auth_failed").Inc()
-				}
-				return
-			}
-			defer func() {
-				s.mu.Lock()
-				if s.live[c.channel] == c {
-					delete(s.live, c.channel)
-				}
-				s.mu.Unlock()
-			}()
-			if err := c.run(ctx); err != nil && !errors.Is(err, net.ErrClosed) {
-				s.counts.WithLabelValues("connection_error").Inc()
-			}
-		}()
-	}
 }
 
 // 切换启用状态后重扫未确认项，避免禁用时发出的测试消息跨过保留的旧投递。

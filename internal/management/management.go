@@ -20,6 +20,7 @@ import (
 )
 
 var (
+	ErrPushWSS     = errors.New("invalid WSS settings")
 	ErrPushAddress = errors.New("invalid push public address")
 	ErrInvalid     = errors.New("invalid management query")
 	ErrNotFound    = errors.New("management resource not found")
@@ -121,8 +122,12 @@ type Dashboard struct {
 }
 
 type Settings struct {
-	PushEnabled    bool   `json:"push_enabled"`
-	PushPublicAddr string `json:"push_public_addr"`
+	PushTransportMode   string `json:"push_transport_mode"`
+	PushWSSURL          string `json:"push_wss_url"`
+	PushWSSInnerTLS     bool   `json:"push_wss_inner_tls"`
+	PushWSSMaxHeartbeat int    `json:"push_wss_max_heartbeat"`
+	PushEnabled         bool   `json:"push_enabled"`
+	PushPublicAddr      string `json:"push_public_addr"`
 	// RetentionDays and BacklogWarningThreshold only read stage-11 JSON and
 	// requests. New responses persist the explicit stage-12 fields below.
 	RetentionDays                int                `json:"retention_days,omitempty"`
@@ -299,7 +304,16 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
 	value.PushPublicAddr = strings.TrimSpace(value.PushPublicAddr)
-	if (value.PushEnabled || value.PushPublicAddr != "") && !config.ValidPushAddress(value.PushPublicAddr, true) {
+	value.PushWSSURL = strings.TrimSpace(value.PushWSSURL)
+	if value.PushTransportMode == "" && value.PushWSSMaxHeartbeat == 0 {
+		value.PushTransportMode, value.PushWSSInnerTLS, value.PushWSSMaxHeartbeat = "tcp", true, 60
+	}
+	mode := value.PushTransportMode
+	if mode != "tcp" && mode != "auto" && mode != "wss" || value.PushWSSMaxHeartbeat < 30 || value.PushWSSMaxHeartbeat > 1200 ||
+		((value.PushEnabled && mode != "tcp" || value.PushWSSURL != "") && !config.ValidWSSURL(value.PushWSSURL)) {
+		return Settings{}, ErrPushWSS
+	}
+	if (value.PushEnabled && mode != "wss" || value.PushPublicAddr != "") && !config.ValidPushAddress(value.PushPublicAddr, true) {
 		return Settings{}, ErrPushAddress
 	}
 	if value.RetryPolicy.IsZero() {
