@@ -1,4 +1,6 @@
-# 原生推送的连接、延迟与故障恢复
+# NRP/1 原生推送的连接、延迟与故障恢复
+
+本文保存明文协议的历史基线，复现这些结果请使用服务端提交 `1353589`。当前版本的连接、回执、握手流量及真机结果见 [NRP/2 加密推送实测](nrp2-tls.md)。
 
 [性能报告](../performance-report.md) · [设计目标](../native-push-plan.md) · [测试代码](../../internal/push/soak_test.go) · [协议](../push-protocol.md)
 
