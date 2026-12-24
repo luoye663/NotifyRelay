@@ -52,6 +52,7 @@ export function DeviceDialog({
         // 配对完成、过期或在别处重新签发后立即移除二维码。
         setQr((prev) =>
           prev &&
+          data.enabled &&
           !data.paired &&
           data.pair_until === prev.expires_at &&
           data.pair_until > Date.now()
@@ -140,8 +141,14 @@ export function DeviceDialog({
         {!status && !loadError && <p className="text-sm">正在读取设备状态…</p>}
         {status && !status.enabled && (
           <p className="text-sm text-muted-foreground">
-            服务端尚未开启推送端口，请配置 APP_PUSH_ENABLED 和
-            APP_PUSH_PUBLIC_ADDR 后重启。
+            推送端口未监听，请在
+            <a
+              href="/settings#push-settings"
+              className="font-medium text-primary underline underline-offset-4"
+            >
+              系统设置 → 服务端推送端口
+            </a>
+            中检查连接地址并启用推送。
           </p>
         )}
         {status?.paired && (

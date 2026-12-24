@@ -23,47 +23,56 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("keeps pairing secrets out of visible text and removes the QR once paired", async () => {
-  vi.useFakeTimers();
-  const expires = Date.now() + 300000;
-  vi.spyOn(deviceAPI, "status")
-    .mockResolvedValueOnce(status)
-    .mockResolvedValueOnce({ ...status, pair_until: expires })
-    .mockResolvedValue({
-      ...status,
-      paired: true,
-      online: true,
-      name: "Android",
+it.each(["paired", "disabled"])(
+  "keeps secrets out of visible text and removes the QR when %s",
+  async (state) => {
+    vi.useFakeTimers();
+    const expires = Date.now() + 300000;
+    vi.spyOn(deviceAPI, "status")
+      .mockResolvedValueOnce(status)
+      .mockResolvedValueOnce({ ...status, pair_until: expires })
+      .mockResolvedValue(
+        state === "paired"
+          ? { ...status, paired: true, online: true, name: "Android" }
+          : { ...status, enabled: false, pair_until: expires },
+      );
+    vi.spyOn(managementAPI, "reauth").mockResolvedValue({
+      token: "reauth",
+      expires_in_seconds: 60,
     });
-  vi.spyOn(managementAPI, "reauth").mockResolvedValue({
-    token: "reauth",
-    expires_in_seconds: 60,
-  });
-  const pair = vi.spyOn(deviceAPI, "pair").mockResolvedValue({
-    version: 1,
-    address: "example.org:26549",
-    secret: "sensitive-test-seed",
-    device_id: "device",
-    expires_at: expires,
-  });
-  await act(async () => {
-    render(<DeviceDialog channel={channel} onClose={vi.fn()} />);
-  });
-  fireEvent.change(screen.getByLabelText("管理员密码"), {
-    target: { value: "password" },
-  });
-  await act(async () => {
-    fireEvent.click(screen.getByText("生成配对码"));
-  });
-  expect(pair).toHaveBeenCalledWith("mobile", "reauth");
-  expect(screen.getByTitle("设备配对二维码")).toBeTruthy();
-  expect(document.body.textContent).not.toContain("sensitive-test-seed");
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(3100);
-  });
-  expect(screen.queryByTitle("设备配对二维码")).toBeNull();
-  expect(screen.getByText("在线")).toBeTruthy();
-});
+    const pair = vi.spyOn(deviceAPI, "pair").mockResolvedValue({
+      version: 1,
+      address: "example.org:26549",
+      secret: "sensitive-test-seed",
+      device_id: "device",
+      expires_at: expires,
+    });
+    await act(async () => {
+      render(<DeviceDialog channel={channel} onClose={vi.fn()} />);
+    });
+    fireEvent.change(screen.getByLabelText("管理员密码"), {
+      target: { value: "password" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("生成配对码"));
+    });
+    expect(pair).toHaveBeenCalledWith("mobile", "reauth");
+    expect(screen.getByTitle("设备配对二维码")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("sensitive-test-seed");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3100);
+    });
+    expect(screen.queryByTitle("设备配对二维码")).toBeNull();
+    if (state === "paired") {
+      expect(screen.getByText("在线")).toBeTruthy();
+    } else {
+      expect(screen.queryByText("生成配对码")).toBeNull();
+      expect(screen.getByRole("link").getAttribute("href")).toBe(
+        "/settings#push-settings",
+      );
+    }
+  },
+);
 
 it("keeps the revocation password during status polling and uses a fresh reauth token", async () => {
   vi.useFakeTimers();
