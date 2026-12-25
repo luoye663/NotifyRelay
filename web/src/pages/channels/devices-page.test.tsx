@@ -29,31 +29,29 @@ afterEach(() => {
 });
 
 it("reads a single list and separates offline phones, unpaired channels and backlog", async () => {
-  const list = vi
-    .spyOn(deviceAPI, "list")
-    .mockResolvedValue({
-      tcp_listening: true,
-      ws_listening: false,
-      items: [
-        row,
-        {
-          ...row,
-          channel_id: "b",
-          channel_name: "备用通道",
-          name: "备用机",
-          online: false,
-          pending: 8,
-        },
-        {
-          ...row,
-          channel_id: "c",
-          channel_name: "新通道",
-          name: "",
-          online: false,
-          paired: false,
-        },
-      ],
-    });
+  const list = vi.spyOn(deviceAPI, "list").mockResolvedValue({
+    tcp_listening: true,
+    ws_listening: false,
+    items: [
+      row,
+      {
+        ...row,
+        channel_id: "b",
+        channel_name: "备用通道",
+        name: "备用机",
+        online: false,
+        pending: 8,
+      },
+      {
+        ...row,
+        channel_id: "c",
+        channel_name: "新通道",
+        name: "",
+        online: false,
+        paired: false,
+      },
+    ],
+  });
   const status = vi.spyOn(deviceAPI, "status");
   render(
     <MemoryRouter>

@@ -10,6 +10,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestAuthenticationInterruptedBeforeProof(t *testing.T) {
@@ -84,4 +85,51 @@ func TestDeviceListAndOfflineHistory(t *testing.T) {
 		single.Offline < single.Connected || single.LastTransport != "tcp" || single.Network != "wifi" || len(single.Events) < 2 {
 		t.Fatal(single, err)
 	}
+}
+
+func TestLostPairingConfirmationAcceptsOrdinaryReconnect(t *testing.T) {
+	db, keys := fixture(t, 1)
+	s, stop := startServer(t, db, keys)
+	defer stop()
+	cred, salt := invite(t, s, "ch-0")
+	server, client := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	result := make(chan error, 1)
+	go func() {
+		c, err := s.login(t.Context(), server, "tcp", true, 1200)
+		if err == nil {
+			err = c.run(t.Context())
+		}
+		result <- err
+	}()
+	var up, down wire.Stream
+	hello, err := proto.Marshal(&pb.Hello{DeviceId: cred.DeviceID, PairingSalt: salt, ClientNonce: make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = up.WriteBytes(client, wire.Hello, hello); err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := down.Read(client, wire.ControlMax)
+	if err != nil || challenge.Type != wire.Challenge {
+		t.Fatal(challenge.Type, err)
+	}
+	up.Key, _ = wire.Keys(cred.Key, hello, challenge.Body)
+	if err = up.Write(client, wire.Auth, &pb.Auth{}); err != nil {
+		t.Fatal(err)
+	}
+	// 证明已交给服务端，在读取确认前断开。原盐不可再次消费，设备密钥必须能恢复会话。
+	client.Close()
+	if err = <-result; err == nil {
+		t.Fatal("missing confirmation should fail")
+	}
+	events := s.events.forDevice(cred.DeviceID)
+	if len(events) != 1 || events[0].Stage != "auth_ok" || !events[0].Verified || events[0].Result == "connected" {
+		t.Fatal(events)
+	}
+	rejected(t, cred, salt)
+	c := connect(t, cred, nil)
+	defer c.Close()
+	receive(t, c, wire.SyncEnd, nil)
 }
