@@ -43,7 +43,13 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 | `notifyrelay_push_ack_seconds` | 入箱至首次回执提交的耗时直方图，包括离线等待时间 |
 | `notifyrelay_push_events_total{event="…"}` | 按事件计数，包括 connected_tcp、connected_wss、transport_switch、wss_policy_mismatch、tls_created、tls_renewed、tls_identity_failed、tls_success、tls_failed、paired、reconnected、auth_failed、limited、accept_retry、heartbeat_timeout、connection_error、sync_push、keepalive_error |
 
-普通队列已清空但收件箱仍积压时，在通道「管理设备」中检查绑定和在线状态。集中重连导致 `limited` 增长时检查同一 NAT 出口的设备数、客户端退避和总连接上限。检查进程文件描述符限额，为 HTTP、数据库和日志留出余量。按服务端每个在线设备至少一个 TCP 文件描述符计算。
+普通队列已清空但收件箱仍积压时，在「客户端 → 有积压」检查通道是否启用、设备绑定和在线状态。点击设备可查看最近通信和投递记录。集中重连导致 `limited` 增长时检查同一 NAT 出口的设备数、客户端退避和总连接上限。检查进程文件描述符限额，为 HTTP、数据库和日志留出余量。按服务端每个在线设备至少一个 TCP 文件描述符计算。
+
+管理端通过 `GET /api/admin/v1/devices` 一次读取全部原生通道和监听状态，收到 SSE 事件 `device.updated` 后刷新。在线状态取自当前会话。连接和断开时异步合并写入最近活动信息，心跳不写库。若 `activity_dropped` 或 `activity_failed` 增长，检查写队列和数据库，离线设备的历史时间可能滞后。
+
+在「管理设备 → 连接诊断」按手机连接日志中的短编号查找同一次尝试。短编号是 `SHA-256(client_nonce)` 前 6 字节的十六进制表示，仅用于对照日志。只有收到有效 HELLO 才能关联设备，更早的失败请查握手指标与代理日志。未验证记录中的设备标识由对端声明，不能据此认定请求来自绑定手机。
+
+`GET /api/admin/v1/channels/{id}/device` 的 `events` 按已验证和未验证分别最多返回最近 20 条。两类事件在进程内各保留最多 2048 条，重启后清空。认证期可结合 `login_auth_timeout`、`login_auth_closed`、`login_auth_ok_timeout` 等事件区分等待设备证明与发送确认时的中断。
 
 `tls_failed` 统计握手失败，`auth_failed` 统计设备认证失败。若 `tls_identity_failed` 增长，检查密钥、磁盘和系统时间。设备管理 API 的 `tls_version` 仅对在线的源站 TLS 会话返回。设备列表的切换次数按同一设备成功登录的线路变化累计，进程重启后清零。手机日志另记录连接失败导致的切换尝试。
 

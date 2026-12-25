@@ -2,6 +2,8 @@
 
 开发前基线为服务端 05727fa、Android ec4271d。保留 NRP/2、旧绑定、TCP、WSS 和自动模式，一个原生通道对应一台设备。
 
+[真机与自动化验证记录](verification.md)
+
 ## 观察与设计参考
 
 - 当前每条消息使用独立卡片，连接卡常驻，重复告警挤占首屏。参考 [Gmail Android 的会话与密度](https://support.google.com/mail/answer/5900?hl=en&co=GENIE.Platform%3DAndroid)提供紧凑、舒适两种密度和可切换的分组、时间线视图。
