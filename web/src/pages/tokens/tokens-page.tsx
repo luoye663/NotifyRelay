@@ -839,7 +839,7 @@ export function TokensPage() {
         </TabsContent>
 
         <TabsContent value="api">
-          <ApiGuide />
+          <ApiGuide channels={channels} tokens={items} />
         </TabsContent>
       </Tabs>
 

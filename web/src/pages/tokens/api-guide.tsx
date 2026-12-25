@@ -12,11 +12,13 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
+import type { Channel } from "@/api/channels";
+import type { APIToken } from "@/api/tokens-deliveries-digests";
+import { DirectChannelPicker } from "./direct-channel-picker";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -56,7 +58,16 @@ const MESSAGE_FIELDS = [
   ["metadata", "object", "可选，最大 32 KiB、最多 8 层"],
   ["scheduled_at", "RFC 3339", "可选，最多提前 30 天"],
   ["expires_at", "RFC 3339", "可选，必须晚于计划发送时间"],
-  ["channel_ids", "string[]", "可选，需要直接投递权限及通道允许列表"],
+  [
+    "channel_ids",
+    "string[]",
+    "可选，填写允许直发的通道短 ID 或系统 ID，不能填通道名称",
+  ],
+  [
+    "also_apply_routes",
+    "boolean",
+    "指定通道时可设为 true，同时匹配路由，默认 false",
+  ],
 ];
 
 const SIMPLE_FIELDS = [
@@ -94,9 +105,9 @@ const PLAIN_TEXT_FIELDS = [
 const ERROR_CODES = [
   ["400", "请求 JSON 或查询参数不合法"],
   ["401", "令牌无效、已停用、已撤销或已过期"],
-  ["403", "令牌缺少所需权限或通道不在允许列表"],
-  ["409", "幂等键冲突、摘要窗口已关闭或直接指定的通道已停用"],
-  ["422", "字段校验失败或没有匹配路由"],
+  ["403", "令牌缺少权限、通道 ID 无效或未获授权"],
+  ["409", "幂等键冲突、摘要窗口已关闭或直发通道已停用或归档"],
+  ["422", "字段校验失败、没有匹配路由或缺少可用模板"],
   ["429 / 503", "按 Retry-After 响应头等待后重试"],
 ];
 
@@ -196,10 +207,17 @@ function MethodBadge({ method }: { method: "GET" | "POST" }) {
 
 const TOKEN_STORAGE_KEY = "notifyrelay_api_debug_token";
 
+interface GuideProps {
+  channels: Channel[];
+  tokens: APIToken[];
+}
+
 function ApiCallDialog({
+  channels,
+  tokens,
   endpoint,
   onClose,
-}: {
+}: GuideProps & {
   endpoint: GuideEndpoint;
   onClose: () => void;
 }) {
@@ -218,7 +236,6 @@ function ApiCallDialog({
       payload: endpoint.defaultPayload,
       messageID: "",
       idempotencyKey: "",
-      alsoApplyRoutes: false,
       title: "",
       routeKey: "",
       level: "",
@@ -239,9 +256,6 @@ function ApiCallDialog({
   const [messageID, setMessageID] = React.useState(initial.messageID);
   const [idempotencyKey, setIdempotencyKey] = React.useState(
     initial.idempotencyKey,
-  );
-  const [alsoApplyRoutes, setAlsoApplyRoutes] = React.useState(
-    initial.alsoApplyRoutes,
   );
   const [title, setTitle] = React.useState(initial.title);
   const [routeKey, setRouteKey] = React.useState(initial.routeKey);
@@ -285,7 +299,6 @@ function ApiCallDialog({
           payload,
           messageID,
           idempotencyKey,
-          alsoApplyRoutes,
           title,
           routeKey,
           level,
@@ -301,7 +314,6 @@ function ApiCallDialog({
     payload,
     messageID,
     idempotencyKey,
-    alsoApplyRoutes,
     title,
     routeKey,
     level,
@@ -333,9 +345,6 @@ function ApiCallDialog({
       if (source.trim()) query.set("source", source.trim());
       if (contentFormat) query.set("content_format", contentFormat);
     }
-    if (supportsRoutes && alsoApplyRoutes) {
-      query.set("also_apply_routes", "true");
-    }
     return `${resolvedPath}${query.size ? `?${query}` : ""}`;
   }, [
     endpoint.id,
@@ -346,8 +355,6 @@ function ApiCallDialog({
     level,
     source,
     contentFormat,
-    supportsRoutes,
-    alsoApplyRoutes,
     resolvedPath,
   ]);
 
@@ -487,7 +494,6 @@ function ApiCallDialog({
     setPayload(endpoint.defaultPayload);
     setMessageID("");
     setIdempotencyKey("");
-    setAlsoApplyRoutes(false);
     setTitle("");
     setRouteKey("");
     setLevel("");
@@ -595,7 +601,7 @@ function ApiCallDialog({
                 </Button>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                仅保存在当前标签页会话中；请求预览始终脱敏。
+                令牌仅保存在当前标签页会话中，预览会隐藏令牌。
               </p>
             </div>
 
@@ -678,24 +684,25 @@ function ApiCallDialog({
                 </div>
               </>
             )}
-
-            {supportsRoutes && (
-              <div className="flex items-end pb-1.5">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={alsoApplyRoutes}
-                    onCheckedChange={(c) => setAlsoApplyRoutes(c === true)}
-                  />
-                  同时应用路由 (also_apply_routes=true)
-                </label>
-              </div>
-            )}
           </div>
+
+          {supportsRoutes && (
+            <DirectChannelPicker
+              channels={channels}
+              token={tokens.find(
+                (item) => item.prefix && token.trim().startsWith(item.prefix),
+              )}
+              payload={payload}
+              batch={endpoint.id === "batch"}
+              onChange={setPayload}
+            />
+          )}
 
           {endpoint.payloadKind !== "none" && (
             <div className="space-y-1.5">
-              <Label>{payloadLabel}</Label>
+              <Label htmlFor="api-debug-body">{payloadLabel}</Label>
               <Textarea
+                id="api-debug-body"
                 spellCheck={false}
                 className="min-h-[120px] font-mono text-xs"
                 value={payload}
@@ -774,7 +781,7 @@ function ApiCallDialog({
   );
 }
 
-export function ApiGuide() {
+export function ApiGuide({ channels, tokens }: GuideProps) {
   const baseURL =
     typeof window !== "undefined"
       ? window.location.origin
@@ -961,13 +968,38 @@ export function ApiGuide() {
                 </div>
 
                 {(selected.id === "single" || selected.id === "batch") && (
-                  <div className="rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
-                    <strong className="text-foreground">直接投递：</strong>
-                    传入 <code>channel_ids</code> 需要{" "}
-                    <code>messages:send:direct</code>{" "}
-                    权限且通道在允许列表中。添加{" "}
-                    <code>?also_apply_routes=true</code> 可同时应用路由（需要{" "}
-                    <code>messages:send:routes-and-direct</code>）。
+                  <div className="space-y-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
+                    <p>
+                      以下示例均需要 <code>messages:send</code>
+                      。批量提交时在每条消息中分别设置。
+                    </p>
+                    <p>
+                      <strong className="text-foreground">按路由投递</strong>{" "}
+                      路由选择通道和模板。
+                    </p>
+                    <code className="block break-all">
+                      {'{"content":"告警","route_key":"ops"}'}
+                    </code>
+                    <p>
+                      <strong className="text-foreground">仅直发</strong> 需{" "}
+                      <code>messages:send:direct</code>。从允许列表复制
+                      ID，系统自动选用模板。
+                    </p>
+                    <code className="block break-all">
+                      {'{"content":"告警","channel_ids":["my-phone"]}'}
+                    </code>
+                    <p>
+                      <strong className="text-foreground">
+                        直发并应用路由
+                      </strong>{" "}
+                      额外需要 <code>messages:send:routes-and-direct</code>
+                      。直发给手机，同时按规则通知值班群。相同通道和模板只投递一次。
+                    </p>
+                    <code className="block break-all">
+                      {
+                        '{"content":"告警","channel_ids":["my-phone"],"route_key":"ops","also_apply_routes":true}'
+                      }
+                    </code>
                   </div>
                 )}
 
@@ -1004,6 +1036,8 @@ export function ApiGuide() {
 
       {debugEndpoint && (
         <ApiCallDialog
+          channels={channels}
+          tokens={tokens}
           endpoint={debugEndpoint}
           onClose={() => setDebugEndpoint(null)}
         />

@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Channel } from "@/api/channels";
 import type { APIToken } from "@/api/tokens-deliveries-digests";
+import { ApiGuide } from "./api-guide";
 import { TokenFormDialog } from "./token-dialogs";
 
 const channels = [
@@ -84,5 +85,78 @@ describe("令牌直发设置", () => {
     expect(submit).toHaveBeenCalledWith(
       expect.objectContaining({ allowed_channel_ids: ["system-1"] }),
     );
+  });
+});
+
+describe("在线调试", () => {
+  beforeEach(() => window.sessionStorage.clear());
+
+  it("根据令牌展示可用通道，按名称选中后填写短 ID，取消后保留其他字段", () => {
+    render(
+      <ApiGuide
+        channels={channels}
+        tokens={[
+          {
+            prefix: "nr_live_test",
+            name: "值班",
+            scopes: ["messages:send", "messages:send:direct"],
+            allowed_channel_ids: ["system-1"],
+          } as APIToken,
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /发送单条消息/ }));
+    fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    fireEvent.change(screen.getByPlaceholderText("粘贴完整 API Token"), {
+      target: { value: "nr_live_test_value" },
+    });
+    const body = screen.getByLabelText("JSON 正文") as HTMLTextAreaElement;
+    const original = JSON.parse(body.value);
+    expect(screen.getByRole("checkbox", { name: /手机/ })).toBeDisabled();
+    const ops = screen.getByRole("checkbox", { name: /运维群/ });
+    fireEvent.click(ops);
+    expect(JSON.parse(body.value)).toEqual({
+      ...original,
+      channel_ids: ["ops"],
+    });
+    expect(
+      screen.getByRole("checkbox", { name: /同时应用路由/ }),
+    ).toBeDisabled();
+    fireEvent.click(ops);
+    expect(JSON.parse(body.value)).toEqual(original);
+  });
+
+  it("批量设置只修改当前消息，手工编辑和无效 JSON 不被覆盖", () => {
+    render(<ApiGuide channels={channels} tokens={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /批量发送消息/ }));
+    fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    const body = screen.getByLabelText("JSON 正文") as HTMLTextAreaElement;
+    const first = {
+      content: "A",
+      channel_ids: ["system-1"],
+      metadata: { job: 42 },
+    };
+    const second = { content: "B", route_key: "ops" };
+    fireEvent.change(body, {
+      target: {
+        value: JSON.stringify({ atomic: true, messages: [first, second] }),
+      },
+    });
+    expect(screen.getByRole("checkbox", { name: /运维群/ })).toBeChecked();
+    fireEvent.change(screen.getByLabelText("选择批次中的消息"), {
+      target: { value: "1" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: /手机/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /同时应用路由/ }));
+    expect(JSON.parse(body.value)).toEqual({
+      atomic: true,
+      messages: [
+        first,
+        { ...second, channel_ids: ["system-2"], also_apply_routes: true },
+      ],
+    });
+    fireEvent.change(body, { target: { value: '{"messages":[' } });
+    expect(screen.queryByRole("checkbox", { name: /手机/ })).toBeNull();
+    expect(body.value).toBe('{"messages":[');
   });
 });
