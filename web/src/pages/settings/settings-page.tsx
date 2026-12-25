@@ -1,5 +1,6 @@
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
+import { Link, useLocation, useNavigate } from "react-router";
 import {
   DatabaseBackup,
   Gauge,
@@ -63,6 +64,9 @@ type MaintenanceOp = keyof typeof OP_LABELS;
 
 export function SettingsPage() {
   const confirm = useConfirm();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const panelRef = React.useRef<HTMLDivElement>(null);
 
   const [model, setModel] = React.useState<SettingsData | null>(null);
   const [backups, setBackups] = React.useState<BackupItem[]>([]);
@@ -108,32 +112,62 @@ export function SettingsPage() {
     };
   }, []);
 
-  React.useEffect(() => {
-    if (!loading && window.location.hash === "#push-settings") {
-      setActiveSection("push-settings");
-      document.getElementById("push-settings")?.scrollIntoView();
-    }
-  }, [loading]);
+  React.useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (loading || !panel) return;
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    let isDesktop = desktop.matches;
+    const sections = SECTIONS.map(({ id }) => document.getElementById(id)!);
+    const target = sections.find((item) => "#" + item.id === location.hash);
+    let current = target ?? sections[0];
+    // 桌面只滚动右侧面板，避免锚点跳转把页标题和左侧目录一起推到视口外。
+    const jump = (item: HTMLElement) => {
+      if (isDesktop) {
+        panel.scrollTop +=
+          item.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+      } else {
+        item.scrollIntoView({ block: "start" });
+      }
+    };
+    if (target || isDesktop) jump(current);
 
-  React.useEffect(() => {
-    if (loading) return;
     const updateSection = () => {
-      const current = SECTIONS.filter(
-        ({ id }) =>
-          (document.getElementById(id)?.getBoundingClientRect().top ??
-            Infinity) <= 135,
-      ).at(-1);
+      // 切换布局时，旧容器的滚动位置可能先被浏览器重置，保留原分区直到新容器定位完成。
+      if (isDesktop !== desktop.matches) return;
+      const scroller = isDesktop ? panel : document.documentElement;
+      const top = isDesktop
+        ? panel.getBoundingClientRect().top
+        : parseFloat(getComputedStyle(sections[0]).scrollMarginTop);
       const end =
-        window.innerHeight + window.scrollY >=
-        document.documentElement.scrollHeight - 2;
-      setActiveSection(
-        end ? "maintenance-settings" : (current?.id ?? "retention-settings"),
-      );
+        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+      // 末尾的短分区可能同时可见且无法滚到顶，保留用户明确选择的分区。
+      if (end) {
+        if (current.getBoundingClientRect().top < top - 1) {
+          current = sections[sections.length - 1];
+        }
+      } else {
+        current =
+          sections
+            .filter((item) => item.getBoundingClientRect().top <= top + 1)
+            .at(-1) ?? sections[0];
+      }
+      setActiveSection(current.id);
+    };
+    const switchLayout = () => {
+      isDesktop = desktop.matches;
+      jump(current);
+      updateSection();
     };
     updateSection();
+    panel.addEventListener("scroll", updateSection, { passive: true });
     window.addEventListener("scroll", updateSection, { passive: true });
-    return () => window.removeEventListener("scroll", updateSection);
-  }, [loading]);
+    desktop.addEventListener("change", switchLayout);
+    return () => {
+      panel.removeEventListener("scroll", updateSection);
+      window.removeEventListener("scroll", updateSection);
+      desktop.removeEventListener("change", switchLayout);
+    };
+  }, [loading, location]);
 
   const updateModel = (patch: Partial<SettingsData>) => {
     setModel((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -223,7 +257,7 @@ export function SettingsPage() {
   };
 
   return (
-    <section className="nr-settings space-y-4 pb-20">
+    <section className="nr-settings space-y-4 pb-20 lg:flex lg:flex-col lg:gap-4 lg:space-y-0 lg:pb-14">
       <PageHeader
         title="系统设置"
         description="配置数据保留周期、登录安全、存储配额、全局重试与熔断策略。"
@@ -232,23 +266,21 @@ export function SettingsPage() {
       <ErrorAlert message={error} />
 
       {loading ? (
-        <div className="space-y-4">
+        <div className="space-y-4 lg:min-h-0 lg:overflow-hidden">
           {Array.from({ length: 3 }).map((_, i) => (
             <Skeleton key={i} className="h-44 w-full rounded-lg" />
           ))}
         </div>
       ) : model ? (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[210px_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-6 lg:min-h-0 lg:flex-1 lg:grid-cols-[210px_minmax(0,1fr)] lg:grid-rows-1">
           <div className="sticky top-13 z-20 bg-background py-2 lg:hidden">
             <select
               aria-label="跳转设置分区"
               className="h-10 w-full rounded-md border bg-card px-3 text-sm"
               value={activeSection}
-              onChange={(e) => {
-                const id = e.target.value;
-                setActiveSection(id);
-                document.getElementById(id)?.scrollIntoView();
-              }}
+              onChange={(e) =>
+                void navigate({ hash: e.target.value }, { replace: true })
+              }
             >
               {SECTIONS.map(({ id, label }) => (
                 <option value={id} key={id}>
@@ -257,20 +289,19 @@ export function SettingsPage() {
               ))}
             </select>
           </div>
-          {/* Sticky left index */}
-          <aside className="hidden lg:block">
+          <aside className="hidden lg:block lg:overflow-y-auto">
             <nav
               aria-label="设置分区"
-              className="sticky top-18 space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
+              className="space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
             >
               <p className="px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
                 设置分区
               </p>
               {SECTIONS.map((s) => (
-                <a
+                <Link
                   key={s.id}
-                  href={`#${s.id}`}
-                  onClick={() => setActiveSection(s.id)}
+                  to={`#${s.id}`}
+                  aria-current={activeSection === s.id ? "location" : undefined}
                   className={cn(
                     "relative block rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
                     activeSection === s.id
@@ -285,12 +316,16 @@ export function SettingsPage() {
                     />
                   )}
                   {s.label}
-                </a>
+                </Link>
               ))}
             </nav>
           </aside>
 
-          <div className="min-w-0 max-w-5xl space-y-5">
+          {/* 让表单控件的绝对定位辅助输入留在面板内，避免它们撑高整个文档。 */}
+          <div
+            ref={panelRef}
+            className="relative min-w-0 max-w-5xl space-y-5 lg:overflow-y-auto lg:overscroll-contain lg:pr-3"
+          >
             <form
               id="system-settings-form"
               onSubmit={handleSave}
@@ -299,7 +334,7 @@ export function SettingsPage() {
               {/* Retention */}
               <Card
                 id="retention-settings"
-                className="scroll-mt-30 lg:scroll-mt-20"
+                className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
                   <CardTitle>保留策略</CardTitle>
@@ -392,7 +427,7 @@ export function SettingsPage() {
               {/* Login Security */}
               <Card
                 id="login-security-settings"
-                className="scroll-mt-30 lg:scroll-mt-20"
+                className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
                   <CardTitle>登录安全</CardTitle>
@@ -487,7 +522,7 @@ export function SettingsPage() {
               {/* Capacity */}
               <Card
                 id="capacity-settings"
-                className="scroll-mt-30 lg:scroll-mt-20"
+                className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
                   <CardTitle>队列与存储</CardTitle>
@@ -586,10 +621,7 @@ export function SettingsPage() {
               </Card>
 
               {/* Retry & Circuit Breaker */}
-              <Card
-                id="retry-settings"
-                className="scroll-mt-30 lg:scroll-mt-20"
-              >
+              <Card id="retry-settings" className="scroll-mt-30 lg:scroll-mt-0">
                 <CardHeader>
                   <CardTitle>重试与熔断</CardTitle>
                   <CardDescription>
@@ -1003,7 +1035,7 @@ export function SettingsPage() {
                 </CardContent>
               </Card>
 
-              <Card id="push-settings" className="scroll-mt-30 lg:scroll-mt-20">
+              <Card id="push-settings" className="scroll-mt-30 lg:scroll-mt-0">
                 <CardHeader>
                   <CardTitle>服务端推送端口</CardTitle>
                   <CardDescription>
@@ -1213,7 +1245,7 @@ export function SettingsPage() {
               {/* Runtime */}
               <Card
                 id="runtime-settings"
-                className="scroll-mt-30 lg:scroll-mt-20"
+                className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
                   <CardTitle>运行环境</CardTitle>
@@ -1285,7 +1317,7 @@ export function SettingsPage() {
             {/* Maintenance & Backups */}
             <Card
               id="maintenance-settings"
-              className="scroll-mt-30 lg:scroll-mt-20"
+              className="scroll-mt-30 lg:scroll-mt-0"
             >
               <CardHeader>
                 <CardTitle>维护与备份</CardTitle>

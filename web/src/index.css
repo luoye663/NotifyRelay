@@ -387,11 +387,27 @@
   .nr-list [data-cell="actions"] {
     position: sticky;
     right: 0;
-    background: var(--card);
+    width: 1%;
+    text-align: center;
     white-space: nowrap;
   }
   .nr-list th[data-cell="actions"] {
-    background: var(--muted);
+    background: color-mix(in srgb, var(--muted) 65%, var(--card));
+  }
+  .nr-list td[data-cell="actions"] > div {
+    justify-content: center;
+  }
+  /* 固定列用卡片底色遮住横向滚动的内容，再叠加行色，避免深色模式下半透明背景重复叠加。 */
+  .nr-list td[data-cell="actions"] {
+    background-color: inherit;
+    background-image: linear-gradient(var(--card), var(--card));
+  }
+  .nr-list td[data-cell="actions"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-color: inherit;
   }
 }
 @container records (43rem <= width < 66rem) {
@@ -537,6 +553,12 @@
   }
   .nr-token-counts p:last-child {
     font-size: 1.125rem;
+  }
+}
+@media (width >= 64rem) {
+  .nr-settings {
+    /* 扣除顶栏 h-13 和主内容区的上下内边距 py-6。 */
+    height: calc(100dvh - 25 * var(--spacing));
   }
 }
 .nr-settings input {

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { App } from "./App";
 import {
   describeRatePerSecond,
@@ -109,7 +115,7 @@ describe("App authentication gate", () => {
     });
   });
 
-  it("renders release version in the sidebar footer when authenticated", async () => {
+  it("显示侧栏版本，收起时不会弹出展开期间悬停过的菜单提示", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
       if (url.endsWith("/setup/status")) {
@@ -172,14 +178,29 @@ describe("App authentication gate", () => {
 
     const active = screen.getByRole("link", { current: "page" });
     const toggle = screen.getByRole("button", { name: "收起导航" });
+    const channels = screen.getByRole("link", { name: "通知通道" });
+    vi.useFakeTimers();
+    try {
+      for (const link of [active, channels]) {
+        fireEvent.pointerMove(link, { pointerType: "mouse" });
+        act(() => {
+          vi.advanceTimersByTime(250);
+        });
+        fireEvent.pointerLeave(link);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
     fireEvent.click(toggle);
+    expect(screen.queryAllByRole("tooltip")).toHaveLength(0);
+    fireEvent.focus(channels);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("通知通道");
+    fireEvent.blur(channels);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("link", { current: "page" })).toBe(active);
     expect(active).toHaveAccessibleName("概览");
     expect(active).not.toHaveClass("hover:bg-gray-100");
-    expect(screen.getByRole("link", { name: "通知通道" })).toHaveClass(
-      "hover:bg-gray-100",
-    );
+    expect(channels).toHaveClass("hover:bg-gray-100");
     expect(
       screen.getByRole("button", { name: "本地实例，版本 v1.2.3" }),
     ).toBeInTheDocument();
