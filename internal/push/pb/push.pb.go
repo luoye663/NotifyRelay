@@ -558,6 +558,7 @@ type Push struct {
 	ExpiresAt     int64                  `protobuf:"varint,11,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	Action        *Action                `protobuf:"bytes,12,opt,name=action,proto3" json:"action,omitempty"`
 	EnqueuedAt    int64                  `protobuf:"varint,13,opt,name=enqueued_at,json=enqueuedAt,proto3" json:"enqueued_at,omitempty"`
+	GroupKey      string                 `protobuf:"bytes,14,opt,name=group_key,json=groupKey,proto3" json:"group_key,omitempty"` // 仅用于客户端展示，空值回退到标题。
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -681,6 +682,13 @@ func (x *Push) GetEnqueuedAt() int64 {
 		return x.EnqueuedAt
 	}
 	return 0
+}
+
+func (x *Push) GetGroupKey() string {
+	if x != nil {
+		return x.GroupKey
+	}
+	return ""
 }
 
 // ACK 和 READ 均使用明确的 ID 列表，不用高水位跳过尚未确认的消息。
@@ -984,7 +992,7 @@ const file_api_push_v1_push_proto_rawDesc = "" +
 	"\n" +
 	"\x06DETAIL\x10\x00\x12\a\n" +
 	"\x03URL\x10\x01\x12\a\n" +
-	"\x03APP\x10\x02\"\xb3\x03\n" +
+	"\x03APP\x10\x02\"\xd0\x03\n" +
 	"\x04Push\x12\x1f\n" +
 	"\vdelivery_id\x18\x01 \x01(\tR\n" +
 	"deliveryId\x12\x1d\n" +
@@ -1004,7 +1012,8 @@ const file_api_push_v1_push_proto_rawDesc = "" +
 	"expires_at\x18\v \x01(\x03R\texpiresAt\x123\n" +
 	"\x06action\x18\f \x01(\v2\x1b.notifyrelay.push.v1.ActionR\x06action\x12\x1f\n" +
 	"\venqueued_at\x18\r \x01(\x03R\n" +
-	"enqueuedAt\",\n" +
+	"enqueuedAt\x12\x1b\n" +
+	"\tgroup_key\x18\x0e \x01(\tR\bgroupKey\",\n" +
 	"\aReceipt\x12!\n" +
 	"\fdelivery_ids\x18\x01 \x03(\tR\vdeliveryIds\"6\n" +
 	"\tReceiptOk\x12)\n" +

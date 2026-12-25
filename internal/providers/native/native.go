@@ -88,7 +88,7 @@ func (Provider) Render(_ context.Context, in providers.RenderInput, compiled pro
 		return providers.RenderedPayload{}, errors.New("invalid native template")
 	}
 	msg, _ := in.Message.(templates.TemplateMessage)
-	p := &pb.Push{Title: out.Title, Body: out.Body, Source: msg.Source, Tags: msg.Tags, Level: pb.Level(pb.Level_value[strings.ToUpper(msg.Level)]), Action: &pb.Action{}}
+	p := &pb.Push{Title: out.Title, Body: out.Body, GroupKey: msg.GroupKey, Source: msg.Source, Tags: msg.Tags, Level: pb.Level(pb.Level_value[strings.ToUpper(msg.Level)]), Action: &pb.Action{}}
 	if out.Format == "markdown" {
 		p.Format = pb.Format_MARKDOWN
 	}

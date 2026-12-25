@@ -144,7 +144,7 @@ func prepareIngestStatements(ctx context.Context, tx *sql.Tx) (*ingestStatements
 	result := &ingestStatements{enabled: make(map[string]bool)}
 	var err error
 	if result.counter, err = tx.PrepareContext(ctx, `SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`); err == nil {
-		result.message, err = tx.PrepareContext(ctx, `INSERT INTO messages(id,api_token_id,token_name_snapshot,caller_ip,request_id,source,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		result.message, err = tx.PrepareContext(ctx, `INSERT INTO messages(id,api_token_id,token_name_snapshot,caller_ip,request_id,source,group_key,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	}
 	if err == nil {
 		result.delivery, err = tx.PrepareContext(ctx, deliveryInsert+deliveryRow)
@@ -257,7 +257,7 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 		tags, _ := json.Marshal(message.Input.Tags)
 		metadata, _ := json.Marshal(message.Input.Metadata)
 		matched, _ := json.Marshal(message.MatchedRules)
-		_, err := statements.message.ExecContext(ctx, message.ID, command.Auth.ID, command.Auth.Name, command.CallerIP, message.RequestID, message.Input.Source, message.Input.RouteKey, nullString(message.Input.IdempotencyKey), nullString(message.Input.IdempotencyHash), message.Input.Title, message.Input.Content, message.Input.ContentFormat, message.Input.Level, message.Input.URL, string(tags), string(metadata), string(matched), message.Status, millis(message.Input.Scheduled), nullableMillis(message.Input.ExpiresAt), millis(message.Input.Created), millis(message.Input.Created))
+		_, err := statements.message.ExecContext(ctx, message.ID, command.Auth.ID, command.Auth.Name, command.CallerIP, message.RequestID, message.Input.Source, message.Input.GroupKey, message.Input.RouteKey, nullString(message.Input.IdempotencyKey), nullString(message.Input.IdempotencyHash), message.Input.Title, message.Input.Content, message.Input.ContentFormat, message.Input.Level, message.Input.URL, string(tags), string(metadata), string(matched), message.Status, millis(message.Input.Scheduled), nullableMillis(message.Input.ExpiresAt), millis(message.Input.Created), millis(message.Input.Created))
 		if err != nil {
 			return ingest.Result{}, err
 		}

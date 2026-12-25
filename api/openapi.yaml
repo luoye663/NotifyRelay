@@ -920,7 +920,7 @@ paths:
   /api/v1/messages:
     post:
       operationId: ingestMessage
-      description: Submit a message as application/json or text/plain. In text/plain mode, the raw request body is the message content, and title, route_key, level, source, and content_format may be supplied via URL query parameters (preferred, especially for non-ASCII titles) or X-Title, X-Route-Key, X-Level, X-Source, and X-Content-Format headers.
+      description: Submit a message as application/json or text/plain. In text/plain mode, the raw request body is the message content, and title, route_key, level, source, group_key, and content_format may be supplied via URL query parameters (preferred, especially for non-ASCII titles) or X-Title, X-Route-Key, X-Level, X-Source, X-Group-Key, and X-Content-Format headers.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 256 } }
@@ -938,6 +938,7 @@ paths:
             type: string
             enum: [text, markdown]
         - { name: title, in: query, schema: { type: string, maxLength: 256 } }
+        - { name: group_key, in: query, schema: { type: string, maxLength: 128 } }
         - {
             name: route_key,
             in: query,
@@ -1010,6 +1011,7 @@ paths:
       parameters:
         - { name: token, in: query, schema: { type: string } }
         - { name: title, in: query, schema: { type: string, maxLength: 256 } }
+        - { name: group_key, in: query, schema: { type: string, maxLength: 128 } }
         - name: content
           in: query
           required: true
@@ -1088,6 +1090,7 @@ components:
               token: { type: string }
               title: { type: string, maxLength: 256 }
               content: { type: string, minLength: 1, maxLength: 65536 }
+              group_key: { type: string, maxLength: 128 }
               route_key: { type: string, maxLength: 256 }
     Setup:
       required: true
@@ -1460,6 +1463,7 @@ components:
             enum: [debug, info, success, warning, error, critical],
           }
         source: { type: string, maxLength: 256 }
+        group_key: { type: string, maxLength: 128, description: Stable topic within a source for native client display }
         route_key: { type: string, maxLength: 256 }
         url: { type: string, format: uri, maxLength: 2048 }
         tags:
