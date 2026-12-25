@@ -17,6 +17,7 @@ import {
   PanelLeftOpen,
   Route,
   Send,
+  Smartphone,
   Settings,
   ShieldCheck,
   Sun,
@@ -73,6 +74,13 @@ const NAV_GROUPS: NavGroup[] = [
         icon: Send,
         darkAccent: "dark:text-sky-400",
         darkBar: "dark:bg-sky-400",
+      },
+      {
+        to: "/devices",
+        label: "客户端",
+        icon: Smartphone,
+        darkAccent: "dark:text-teal-400",
+        darkBar: "dark:bg-teal-400",
       },
       {
         to: "/templates",
