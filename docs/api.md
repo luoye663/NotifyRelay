@@ -26,6 +26,7 @@ curl --fail-with-body -i http://127.0.0.1:8080/api/v1/messages \
 ```
 
 - `content` 必填，支持文本和 Markdown。`level` 可选 `debug`、`info`、`success`、`warning`、`error`、`critical`，默认为 `info`。
+- 可选的 `group_key` 最多 128 个字符，供原生客户端按来源和稳定键折叠消息。例如 `{"source":"monitor","group_key":"host-1/cpu","title":"CPU 91%","content":"超过阈值"}`。省略时按来源和完整标题分组。每次提交独立投递，分组键参与幂等内容校验。
 - 最多添加 32 个标签。`metadata` 可传递模板变量，示例中的 `Service` 对应 `{{ .Service }}`。链接使用 HTTP 或 HTTPS。定时发送最多提前 30 天，过期时间须晚于计划发送时间。
 - 单条请求体上限为 1 MiB。可用请求头 `Idempotency-Key` 或正文 `idempotency_key`，同时传入时值须一致。同一令牌用相同键提交相同规范化内容会复用消息，内容冲突返回 `409`。幂等记录随消息清理。
 
@@ -38,7 +39,7 @@ printf '服务已就绪\n' | curl --fail-with-body \
   -H 'Content-Type: text/plain; charset=utf-8' --data-binary @-
 ```
 
-正文作为 `content`。`title`、`route_key`、`level`、`source`、`content_format` 可通过查询参数或对应的 `X-Title`、`X-Route-Key`、`X-Level`、`X-Source`、`X-Content-Format` 请求头传入，查询参数优先。中文标题推荐使用 JSON 或经过 URL 编码的查询参数。
+正文作为 `content`。`title`、`route_key`、`level`、`source`、`group_key`、`content_format` 可通过查询参数或对应的 `X-Title`、`X-Route-Key`、`X-Level`、`X-Source`、`X-Group-Key`、`X-Content-Format` 请求头传入，查询参数优先。中文标题推荐使用 JSON 或经过 URL 编码的查询参数。
 
 ### 简化推送
 
@@ -50,7 +51,7 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/push \
   --data-urlencode 'route_key=operations'
 ```
 
-`POST /api/v1/push` 接收表单，`GET /api/v1/push` 接收同名查询参数。仅 `content` 为必填消息字段，省略路由键时使用令牌默认值。参数 `token` 也可用于鉴权，与 Bearer 同时提供时须一致。接口拒绝未知参数和重复参数。优先使用 POST 和请求头，避免令牌及正文进入 URL 日志。需要幂等重试时使用标准消息接口。
+`POST /api/v1/push` 接收表单，`GET /api/v1/push` 接收同名查询参数。支持可选的 `group_key`，仅 `content` 为必填消息字段，省略路由键时使用令牌默认值。参数 `token` 也可用于鉴权，与 Bearer 同时提供时须一致。接口拒绝未知参数和重复参数。优先使用 POST 和请求头，避免令牌及正文进入 URL 日志。需要幂等重试时使用标准消息接口。
 
 ## 原子批量提交
 

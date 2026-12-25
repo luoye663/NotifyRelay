@@ -75,7 +75,22 @@ export const channelAPI = {
     }),
 };
 
+export interface ConnectionEvent {
+  at: number;
+  transport: string;
+  stage: string;
+  result: string;
+  duration_ms: number;
+  trace: string;
+  verified: boolean;
+}
+
 export interface DeviceStatus {
+  last_connected?: number;
+  last_offline?: number;
+  last_transport?: "tcp" | "wss";
+  events?: ConnectionEvent[];
+  channel_enabled?: boolean;
   enabled: boolean;
   paired: boolean;
   online: boolean;
@@ -111,7 +126,20 @@ export interface RouteUpdate {
   mac: string;
   expires_at: number;
 }
+export interface DeviceRow extends DeviceStatus {
+  channel_id: string;
+  channel_name: string;
+  channel_enabled: boolean;
+}
+export interface DeviceList {
+  items: DeviceRow[];
+  tcp_listening: boolean;
+  ws_listening: boolean;
+}
+
 export const deviceAPI = {
+  list: (signal?: AbortSignal) =>
+    apiRequest<DeviceList>("/devices", { signal, silent: true }),
   routes: (id: string, token: string) =>
     apiRequest<RouteUpdate>(`/channels/${id}/device/routes`, {
       method: "POST",

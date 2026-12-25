@@ -963,7 +963,14 @@ export function SettingsPage() {
                 <CardHeader>
                   <CardTitle>服务端推送端口</CardTitle>
                   <CardDescription>
-                    保存后立即调整监听端口。已有设备请在通道的「管理设备」中生成连接配置更新码。
+                    保存后立即调整监听端口。已有设备请前往
+                    <a
+                      className="font-medium text-primary underline"
+                      href="/devices"
+                    >
+                      客户端
+                    </a>
+                    生成连接配置更新码。
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">

@@ -332,7 +332,7 @@ func FloorWindow(value, window int64) int64 {
 	return quotient * window
 }
 func (w *Writer) render(ctx context.Context, messageID string, input Normalized, target routing.Target) (Delivery, error) {
-	message := templates.TemplateMessage{ID: messageID, Title: input.Title, Content: input.Content, ContentFormat: input.ContentFormat, Level: input.Level, Source: input.Source, RouteKey: input.RouteKey, URL: input.URL, Tags: input.Tags, Metadata: input.Metadata, CreatedAt: input.Created, ScheduledAt: input.Scheduled}
+	message := templates.TemplateMessage{ID: messageID, GroupKey: input.GroupKey, Title: input.Title, Content: input.Content, ContentFormat: input.ContentFormat, Level: input.Level, Source: input.Source, RouteKey: input.RouteKey, URL: input.URL, Tags: input.Tags, Metadata: input.Metadata, CreatedAt: input.Created, ScheduledAt: input.Scheduled}
 	output, err := w.templates.Render(target.Template.ID, target.Template.Version, target.Template.Draft, message)
 	if err != nil {
 		return Delivery{}, fmt.Errorf("%w: %v", ErrTemplateRender, err)

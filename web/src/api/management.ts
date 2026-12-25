@@ -11,6 +11,7 @@ export interface MessageItem {
   id: string;
   request_id: string;
   source: string;
+  group_key?: string;
   route_key: string;
   title: string;
   content: string;

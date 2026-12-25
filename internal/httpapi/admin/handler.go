@@ -109,6 +109,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/channels", h.listChannels)
 		r.Get("/channels/{id}", h.getChannel)
 		if h.push != nil {
+			r.Get("/devices", h.devices)
 			r.Get("/channels/{id}/device", h.device)
 		}
 		r.Get("/channels/{id}/health", h.channelHealth)

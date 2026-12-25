@@ -31,6 +31,7 @@ type TemplateMessage struct {
 	ContentFormat string         `json:"content_format"`
 	Level         string         `json:"level"`
 	Source        string         `json:"source"`
+	GroupKey      string         `json:"group_key,omitempty"`
 	RouteKey      string         `json:"route_key"`
 	URL           string         `json:"url"`
 	Tags          []string       `json:"tags"`

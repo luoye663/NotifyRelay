@@ -47,3 +47,19 @@ func TestNormalizeStrictLimitsAndStableHash(t *testing.T) {
 		t.Fatalf("schedule error = %v", err)
 	}
 }
+
+func TestGroupKeyScopeAndIdempotency(t *testing.T) {
+	a, err := Normalize(MessageInput{Content: "ok", GroupKey: "  cpu  "}, time.Now())
+	if err != nil || a.GroupKey != "cpu" {
+		t.Fatal(a, err)
+	}
+	b, _ := Normalize(MessageInput{Content: "ok", GroupKey: "disk"}, time.Now())
+	if a.IdempotencyHash == b.IdempotencyHash {
+		t.Fatal("group key not included")
+	}
+	for _, key := range []string{"cpu\x00host", "queue\ndepth", strings.Repeat("界", 129)} {
+		if _, err := Normalize(MessageInput{Content: "ok", GroupKey: key}, time.Now()); !errors.Is(err, ErrValidation) {
+			t.Fatal(key, err)
+		}
+	}
+}

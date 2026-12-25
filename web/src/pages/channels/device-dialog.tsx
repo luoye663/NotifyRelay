@@ -1,6 +1,7 @@
 import * as React from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Smartphone } from "lucide-react";
+import { Diagnostics, TestProgress } from "./device-diagnostics";
 import { toast } from "sonner";
 import {
   channelAPI,
@@ -23,7 +24,15 @@ import {
 } from "@/components/ui/dialog";
 import { ErrorAlert } from "@/components/shared/page-header";
 
-type Action = "routes" | "pair" | "cancel" | "disconnect" | "revoke" | "test";
+type Action =
+  | "routes"
+  | "pair"
+  | "cancel"
+  | "disconnect"
+  | "revoke"
+  | "test"
+  | "enable"
+  | "disable";
 
 // 双线路的二维码更密。让每格占整数个物理像素，避免缩放造成边缘模糊和格宽不均。
 function sizeDeviceCode(node: SVGSVGElement | null) {
@@ -40,7 +49,7 @@ export function DeviceDialog({
   channel,
   onClose,
 }: {
-  channel: Channel;
+  channel: Pick<Channel, "id" | "name">;
   onClose: () => void;
 }) {
   const [status, setStatus] = React.useState<DeviceStatus>();
@@ -50,6 +59,8 @@ export function DeviceDialog({
   const [revoking, setRevoking] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [testId, setTestId] = React.useState("");
+  const [disabling, setDisabling] = React.useState(false);
   const [loadError, setLoadError] = React.useState("");
 
   React.useEffect(() => {
@@ -61,6 +72,12 @@ export function DeviceDialog({
         const data = await deviceAPI.status(channel.id, controller.signal);
         if (controller.signal.aborted) return;
         setStatus(data);
+        if (!data.paired) {
+          setTestId("");
+          setDisabling(false);
+          setRevoking(false);
+          setUpdating(false);
+        }
         setLoadError("");
         // 配对完成、过期或在别处重新签发后立即移除二维码。
         setQr((prev) =>
@@ -114,8 +131,15 @@ export function DeviceDialog({
       } else if (action === "pair" && token) {
         setQr(await deviceAPI.pair(channel.id, token));
       } else if (action === "test") {
-        await channelAPI.action(channel.id, "test");
-        toast.success("测试通知已进入投递队列");
+        const task = await channelAPI.action(channel.id, "test");
+        if (typeof task.delivery_id === "string") setTestId(task.delivery_id);
+      } else if (action === "enable") {
+        await channelAPI.action(channel.id, "enable");
+        toast.success("业务通道已启用");
+      } else if (action === "disable") {
+        await channelAPI.disable(channel.id, "retain");
+        setDisabling(false);
+        toast.success("已停用通道，保留待发任务");
       } else if (action !== "pair") {
         await deviceAPI.action(channel.id, action, token);
         setQr(undefined);
@@ -139,7 +163,7 @@ export function DeviceDialog({
         if (!open && !busy) onClose();
       }}
     >
-      <DialogContent className="max-h-[90dvh] gap-4 overflow-y-auto sm:max-w-md">
+      <DialogContent className="max-h-[90dvh] gap-4 overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Smartphone className="size-4" />
@@ -177,11 +201,24 @@ export function DeviceDialog({
                 {status.online ? "在线" : "离线"}
               </span>
             </div>
+            {status.channel_enabled === false && (
+              <p className="rounded-lg bg-muted px-3 py-2 text-xs">
+                业务通道已停用。可先测试手机收件，确认后启用通道。
+              </p>
+            )}
             <dl className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-xs">
               {Object.entries({
                 系统: status.os,
                 客户端版本: status.version,
-                当前线路: status.transport?.toUpperCase(),
+                [status.online ? "当前线路" : "最近线路"]: (
+                  status.transport || status.last_transport
+                )?.toUpperCase(),
+                最近连接: status.last_connected
+                  ? new Date(status.last_connected).toLocaleString()
+                  : "",
+                最近离线: status.last_offline
+                  ? new Date(status.last_offline).toLocaleString()
+                  : "",
                 本次服务运行期间切换: status.transport_switches,
                 传输加密:
                   status.transport === "wss"
@@ -240,10 +277,54 @@ export function DeviceDialog({
                 >
                   解除绑定
                 </Button>
+                {status.channel_enabled !== undefined && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || disabling}
+                    onClick={() =>
+                      status.channel_enabled
+                        ? setDisabling(true)
+                        : void run("enable")
+                    }
+                  >
+                    {status.channel_enabled ? "停用通道" : "启用通道"}
+                  </Button>
+                )}
+                <a
+                  className="self-center text-xs text-primary hover:underline"
+                  href={`/deliveries?channel=${encodeURIComponent(channel.id)}`}
+                >
+                  查看投递记录
+                </a>
               </div>
             )}
           </div>
         )}
+        {status?.paired && disabling && (
+          <div className="space-y-2 rounded-lg border p-3">
+            <p className="text-sm">
+              停用后将暂停业务消息，保留待发任务和设备绑定。
+            </p>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setDisabling(false)}
+              >
+                取消
+              </Button>
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void run("disable")}
+              >
+                确认停用
+              </Button>
+            </div>
+          </div>
+        )}
+        {testId && <TestProgress key={testId} id={testId} />}
         {status?.paired && qr && "kind" in qr && (
           <div className="space-y-2 text-center">
             <QRCodeSVG
@@ -384,6 +465,9 @@ export function DeviceDialog({
               </div>
             </form>
           )}
+        {status && !qr && !revoking && !updating && (
+          <Diagnostics events={status.events ?? []} />
+        )}
       </DialogContent>
     </Dialog>
   );

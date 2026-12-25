@@ -36,35 +36,84 @@ type lineStats struct {
 }
 
 type Status struct {
-	Transport  string `json:"transport,omitempty"`
-	InnerTLS   bool   `json:"inner_tls"`
-	Switches   uint64 `json:"transport_switches"`
-	Enabled    bool   `json:"enabled"`
-	Paired     bool   `json:"paired"`
-	Online     bool   `json:"online"`
-	Name       string `json:"name"`
-	OS         string `json:"os"`
-	Version    string `json:"version"`
-	Network    string `json:"network"`
-	Heartbeat  int64  `json:"heartbeat_seconds"`
-	Last       int64  `json:"last_activity"`
-	Pending    int    `json:"pending"`
-	TLSVersion string `json:"tls_version,omitempty"`
-	PairUntil  int64  `json:"pair_until"`
+	ChannelID      string            `json:"channel_id"`
+	ChannelName    string            `json:"channel_name"`
+	ChannelEnabled bool              `json:"channel_enabled"`
+	Connected      int64             `json:"last_connected"`
+	Offline        int64             `json:"last_offline"`
+	LastTransport  string            `json:"last_transport,omitempty"`
+	Events         []ConnectionEvent `json:"events,omitempty"`
+	Transport      string            `json:"transport,omitempty"`
+	InnerTLS       bool              `json:"inner_tls"`
+	Switches       uint64            `json:"transport_switches"`
+	Enabled        bool              `json:"enabled"`
+	Paired         bool              `json:"paired"`
+	Online         bool              `json:"online"`
+	Name           string            `json:"name"`
+	OS             string            `json:"os"`
+	Version        string            `json:"version"`
+	Network        string            `json:"network"`
+	Heartbeat      int64             `json:"heartbeat_seconds"`
+	Last           int64             `json:"last_activity"`
+	Pending        int               `json:"pending"`
+	TLSVersion     string            `json:"tls_version,omitempty"`
+	PairUntil      int64             `json:"pair_until"`
 }
 
 func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
-	st := Status{Enabled: s.Enabled()}
-	var id string
-	err := s.db.Read.QueryRowContext(ctx, `SELECT coalesce(p.id,''),p.paired_at_ms IS NOT NULL,coalesce(p.name,''),coalesce(p.os,''),coalesce(p.version,''),coalesce(p.pair_until_ms,0),
- (SELECT count(*) FROM push_inbox WHERE device_id=p.id AND cancelled=0 AND ack_ms IS NULL AND expires_ms>?)
- FROM channels c LEFT JOIN push_devices p ON p.channel_id=c.id WHERE c.id=? AND c.provider_type='notifyrelay' AND c.archived_at_ms IS NULL`, time.Now().UnixMilli(), channel).Scan(&id, &st.Paired, &st.Name, &st.OS, &st.Version, &st.PairUntil, &st.Pending)
-	if errors.Is(err, sql.ErrNoRows) {
-		return st, ErrState
+	if channel == "" {
+		return Status{}, ErrState
 	}
+	devices, err := s.devices(ctx, channel)
 	if err != nil {
-		return st, err
+		return Status{}, err
 	}
+	if len(devices) == 0 {
+		return Status{}, ErrState
+	}
+	return devices[0], nil
+}
+
+func (s *Service) Devices(ctx context.Context) ([]Status, error) { return s.devices(ctx, "") }
+
+func (s *Service) devices(ctx context.Context, channel string) ([]Status, error) {
+	enabled := s.Enabled()
+	// 列表用同一个 SQLite 快照，待收取数只扫描该设备的未确认索引。
+	query := `SELECT c.id,c.name,c.enabled,coalesce(p.id,''),p.paired_at_ms IS NOT NULL,
+        coalesce(p.name,''),coalesce(p.os,''),coalesce(p.version,''),coalesce(p.pair_until_ms,0),
+        coalesce(p.last_connected_ms,0),coalesce(p.last_activity_ms,0),coalesce(p.last_offline_ms,0),
+        coalesce(p.last_transport,''),coalesce(p.last_network,''),
+        (SELECT count(*) FROM push_inbox WHERE device_id=p.id AND cancelled=0 AND ack_ms IS NULL AND expires_ms>?)
+        FROM channels c LEFT JOIN push_devices p ON p.channel_id=c.id
+        WHERE c.provider_type='notifyrelay' AND c.archived_at_ms IS NULL`
+	args := []any{time.Now().UnixMilli()}
+	if channel != "" {
+		query += " AND c.id=?"
+		args = append(args, channel)
+	}
+	rows, err := s.db.Read.QueryContext(ctx, query+" ORDER BY c.created_at_ms DESC,c.id", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []Status{}
+	for rows.Next() {
+		st := Status{Enabled: enabled}
+		var id string
+		if err := rows.Scan(&st.ChannelID, &st.ChannelName, &st.ChannelEnabled, &id, &st.Paired, &st.Name, &st.OS, &st.Version, &st.PairUntil, &st.Connected, &st.Last, &st.Offline, &st.LastTransport, &st.Network, &st.Pending); err != nil {
+			return nil, err
+		}
+		s.overlay(&st, id)
+		if channel != "" && id != "" {
+			st.Events = s.events.forDevice(id)
+		}
+		result = append(result, st)
+	}
+	return result, rows.Err()
+}
+
+func (s *Service) overlay(st *Status, id string) {
+	channel := st.ChannelID
 	s.mu.RLock()
 	stats := s.lines[channel]
 	c := s.live[channel]
@@ -72,7 +121,9 @@ func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
 	if stats.device == id {
 		st.Switches = stats.switches
 	}
-	if c != nil && c.device == id {
+	if c != nil && c.device == id && c.connected.Load() != 0 {
+		st.Connected = c.connected.Load()
+		st.LastTransport = c.transport
 		st.Transport, st.InnerTLS = c.transport, c.innerTLS
 		st.Online = true
 		st.TLSVersion = c.tlsVersion
@@ -81,7 +132,6 @@ func (s *Service) Status(ctx context.Context, channel string) (Status, error) {
 		st.Name, st.OS, st.Version = c.auth.Name, c.auth.Os, c.auth.Version
 		st.Heartbeat = c.heartbeat.Load()
 	}
-	return st, nil
 }
 
 func audit(ctx context.Context, tx *sql.Tx, channel, action string, actor channels.Actor) error {

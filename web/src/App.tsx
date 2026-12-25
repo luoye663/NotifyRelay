@@ -11,6 +11,7 @@ import { AuditPage } from "@/pages/audit/audit-page";
 import { AuthShell } from "@/pages/auth/auth-shell";
 import { LoginPage } from "@/pages/auth/login-page";
 import { SetupPage } from "@/pages/auth/setup-page";
+import { DevicesPage } from "@/pages/channels/devices-page";
 import { ChannelsPage } from "@/pages/channels/channels-page";
 import { DashboardPage } from "@/pages/dashboard/dashboard-page";
 import { DeliveriesPage } from "@/pages/deliveries/deliveries-page";
@@ -83,6 +84,7 @@ function AppGate() {
       <Routes>
         <Route element={<AdminLayout />}>
           <Route index element={<DashboardPage />} />
+          <Route path="devices" element={<DevicesPage />} />
           <Route path="channels" element={<ChannelsPage />} />
           <Route path="templates" element={<TemplatesPage />} />
           <Route path="routes" element={<RoutesPage />} />

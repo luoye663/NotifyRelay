@@ -52,6 +52,7 @@ message Push {
   int64 expires_at = 11;
   Action action = 12;
   int64 enqueued_at = 13;
+  string group_key = 14; // 仅用于客户端展示，空值回退到标题。
 }
 // ACK 和 READ 均使用明确的 ID 列表，不用高水位跳过尚未确认的消息。
 message Receipt { repeated string delivery_ids = 1; }

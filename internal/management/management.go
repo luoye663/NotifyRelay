@@ -75,6 +75,7 @@ type Message struct {
 	CallerIP      string     `json:"caller_ip"`
 	RequestID     string     `json:"request_id"`
 	Source        string     `json:"source"`
+	GroupKey      string     `json:"group_key,omitempty"`
 	RouteKey      string     `json:"route_key"`
 	Title         string     `json:"title"`
 	Content       string     `json:"content"`

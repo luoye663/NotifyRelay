@@ -38,6 +38,10 @@ func NormalizeRequest(input MessageInput, options Options, now time.Time) (Norma
 	if !utf8.ValidString(input.Source) || !utf8.ValidString(input.RouteKey) || utf8.RuneCountInString(input.Source) > 256 || utf8.RuneCountInString(input.RouteKey) > 256 {
 		return Normalized{}, validation("source or route_key")
 	}
+	input.GroupKey = strings.TrimSpace(input.GroupKey)
+	if !utf8.ValidString(input.GroupKey) || utf8.RuneCountInString(input.GroupKey) > 128 || strings.ContainsAny(input.GroupKey, "\x00\r\n") {
+		return Normalized{}, validation("group_key")
+	}
 	if input.URL != "" {
 		if len(input.URL) > 2048 {
 			return Normalized{}, validation("url")
@@ -125,7 +129,9 @@ func canonical(value Normalized, options Options) ([]byte, error) {
 		ExpiresAt                                                   *int64
 		ChannelIDs                                                  []string
 		AlsoApplyRoutes                                             bool `json:",omitempty"`
-	}{value.Title, value.Content, value.ContentFormat, value.Level, value.Source, value.RouteKey, value.URL, value.Tags, value.Metadata, nil, nil, value.ChannelIDs, options.AlsoApplyRoutes}
+		// 空键省略，确保升级之前的幂等请求仍能命中。
+		GroupKey string `json:",omitempty"`
+	}{value.Title, value.Content, value.ContentFormat, value.Level, value.Source, value.RouteKey, value.URL, value.Tags, value.Metadata, nil, nil, value.ChannelIDs, options.AlsoApplyRoutes, value.GroupKey}
 	if value.MessageInput.ScheduledAt != nil {
 		v := value.MessageInput.ScheduledAt.UnixMilli()
 		copy.ScheduledAt = &v

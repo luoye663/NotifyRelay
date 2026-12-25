@@ -590,6 +590,14 @@ export function MessagesPage() {
                       {selected.source || "-"}
                     </dd>
                   </div>
+                  {selected.group_key && (
+                    <div>
+                      <dt className="text-muted-foreground">客户端分组键</dt>
+                      <dd className="mt-1 font-mono wrap-anywhere text-foreground">
+                        {selected.group_key}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt className="text-muted-foreground">路由键</dt>
                     <dd className="mt-1 font-mono text-foreground">

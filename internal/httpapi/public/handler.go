@@ -57,7 +57,7 @@ func (h *Handler) simplePush(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "消息参数不合法", map[string]string{"message": "content 不能为空"})
 		return
 	}
-	input := ingest.MessageInput{Title: values.Get("title"), Content: content[0], RouteKey: values.Get("route_key")}
+	input := ingest.MessageInput{Title: values.Get("title"), Content: content[0], GroupKey: values.Get("group_key"), RouteKey: values.Get("route_key")}
 	if input.RouteKey == "" {
 		input.RouteKey = token.DefaultRouteKey
 	}
@@ -105,7 +105,7 @@ func decodeSimplePush(w http.ResponseWriter, r *http.Request) (url.Values, bool)
 		response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "简化推送参数不合法", nil)
 		return nil, false
 	}
-	allowed := map[string]bool{"token": true, "title": true, "content": true, "route_key": true}
+	allowed := map[string]bool{"token": true, "title": true, "content": true, "group_key": true, "route_key": true}
 	for key, items := range values {
 		if !allowed[key] || len(items) != 1 {
 			response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "简化推送包含未知或重复参数", nil)
@@ -209,6 +209,7 @@ func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.Mess
 		"route_key":      true,
 		"level":          true,
 		"source":         true,
+		"group_key":      true,
 		"content_format": true,
 	}
 	for key, items := range values {
@@ -244,6 +245,7 @@ func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.Mess
 		ContentFormat: strings.TrimSpace(paramOrHeader("content_format", "X-Content-Format")),
 		Level:         strings.TrimSpace(paramOrHeader("level", "X-Level")),
 		Source:        strings.TrimSpace(paramOrHeader("source", "X-Source")),
+		GroupKey:      paramOrHeader("group_key", "X-Group-Key"),
 		RouteKey:      strings.TrimSpace(paramOrHeader("route_key", "X-Route-Key")),
 	}, true
 }

@@ -27,7 +27,7 @@ type ManagementStore struct {
 	Disk     *operations.DiskMonitor
 }
 
-const messageSelect = `SELECT m.id,m.token_name_snapshot,m.caller_ip,m.request_id,m.source,m.route_key,m.title,m.content,m.content_format,m.level,m.url,m.status,m.tags_json,m.metadata_json,m.matched_rules_json,m.scheduled_at_ms,m.expires_at_ms,m.created_at_ms,m.updated_at_ms FROM messages m`
+const messageSelect = `SELECT m.id,m.token_name_snapshot,m.caller_ip,m.request_id,m.source,m.group_key,m.route_key,m.title,m.content,m.content_format,m.level,m.url,m.status,m.tags_json,m.metadata_json,m.matched_rules_json,m.scheduled_at_ms,m.expires_at_ms,m.created_at_ms,m.updated_at_ms FROM messages m`
 
 func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptions) (management.Page[management.Message], error) {
 	query := messageSelect
@@ -101,7 +101,7 @@ func scanMessage(row scanner) (management.Message, error) {
 	var tags, metadata, rules string
 	var scheduled, created, updated int64
 	var expires sql.NullInt64
-	err := row.Scan(&item.ID, &item.TokenName, &item.CallerIP, &item.RequestID, &item.Source, &item.RouteKey, &item.Title, &item.Content, &item.ContentFormat, &item.Level, &item.URL, &item.Status, &tags, &metadata, &rules, &scheduled, &expires, &created, &updated)
+	err := row.Scan(&item.ID, &item.TokenName, &item.CallerIP, &item.RequestID, &item.Source, &item.GroupKey, &item.RouteKey, &item.Title, &item.Content, &item.ContentFormat, &item.Level, &item.URL, &item.Status, &tags, &metadata, &rules, &scheduled, &expires, &created, &updated)
 	if err != nil {
 		return item, err
 	}
