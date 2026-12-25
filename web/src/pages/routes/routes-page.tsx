@@ -107,6 +107,7 @@ const GROUPS: Array<[MatchGroup, string, string]> = [
 ];
 
 const LEVELS = ["debug", "info", "success", "warning", "error", "critical"];
+const COLLAPSED_TARGET_LIMIT = 3;
 
 function blankRoute(): RouteDraft {
   return {
@@ -130,11 +131,15 @@ function blankMessage(): MessageDraft {
   };
 }
 
+function conditionValue(value: RouteCondition["value"]) {
+  return Array.isArray(value) ? value.join(", ") : (value ?? "");
+}
+
 function conditionFromAPI(c: RouteCondition): ConditionDraft {
   return {
     field: c.field,
     op: c.op,
-    value: Array.isArray(c.value) ? c.value.join(", ") : (c.value ?? ""),
+    value: conditionValue(c.value),
   };
 }
 
@@ -175,19 +180,114 @@ function nestedMetadata(rows: MetadataRow[]) {
   return result;
 }
 
-function conditionLabel(c: { field: string; op: string }) {
-  const field =
-    (c.field.startsWith("metadata.")
-      ? `元数据 ${c.field}`
-      : CONDITION_FIELDS.find(([val]) => val === c.field)?.[1]) ?? c.field;
-  const op = OPERATIONS.find(([val]) => val === c.op)?.[1] ?? c.op;
-  return `${field} ${op}`;
+function fieldLabel(field: string) {
+  if (field.startsWith("metadata.")) return `元数据 ${field}`;
+  return CONDITION_FIELDS.find(([val]) => val === field)?.[1] ?? field;
 }
 
-function conditionSummary(c: RouteCondition) {
-  if (c.op === "exists") return conditionLabel(c);
-  const val = Array.isArray(c.value) ? c.value.join(", ") : c.value;
-  return val ? `${conditionLabel(c)} ${val}` : conditionLabel(c);
+function operationLabel(op: string) {
+  return OPERATIONS.find(([val]) => val === op)?.[1] ?? op;
+}
+
+function ConditionSummary({ match }: { match: Route["match"] }) {
+  if (!GROUPS.some(([group]) => match[group]?.length)) {
+    return <p className="text-muted-foreground">匹配所有消息</p>;
+  }
+
+  return (
+    <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2 md:grid-cols-[max-content_minmax(0,1fr)]">
+      {GROUPS.map(([group, label]) => {
+        const conditions = match[group];
+        if (!conditions?.length) return null;
+        return (
+          <React.Fragment key={group}>
+            <dt className="font-medium text-muted-foreground">{label}</dt>
+            <dd className="space-y-1">
+              {conditions.map((condition, index) => (
+                <p key={index}>
+                  {fieldLabel(condition.field)}{" "}
+                  <span className="text-muted-foreground">
+                    {operationLabel(condition.op)}
+                  </span>
+                  {condition.op !== "exists" && (
+                    <span className="font-semibold">
+                      {" "}
+                      {conditionValue(condition.value)}
+                    </span>
+                  )}
+                </p>
+              ))}
+            </dd>
+          </React.Fragment>
+        );
+      })}
+    </dl>
+  );
+}
+
+function TargetSummary({
+  targets,
+  channelName,
+  templateName,
+}: {
+  targets: RouteTarget[];
+  channelName: (id: string) => string;
+  templateName: (id: string) => string;
+}) {
+  const [expanded, setExpanded] = React.useState(false);
+  const listId = React.useId();
+  const visible = expanded ? targets : targets.slice(0, COLLAPSED_TARGET_LIMIT);
+  const remaining = targets.length - COLLAPSED_TARGET_LIMIT;
+
+  return (
+    <div className="grid grid-cols-[minmax(5rem,max-content)_minmax(0,1fr)] gap-x-3 md:self-stretch md:border-l md:border-border md:pl-5">
+      <p className="font-medium whitespace-nowrap text-muted-foreground tabular-nums">
+        投递目标 ({targets.length})
+      </p>
+      {targets.length === 0 ? (
+        <p className="text-muted-foreground">未添加投递目标</p>
+      ) : (
+        <div>
+          <ul id={listId} className="space-y-1">
+            {visible.map((target, index) => (
+              <li key={target.id ?? index} className="text-muted-foreground">
+                <span
+                  className={cn(
+                    target.enabled && "font-semibold text-foreground",
+                  )}
+                >
+                  {channelName(target.channel_id)}
+                </span>
+                {" · "}
+                {templateName(target.template_id)}
+                <span className="whitespace-nowrap">
+                  {" · "}
+                  {target.delivery_mode === "digest" ? "摘要" : "即时"}
+                </span>
+                {!target.enabled && (
+                  <span className="whitespace-nowrap">（已停用）</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {remaining > 0 && (
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="mt-1 h-6 gap-1 px-0 text-indigo-600 dark:text-blue-400"
+              aria-expanded={expanded}
+              aria-controls={listId}
+              onClick={() => setExpanded((open) => !open)}
+            >
+              {expanded ? "收起" : `展开其余 ${remaining} 个`}
+              {expanded ? <ChevronUp /> : <ChevronDown />}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function RoutesPage() {
@@ -465,8 +565,17 @@ export function RoutesPage() {
     }
   };
 
+  const channelsById = React.useMemo(
+    () => new Map(channels.map((ch) => [ch.id, ch])),
+    [channels],
+  );
+  const templateNames = React.useMemo(
+    () => new Map(templates.map((t) => [t.id, t.name])),
+    [templates],
+  );
+
   const templatesFor = (target: RouteTarget) => {
-    const ch = channels.find((c) => c.id === target.channel_id);
+    const ch = channelsById.get(target.channel_id);
     return templates.filter(
       (t) =>
         (!ch || t.provider_type === ch.provider_type) &&
@@ -475,10 +584,8 @@ export function RoutesPage() {
     );
   };
 
-  const channelName = (id: string) =>
-    channels.find((c) => c.id === id)?.name ?? id;
-  const templateName = (id: string) =>
-    templates.find((t) => t.id === id)?.name ?? id;
+  const channelName = (id: string) => channelsById.get(id)?.name ?? "未知通道";
+  const templateName = (id: string) => templateNames.get(id) ?? "未知模板";
 
   const previewRule = preview?.rules[0] ?? null;
 
@@ -532,117 +639,86 @@ export function RoutesPage() {
           />
         ) : (
           <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
-            {items.map((item, index) => {
-              const hasConds = GROUPS.some(([g]) =>
-                Boolean(item.match[g]?.length),
-              );
-              return (
-                <article
-                  key={item.id}
-                  className={cn(
-                    "space-y-2.5 px-4 py-4 transition-colors hover:bg-gray-50 dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
-                    item.enabled
-                      ? "dark:border-l-emerald-500/80"
-                      : "dark:border-l-amber-500/75",
+            {items.map((item, index) => (
+              <article
+                key={item.id}
+                className={cn(
+                  "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
+                  item.enabled
+                    ? "dark:border-l-emerald-500/80"
+                    : "dark:border-l-amber-500/75",
+                )}
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                      #{item.priority}
+                    </span>
+                    <h3 className="text-sm font-semibold wrap-anywhere text-foreground">
+                      {item.name}
+                    </h3>
+                  </div>
+                  <LifecycleBadge
+                    state={item.enabled ? "enabled" : "disabled"}
+                    label={item.enabled ? "已启用" : "已停用"}
+                  />
+                  {item.stop_on_match && (
+                    <Badge variant="outline" className="font-mono">
+                      命中后停止
+                    </Badge>
                   )}
-                >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                          #{item.priority}
-                        </span>
-                        <h3 className="truncate text-sm font-semibold text-foreground">
-                          {item.name}
-                        </h3>
-                        <LifecycleBadge
-                          state={item.enabled ? "enabled" : "disabled"}
-                          label={item.enabled ? "已启用" : "已停用"}
-                        />
-                        {item.stop_on_match && (
-                          <Badge variant="outline" className="font-mono">
-                            命中后停止
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                        {(item.targets ?? []).length} 个投递目标
-                      </p>
-                    </div>
+                </div>
 
-                    <div className="flex items-center gap-1.5 self-end sm:self-center">
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        title="上移"
-                        aria-label="上移"
-                        disabled={busy || index === 0}
-                        onClick={() => void handleMove(index, -1)}
-                      >
-                        <ChevronUp />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        title="下移"
-                        aria-label="下移"
-                        disabled={busy || index === items.length - 1}
-                        onClick={() => void handleMove(index, 1)}
-                      >
-                        <ChevronDown />
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => openEditor(item)}
-                      >
-                        <Pencil className="size-3.5" />
-                        编辑
-                      </Button>
-                      <Button
-                        variant="destructive-outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => void handleRemove(item)}
-                      >
-                        删除
-                      </Button>
-                    </div>
-                  </div>
+                <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-[13px] leading-5 wrap-anywhere sm:col-span-2 md:grid-cols-2">
+                  <ConditionSummary match={item.match} />
+                  <TargetSummary
+                    targets={item.targets ?? []}
+                    channelName={channelName}
+                    templateName={templateName}
+                  />
+                </div>
 
-                  {/* Condition summary chips */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    {hasConds ? (
-                      GROUPS.map(([group, label]) => {
-                        const conds = item.match[group];
-                        if (!conds?.length) return null;
-                        return (
-                          <div
-                            key={group}
-                            className="inline-flex flex-wrap items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-1"
-                          >
-                            <span className="font-medium text-muted-foreground">
-                              {label}:
-                            </span>
-                            {conds.map((c, ci) => (
-                              <code
-                                key={`${group}-${ci}`}
-                                className="rounded bg-card px-1.5 py-0.5 text-[11px] text-foreground shadow-2xs"
-                              >
-                                {conditionSummary(c)}
-                              </code>
-                            ))}
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <Badge variant="neutral">匹配所有消息</Badge>
-                    )}
-                  </div>
-                </article>
-              );
-            })}
+                <div className="flex items-center justify-self-end gap-1.5 sm:col-start-2 sm:row-start-1">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    title="上移"
+                    aria-label="上移"
+                    disabled={busy || index === 0}
+                    onClick={() => void handleMove(index, -1)}
+                  >
+                    <ChevronUp />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    title="下移"
+                    aria-label="下移"
+                    disabled={busy || index === items.length - 1}
+                    onClick={() => void handleMove(index, 1)}
+                  >
+                    <ChevronDown />
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => openEditor(item)}
+                  >
+                    <Pencil className="size-3.5" />
+                    编辑
+                  </Button>
+                  <Button
+                    variant="destructive-outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleRemove(item)}
+                  >
+                    删除
+                  </Button>
+                </div>
+              </article>
+            ))}
           </div>
         )
       ) : (
@@ -1042,9 +1118,13 @@ export function RoutesPage() {
                           </div>
 
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div className="space-y-1">
-                              <Label>通知通道 *</Label>
+                            <div className="min-w-0 space-y-1">
+                              <Label htmlFor={`route-channel-${idx}`}>
+                                通知通道 *
+                              </Label>
                               <NativeSelect
+                                id={`route-channel-${idx}`}
+                                className="min-w-0"
                                 value={target.channel_id}
                                 onChange={(e) =>
                                   updateTarget({ channel_id: e.target.value })
@@ -1053,7 +1133,8 @@ export function RoutesPage() {
                                 <option value="">选择通道</option>
                                 {channels.map((ch) => (
                                   <option key={ch.id} value={ch.id}>
-                                    {ch.name} · {ch.short_id || ch.id}
+                                    {ch.name}
+                                    {ch.short_id ? ` · ${ch.short_id}` : ""}
                                     {ch.archived_at ? "（已归档）" : ""}
                                   </option>
                                 ))}
@@ -1410,7 +1491,7 @@ export function RoutesPage() {
                   {/* Match Result */}
                   <div
                     aria-live="polite"
-                    className="space-y-2.5 border-t border-border pt-3"
+                    className="space-y-2.5 border-t border-border pt-3 wrap-anywhere"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold">匹配结果</span>
@@ -1428,10 +1509,10 @@ export function RoutesPage() {
                         {previewRule.conditions.map((c, i) => (
                           <div
                             key={`${c.field}-${c.op}-${i}`}
-                            className="flex items-center justify-between rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
+                            className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs"
                           >
                             <span className="text-foreground">
-                              {conditionLabel(c)}
+                              {fieldLabel(c.field)} {operationLabel(c.op)}
                             </span>
                             <Badge variant={c.matched ? "success" : "danger"}>
                               {c.matched ? "匹配" : "不匹配"}
@@ -1452,7 +1533,7 @@ export function RoutesPage() {
                               {(preview?.targets ?? []).map((t, i) => (
                                 <div
                                   key={t.id ?? i}
-                                  className="flex items-center justify-between rounded-md border border-border px-2.5 py-1.5 text-xs"
+                                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border border-border px-2.5 py-1.5 text-xs"
                                 >
                                   <span className="font-medium text-foreground">
                                     {channelName(t.channel_id)}
