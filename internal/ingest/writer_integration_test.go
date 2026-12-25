@@ -380,6 +380,9 @@ type blockingStore struct {
 	count            int
 }
 
+func (b *blockingStore) DirectShortIDs(context.Context, []string) (map[string]string, error) {
+	return nil, nil
+}
 func (b *blockingStore) DirectTargets(context.Context, []string) ([]routing.Target, error) {
 	return nil, nil
 }

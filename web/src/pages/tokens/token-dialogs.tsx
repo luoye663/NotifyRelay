@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ChannelID } from "@/components/shared/channel-id";
 import { ErrorAlert } from "@/components/shared/page-header";
 import { describeRatePerSecond } from "@/lib/format";
 
@@ -81,8 +82,31 @@ export function TokenFormDialog({
   }, [open, item]);
 
   const editing = Boolean(item);
-  const canSubmit = form.name.trim().length > 0 && form.scopes.length > 0;
   const directEnabled = form.scopes.includes("messages:send:direct");
+  const available = channels.filter((ch) => !ch.archived_at);
+  const availableIDs = new Set(available.map((ch) => ch.id));
+  const staleIDs = form.allowed_channel_ids.filter(
+    (id) => !availableIDs.has(id),
+  );
+  let directError = "";
+  if (directEnabled) {
+    if (staleIDs.length) directError = "请移除已归档或不存在的通道";
+    else if (!form.allowed_channel_ids.length)
+      directError = "请至少选择一个允许直发的通道";
+    else if (form.allowed_channel_ids.length > 500)
+      directError = "最多允许 500 个直发通道";
+  }
+  const canSubmit =
+    form.name.trim().length > 0 && form.scopes.length > 0 && !directError;
+
+  // 勾选和授权始终绑定系统 ID，短 ID 只用于调用方填写消息。
+  const toggleChannel = (id: string, checked: boolean) =>
+    setForm((prev) => ({
+      ...prev,
+      allowed_channel_ids: checked
+        ? [...prev.allowed_channel_ids, id]
+        : prev.allowed_channel_ids.filter((item) => item !== id),
+    }));
 
   const toggleScope = (scope: TokenScope) => {
     setForm((prev) => {
@@ -154,16 +178,16 @@ export function TokenFormDialog({
           </p>
           <DialogTitle>{editing ? "编辑访问令牌" : "创建访问令牌"}</DialogTitle>
           <DialogDescription>
-            配置令牌权限范围、默认路由键及流量限制。
+            选择调用方可执行的操作，并设置投递方式和流量限制。
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="mt-2 space-y-5">
+        <form onSubmit={handleSubmit} className="mt-3 min-w-0 space-y-4">
           {/* Basic info */}
           <div className="space-y-3">
             <h3 className="text-xs font-semibold text-foreground">基本信息</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5 sm:col-span-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="tok-name">名称 *</Label>
                 <Input
                   id="tok-name"
@@ -189,7 +213,7 @@ export function TokenFormDialog({
                 </p>
               </div>
               {editing && (
-                <div className="flex items-center pt-5">
+                <div className="flex items-center">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
                     <Checkbox
                       checked={Boolean(form.enabled)}
@@ -206,9 +230,12 @@ export function TokenFormDialog({
 
           {/* Scopes */}
           <div className="space-y-2.5 border-t border-border pt-4">
-            <h3 className="text-xs font-semibold text-foreground">权限范围</h3>
+            <h3 className="text-xs font-semibold text-foreground">基础权限</h3>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {TOKEN_SCOPES.map((scope) => (
+              {TOKEN_SCOPES.filter(
+                ({ value }) =>
+                  value === "messages:send" || value === "messages:read:self",
+              ).map((scope) => (
                 <label
                   key={scope.value}
                   className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 transition-colors hover:bg-muted/40"
@@ -244,9 +271,11 @@ export function TokenFormDialog({
 
           {/* Routing & direct send */}
           <div className="space-y-3 border-t border-border pt-4">
-            <h3 className="text-xs font-semibold text-foreground">
-              路由与直接投递
-            </h3>
+            <h3 className="text-xs font-semibold text-foreground">路由设置</h3>
+            <p className="text-xs text-muted-foreground">
+              未指定通道时，路由规则决定投递目标和模板。省略{" "}
+              <code>route_key</code> 时使用下方默认值。
+            </p>
             <div className="space-y-1.5">
               <Label htmlFor="tok-route-key">默认路由键</Label>
               <Input
@@ -267,56 +296,106 @@ export function TokenFormDialog({
                   setForm((p) => ({ ...p, reject_if_no_route: c === true }))
                 }
               />
-              无匹配路由时拒绝请求
+              没有可投递目标时拒绝请求
             </label>
+          </div>
 
-            <fieldset
-              disabled={!directEnabled}
-              className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 disabled:opacity-50"
-            >
-              <legend className="px-1 text-xs font-medium text-foreground">
-                直接投递通道允许列表
-              </legend>
-              <p className="text-[11px] text-muted-foreground">
-                仅被选中的通道可通过 channel_ids 直接投递。
-              </p>
-              {channels.length > 0 ? (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {channels.map((ch) => (
-                    <label
-                      key={ch.id}
-                      className="inline-flex cursor-pointer items-center gap-2 text-xs"
+          <div className="space-y-3 border-t border-border pt-4 text-xs">
+            <h3 className="font-semibold">直接投递</h3>
+            <label className="flex cursor-pointer items-center gap-2">
+              <Checkbox
+                checked={directEnabled}
+                onCheckedChange={() => toggleScope("messages:send:direct")}
+              />
+              允许通过 channel_ids 指定通道
+            </label>
+            <p className="text-muted-foreground">
+              开启后自动授予发送权限。指定通道时默认跳过路由，系统自动选择同类型的可用模板。
+            </p>
+            {directEnabled && (
+              <>
+                <fieldset className="min-w-0 space-y-2 rounded-lg border border-border p-3">
+                  <legend className="px-1 font-medium">
+                    允许直接投递的通道
+                  </legend>
+                  <p className="text-muted-foreground">
+                    请复制 ID 填入 <code>channel_ids</code>
+                    。此列表只限制调用方直接指定的通道。
+                  </p>
+                  <div className="max-h-52 divide-y divide-border overflow-y-auto">
+                    {staleIDs.map((id) => (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-2 py-1"
+                      >
+                        <span className="break-all text-muted-foreground">
+                          {channels.find((ch) => ch.id === id)?.name ?? id}
+                          （已归档或不存在）
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => toggleChannel(id, false)}
+                        >
+                          移除
+                        </Button>
+                      </div>
+                    ))}
+                    {available.map((ch) => (
+                      <div
+                        key={ch.id}
+                        className="flex flex-col gap-1 py-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+                      >
+                        <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                          <Checkbox
+                            checked={form.allowed_channel_ids.includes(ch.id)}
+                            onCheckedChange={(checked) =>
+                              toggleChannel(ch.id, checked === true)
+                            }
+                          />
+                          <span className="break-all">{ch.name}</span>
+                          {!ch.enabled && (
+                            <span className="shrink-0 text-muted-foreground">
+                              已停用
+                            </span>
+                          )}
+                        </label>
+                        <ChannelID channel={ch} />
+                      </div>
+                    ))}
+                    {!available.length && (
+                      <p className="text-muted-foreground">请先创建通知通道</p>
+                    )}
+                  </div>
+                  {directError && (
+                    <p
+                      role="alert"
+                      className="text-rose-600 dark:text-rose-400"
                     >
-                      <Checkbox
-                        disabled={!directEnabled}
-                        checked={form.allowed_channel_ids.includes(ch.id)}
-                        onCheckedChange={(checked) =>
-                          setForm((p) => ({
-                            ...p,
-                            allowed_channel_ids:
-                              checked === true
-                                ? [
-                                    ...new Set([
-                                      ...p.allowed_channel_ids,
-                                      ch.id,
-                                    ]),
-                                  ]
-                                : p.allowed_channel_ids.filter(
-                                    (id) => id !== ch.id,
-                                  ),
-                          }))
-                        }
-                      />
-                      <span className="truncate">{ch.name}</span>
-                    </label>
-                  ))}
+                      {directError}
+                    </p>
+                  )}
+                </fieldset>
+                <div className="space-y-1.5">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <Checkbox
+                      checked={form.scopes.includes(
+                        "messages:send:routes-and-direct",
+                      )}
+                      onCheckedChange={() =>
+                        toggleScope("messages:send:routes-and-direct")
+                      }
+                    />
+                    允许直发时同时匹配路由规则（高级）
+                  </label>
+                  <p className="pl-6 text-muted-foreground">
+                    请求显式设置 <code>also_apply_routes: true</code>{" "}
+                    时生效。例如，直发到手机，同时根据路由通知值班群。路由目标可以在上方列表之外。
+                  </p>
                 </div>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  当前没有可用通知通道
-                </p>
-              )}
-            </fieldset>
+              </>
+            )}
           </div>
 
           {/* Rate limit */}

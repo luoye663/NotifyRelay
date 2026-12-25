@@ -315,3 +315,46 @@ func assertCount(t *testing.T, db *sql.DB, table string, want int) {
 		t.Fatalf("%s count = %d, want %d", table, got, want)
 	}
 }
+
+func TestShortIDOwnershipAndExistingChannel(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	old, err := f.service.Create(ctx, telegramInput("运维群", "secret", "chat"), f.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := telegramInput("备用群", "other-secret", "chat-2")
+	input.ShortID = "backup"
+	other, err := f.service.Create(ctx, input, f.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setID := func(id, short string, want error) {
+		t.Helper()
+		got, err := f.service.Update(ctx, id, channels.UpdateInput{ShortID: &short}, f.actor)
+		if !errors.Is(err, want) || (err == nil && (got.ID != id || got.ShortID != short || got.ConfigVersion != 1)) {
+			t.Fatalf("set %q to %q: got %+v, err=%v want=%v", id, short, got, err, want)
+		}
+	}
+	for _, invalid := range []string{"运维群", "a b", "a/b", strings.Repeat("x", 65)} {
+		setID(old.ID, invalid, channels.ErrShortIDInvalid)
+	}
+	setID(old.ID, other.ID, channels.ErrShortIDTaken)
+	setID(old.ID, "Ops_1", nil)
+	setID(old.ID, "ops-2", nil)
+	setID(other.ID, "Ops_1", channels.ErrShortIDTaken)
+	if got, err := f.service.Get(ctx, other.ID); err != nil || got.ShortID != "backup" {
+		t.Fatalf("conflict did not roll back: %+v err=%v", got, err)
+	}
+	setID(old.ID, "", nil)
+	setID(other.ID, "ops-2", channels.ErrShortIDTaken)
+	setID(old.ID, "Ops_1", nil)
+	clone, err := f.service.Clone(ctx, old.ID, f.actor)
+	if err != nil || clone.ShortID != "" || clone.ID == old.ID {
+		t.Fatalf("clone=%+v err=%v", clone, err)
+	}
+	if err := f.service.Archive(ctx, old.ID, f.actor); err != nil {
+		t.Fatal(err)
+	}
+	setID(other.ID, "Ops_1", channels.ErrShortIDTaken)
+}

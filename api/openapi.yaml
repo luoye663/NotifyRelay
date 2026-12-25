@@ -91,6 +91,7 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/APIToken" }
       responses:
         "201": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/api-tokens/{id}:
     put:
       operationId: updateAPIToken
@@ -100,6 +101,7 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/APIToken" }
       responses:
         "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteAPIToken
       description: Delete a revoked API token after at least 24 hours have elapsed since revocation.
@@ -209,6 +211,7 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/ChannelCreate" }
       responses:
         "201": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/channels/{id}:
     get:
@@ -1162,12 +1165,11 @@ components:
               expires_at: { type: [string, "null"], format: date-time }
               enabled: { type: boolean }
               allowed_channel_ids:
-                {
-                  type: array,
-                  uniqueItems: true,
-                  maxItems: 500,
-                  items: { type: string },
-                }
+                type: array
+                description: Required with messages:send:direct. Use 1 to 500 distinct system IDs of non-archived channels, never short IDs. Only constrains explicit direct targets.
+                uniqueItems: true
+                maxItems: 500
+                items: { type: string }
               default_route_key: { type: string, maxLength: 256 }
               reject_if_no_route: { type: boolean }
               rate_per_second:
@@ -1181,6 +1183,7 @@ components:
             type: object
             required: [name, provider_type, config]
             properties:
+              short_id: { $ref: "#/components/schemas/ChannelShortID" }
               name: { type: string, minLength: 1, maxLength: 128 }
               provider_type: { type: string }
               config: { type: object, additionalProperties: true }
@@ -1196,6 +1199,7 @@ components:
           schema:
             type: object
             properties:
+              short_id: { $ref: "#/components/schemas/ChannelShortID" }
               name: { type: string, minLength: 1, maxLength: 128 }
               provider_type:
                 { type: string, description: Immutable after creation }
@@ -1514,8 +1518,16 @@ components:
         idempotency_key: { type: string, maxLength: 256 }
         scheduled_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time }
-        channel_ids: { type: array, uniqueItems: true, items: { type: string } }
-        also_apply_routes: { type: boolean }
+        channel_ids:
+          type: array
+          description: System IDs or active short IDs from the token's direct allowlist. Display names are unsupported. Non-empty targets require messages:send:direct and bypass routing by default. Both forms of one ID resolve to a single target before idempotency checks.
+          uniqueItems: true
+          items: { type: string }
+          example: [ops-wecom]
+        also_apply_routes:
+          type: boolean
+          description: With direct targets, also match routes when true. Requires messages:send:routes-and-direct. Routed targets may be outside the direct allowlist. Identical channel and template pairs are delivered once.
+          default: false
     MessageResult:
       type: object
       required:
@@ -1612,11 +1624,17 @@ components:
         last_error_at: { type: string, format: date-time }
         last_error_code: { type: string }
         last_error_message: { type: string }
+    ChannelShortID:
+      type: string
+      description: Optional case-sensitive direct delivery ID. Empty clears it, omission on update preserves it. Retired IDs remain reserved for their original channel. The system ID always works.
+      pattern: "^[A-Za-z0-9_-]{0,64}$"
+      example: ops-wecom
     Channel:
       type: object
       required:
         [
           id,
+          short_id,
           name,
           provider_type,
           provider_schema_version,
@@ -1634,7 +1652,8 @@ components:
           updated_at,
         ]
       properties:
-        id: { type: string }
+        id: { type: string, description: Stable system ID for management paths and channel references }
+        short_id: { $ref: "#/components/schemas/ChannelShortID" }
         name: { type: string }
         provider_type: { type: string }
         provider_schema_version: { type: integer }

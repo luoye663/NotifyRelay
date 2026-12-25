@@ -251,11 +251,11 @@ func validateAllowedChannels(ctx context.Context, tx *sql.Tx, ids []string) erro
 	for _, id := range ids {
 		var archived sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT archived_at_ms FROM channels WHERE id=?`, id).Scan(&archived); errors.Is(err, sql.ErrNoRows) {
-			return errors.New("allowed_channel_ids contains an unknown channel")
+			return auth.ErrAllowedChannels
 		} else if err != nil {
 			return err
 		} else if archived.Valid {
-			return errors.New("allowed_channel_ids contains an archived channel")
+			return auth.ErrAllowedChannels
 		}
 	}
 	return nil

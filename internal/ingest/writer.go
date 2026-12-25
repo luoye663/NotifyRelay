@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 )
 
 type Store interface {
+	DirectShortIDs(context.Context, []string) (map[string]string, error)
 	DirectTargets(context.Context, []string) ([]routing.Target, error)
 	Persist(context.Context, []PreparedCommand) []Result
 	Status(context.Context, string, string) (MessageStatus, error)
@@ -225,11 +227,12 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 	}
 	result.Messages = make([]PreparedMessage, 0, len(command.Inputs))
 	now := w.clock.Now()
+	resolveChannel := w.directResolver(command.Auth)
 	for index, input := range command.Inputs {
 		if index == 0 && command.HeaderIdempotencyKey != "" {
 			input.IdempotencyKey = command.HeaderIdempotencyKey
 		}
-		normalized, err := NormalizeRequest(input, command.Options, now)
+		normalized, err := normalizeRequest(input, command.Options, now, resolveChannel)
 		if err != nil {
 			result.Err = err
 			return result
@@ -243,15 +246,9 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		routeMessage := routing.Message{Title: normalized.Title, Content: normalized.Content, ContentFormat: normalized.ContentFormat, Level: normalized.Level, Source: normalized.Source, RouteKey: normalized.RouteKey, URL: normalized.URL, Tags: normalized.Tags, Metadata: normalized.Metadata}
 		targets := []routing.Target{}
 		if len(normalized.ChannelIDs) > 0 {
-			if !hasScope(command.Auth, "messages:send:direct") {
-				result.Err = ErrPermission
+			if normalized.AlsoApplyRoutes && !slices.Contains(command.Auth.Scopes, "messages:send:routes-and-direct") {
+				result.Err = ErrRoutesAndDirectScope
 				return result
-			}
-			for _, id := range normalized.ChannelIDs {
-				if !contains(command.Auth.AllowedChannelIDs, id) {
-					result.Err = ErrPermission
-					return result
-				}
 			}
 			direct, err := w.store.DirectTargets(context.Background(), normalized.ChannelIDs)
 			if err != nil {
@@ -264,16 +261,20 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 			}
 			targets = append(targets, direct...)
 			for _, target := range direct {
+				if target.Channel.Archived {
+					result.Err = ErrChannelArchived
+					return result
+				}
 				if !target.Channel.Enabled {
 					result.Err = ErrChannelDisabled
 					return result
 				}
-			}
-			if normalized.AlsoApplyRoutes {
-				if !hasScope(command.Auth, "messages:send:routes-and-direct") {
-					result.Err = ErrPermission
+				if target.TemplateID == "" {
+					result.Err = ErrDirectTemplate
 					return result
 				}
+			}
+			if normalized.AlsoApplyRoutes {
 				match := w.routes.Match(routeMessage)
 				message.MatchedRules = match.MatchedIDs
 				targets = append(targets, match.Targets...)
@@ -386,12 +387,34 @@ func deduplicateTargets(items []routing.Target) []routing.Target {
 	}
 	return result
 }
-func hasScope(token auth.APIToken, scope string) bool { return contains(token.Scopes, scope) }
-func contains(values []string, value string) bool {
-	for _, item := range values {
-		if item == value {
-			return true
+
+// 每批消息共享一份授权快照。只在遇到系统 ID 以外的值时，才读取允许列表对应的短 ID。
+func (w *Writer) directResolver(token auth.APIToken) func(string) (string, error) {
+	var allowed map[string]bool
+	var shortIDs map[string]string
+	return func(id string) (string, error) {
+		if allowed == nil {
+			if !slices.Contains(token.Scopes, "messages:send:direct") {
+				return "", ErrDirectScope
+			}
+			allowed = make(map[string]bool, len(token.AllowedChannelIDs))
+			for _, channelID := range token.AllowedChannelIDs {
+				allowed[channelID] = true
+			}
 		}
+		if allowed[id] {
+			return id, nil
+		}
+		if shortIDs == nil {
+			var err error
+			shortIDs, err = w.store.DirectShortIDs(context.Background(), token.AllowedChannelIDs)
+			if err != nil {
+				return "", err
+			}
+		}
+		if resolved, ok := shortIDs[id]; ok && allowed[resolved] {
+			return resolved, nil
+		}
+		return "", ErrPermission
 	}
-	return false
 }

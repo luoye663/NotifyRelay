@@ -491,7 +491,7 @@ export function RoutesPage() {
         }
         description={
           mode === "list"
-            ? "按优先级依次匹配接入消息，并分发到一个或多个通知通道。"
+            ? "按优先级匹配消息，为每个目标选择通道、模板和投递方式。指定通道直发时默认跳过路由。"
             : "配置匹配条件与投递目标，在右侧草稿测试台实时验证命中结果。"
         }
         actions={
@@ -1053,7 +1053,7 @@ export function RoutesPage() {
                                 <option value="">选择通道</option>
                                 {channels.map((ch) => (
                                   <option key={ch.id} value={ch.id}>
-                                    {ch.name}
+                                    {ch.name} · {ch.short_id || ch.id}
                                     {ch.archived_at ? "（已归档）" : ""}
                                   </option>
                                 ))}

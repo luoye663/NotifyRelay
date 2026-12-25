@@ -170,7 +170,7 @@ export function TokensPage() {
       setItems(tokensRes.items);
       setVaultInitialized(tokensRes.vault_initialized);
       setRevealTTLSeconds(tokensRes.reveal_ttl_seconds);
-      setChannels(channelItems.filter((c) => !c.archived_at));
+      setChannels(channelItems);
       setLoadError("");
     } catch (reason) {
       if (controller.signal.aborted) return;
@@ -701,6 +701,8 @@ export function TokensPage() {
                             {item.scopes.map((s) => (
                               <Badge key={s} variant="neutral">
                                 {scopeName(s)}
+                                {s === "messages:send:direct" &&
+                                  ` · ${item.allowed_channel_ids?.length ?? 0} 个通道`}
                               </Badge>
                             ))}
                           </div>
@@ -837,7 +839,7 @@ export function TokensPage() {
         </TabsContent>
 
         <TabsContent value="api">
-          <ApiGuide />
+          <ApiGuide channels={channels} tokens={items} />
         </TabsContent>
       </Tabs>
 

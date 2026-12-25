@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,8 @@ import (
 )
 
 var (
+	ErrShortIDTaken      = errors.New("channel short ID already in use")
+	ErrShortIDInvalid    = errors.New("invalid channel short ID")
 	ErrUnpaired          = errors.New("device not paired")
 	ErrNotFound          = errors.New("channel not found")
 	ErrArchived          = errors.New("channel is archived")
@@ -27,8 +30,10 @@ var (
 	ErrInvalid           = errors.New("channel input is invalid")
 )
 
+var shortIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 type Channel struct {
-	ID, Name, ProviderType                        string
+	ID, ShortID, Name, ProviderType               string
 	ProviderSchemaVersion, ConfigVersion          int
 	Enabled                                       bool
 	Config                                        map[string]any
@@ -64,6 +69,7 @@ type SecretState struct {
 }
 
 type View struct {
+	ShortID               string                 `json:"short_id"`
 	ID                    string                 `json:"id"`
 	Name                  string                 `json:"name"`
 	ProviderType          string                 `json:"provider_type"`
@@ -116,7 +122,7 @@ type Store interface {
 	List(context.Context) ([]Channel, error)
 	Get(context.Context, string) (Channel, error)
 	Create(context.Context, Channel, Audit) error
-	Update(context.Context, Channel, bool, Audit) error
+	Update(context.Context, Channel, bool, bool, Audit) error
 	SetEnabled(context.Context, string, bool, time.Time, Audit) error
 	QueueSummary(context.Context, string) (QueueSummary, error)
 	Disable(context.Context, string, string, bool, time.Time, Audit) (DisableResult, error)
@@ -155,6 +161,7 @@ func (s *Service) changed(ctx context.Context) error {
 }
 
 type CreateInput struct {
+	ShortID                                       string
 	Name, ProviderType                            string
 	Config                                        map[string]any
 	RatePerSecond                                 *float64
@@ -162,6 +169,7 @@ type CreateInput struct {
 }
 
 type UpdateInput struct {
+	ShortID         *string
 	Name            *string
 	ProviderType    *string
 	Config          map[string]any
@@ -210,6 +218,9 @@ func (s *Service) Create(ctx context.Context, input CreateInput, actor Actor) (V
 	if name == "" || len(name) > 128 {
 		return View{}, validation("name")
 	}
+	if input.ShortID != "" && !shortIDPattern.MatchString(input.ShortID) {
+		return View{}, ErrShortIDInvalid
+	}
 	definition := provider.Definition()
 	config := withDefaults(definition.Form, input.Config)
 	public, secretValues, err := providers.SplitConfig(definition.Form, config)
@@ -231,14 +242,18 @@ func (s *Service) Create(ctx context.Context, input CreateInput, actor Actor) (V
 	if err != nil {
 		return View{}, err
 	}
-	item := Channel{ID: id, Name: name, ProviderType: definition.Type, ProviderSchemaVersion: definition.SchemaVersion, ConfigVersion: 1, Config: public, RatePerSecond: valueOr(input.RatePerSecond, definition.DefaultRateLimit.RatePerSecond), Burst: valueOr(input.Burst, definition.DefaultRateLimit.Burst), MaxConcurrency: valueOr(input.MaxConcurrency, definition.DefaultRateLimit.MaxConcurrency), TimeoutMS: valueOr(input.TimeoutMS, definition.DefaultTimeoutMS), MaxAttempts: valueOr(input.MaxAttempts, definition.DefaultMaxAttempts), Health: Health{Status: "unknown"}, CreatedAt: now, UpdatedAt: now}
+	item := Channel{ID: id, ShortID: input.ShortID, Name: name, ProviderType: definition.Type, ProviderSchemaVersion: definition.SchemaVersion, ConfigVersion: 1, Config: public, RatePerSecond: valueOr(input.RatePerSecond, definition.DefaultRateLimit.RatePerSecond), Burst: valueOr(input.Burst, definition.DefaultRateLimit.Burst), MaxConcurrency: valueOr(input.MaxConcurrency, definition.DefaultRateLimit.MaxConcurrency), TimeoutMS: valueOr(input.TimeoutMS, definition.DefaultTimeoutMS), MaxAttempts: valueOr(input.MaxAttempts, definition.DefaultMaxAttempts), Health: Health{Status: "unknown"}, CreatedAt: now, UpdatedAt: now}
 	if len(secretValues) > 0 {
 		item.Secret, err = s.encrypt(id, definition.Type, secretValues, now)
 		if err != nil {
 			return View{}, err
 		}
 	}
-	audit, err := s.audit(actor, "channel.create", id, []string{"name", "provider_type", "config", "secret_keys", "delivery_settings"}, now)
+	fields := []string{"name", "provider_type", "config", "secret_keys", "delivery_settings"}
+	if item.ShortID != "" {
+		fields = append(fields, "short_id")
+	}
+	audit, err := s.audit(actor, "channel.create", id, fields, now)
 	if err != nil {
 		return View{}, err
 	}
@@ -273,6 +288,14 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput, acto
 	}
 	changed := []string{}
 	configChanged := false
+	shortIDChanged := input.ShortID != nil && *input.ShortID != item.ShortID
+	if shortIDChanged {
+		if *input.ShortID != "" && !shortIDPattern.MatchString(*input.ShortID) {
+			return View{}, ErrShortIDInvalid
+		}
+		item.ShortID = *input.ShortID
+		changed = append(changed, "short_id")
+	}
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
 		if name == "" || len(name) > 128 {
@@ -341,7 +364,7 @@ func (s *Service) Update(ctx context.Context, id string, input UpdateInput, acto
 	if err != nil {
 		return View{}, err
 	}
-	if err := s.store.Update(ctx, item, configChanged, audit); err != nil {
+	if err := s.store.Update(ctx, item, configChanged, shortIDChanged, audit); err != nil {
 		return View{}, err
 	}
 	if err := s.changed(ctx); err != nil {
@@ -429,6 +452,7 @@ func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, erro
 		return View{}, err
 	}
 	item := source
+	item.ShortID = ""
 	item.ID, item.Name, item.Enabled = newID, source.Name+" copy", false
 	item.ConfigVersion, item.Health, item.CreatedAt, item.UpdatedAt, item.ArchivedAt = 1, Health{Status: "unknown"}, now, now, nil
 	if len(values) > 0 {
@@ -553,7 +577,7 @@ func (s *Service) view(item Channel) (View, error) {
 		}
 		states[key] = SecretState{IsSet: set, Masked: masked}
 	}
-	return View{ID: item.ID, Name: item.Name, ProviderType: item.ProviderType, ProviderSchemaVersion: item.ProviderSchemaVersion, Enabled: item.Enabled, Config: item.Config, ConfigVersion: item.ConfigVersion, RatePerSecond: item.RatePerSecond, Burst: item.Burst, MaxConcurrency: item.MaxConcurrency, TimeoutMS: item.TimeoutMS, MaxAttempts: item.MaxAttempts, Health: item.Health, Secrets: states, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ArchivedAt: item.ArchivedAt}, nil
+	return View{ID: item.ID, ShortID: item.ShortID, Name: item.Name, ProviderType: item.ProviderType, ProviderSchemaVersion: item.ProviderSchemaVersion, Enabled: item.Enabled, Config: item.Config, ConfigVersion: item.ConfigVersion, RatePerSecond: item.RatePerSecond, Burst: item.Burst, MaxConcurrency: item.MaxConcurrency, TimeoutMS: item.TimeoutMS, MaxAttempts: item.MaxAttempts, Health: item.Health, Secrets: states, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ArchivedAt: item.ArchivedAt}, nil
 }
 
 func (s *Service) decrypt(item Channel) (map[string]string, error) {

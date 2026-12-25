@@ -688,7 +688,7 @@ export function TemplatesPage() {
         }
         description={
           mode === "list"
-            ? "管理通知内容、格式与运行时 Go Template 变量。"
+            ? "模板决定消息的标题、正文和格式。路由可为各目标指定模板，直接投递会自动选择同类型的可用模板。"
             : mode === "builtin-preview"
               ? "查看系统内置模板，并使用示例消息验证渲染结果。"
               : "配置模板内容，实时验证示例消息输出。"

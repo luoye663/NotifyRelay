@@ -3,6 +3,7 @@ package ingest
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
@@ -20,17 +21,21 @@ const (
 )
 
 var (
-	ErrClosed              = errors.New("ingest writer is closed")
-	ErrOverloaded          = errors.New("ingest queue is overloaded")
-	ErrValidation          = errors.New("message validation failed")
-	ErrIdempotencyConflict = errors.New("idempotency key conflict")
-	ErrNoRoute             = errors.New("no route matched")
-	ErrPermission          = errors.New("direct channel permission denied")
-	ErrProtected           = errors.New("ingest protection active")
-	ErrDigestWindowClosed  = errors.New("digest window is no longer open")
-	ErrTemplateRender      = errors.New("template render failed")
-	ErrChannelDisabled     = errors.New("channel is disabled")
-	ErrNotFound            = errors.New("message not found")
+	ErrClosed               = errors.New("ingest writer is closed")
+	ErrOverloaded           = errors.New("ingest queue is overloaded")
+	ErrValidation           = errors.New("message validation failed")
+	ErrIdempotencyConflict  = errors.New("idempotency key conflict")
+	ErrNoRoute              = errors.New("no route matched")
+	ErrPermission           = errors.New("direct channel permission denied")
+	ErrDirectScope          = fmt.Errorf("%w: messages:send:direct required", ErrPermission)
+	ErrRoutesAndDirectScope = fmt.Errorf("%w: messages:send:routes-and-direct required", ErrPermission)
+	ErrChannelArchived      = errors.New("channel is archived")
+	ErrDirectTemplate       = errors.New("no enabled template for direct delivery")
+	ErrProtected            = errors.New("ingest protection active")
+	ErrDigestWindowClosed   = errors.New("digest window is no longer open")
+	ErrTemplateRender       = errors.New("template render failed")
+	ErrChannelDisabled      = errors.New("channel is disabled")
+	ErrNotFound             = errors.New("message not found")
 )
 
 type MessageInput struct {

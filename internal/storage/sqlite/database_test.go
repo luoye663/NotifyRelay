@@ -50,8 +50,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 13 {
-		t.Fatalf("migration count = %d, want 13", count)
+	if count != 14 {
+		t.Fatalf("migration count = %d, want 14", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {
@@ -59,6 +59,29 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	}
 	if checks.JournalMode != "wal" || checks.Synchronous != 2 || checks.ForeignKeys != 1 || checks.Integrity != "ok" {
 		t.Fatalf("unexpected checks: %+v", checks)
+	}
+}
+
+func TestShortIDMigrationPreservesExistingChannelAndToken(t *testing.T) {
+	db := openTestDatabase(t)
+	if _, err := db.Write.Exec(`
+        DROP TABLE channel_short_ids;
+        DELETE FROM schema_migrations WHERE version=14;
+        INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('legacy','旧通道','fake',1,1,1,1);
+        INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms)
+        VALUES('token','direct','prefix',x'01','["messages:send","messages:send:direct"]','["legacy"]',1,1,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db.Write); err != nil {
+		t.Fatal(err)
+	}
+	channel, err := (ChannelStore{DB: db}).Get(t.Context(), "legacy")
+	if err != nil || channel.ShortID != "" || channel.Name != "旧通道" {
+		t.Fatalf("channel=%+v err=%v", channel, err)
+	}
+	token, err := (AuthStore{DB: db}).APITokenByHash(t.Context(), []byte{1})
+	if err != nil || len(token.AllowedChannelIDs) != 1 || token.AllowedChannelIDs[0] != channel.ID {
+		t.Fatalf("allowed=%v err=%v", token.AllowedChannelIDs, err)
 	}
 }
 

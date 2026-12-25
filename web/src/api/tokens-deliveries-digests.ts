@@ -14,7 +14,7 @@ export const TOKEN_SCOPES: Array<{
   {
     value: "messages:send",
     name: "发送消息",
-    description: "提交消息并通过路由规则选择投递目标。",
+    description: "默认按路由规则选择通道和模板。",
   },
   {
     value: "messages:read:self",
@@ -24,12 +24,12 @@ export const TOKEN_SCOPES: Array<{
   {
     value: "messages:send:direct",
     name: "直接投递",
-    description: "绕过路由，直接投递到下方允许的通知通道。",
+    description: "允许调用方通过 channel_ids 指定通道。",
   },
   {
     value: "messages:send:routes-and-direct",
     name: "直接投递并应用路由",
-    description: "直接投递时还可同时匹配路由规则，需要发送与直接投递权限。",
+    description: "允许调用方通过 also_apply_routes 同时匹配路由。",
   },
 ];
 

@@ -629,6 +629,9 @@ func TestInvalidAPITokenIPRateLimit(t *testing.T) {
 
 type httpErrorStatusStore struct{ err error }
 
+func (httpErrorStatusStore) DirectShortIDs(context.Context, []string) (map[string]string, error) {
+	return nil, nil
+}
 func (httpErrorStatusStore) DirectTargets(context.Context, []string) ([]routing.Target, error) {
 	return nil, nil
 }
@@ -649,6 +652,9 @@ type httpBlockingStore struct {
 	once             sync.Once
 }
 
+func (s *httpBlockingStore) DirectShortIDs(context.Context, []string) (map[string]string, error) {
+	return nil, nil
+}
 func (s *httpBlockingStore) DirectTargets(context.Context, []string) ([]routing.Target, error) {
 	return nil, nil
 }
@@ -705,6 +711,89 @@ func TestMessageCallerSnapshotSurvivesReplayAndTokenRemoval(t *testing.T) {
 	for _, msg := range []management.Message{item, detail} {
 		if msg.TokenName != "public" || msg.CallerIP != "2001:db8::42" {
 			t.Fatalf("token=%q ip=%q", msg.TokenName, msg.CallerIP)
+		}
+	}
+}
+
+func TestDirectShortIDsAndRouteTargets(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+	if _, err := db.Write.Exec(`
+		INSERT INTO channels(id,name,provider_type,enabled,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('phone-id','手机','fake',1,10,10,1,1);
+		INSERT INTO channel_short_ids VALUES ('My-phone','phone-id',1), ('old','phone-id',0), ('group','channel',1);
+		UPDATE api_tokens SET scopes_json='["messages:send","messages:send:direct"]',allowed_channel_ids_json='["phone-id"]'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := (storage.TemplateStore{DB: db}).Seed(t.Context(), templates.DefaultTemplates(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	send := func(ids, key string, also bool, status int, want string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"content":"hello","route_key":"immediate","channel_ids":%s,"also_apply_routes":%t}`, ids, also)
+		got := performPublicRequest(handler, token, "/messages", []byte(body), key)
+		if got.Code != status || !strings.Contains(got.Body.String(), want) {
+			t.Fatalf("ids=%s also=%t: %d %s, want %d %q", ids, also, got.Code, got.Body.String(), status, want)
+		}
+	}
+	send(`["My-phone","phone-id"]`, "same", false, 202, `"delivery_count":1`)
+	send(`["phone-id"]`, "same", false, 202, `"deduplicated":true`)
+	for _, id := range []string{"手机", "my-phone", "old", "unknown", "group", "channel"} {
+		send(fmt.Sprintf("[%q]", id), "", false, 403, "勿填通道名称")
+	}
+	send(`["My-phone"]`, "", true, 403, "messages:send:routes-and-direct")
+	batch := performPublicRequest(handler, token, "/messages/batch", []byte(`{"atomic":true,"messages":[{"content":"ok","channel_ids":["My-phone"]},{"content":"bad","channel_ids":["group"]}]}`), "")
+	if batch.Code != 403 {
+		t.Fatalf("batch: %s", batch.Body.String())
+	}
+	var count int
+	if err := db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("messages=%d err=%v", count, err)
+	}
+	if _, err := db.Write.Exec(`UPDATE api_tokens SET scopes_json='["messages:send","messages:send:direct","messages:send:routes-and-direct"]'`); err != nil {
+		t.Fatal(err)
+	}
+	// 群由路由选中，无需加入直发列表。两条路径都应继续使用原有的 Fake 自定义模板。
+	send(`["My-phone"]`, "", true, 202, `"delivery_count":2`)
+	send(`[]`, "", false, 202, `"delivery_count":1`)
+	if err := db.Read.QueryRow(`SELECT count(*) FROM deliveries WHERE template_id='template' AND channel_id='channel'`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("route deliveries=%d err=%v", count, err)
+	}
+	if _, err := db.Write.Exec(`UPDATE api_tokens SET allowed_channel_ids_json='["channel"]'`); err != nil {
+		t.Fatal(err)
+	}
+	send(`["group"]`, "", true, 202, `"delivery_count":1`)
+	// 同一通道绑定不同模板时分别投递。
+	if _, err := db.Write.Exec(`INSERT INTO message_templates(id,name,provider_type,format,body_template,created_at_ms,updated_at_ms)
+		VALUES('earlier','Earlier','fake','text','{{ .Content }}',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	send(`["group"]`, "", true, 202, `"delivery_count":2`)
+	if _, err := db.Write.Exec(`UPDATE message_templates SET enabled=0 WHERE id IN ('template','earlier')`); err != nil {
+		t.Fatal(err)
+	}
+	send(`["group"]`, "", false, 202, `"delivery_count":1`)
+	if err := db.Read.QueryRow(`SELECT count(*) FROM deliveries WHERE template_id='builtin.fake.text'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("fallback deliveries=%d err=%v", count, err)
+	}
+}
+
+func TestDirectConfigurationErrors(t *testing.T) {
+	handler, db, token := newHTTPIngestHarness(t, 1000)
+	for _, tc := range []struct {
+		sql    string
+		status int
+		want   string
+	}{
+		{`UPDATE message_templates SET enabled=0`, 422, "DIRECT_TEMPLATE_UNAVAILABLE"},
+		{`UPDATE channels SET enabled=0`, 409, "CHANNEL_DISABLED"},
+		{`UPDATE channels SET archived_at_ms=1`, 409, "CHANNEL_ARCHIVED"},
+		{`UPDATE api_tokens SET scopes_json='["messages:send"]'`, 403, `"required_scope":"messages:send:direct"`},
+	} {
+		if _, err := db.Write.Exec(tc.sql); err != nil {
+			t.Fatal(err)
+		}
+		got := performPublicRequest(handler, token, "/messages", []byte(`{"content":"body","channel_ids":["channel"]}`), "")
+		if got.Code != tc.status || !strings.Contains(got.Body.String(), tc.want) {
+			t.Fatalf("%s: got %d %s, want %d %s", tc.sql, got.Code, got.Body.String(), tc.status, tc.want)
 		}
 	}
 }

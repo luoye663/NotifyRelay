@@ -12,6 +12,7 @@ import {
   Save,
   Send,
 } from "lucide-react";
+import { ChannelID } from "@/components/shared/channel-id";
 import { DeviceDialog } from "./device-dialog";
 import { toast } from "sonner";
 import {
@@ -92,6 +93,9 @@ export function ChannelsPage() {
   const [mode, setMode] = React.useState<"list" | "form">("list");
   const [editing, setEditing] = React.useState<Channel | null>(null);
   const [name, setName] = React.useState("");
+  const [shortID, setShortID] = React.useState("");
+  const invalidShortID =
+    shortID !== "" && !/^[A-Za-z0-9_-]{1,64}$/.test(shortID);
   const [selectedType, setSelectedType] = React.useState("");
   const [config, setConfig] = React.useState<Record<string, unknown>>({});
   const [clearSecretKeys, setClearSecretKeys] = React.useState<string[]>([]);
@@ -227,6 +231,7 @@ export function ChannelsPage() {
     setEditing(null);
     setSelectedType("");
     setName("");
+    setShortID("");
     setConfig({});
     setClearSecretKeys([]);
     setError("");
@@ -237,6 +242,7 @@ export function ChannelsPage() {
     setEditing(item);
     setSelectedType(item.provider_type);
     setName(item.name);
+    setShortID(item.short_id ?? "");
     setRatePerSecond(item.rate_per_second);
     setBurst(item.burst);
     setMaxConcurrency(item.max_concurrency);
@@ -270,6 +276,7 @@ export function ChannelsPage() {
 
   const saveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (invalidShortID) return;
     if (!selectedProvider || !name.trim() || !formRef.current?.validate()) {
       setError("请填写通道名称并修正配置");
       return;
@@ -279,6 +286,7 @@ export function ChannelsPage() {
     try {
       const payload = {
         name: name.trim(),
+        short_id: shortID,
         provider_type: selectedType,
         config,
         clear_secret_keys: clearSecretKeys,
@@ -532,7 +540,7 @@ export function ChannelsPage() {
               <table className="w-full min-w-[760px] text-left text-sm">
                 <thead className="border-b border-border bg-muted/65 text-xs font-medium text-muted-foreground">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">通道名称</th>
+                    <th className="px-4 py-2.5 font-medium">通道名称与 ID</th>
                     <th className="w-44 px-4 py-2.5 font-medium">服务提供方</th>
                     <th className="w-28 px-4 py-2.5 font-medium">状态</th>
                     <th className="w-28 px-4 py-2.5 font-medium">健康</th>
@@ -574,12 +582,16 @@ export function ChannelsPage() {
                                 : "dark:border-l-amber-500/75",
                           )}
                         >
-                          <p className="truncate font-medium text-foreground">
-                            {item.name}
-                          </p>
-                          <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                            v{item.config_version}
-                          </p>
+                          <div className="flex min-w-72 items-baseline gap-2">
+                            <p className="truncate font-medium text-foreground">
+                              {item.name}
+                            </p>
+                            <span className="font-mono text-xs text-muted-foreground">
+                              v{item.config_version}
+                            </span>
+                          </div>
+                          <ChannelID channel={item} />
+                          {item.short_id && <ChannelID channel={item} system />}
                         </td>
                         <td className="px-4 py-3.5">
                           <p className="truncate text-xs font-medium text-foreground">
@@ -748,6 +760,41 @@ export function ChannelsPage() {
                   </p>
                 )}
               </div>
+              <div className="space-y-1.5 md:col-span-2">
+                <Label htmlFor="channel-short-id">通道短 ID（可选）</Label>
+                <Input
+                  id="channel-short-id"
+                  className="font-mono"
+                  value={shortID}
+                  placeholder="例如 ops-wecom"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={invalidShortID}
+                  aria-describedby="short-id-help"
+                  onChange={(e) => setShortID(e.target.value)}
+                />
+                <p
+                  id="short-id-help"
+                  role={invalidShortID ? "alert" : undefined}
+                  className={cn(
+                    "text-xs text-muted-foreground",
+                    invalidShortID && "text-rose-600 dark:text-rose-400",
+                  )}
+                >
+                  用于 <code>channel_ids</code> 直发。留空使用系统生成的
+                  ID。支持 1–64 位英文字母、数字、横线和下划线，区分大小写。
+                </p>
+                {editing && <ChannelID channel={editing} system />}
+                {editing?.short_id && shortID !== editing.short_id && (
+                  <p
+                    role="alert"
+                    className="break-all text-xs text-amber-700 dark:text-amber-400"
+                  >
+                    保存后旧短 ID <code>{editing.short_id}</code>{" "}
+                    将失效，只有此通道可恢复使用。请同步更新调用脚本。
+                  </p>
+                )}
+              </div>
             </CardContent>
           </Card>
 
@@ -857,7 +904,10 @@ export function ChannelsPage() {
             >
               取消
             </Button>
-            <Button type="submit" disabled={busy || !selectedProvider}>
+            <Button
+              type="submit"
+              disabled={busy || !selectedProvider || invalidShortID}
+            >
               {busy ? <Loader2 className="animate-spin" /> : <Save />}
               {busy ? "保存中..." : "保存通道"}
             </Button>

@@ -310,7 +310,7 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": setupBody.Data.CSRF}
-	created := request(handler, http.MethodPost, "/channels", `{"name":"telegram one","provider_type":"telegram","config":{"bot_token":"api-secret-value","chat_id":"chat-1"}}`, "127.0.0.1:1234", headers)
+	created := request(handler, http.MethodPost, "/channels", `{"name":"telegram one","short_id":"ops-1","provider_type":"telegram","config":{"bot_token":"api-secret-value","chat_id":"chat-1"}}`, "127.0.0.1:1234", headers)
 	if created.Code != http.StatusCreated || strings.Contains(created.Body.String(), "api-secret-value") || !strings.Contains(created.Body.String(), `"masked":"********"`) {
 		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -324,8 +324,27 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	}
 	id := createdBody.Data.ID
 	listed := request(handler, http.MethodGet, "/channels", "", "127.0.0.1:1234", headers)
-	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), "api-secret-value") {
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"short_id":"ops-1"`) || strings.Contains(listed.Body.String(), "api-secret-value") {
 		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	invalid := request(handler, http.MethodPut, "/channels/"+id, `{"short_id":"bad id"}`, "127.0.0.1:1234", headers)
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid short ID: %s", invalid.Body.String())
+	}
+	updated := request(handler, http.MethodPut, "/channels/"+id, `{"short_id":"ops_2"}`, "127.0.0.1:1234", headers)
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"short_id":"ops_2"`) {
+		t.Fatalf("update short ID: %s", updated.Body.String())
+	}
+	conflict := request(handler, http.MethodPost, "/channels", `{"name":"new","short_id":"ops-1","provider_type":"fake","config":{"mode":"success"}}`, "127.0.0.1:1234", headers)
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "CHANNEL_SHORT_ID_TAKEN") {
+		t.Fatalf("retired ID conflict: %s", conflict.Body.String())
+	}
+	for _, allowed := range []string{`[]`, `["ops_2"]`, `["unknown"]`} {
+		body := fmt.Sprintf(`{"name":"direct","scopes":["messages:send","messages:send:direct"],"allowed_channel_ids":%s}`, allowed)
+		got := request(handler, http.MethodPost, "/api-tokens", body, "127.0.0.1:1234", headers)
+		if got.Code != http.StatusUnprocessableEntity || !strings.Contains(got.Body.String(), "allowed_channel_ids") {
+			t.Fatalf("unexpected response for allowlist %s: %d", allowed, got.Code)
+		}
 	}
 	immutable := request(handler, http.MethodPut, "/channels/"+id, `{"provider_type":"smtp"}`, "127.0.0.1:1234", headers)
 	if immutable.Code != http.StatusConflict {

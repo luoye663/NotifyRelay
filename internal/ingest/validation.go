@@ -17,6 +17,10 @@ func Normalize(input MessageInput, now time.Time) (Normalized, error) {
 }
 
 func NormalizeRequest(input MessageInput, options Options, now time.Time) (Normalized, error) {
+	return normalizeRequest(input, options, now, nil)
+}
+
+func normalizeRequest(input MessageInput, options Options, now time.Time, resolveChannel func(string) (string, error)) (Normalized, error) {
 	if !utf8.ValidString(input.Title) || utf8.RuneCountInString(input.Title) > 256 {
 		return Normalized{}, validation("title")
 	}
@@ -82,6 +86,13 @@ func NormalizeRequest(input MessageInput, options Options, now time.Time) (Norma
 		id = strings.TrimSpace(id)
 		if id == "" || len(id) > 128 {
 			return Normalized{}, validation("channel_ids")
+		}
+		// 先将短 ID 还原成系统 ID，保证两种写法混用时只投递一次，重试也能命中原幂等记录。
+		if resolveChannel != nil {
+			id, err = resolveChannel(id)
+			if err != nil {
+				return Normalized{}, err
+			}
 		}
 		if !seen[id] {
 			seen[id] = true

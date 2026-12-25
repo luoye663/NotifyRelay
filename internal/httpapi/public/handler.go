@@ -354,8 +354,16 @@ func writeIngestError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, ingest.ErrValidation):
 		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "消息参数不合法", map[string]string{"message": err.Error()})
+	case errors.Is(err, ingest.ErrDirectScope):
+		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "当前令牌未开启直接投递权限", map[string]string{"required_scope": "messages:send:direct"})
+	case errors.Is(err, ingest.ErrRoutesAndDirectScope):
+		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "当前令牌不允许直发时同时应用路由，请移除 also_apply_routes=true 或开启对应权限", map[string]string{"required_scope": "messages:send:routes-and-direct"})
 	case errors.Is(err, ingest.ErrPermission):
-		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "直接通道权限不足", nil)
+		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "通道 ID 无效或不在允许列表中，请从通知通道复制短 ID 或系统 ID，勿填通道名称", nil)
+	case errors.Is(err, ingest.ErrChannelArchived):
+		response.Error(w, r, http.StatusConflict, "CHANNEL_ARCHIVED", "指定的通知通道已归档", nil)
+	case errors.Is(err, ingest.ErrDirectTemplate):
+		response.Error(w, r, http.StatusUnprocessableEntity, "DIRECT_TEMPLATE_UNAVAILABLE", "指定通道没有可用的消息模板，请为该服务提供方创建或启用模板", nil)
 	case errors.Is(err, ingest.ErrChannelDisabled):
 		response.Error(w, r, http.StatusConflict, "CHANNEL_DISABLED", "指定的通知通道已停用", nil)
 	case errors.Is(err, ingest.ErrIdempotencyConflict):
