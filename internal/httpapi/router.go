@@ -85,7 +85,9 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	}
 	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Push: deps.Push, Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics, Runtime: deps.Runtime}).Routes())
 	if deps.Ingest != nil {
-		router.Mount("/api/v1", publicapi.New(authService, deps.Ingest, timeSource).Routes())
+		public := publicapi.New(authService, deps.Ingest, timeSource)
+		router.Mount("/api/v1", public.Routes())
+		router.Mount("/api/v2", public.RoutesV2())
 	}
 	router.NotFound(webui.Handler().ServeHTTP)
 

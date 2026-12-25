@@ -260,6 +260,12 @@ func TestAtomicBatch500ThroughPublicHandler(t *testing.T) {
 
 func newHTTPIngestHarness(t *testing.T, burst int) (http.Handler, *storage.Database, string) {
 	t.Helper()
+	api, db, token := newIngestAPI(t, burst)
+	return api.Routes(), db, token
+}
+
+func newIngestAPI(t *testing.T, burst int) (*Handler, *storage.Database, string) {
+	t.Helper()
 	ctx := context.Background()
 	db, err := storage.Open(ctx, t.TempDir())
 	if err != nil {
@@ -298,7 +304,7 @@ func newHTTPIngestHarness(t *testing.T, burst int) (http.Handler, *storage.Datab
 		}
 	})
 	authService := auth.NewService(storage.AuthStore{DB: db}, clock.Fixed{Time: now}, ids.NewULIDGenerator())
-	return New(authService, writer, clock.Fixed{Time: now}).Routes(), db, token
+	return New(authService, writer, clock.Fixed{Time: now}), db, token
 }
 
 func performPublicRequest(handler http.Handler, token, path string, body []byte, idempotencyKey string) *httptest.ResponseRecorder {

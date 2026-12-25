@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Channel } from "@/api/channels";
 import type { APIToken } from "@/api/tokens-deliveries-digests";
 import { ApiGuide } from "./api-guide";
@@ -90,6 +90,7 @@ describe("令牌直发设置", () => {
 
 describe("在线调试", () => {
   beforeEach(() => window.sessionStorage.clear());
+  afterEach(() => vi.restoreAllMocks());
 
   it("根据令牌展示可用通道，按名称选中后填写短 ID，取消后保留其他字段", () => {
     render(
@@ -105,6 +106,9 @@ describe("在线调试", () => {
         ]}
       />,
     );
+    fireEvent.change(screen.getByLabelText("API 版本"), {
+      target: { value: "v1" },
+    });
     fireEvent.click(screen.getByRole("button", { name: /发送单条消息/ }));
     fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
     fireEvent.change(screen.getByPlaceholderText("粘贴完整 API Token"), {
@@ -128,6 +132,9 @@ describe("在线调试", () => {
 
   it("批量设置只修改当前消息，手工编辑和无效 JSON 不被覆盖", () => {
     render(<ApiGuide channels={channels} tokens={[]} />);
+    fireEvent.change(screen.getByLabelText("API 版本"), {
+      target: { value: "v1" },
+    });
     fireEvent.click(screen.getByRole("button", { name: /批量发送消息/ }));
     fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
     const body = screen.getByLabelText("JSON 正文") as HTMLTextAreaElement;
@@ -159,4 +166,89 @@ describe("在线调试", () => {
     expect(screen.queryByRole("checkbox", { name: /手机/ })).toBeNull();
     expect(body.value).toBe('{"messages":[');
   });
+
+  it("v2 批量调试逐条切换目标模式，取消直发时恢复路由，草稿与 v1 隔离", () => {
+    render(<ApiGuide channels={channels} tokens={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /批量发送消息/ }));
+    fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    const body = screen.getByLabelText("JSON 正文") as HTMLTextAreaElement;
+    const original = JSON.parse(body.value);
+    expect(original.atomic).toBeUndefined();
+    const first = original.messages[0];
+    const second = { content: "manual", route_key: "ops" };
+    fireEvent.change(body, {
+      target: { value: JSON.stringify({ messages: [first, second] }) },
+    });
+    fireEvent.change(screen.getByLabelText("选择批次中的消息"), {
+      target: { value: "1" },
+    });
+    const phone = screen.getByRole("checkbox", { name: /手机/ });
+    fireEvent.click(phone);
+    expect(JSON.parse(body.value).messages[1]).toEqual({
+      ...second,
+      channel_ids: ["system-2"],
+      target_mode: "direct",
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: /同时应用路由/ }));
+    expect(JSON.parse(body.value)).toEqual({
+      messages: [
+        first,
+        { ...second, channel_ids: ["system-2"], target_mode: "both" },
+      ],
+    });
+    fireEvent.click(phone);
+    expect(JSON.parse(body.value)).toEqual({ messages: [first, second] });
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.change(screen.getByLabelText("API 版本"), {
+      target: { value: "v1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    expect(
+      JSON.parse(
+        (screen.getByLabelText("JSON 正文") as HTMLTextAreaElement).value,
+      ),
+    ).toEqual({ atomic: true, messages: [first] });
+  });
+
+  it.each(["表单正文", "查询参数", "纯文本正文"])(
+    "%s 可以发送 group_key",
+    async (label) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response("{}", { status: 202 }));
+      render(<ApiGuide channels={channels} tokens={[]} />);
+      if (label !== "表单正文") {
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: label === "查询参数" ? /简化推送（GET）/ : /发送纯文本消息/,
+          }),
+        );
+      }
+      fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+      fireEvent.change(screen.getByPlaceholderText("粘贴完整 API Token"), {
+        target: { value: "nr_test" },
+      });
+      if (label === "纯文本正文") {
+        fireEvent.change(screen.getByLabelText(/分组键/), {
+          target: { value: "host/cpu" },
+        });
+      } else {
+        fireEvent.change(screen.getByLabelText(label), {
+          target: { value: "content=ok&group_key=host%2Fcpu" },
+        });
+      }
+      fireEvent.click(screen.getByRole("button", { name: "发送请求" }));
+      await screen.findByText(/HTTP 202/);
+      const [url, init] = fetchMock.mock.calls[0]!;
+      const path = new URL(String(url), "http://localhost");
+      expect(path.pathname).toBe(
+        label === "纯文本正文" ? "/api/v2/messages" : "/api/v2/push",
+      );
+      const params =
+        label === "表单正文"
+          ? new URLSearchParams(String(init?.body))
+          : path.searchParams;
+      expect(params.get("group_key")).toBe("host/cpu");
+    },
+  );
 });

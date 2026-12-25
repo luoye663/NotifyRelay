@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/config"
@@ -247,7 +248,10 @@ func (s *Service) Messages(ctx context.Context, cursor string, limit int, filter
 	if err != nil {
 		return Page[Message]{}, err
 	}
-	if len([]rune(filters.Query)) > 200 || !validRange(filters) || !validOptional(filters.Status, []string{"accepted", "routed", "aggregated", "no_route", "completed", "partial", "failed", "cancelled"}, 32) || !validOptional(filters.Level, []string{"debug", "info", "success", "warning", "error", "critical"}, 16) || len(filters.Source) > 256 || len(filters.RouteKey) > 256 {
+	if !utf8.ValidString(filters.RouteKey) || utf8.RuneCountInString(filters.RouteKey) > 256 || !utf8.ValidString(filters.Source) || utf8.RuneCountInString(filters.Source) > 256 {
+		return Page[Message]{}, ErrInvalid
+	}
+	if len([]rune(filters.Query)) > 200 || !validRange(filters) || !validOptional(filters.Status, []string{"accepted", "routed", "aggregated", "no_route", "completed", "partial", "failed", "cancelled"}, 32) || !validOptional(filters.Level, []string{"debug", "info", "success", "warning", "error", "critical"}, 16) {
 		return Page[Message]{}, ErrInvalid
 	}
 	opts.Query, opts.Status, opts.Level, opts.Source, opts.RouteKey, opts.FromMS, opts.ToMS = strings.TrimSpace(filters.Query), filters.Status, filters.Level, filters.Source, filters.RouteKey, filters.FromMS, filters.ToMS

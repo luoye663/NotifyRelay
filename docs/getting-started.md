@@ -45,7 +45,7 @@
 - 常规业务按路由推送保留 `messages:send` 即可。需要查询自己发出的消息状态时追加 `messages:read:self`。
 - 可设置默认路由键（例如 `operations`），调用方即可省略 `route_key`。
 - 勾选 **没有可投递目标时拒绝请求**，便于联调时发现路由漏配。
-- 如需直发，勾选 **允许通过 channel_ids 指定通道**，再勾选 `demo`。仅当直发时也要匹配路由，才需要开启下方高级选项，并在请求中传入 `also_apply_routes: true`。
+- 如需直发，勾选 **允许通过 channel_ids 指定通道**，再勾选 `demo`。仅当直发时也要匹配路由，才需要开启下方高级选项，并在 v2 请求中传入 `"target_mode": "both"`。
 
 创建后保存令牌。对于支持查看的令牌，可在控制台使用管理员密码解锁后再次查看。也可以进入 **API 调用与调试** 在线发送请求。
 
@@ -54,7 +54,7 @@
 将 `YOUR_TOKEN` 替换为上一步创建的令牌。
 
 ```bash
-curl --fail-with-body http://127.0.0.1:8080/api/v1/messages \
+curl --fail-with-body http://127.0.0.1:8080/api/v2/messages \
   -H 'Authorization: Bearer YOUR_TOKEN' \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: alert-api-latency-001' \
@@ -73,7 +73,7 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/messages \
 若已授权直发，可用下面的请求跳过路由。将 `demo-fake` 替换为从通知通道列表复制的短 ID 或系统 ID。
 
 ```bash
-curl --fail-with-body -i http://127.0.0.1:8080/api/v1/messages \
+curl --fail-with-body -i http://127.0.0.1:8080/api/v2/messages \
   -H 'Authorization: Bearer YOUR_TOKEN' \
   -H 'Content-Type: application/json' \
   --data '{"content":"直发测试","channel_ids":["demo-fake"]}'

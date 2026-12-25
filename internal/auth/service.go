@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/ids"
@@ -811,7 +812,7 @@ func validateTokenOptions(options APITokenOptions, now time.Time) error {
 		}
 		seen[id] = true
 	}
-	if len(options.DefaultRouteKey) > 256 {
+	if !utf8.ValidString(options.DefaultRouteKey) || utf8.RuneCountInString(options.DefaultRouteKey) > 256 {
 		return errors.New("default_route_key must be at most 256 characters")
 	}
 	return validateTokenInput(options.Name, options.Scopes, options.ExpiresAt, now)

@@ -96,8 +96,14 @@ export function TokenFormDialog({
     else if (form.allowed_channel_ids.length > 500)
       directError = "最多允许 500 个直发通道";
   }
+  // HTML maxlength 按 UTF-16 计数，改用与服务端一致的 Unicode 码点数。
+  const routeKeyTooLong =
+    Array.from(form.default_route_key.trim()).length > 256;
   const canSubmit =
-    form.name.trim().length > 0 && form.scopes.length > 0 && !directError;
+    form.name.trim().length > 0 &&
+    form.scopes.length > 0 &&
+    !directError &&
+    !routeKeyTooLong;
 
   // 勾选和授权始终绑定系统 ID，短 ID 只用于调用方填写消息。
   const toggleChannel = (id: string, checked: boolean) =>
@@ -280,7 +286,7 @@ export function TokenFormDialog({
               <Label htmlFor="tok-route-key">默认路由键</Label>
               <Input
                 id="tok-route-key"
-                maxLength={256}
+                aria-invalid={routeKeyTooLong}
                 placeholder="例如：operations"
                 className="font-mono text-xs"
                 value={form.default_route_key}
@@ -288,6 +294,11 @@ export function TokenFormDialog({
                   setForm((p) => ({ ...p, default_route_key: e.target.value }))
                 }
               />
+              {routeKeyTooLong && (
+                <p role="alert" className="text-xs text-destructive">
+                  默认路由键最多 256 个字符
+                </p>
+              )}
             </div>
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
               <Checkbox
@@ -390,8 +401,9 @@ export function TokenFormDialog({
                     允许直发时同时匹配路由规则（高级）
                   </label>
                   <p className="pl-6 text-muted-foreground">
-                    请求显式设置 <code>also_apply_routes: true</code>{" "}
-                    时生效。例如，直发到手机，同时根据路由通知值班群。路由目标可以在上方列表之外。
+                    v2 请求设置 <code>target_mode: "both"</code>，v1 请求设置{" "}
+                    <code>also_apply_routes: true</code>
+                    。例如，直发到手机，同时根据路由通知值班群。路由目标可以在上方列表之外。
                   </p>
                 </div>
               </>

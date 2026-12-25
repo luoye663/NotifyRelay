@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"encoding/base64"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,7 +105,11 @@ func TestServiceUsesInjectedClockAndValidatesFilters(t *testing.T) {
 	if store.cancelAt != now || store.dashboardAt != now || store.settingsAt != now {
 		t.Fatalf("injected times = %v %v %v", store.cancelAt, store.dashboardAt, store.settingsAt)
 	}
-	invalidMessages := []ListOptions{{Status: "unknown"}, {Level: "fatal"}, {FromMS: 2, ToMS: 1}, {Source: string(make([]byte, 257))}}
+	key := strings.Repeat("界", 256)
+	if _, err := service.Messages(t.Context(), "", 50, ListOptions{RouteKey: key, Source: key}); err != nil {
+		t.Fatalf("256 character filters: %v", err)
+	}
+	invalidMessages := []ListOptions{{Status: "unknown"}, {Level: "fatal"}, {FromMS: 2, ToMS: 1}, {Source: string(make([]byte, 257))}, {RouteKey: key + "界"}}
 	for _, filters := range invalidMessages {
 		if _, err := service.Messages(context.Background(), "", 50, filters); err != ErrInvalid {
 			t.Fatalf("Messages(%+v) error = %v", filters, err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -294,6 +295,28 @@ func TestAPITokenHashScopeRevocationAndExpiration(t *testing.T) {
 	clock.Advance(time.Minute + time.Second)
 	if _, err := service.AuthenticateAPIToken(ctx, later, "messages:send"); !errors.Is(err, auth.ErrTokenInvalid) {
 		t.Fatalf("expired token error = %v", err)
+	}
+}
+
+func TestDefaultRouteKeyCharacterLimit(t *testing.T) {
+	service, _, _ := newService(t)
+	_, credentials, err := service.Setup(t.Context(), "admin", "correct horse battery", auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("界", 256)
+	item, value, err := service.CreateAPITokenWithOptions(t.Context(), credentials.Session, auth.APITokenOptions{
+		Name: "unicode", Scopes: []string{"messages:send"}, Enabled: true, DefaultRouteKey: key, RatePerSecond: 10, Burst: 10,
+	}, auth.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := service.AuthenticateAPIToken(t.Context(), value, "messages:send"); err != nil || saved.DefaultRouteKey != key {
+		t.Fatalf("default route key round trip: %q, %v", saved.DefaultRouteKey, err)
+	}
+	item.DefaultRouteKey += "界"
+	if err := service.UpdateAPIToken(t.Context(), credentials.Session, item, auth.Client{}); err == nil {
+		t.Fatal("accepted 257 characters")
 	}
 }
 

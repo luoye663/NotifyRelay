@@ -27,11 +27,26 @@ type Handler struct {
 	writer  *ingest.Writer
 	clock   clock.Clock
 	limiter *tokenLimiter
+	v2      bool
 }
 
 func New(authService *auth.Service, writer *ingest.Writer, timeSource clock.Clock) *Handler {
 	return &Handler{auth: authService, writer: writer, clock: timeSource, limiter: newTokenLimiter()}
 }
+
+// 两个版本使用独立的请求契约，共享同一个令牌限流器。
+func (h Handler) RoutesV2() http.Handler {
+	h.v2 = true
+	return h.Routes()
+}
+
+func (h *Handler) messageLocation(id string) string {
+	if h.v2 {
+		return "/api/v2/messages/" + id
+	}
+	return "/api/v1/messages/" + id
+}
+
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/push", h.simplePush)
@@ -58,15 +73,12 @@ func (h *Handler) simplePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := ingest.MessageInput{Title: values.Get("title"), Content: content[0], GroupKey: values.Get("group_key"), RouteKey: values.Get("route_key")}
-	if input.RouteKey == "" {
-		input.RouteKey = token.DefaultRouteKey
-	}
 	if !h.allow(w, r, token, 1) {
 		return
 	}
 	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, "")
 	if ok {
-		w.Header().Set("Location", "/api/v1/messages/"+result.Messages[0].MessageID)
+		w.Header().Set("Location", h.messageLocation(result.Messages[0].MessageID))
 		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
 	}
 }
@@ -151,7 +163,7 @@ func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request,
 }
 
 func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
-	input, ok := decodeMessage(w, r)
+	input, ok := h.decodeMessage(w, r)
 	if !ok {
 		return
 	}
@@ -162,24 +174,20 @@ func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, _ := auth.APITokenFromContext(r.Context())
-	if input.RouteKey == "" {
-		input.RouteKey = token.DefaultRouteKey
-	}
 	if !h.allow(w, r, token, 1) {
 		return
 	}
 	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, headerKey)
 	if ok {
-		w.Header().Set("Location", "/api/v1/messages/"+result.Messages[0].MessageID)
+		w.Header().Set("Location", h.messageLocation(result.Messages[0].MessageID))
 		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
 	}
 }
 
-func decodeMessage(w http.ResponseWriter, r *http.Request) (ingest.MessageInput, bool) {
+func (h *Handler) decodeMessage(w http.ResponseWriter, r *http.Request) (ingest.MessageInput, bool) {
 	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
 	if contentType == "" {
-		var input ingest.MessageInput
-		return input, decode(w, r, &input)
+		contentType = "application/json"
 	}
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil {
@@ -188,6 +196,13 @@ func decodeMessage(w http.ResponseWriter, r *http.Request) (ingest.MessageInput,
 	}
 	switch mediaType {
 	case "application/json":
+		if h.v2 {
+			var request messageV2
+			if !decodeJSONV2(w, r, &request) {
+				return ingest.MessageInput{}, false
+			}
+			return request.input(w, r, -1)
+		}
 		var input ingest.MessageInput
 		return input, decode(w, r, &input)
 	case "text/plain":
@@ -249,6 +264,7 @@ func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.Mess
 		RouteKey:      strings.TrimSpace(paramOrHeader("route_key", "X-Route-Key")),
 	}, true
 }
+
 func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
 	if contentType := strings.TrimSpace(r.Header.Get("Content-Type")); contentType != "" {
 		mediaType, _, err := mime.ParseMediaType(contentType)
@@ -257,31 +273,50 @@ func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var request struct {
-		Atomic   *bool                 `json:"atomic"`
-		Messages []ingest.MessageInput `json:"messages"`
-	}
-	if !decode(w, r, &request) {
-		return
-	}
-	if request.Atomic == nil || !*request.Atomic || len(request.Messages) == 0 || len(request.Messages) > ingest.MaxBatchMessages {
-		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "批量请求必须 atomic=true 且包含 1 到 500 条消息", nil)
-		return
+	var messages []ingest.MessageInput
+	if h.v2 {
+		request := batchRequest[messageV2]{Atomic: new(true)}
+		if !decodeJSONV2(w, r, &request) || !request.valid(w, r) {
+			return
+		}
+		messages = make([]ingest.MessageInput, len(request.Messages))
+		for i := range request.Messages {
+			input, ok := request.Messages[i].input(w, r, i)
+			if !ok {
+				return
+			}
+			messages[i] = input
+		}
+	} else {
+		var request batchRequest[ingest.MessageInput]
+		if !decode(w, r, &request) || !request.valid(w, r) {
+			return
+		}
+		messages = request.Messages
 	}
 	token, _ := auth.APITokenFromContext(r.Context())
-	for index := range request.Messages {
-		if request.Messages[index].RouteKey == "" {
-			request.Messages[index].RouteKey = token.DefaultRouteKey
-		}
-	}
-	if !h.allow(w, r, token, len(request.Messages)) {
+	if !h.allow(w, r, token, len(messages)) {
 		return
 	}
-	result, ok := h.submit(w, r, token, request.Messages, "")
+	result, ok := h.submit(w, r, token, messages, "")
 	if ok {
 		response.JSON(w, r, http.StatusAccepted, map[string]any{"items": result.Messages})
 	}
 }
+
+type batchRequest[T any] struct {
+	Atomic   *bool `json:"atomic"`
+	Messages []T   `json:"messages"`
+}
+
+func (request *batchRequest[T]) valid(w http.ResponseWriter, r *http.Request) bool {
+	if request.Atomic == nil || !*request.Atomic || len(request.Messages) == 0 || len(request.Messages) > ingest.MaxBatchMessages {
+		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "批量请求必须 atomic=true 且包含 1 到 500 条消息", nil)
+		return false
+	}
+	return true
+}
+
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	token, _ := auth.APITokenFromContext(r.Context())
 	item, err := h.writer.Status(r.Context(), token.ID, chi.URLParam(r, "id"))
@@ -295,12 +330,24 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, http.StatusOK, item)
 }
+
 func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.APIToken, inputs []ingest.MessageInput, headerKey string) (ingest.Result, bool) {
+	defaultKey := token.DefaultRouteKey
+	if h.v2 {
+		defaultKey = strings.TrimSpace(defaultKey)
+	}
+	for i := range inputs {
+		if h.v2 {
+			inputs[i].RouteKey = strings.TrimSpace(inputs[i].RouteKey)
+		}
+		if inputs[i].RouteKey == "" {
+			inputs[i].RouteKey = defaultKey
+		}
+	}
 	resultCh := make(chan ingest.Result, 1)
 	rawAlso := r.URL.Query().Get("also_apply_routes")
-	hasQueryAlso := rawAlso != ""
 	also := false
-	if hasQueryAlso {
+	if !h.v2 && rawAlso != "" {
 		parsed, rerr := strconv.ParseBool(rawAlso)
 		if rerr != nil {
 			response.Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "also_apply_routes 不合法", nil)
@@ -357,7 +404,7 @@ func writeIngestError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, ingest.ErrDirectScope):
 		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "当前令牌未开启直接投递权限", map[string]string{"required_scope": "messages:send:direct"})
 	case errors.Is(err, ingest.ErrRoutesAndDirectScope):
-		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "当前令牌不允许直发时同时应用路由，请移除 also_apply_routes=true 或开启对应权限", map[string]string{"required_scope": "messages:send:routes-and-direct"})
+		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "当前令牌不允许直发时同时应用路由，请改为仅直发或开启对应权限", map[string]string{"required_scope": "messages:send:routes-and-direct"})
 	case errors.Is(err, ingest.ErrPermission):
 		response.Error(w, r, http.StatusForbidden, "DIRECT_CHANNEL_DENIED", "通道 ID 无效或不在允许列表中，请从通知通道复制短 ID 或系统 ID，勿填通道名称", nil)
 	case errors.Is(err, ingest.ErrChannelArchived):

@@ -90,7 +90,7 @@ Compose 默认将 HTTP 管理端口映射到本机，发布 `26549/tcp` 供客�
 ### 3. 发送消息
 
 ```bash
-curl --fail-with-body http://127.0.0.1:8080/api/v1/messages \
+curl --fail-with-body http://127.0.0.1:8080/api/v2/messages \
   -H 'Authorization: Bearer YOUR_TOKEN' \
   -H 'Content-Type: application/json' \
   --data '{"title":"部署完成","content":"服务已就绪","route_key":"operations"}'

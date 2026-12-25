@@ -6,11 +6,13 @@ import { NativeSelect } from "@/components/ui/select";
 
 interface DebugMessage {
   title?: string;
+  route_key?: string;
   channel_ids?: string[];
   also_apply_routes?: boolean;
+  target_mode?: "routes" | "direct" | "both";
 }
 
-function parseMessages(payload: string, batch: boolean) {
+function parseMessages(payload: string, batch: boolean, version: "v1" | "v2") {
   try {
     const body = JSON.parse(payload, (_, value: unknown) => {
       // JSON 序列化会改写超大整数，遇到这类正文时保留原文供手工调试。
@@ -32,8 +34,14 @@ function parseMessages(payload: string, batch: boolean) {
           m &&
           typeof m === "object" &&
           !Array.isArray(m) &&
-          (m.also_apply_routes === undefined ||
-            typeof m.also_apply_routes === "boolean") &&
+          (m.route_key === undefined || typeof m.route_key === "string") &&
+          (version === "v2"
+            ? m.also_apply_routes === undefined &&
+              (m.target_mode === undefined ||
+                ["routes", "direct", "both"].includes(m.target_mode))
+            : m.target_mode === undefined &&
+              (m.also_apply_routes === undefined ||
+                typeof m.also_apply_routes === "boolean")) &&
           (m.channel_ids === undefined ||
             (Array.isArray(m.channel_ids) &&
               m.channel_ids.every((id) => typeof id === "string"))),
@@ -47,12 +55,14 @@ function parseMessages(payload: string, batch: boolean) {
 }
 
 export function DirectChannelPicker({
+  version,
   channels,
   token,
   payload,
   batch,
   onChange,
 }: {
+  version: "v1" | "v2";
   channels: Channel[];
   token?: APIToken;
   payload: string;
@@ -61,8 +71,8 @@ export function DirectChannelPicker({
 }) {
   const [index, setIndex] = React.useState(0);
   const parsed = React.useMemo(
-    () => parseMessages(payload, batch),
-    [payload, batch],
+    () => parseMessages(payload, batch, version),
+    [payload, batch, version],
   );
   if (!parsed) {
     return (
@@ -80,11 +90,18 @@ export function DirectChannelPicker({
   const matches = (ch: Channel, id: string) =>
     ch.id === id.trim() || (ch.short_id && ch.short_id === id.trim());
   const unknown = ids.filter((id) => !available.some((ch) => matches(ch, id)));
-  const update = (next: string[], also = message.also_apply_routes) => {
+  const applyRoutes =
+    version === "v2"
+      ? message.target_mode === "both"
+      : message.also_apply_routes === true;
+  const update = (next: string[], also = applyRoutes) => {
     const edited = { ...message };
     if (next.length) edited.channel_ids = next;
     else delete edited.channel_ids;
-    if (next.length && also) edited.also_apply_routes = true;
+    if (version === "v2") {
+      if (next.length) edited.target_mode = also ? "both" : "direct";
+      else delete edited.target_mode;
+    } else if (next.length && also) edited.also_apply_routes = true;
     else delete edited.also_apply_routes;
     const body = batch
       ? {
@@ -96,11 +113,19 @@ export function DirectChannelPicker({
       : edited;
     onChange(JSON.stringify(body, null, 2));
   };
-  const mode = !ids.length
-    ? "按路由投递"
-    : message.also_apply_routes
-      ? "直发并应用路由"
-      : "仅直发";
+  const conflicting =
+    version === "v2" &&
+    (ids.length
+      ? message.target_mode === "routes" ||
+        (!message.target_mode && message.route_key?.trim())
+      : message.target_mode === "direct" || message.target_mode === "both");
+  const mode = conflicting
+    ? "请检查 target_mode"
+    : !ids.length
+      ? "按路由投递"
+      : applyRoutes
+        ? "直发并应用路由"
+        : "仅直发";
   return (
     <fieldset className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
       <legend className="px-1 font-medium">投递目标 · {mode}</legend>
@@ -171,15 +196,16 @@ export function DirectChannelPicker({
       {ids.length > 0 && (
         <label className="flex cursor-pointer items-center gap-2 border-t border-border pt-2">
           <Checkbox
-            checked={message.also_apply_routes === true}
+            checked={applyRoutes}
             onCheckedChange={(on) => update(ids, on === true)}
             disabled={
-              !message.also_apply_routes &&
+              !applyRoutes &&
               !!token &&
               !token.scopes.includes("messages:send:routes-and-direct")
             }
           />
-          同时应用路由（also_apply_routes）
+          同时应用路由（
+          {version === "v2" ? 'target_mode: "both"' : "also_apply_routes"}）
           {token &&
             !token.scopes.includes("messages:send:routes-and-direct") &&
             " · 令牌未授权"}
