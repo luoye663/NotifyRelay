@@ -7,6 +7,7 @@ export interface SecretState {
 
 export interface Channel {
   id: string;
+  short_id: string;
   name: string;
   provider_type: string;
   provider_schema_version: number;

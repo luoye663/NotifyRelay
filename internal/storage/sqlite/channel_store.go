@@ -39,6 +39,14 @@ func (s ChannelStore) Get(ctx context.Context, id string) (channels.Channel, err
 
 func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit channels.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		// 系统 ID 也不能与任何已保留的短 ID 重名。
+		var taken bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channel_short_ids WHERE short_id=?)`, item.ID).Scan(&taken); err != nil {
+			return err
+		}
+		if taken {
+			return channels.ErrShortIDTaken
+		}
 		config, err := json.Marshal(item.Config)
 		if err != nil {
 			return err
@@ -47,6 +55,11 @@ func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit c
 		if err != nil {
 			return err
 		}
+		if item.ShortID != "" {
+			if err := setChannelShortID(ctx, tx, item); err != nil {
+				return err
+			}
+		}
 		if err := writeChannelSecret(ctx, tx, item); err != nil {
 			return err
 		}
@@ -54,7 +67,7 @@ func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit c
 	})
 }
 
-func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configChanged bool, audit channels.Audit) error {
+func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configChanged, shortIDChanged bool, audit channels.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		config, err := json.Marshal(item.Config)
 		if err != nil {
@@ -68,6 +81,11 @@ func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configC
 		if affected == 0 {
 			return channels.ErrNotFound
 		}
+		if shortIDChanged {
+			if err := setChannelShortID(ctx, tx, item); err != nil {
+				return err
+			}
+		}
 		if configChanged {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM channel_secrets WHERE channel_id=?`, item.ID); err != nil {
 				return err
@@ -78,6 +96,28 @@ func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configC
 		}
 		return insertChannelAudit(ctx, tx, audit)
 	})
+}
+
+// 只允许原通道恢复历史短 ID。占用失败时由外层事务一起回滚旧 ID 的停用和通道更新。
+func setChannelShortID(ctx context.Context, tx *sql.Tx, item channels.Channel) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE channel_short_ids SET active=0 WHERE channel_id=? AND active=1`, item.ID); err != nil {
+		return err
+	}
+	if item.ShortID == "" {
+		return nil
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO channel_short_ids(short_id,channel_id,active)
+        SELECT ?,?,1 WHERE NOT EXISTS(SELECT 1 FROM channels WHERE id=?)
+        ON CONFLICT(short_id) DO UPDATE SET active=1 WHERE channel_id=excluded.channel_id`, item.ShortID, item.ID, item.ShortID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return channels.ErrShortIDTaken
+	}
+	return nil
 }
 
 func (s ChannelStore) SetEnabled(ctx context.Context, id string, enabled bool, now time.Time, audit channels.Audit) error {
@@ -271,7 +311,7 @@ func (s ChannelStore) CreateTest(ctx context.Context, item channels.TestEntry, a
 	})
 }
 
-const channelSelect = `SELECT c.id,c.name,c.provider_type,c.provider_schema_ver,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,c.max_attempts,c.health_status,c.consecutive_failures,c.blocked_until_ms,c.last_test_at_ms,c.last_success_at_ms,c.last_error_at_ms,coalesce(c.last_error_code,''),coalesce(c.last_error_message,''),c.created_at_ms,c.updated_at_ms,c.archived_at_ms,s.cipher_version,s.nonce,s.ciphertext,s.updated_at_ms FROM channels c LEFT JOIN channel_secrets s ON s.channel_id=c.id`
+const channelSelect = `SELECT c.id,coalesce(a.short_id,''),c.name,c.provider_type,c.provider_schema_ver,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,c.max_attempts,c.health_status,c.consecutive_failures,c.blocked_until_ms,c.last_test_at_ms,c.last_success_at_ms,c.last_error_at_ms,coalesce(c.last_error_code,''),coalesce(c.last_error_message,''),c.created_at_ms,c.updated_at_ms,c.archived_at_ms,s.cipher_version,s.nonce,s.ciphertext,s.updated_at_ms FROM channels c LEFT JOIN channel_secrets s ON s.channel_id=c.id LEFT JOIN channel_short_ids a ON a.channel_id=c.id AND a.active=1`
 
 func scanChannel(row scanner) (channels.Channel, error) {
 	var item channels.Channel
@@ -281,7 +321,7 @@ func scanChannel(row scanner) (channels.Channel, error) {
 	var cipherVersion, secretUpdated sql.NullInt64
 	var nonce, ciphertext []byte
 	var created, updated int64
-	err := row.Scan(&item.ID, &item.Name, &item.ProviderType, &item.ProviderSchemaVersion, &enabled, &config, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.MaxAttempts, &item.Health.Status, &item.Health.ConsecutiveFailures, &blocked, &lastTest, &lastSuccess, &lastError, &item.Health.LastErrorCode, &item.Health.LastErrorMessage, &created, &updated, &archived, &cipherVersion, &nonce, &ciphertext, &secretUpdated)
+	err := row.Scan(&item.ID, &item.ShortID, &item.Name, &item.ProviderType, &item.ProviderSchemaVersion, &enabled, &config, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.MaxAttempts, &item.Health.Status, &item.Health.ConsecutiveFailures, &blocked, &lastTest, &lastSuccess, &lastError, &item.Health.LastErrorCode, &item.Health.LastErrorMessage, &created, &updated, &archived, &cipherVersion, &nonce, &ciphertext, &secretUpdated)
 	if err != nil {
 		return item, err
 	}
