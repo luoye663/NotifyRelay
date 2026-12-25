@@ -41,6 +41,7 @@ var (
 	ErrNotFound            = errors.New("resource not found")
 	ErrTokenInvalid        = errors.New("invalid API token")
 	ErrScope               = errors.New("API token scope denied")
+	ErrAllowedChannels     = errors.New("invalid direct channel allowlist")
 	ErrTokenNotRevoked     = errors.New("API token must be revoked before deletion")
 	ErrTokenDeleteCooldown = errors.New("revoked API token can only be deleted after 24 hours")
 )
@@ -786,9 +787,7 @@ func validateTokenOptions(options APITokenOptions, now time.Time) error {
 	if options.RatePerSecond <= 0 || options.RatePerSecond > 10000 || options.Burst < 1 || options.Burst > 100000 {
 		return errors.New("rate_per_second and burst must be within limits")
 	}
-	if len(options.AllowedChannelIDs) > 500 {
-		return errors.New("allowed_channel_ids must contain at most 500 values")
-	}
+
 	seen := map[string]bool{}
 	scopes := map[string]bool{}
 	for _, scope := range options.Scopes {
@@ -803,9 +802,12 @@ func validateTokenOptions(options APITokenOptions, now time.Time) error {
 	if len(options.AllowedChannelIDs) > 0 && !scopes["messages:send:direct"] {
 		return errors.New("allowed_channel_ids requires messages:send:direct scope")
 	}
+	if scopes["messages:send:direct"] && (len(options.AllowedChannelIDs) == 0 || len(options.AllowedChannelIDs) > 500) {
+		return ErrAllowedChannels
+	}
 	for _, id := range options.AllowedChannelIDs {
 		if strings.TrimSpace(id) == "" || len(id) > 128 || seen[id] {
-			return errors.New("allowed_channel_ids must contain unique valid IDs")
+			return ErrAllowedChannels
 		}
 		seen[id] = true
 	}

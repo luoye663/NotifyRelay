@@ -339,6 +339,13 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "CHANNEL_SHORT_ID_TAKEN") {
 		t.Fatalf("retired ID conflict: %s", conflict.Body.String())
 	}
+	for _, allowed := range []string{`[]`, `["ops_2"]`, `["unknown"]`} {
+		body := fmt.Sprintf(`{"name":"direct","scopes":["messages:send","messages:send:direct"],"allowed_channel_ids":%s}`, allowed)
+		got := request(handler, http.MethodPost, "/api-tokens", body, "127.0.0.1:1234", headers)
+		if got.Code != http.StatusUnprocessableEntity || !strings.Contains(got.Body.String(), "allowed_channel_ids") {
+			t.Fatalf("unexpected response for allowlist %s: %d", allowed, got.Code)
+		}
+	}
 	immutable := request(handler, http.MethodPut, "/channels/"+id, `{"provider_type":"smtp"}`, "127.0.0.1:1234", headers)
 	if immutable.Code != http.StatusConflict {
 		t.Fatalf("immutable status=%d body=%s", immutable.Code, immutable.Body.String())

@@ -684,6 +684,10 @@ func internalError(w http.ResponseWriter, r *http.Request) {
 	apiError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误")
 }
 func validationOrInternal(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, auth.ErrAllowedChannels) {
+		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "开启直接投递时，allowed_channel_ids 需填写 1–500 个未归档通道的系统 ID，且不能重复")
+		return
+	}
 	if strings.Contains(err.Error(), "must be") || strings.Contains(err.Error(), "required") || strings.Contains(err.Error(), "scope") || strings.Contains(err.Error(), "duplicate") {
 		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
 		return
