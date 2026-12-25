@@ -14,7 +14,14 @@ import {
 import { toast } from "sonner";
 import type { Channel } from "@/api/channels";
 import type { APIToken } from "@/api/tokens-deliveries-digests";
-import { DirectChannelPicker } from "./direct-channel-picker";
+import { RequestFields } from "./request-fields";
+import {
+  jsonError,
+  parseMetadata,
+  simpleError,
+  type ApiVersion,
+  type FieldDraft,
+} from "./debug-payload";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,8 +40,6 @@ import { ErrorAlert } from "@/components/shared/page-header";
 
 export type EndpointID =
   "simple-post" | "simple-get" | "single" | "single-text" | "batch" | "status";
-
-type ApiVersion = "v1" | "v2";
 
 export interface GuideEndpoint {
   id: EndpointID;
@@ -326,6 +331,13 @@ function ApiCallDialog({
   }, [endpoint.defaultPayload, paramsKey]);
 
   const [payload, setPayload] = React.useState(initial.payload);
+  const [showRaw, setShowRaw] = React.useState(false);
+  const editorRef = React.useRef<HTMLDivElement>(null);
+  // 仅保留尚在输入中的分隔符和元数据文本。手改原文后以原文为准。
+  const [draft, setDraft] = React.useState<FieldDraft>({});
+  const invalidMetadata =
+    !!draft.metadata?.trim() && !parseMetadata(draft.metadata);
+  const responseRef = React.useRef<HTMLDivElement>(null);
   const [messageID, setMessageID] = React.useState(initial.messageID);
   const [idempotencyKey, setIdempotencyKey] = React.useState(
     initial.idempotencyKey,
@@ -347,11 +359,17 @@ function ApiCallDialog({
     headers: string;
     body: string;
   } | null>(null);
-  const [copied, setCopied] = React.useState<"request" | "response" | "">("");
+  const [copied, setCopied] = React.useState<
+    "request" | "response" | "body" | ""
+  >("");
 
   const controllerRef = React.useRef<AbortController | undefined>(undefined);
 
-  const supportsRoutes = endpoint.id === "single" || endpoint.id === "batch";
+  const supportsFields =
+    endpoint.payloadKind === "json" || endpoint.payloadKind === "form";
+  React.useEffect(() => {
+    if (result) responseRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [result]);
   const supportsIdempotency =
     endpoint.id === "single" || endpoint.id === "single-text";
   const supportsPlainText = endpoint.payloadKind === "text";
@@ -477,26 +495,17 @@ function ApiCallDialog({
     if (!token.trim()) return "请输入 API Token";
     if (endpoint.id === "status" && !messageID.trim()) return "请输入消息 ID";
     if (endpoint.payloadKind === "json") {
-      try {
-        const val = JSON.parse(payload);
-        if (!val || Array.isArray(val) || typeof val !== "object")
-          return "JSON 正文必须是对象";
-      } catch {
-        return "JSON 正文格式不正确";
-      }
+      return jsonError(
+        payload,
+        endpoint.id === "batch",
+        version,
+        idempotencyKey,
+      );
     }
     if (endpoint.payloadKind === "form") {
       const values = new URLSearchParams(payload);
       if (!values.get("content")) return "表单参数 content 不能为空";
-      if (
-        [...values.keys()].some(
-          (k) => !["title", "content", "route_key", "group_key"].includes(k),
-        )
-      ) {
-        return "表单只支持 title、content、route_key 和 group_key";
-      }
-      if (new Set(values.keys()).size !== values.size)
-        return "简化推送不能重复传入同一参数";
+      return simpleError(values);
     }
     if (endpoint.payloadKind === "text" && !payload)
       return "纯文本正文不能为空";
@@ -572,6 +581,8 @@ function ApiCallDialog({
 
   const resetParams = () => {
     setPayload(endpoint.defaultPayload);
+    setShowRaw(false);
+    setDraft({});
     setMessageID("");
     setIdempotencyKey("");
     setTitle("");
@@ -589,12 +600,22 @@ function ApiCallDialog({
     }
   };
 
-  const copyText = async (kind: "request" | "response") => {
+  const copyText = async (kind: "request" | "response" | "body") => {
     await navigator.clipboard.writeText(
-      kind === "request" ? requestPreview : responsePreview,
+      kind === "body"
+        ? payload
+        : kind === "request"
+          ? requestPreview
+          : responsePreview,
     );
     setCopied(kind);
-    toast.success(kind === "request" ? "请求内容已复制" : "响应内容已复制");
+    toast.success(
+      kind === "body"
+        ? "请求参数已复制"
+        : kind === "request"
+          ? "请求内容已复制"
+          : "响应内容已复制",
+    );
     window.setTimeout(() => setCopied((c) => (c === kind ? "" : c)), 1800);
   };
 
@@ -617,18 +638,13 @@ function ApiCallDialog({
         }
       }}
     >
-      <DialogContent className="max-w-5xl">
-        <DialogHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2 pr-4">
-            <div className="space-y-1">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                接口调试
-              </p>
-              <div className="flex items-center gap-2">
-                <MethodBadge method={endpoint.method} />
-                <DialogTitle>{endpoint.name}</DialogTitle>
-              </div>
-              <code className="block text-xs text-muted-foreground">
+      <DialogContent className="flex max-h-[92dvh] max-w-5xl flex-col overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b border-border py-3 pl-4 pr-14 sm:pl-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+              <MethodBadge method={endpoint.method} />
+              <DialogTitle className="text-base">{endpoint.name}</DialogTitle>
+              <code className="break-all text-xs text-muted-foreground">
                 {endpoint.path}
               </code>
             </div>
@@ -645,18 +661,33 @@ function ApiCallDialog({
           </div>
         </DialogHeader>
 
-        <div className="mt-3 space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label>API Token</Label>
+        <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+          <div
+            className={cn(
+              "grid min-w-0 gap-3 border-b border-border pb-4",
+              supportsIdempotency || endpoint.id === "status"
+                ? "sm:grid-cols-2"
+                : "grid-cols-1",
+            )}
+          >
+            <div className="min-w-0 space-y-1.5">
+              <Label htmlFor="api-debug-token">
+                API Token{" "}
+                <span className="ml-1 text-[11px] text-destructive">必填</span>
+              </Label>
               <div className="flex items-center gap-1.5">
                 <Input
+                  id="api-debug-token"
+                  required
                   type={showToken ? "text" : "password"}
                   autoComplete="off"
                   placeholder="粘贴完整 API Token"
                   className="font-mono text-xs"
                   value={token}
-                  onChange={(e) => setToken(e.target.value)}
+                  onChange={(e) => {
+                    setToken(e.target.value);
+                    setError("");
+                  }}
                 />
                 <Button
                   type="button"
@@ -688,8 +719,15 @@ function ApiCallDialog({
 
             {endpoint.id === "status" && (
               <div className="space-y-1.5">
-                <Label>消息 ID</Label>
+                <Label htmlFor="api-debug-id">
+                  消息 ID{" "}
+                  <span className="ml-1 text-[11px] text-destructive">
+                    必填
+                  </span>
+                </Label>
                 <Input
+                  required
+                  id="api-debug-id"
                   className="font-mono text-xs"
                   placeholder="例如：01JZ..."
                   value={messageID}
@@ -700,12 +738,21 @@ function ApiCallDialog({
 
             {supportsIdempotency && (
               <div className="space-y-1.5">
-                <Label>Idempotency-Key</Label>
+                <Label htmlFor="api-debug-key">
+                  Idempotency-Key{" "}
+                  <span className="ml-1 text-[11px] text-muted-foreground">
+                    请求头 · 选填
+                  </span>
+                </Label>
                 <Input
+                  id="api-debug-key"
                   className="font-mono text-xs"
                   placeholder="可选"
                   value={idempotencyKey}
-                  onChange={(e) => setIdempotencyKey(e.target.value)}
+                  onChange={(e) => {
+                    setIdempotencyKey(e.target.value);
+                    setError("");
+                  }}
                 />
               </div>
             )}
@@ -713,16 +760,18 @@ function ApiCallDialog({
             {supportsPlainText && (
               <>
                 <div className="space-y-1.5">
-                  <Label>标题 (title)</Label>
+                  <Label htmlFor="api-debug-title">标题 (title)</Label>
                   <Input
+                    id="api-debug-title"
                     placeholder="可选，如：部署完成"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>路由键 (route_key)</Label>
+                  <Label htmlFor="api-debug-route">路由键 (route_key)</Label>
                   <Input
+                    id="api-debug-route"
                     className="font-mono text-xs"
                     placeholder="可选，留空使用令牌默认"
                     value={routeKey}
@@ -741,8 +790,9 @@ function ApiCallDialog({
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>级别 (level)</Label>
+                  <Label htmlFor="api-debug-level">级别 (level)</Label>
                   <NativeSelect
+                    id="api-debug-level"
                     value={level}
                     onChange={(e) => setLevel(e.target.value)}
                   >
@@ -756,16 +806,20 @@ function ApiCallDialog({
                   </NativeSelect>
                 </div>
                 <div className="space-y-1.5">
-                  <Label>来源 (source)</Label>
+                  <Label htmlFor="api-debug-source">来源 (source)</Label>
                   <Input
+                    id="api-debug-source"
                     placeholder="可选，如：deploy"
                     value={source}
                     onChange={(e) => setSource(e.target.value)}
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>正文格式 (content_format)</Label>
+                  <Label htmlFor="api-debug-format">
+                    正文格式 (content_format)
+                  </Label>
                   <NativeSelect
+                    id="api-debug-format"
                     value={contentFormat}
                     onChange={(e) => setContentFormat(e.target.value)}
                   >
@@ -778,52 +832,124 @@ function ApiCallDialog({
             )}
           </div>
 
-          {supportsRoutes && (
-            <DirectChannelPicker
-              version={version}
-              channels={channels}
-              token={tokens.find(
-                (item) => item.prefix && token.trim().startsWith(item.prefix),
-              )}
-              payload={payload}
-              batch={endpoint.id === "batch"}
-              onChange={setPayload}
-            />
-          )}
-
           {endpoint.payloadKind !== "none" && (
-            <div className="space-y-1.5">
-              <Label htmlFor="api-debug-body">{payloadLabel}</Label>
-              <Textarea
-                id="api-debug-body"
-                spellCheck={false}
-                className="min-h-[120px] font-mono text-xs"
-                value={payload}
-                onChange={(e) => setPayload(e.target.value)}
-              />
+            <div
+              ref={editorRef}
+              className={cn(
+                supportsFields &&
+                  "grid min-w-0 grid-cols-1 items-start gap-2 md:grid-cols-2 md:gap-5",
+              )}
+            >
+              {supportsFields && (
+                <>
+                  <div className="sticky top-0 z-10 bg-card py-1 md:hidden">
+                    <div
+                      role="group"
+                      aria-label="编辑方式"
+                      className="flex rounded-lg bg-muted p-1"
+                    >
+                      {[false, true].map((raw) => (
+                        <button
+                          key={String(raw)}
+                          type="button"
+                          aria-pressed={showRaw === raw}
+                          className="flex-1 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
+                          onClick={() => {
+                            setShowRaw(raw);
+                            editorRef.current?.scrollIntoView?.({
+                              block: "start",
+                            });
+                          }}
+                        >
+                          {raw ? payloadLabel : "字段表单"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className={cn("min-w-0", showRaw && "hidden md:block")}>
+                    <RequestFields
+                      version={version}
+                      channels={channels}
+                      token={tokens.find(
+                        (item) =>
+                          item.prefix && token.trim().startsWith(item.prefix),
+                      )}
+                      payload={payload}
+                      simple={endpoint.payloadKind === "form"}
+                      batch={endpoint.id === "batch"}
+                      draft={draft}
+                      invalidMetadata={invalidMetadata}
+                      setDraft={setDraft}
+                      onChange={(next) => {
+                        setPayload(next);
+                        setError("");
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+              <div
+                className={cn(
+                  "min-w-0 space-y-2",
+                  supportsFields && "md:sticky md:top-2",
+                  supportsFields && !showRaw && "hidden md:block",
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Label
+                    htmlFor="api-debug-body"
+                    className="text-sm font-semibold"
+                  >
+                    {payloadLabel}
+                  </Label>
+                  <div className="flex items-center gap-2">
+                    {supportsFields ? (
+                      <span className="text-[11px] text-muted-foreground">
+                        可直接编辑
+                      </span>
+                    ) : (
+                      <span className="text-xs text-destructive">必填</span>
+                    )}
+                    <Button
+                      aria-label="复制请求参数"
+                      title="复制请求参数"
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={() => void copyText("body")}
+                    >
+                      {copied === "body" ? <Check /> : <Copy />}
+                    </Button>
+                  </div>
+                </div>
+                <Textarea
+                  id="api-debug-body"
+                  spellCheck={false}
+                  required={supportsPlainText}
+                  className={cn(
+                    "min-h-[120px] font-mono text-xs leading-relaxed",
+                    supportsFields && "h-56 bg-muted/30",
+                    endpoint.payloadKind === "json" &&
+                      "h-[clamp(15rem,40dvh,25rem)]",
+                  )}
+                  value={payload}
+                  onChange={(e) => {
+                    setPayload(e.target.value);
+                    setDraft({});
+                    setError("");
+                  }}
+                />
+                {supportsFields && (
+                  <p className="text-[11px] text-muted-foreground">
+                    填写字段后自动生成，清空字段即可移除。发送以此处内容为准。
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
-          <ErrorAlert message={error} />
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">
-              {endpoint.id !== "status"
-                ? "调用会创建真实消息并可能触发外部通道投递。"
-                : "仅查询当前令牌拥有的消息。"}
-            </p>
-            <Button disabled={busy} onClick={() => void send()}>
-              {busy ? (
-                <Loader2 className="animate-spin" />
-              ) : (
-                <Play className="size-3.5" />
-              )}
-              {busy ? "调用中..." : "发送请求"}
-            </Button>
-          </div>
-
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-semibold">请求预览</h4>
                 <Button
@@ -840,7 +966,11 @@ function ApiCallDialog({
               </pre>
             </div>
 
-            <div className="space-y-1.5" aria-live="polite">
+            <div
+              className="min-w-0 space-y-1.5"
+              ref={responseRef}
+              aria-live="polite"
+            >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <h4 className="text-xs font-semibold">响应结果</h4>
@@ -867,6 +997,33 @@ function ApiCallDialog({
                 {responsePreview}
               </pre>
             </div>
+          </div>
+        </div>
+        <div className="shrink-0 space-y-2 border-t border-border px-4 py-3 sm:px-6">
+          <ErrorAlert message={error} />
+          <div className="flex items-center justify-between gap-3">
+            {invalidMetadata ? (
+              <p role="alert" className="text-xs text-destructive">
+                请修正或清空元数据后再发送。
+              </p>
+            ) : (
+              <p className="text-[11px] text-muted-foreground sm:text-xs">
+                {endpoint.id !== "status"
+                  ? "发送后可能触发真实通知。"
+                  : "仅查询当前令牌拥有的消息。"}
+              </p>
+            )}
+            <Button
+              disabled={busy || invalidMetadata}
+              onClick={() => void send()}
+            >
+              {busy ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <Play className="size-3.5" />
+              )}
+              {busy ? "调用中..." : "发送请求"}
+            </Button>
           </div>
         </div>
       </DialogContent>

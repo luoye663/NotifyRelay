@@ -1,90 +1,26 @@
-import * as React from "react";
 import type { Channel } from "@/api/channels";
 import type { APIToken } from "@/api/tokens-deliveries-digests";
 import { Checkbox } from "@/components/ui/checkbox";
-import { NativeSelect } from "@/components/ui/select";
-
-interface DebugMessage {
-  title?: string;
-  route_key?: string;
-  channel_ids?: string[];
-  also_apply_routes?: boolean;
-  target_mode?: "routes" | "direct" | "both";
-}
-
-function parseMessages(payload: string, batch: boolean, version: "v1" | "v2") {
-  try {
-    const body = JSON.parse(payload, (_, value: unknown) => {
-      // JSON 序列化会改写超大整数，遇到这类正文时保留原文供手工调试。
-      if (
-        typeof value === "number" &&
-        (!Number.isFinite(value) ||
-          (Number.isInteger(value) && !Number.isSafeInteger(value)))
-      ) {
-        throw new Error("unsafe number");
-      }
-      return value;
-    });
-    const messages: DebugMessage[] = batch ? body.messages : [body];
-    if (
-      !Array.isArray(messages) ||
-      !messages.length ||
-      !messages.every(
-        (m) =>
-          m &&
-          typeof m === "object" &&
-          !Array.isArray(m) &&
-          (m.route_key === undefined || typeof m.route_key === "string") &&
-          (version === "v2"
-            ? m.also_apply_routes === undefined &&
-              (m.target_mode === undefined ||
-                ["routes", "direct", "both"].includes(m.target_mode))
-            : m.target_mode === undefined &&
-              (m.also_apply_routes === undefined ||
-                typeof m.also_apply_routes === "boolean")) &&
-          (m.channel_ids === undefined ||
-            (Array.isArray(m.channel_ids) &&
-              m.channel_ids.every((id) => typeof id === "string"))),
-      )
-    )
-      return null;
-    return { body, messages };
-  } catch {
-    return null;
-  }
-}
+import { Button } from "@/components/ui/button";
+import {
+  targetError,
+  type ApiVersion,
+  type DebugMessage,
+} from "./debug-payload";
 
 export function DirectChannelPicker({
   version,
   channels,
   token,
-  payload,
-  batch,
+  message,
   onChange,
 }: {
-  version: "v1" | "v2";
+  version: ApiVersion;
   channels: Channel[];
   token?: APIToken;
-  payload: string;
-  batch: boolean;
-  onChange: (value: string) => void;
+  message: DebugMessage;
+  onChange: (message: DebugMessage) => void;
 }) {
-  const [index, setIndex] = React.useState(0);
-  const parsed = React.useMemo(
-    () => parseMessages(payload, batch, version),
-    [payload, batch, version],
-  );
-  if (!parsed) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        无法自动编辑投递目标，请检查 JSON 正文或手动填写 channel_ids。
-      </p>
-    );
-  }
-
-  // 以当前 JSON 为准，切换批次中的消息、手工修改正文时都不保留第二份通道选择状态。
-  const selected = Math.min(index, parsed.messages.length - 1);
-  const message = parsed.messages[selected]!;
   const ids = message.channel_ids ?? [];
   const available = channels.filter((ch) => !ch.archived_at);
   const matches = (ch: Channel, id: string) =>
@@ -103,50 +39,40 @@ export function DirectChannelPicker({
       else delete edited.target_mode;
     } else if (next.length && also) edited.also_apply_routes = true;
     else delete edited.also_apply_routes;
-    const body = batch
-      ? {
-          ...parsed.body,
-          messages: parsed.messages.map((m, i) =>
-            i === selected ? edited : m,
-          ),
-        }
-      : edited;
-    onChange(JSON.stringify(body, null, 2));
+    onChange(edited);
   };
-  const conflicting =
-    version === "v2" &&
-    (ids.length
-      ? message.target_mode === "routes" ||
-        (!message.target_mode && message.route_key?.trim())
-      : message.target_mode === "direct" || message.target_mode === "both");
-  const mode = conflicting
-    ? "请检查 target_mode"
-    : !ids.length
-      ? "按路由投递"
-      : applyRoutes
-        ? "直发并应用路由"
-        : "仅直发";
+  const conflict = version === "v2" && targetError(message);
+  const modeRequired =
+    version === "v2" && ids.length > 0 && !!message.route_key?.trim();
+  const mode = !ids.length
+    ? "按路由投递"
+    : applyRoutes
+      ? "直发并应用路由"
+      : "仅直发";
   return (
     <fieldset className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
-      <legend className="px-1 font-medium">投递目标 · {mode}</legend>
-      {batch && (
-        <NativeSelect
-          aria-label="选择批次中的消息"
-          value={selected}
-          onChange={(e) => setIndex(Number(e.target.value))}
+      <legend className="px-1 font-medium">
+        投递目标 · {conflict ? "待确认" : mode}
+      </legend>
+      {conflict && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 text-amber-700 dark:text-amber-400"
         >
-          {parsed.messages.map((m, i) => (
-            <option key={i} value={i}>
-              第 {i + 1} 条{typeof m.title === "string" && ` · ${m.title}`}
-            </option>
-          ))}
-        </NativeSelect>
+          {conflict}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => update(ids, false)}
+          >
+            {ids.length ? "仅直发" : "按路由投递"}
+          </Button>
+        </div>
       )}
       <p className="text-muted-foreground">
-        {token
-          ? `当前令牌「${token.name}」。`
-          : "粘贴令牌后可查看允许直发的通道。"}
-        勾选通道自动填写 <code>channel_ids</code>，不选则按路由投递。
+        {token ? `当前令牌「${token.name}」。` : "粘贴令牌后可查看授权。"}
+        勾选后填写 <code>channel_ids</code>，不选则走路由。
       </p>
       <div className="grid max-h-36 gap-2 overflow-y-auto sm:grid-cols-2">
         {available.map((ch) => {
@@ -194,7 +120,7 @@ export function DirectChannelPicker({
         </p>
       )}
       {ids.length > 0 && (
-        <label className="flex cursor-pointer items-center gap-2 border-t border-border pt-2">
+        <label className="flex flex-wrap cursor-pointer items-center gap-2 border-t border-border pt-2">
           <Checkbox
             checked={applyRoutes}
             onCheckedChange={(on) => update(ids, on === true)}
@@ -204,8 +130,13 @@ export function DirectChannelPicker({
               !token.scopes.includes("messages:send:routes-and-direct")
             }
           />
-          同时应用路由（
-          {version === "v2" ? 'target_mode: "both"' : "also_apply_routes"}）
+          同时应用路由
+          <code className="text-[11px] text-muted-foreground">
+            {version === "v2"
+              ? `target_mode: ${message.target_mode ?? (conflict ? "未设置" : "direct")}`
+              : "also_apply_routes"}
+          </code>
+          {modeRequired && <span className="text-destructive">模式必填</span>}
           {token &&
             !token.scopes.includes("messages:send:routes-and-direct") &&
             " · 令牌未授权"}
