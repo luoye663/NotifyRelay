@@ -87,6 +87,9 @@ func login(ctx context.Context, conn net.Conn, inner bool, cred Credential, pair
 		}
 		conn = secure
 	}
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return nil, err
+	}
 	c := &Client{Conn: conn}
 	nonce := make([]byte, 32)
 	rand.Read(nonce)

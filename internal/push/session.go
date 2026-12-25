@@ -27,6 +27,8 @@ const (
 )
 
 type session struct {
+	event                      ConnectionEvent
+	ended                      string
 	service                    *Service
 	tlsVersion                 string
 	transport                  string
@@ -74,25 +76,41 @@ func (c *session) config() *pb.Config {
 
 var errTLSHandshake = errors.New("TLS handshake failed")
 
-func (s *Service) login(ctx context.Context, conn net.Conn, transport string, inner bool, maximum uint32) (*session, error) {
+func (s *Service) login(ctx context.Context, conn net.Conn, transport string, inner bool, maximum uint32) (result *session, failure error) {
+	started := time.Now()
+	event := ConnectionEvent{Transport: transport, Stage: "tls"}
+	defer func() {
+		if failure != nil {
+			event.At = time.Now().UnixMilli()
+			event.Duration = time.Since(started).Milliseconds()
+			event.Result = failureKind(failure)
+			// 标签仅由固定阶段和分类组成，不记录客户端输入、原始异常或密钥。
+			s.counts.WithLabelValues("login_" + event.Stage + "_" + event.Result).Inc()
+			s.events.add(event)
+		}
+	}()
+	version := ""
+	if secure, ok := conn.(*tls.Conn); ok {
+		start := time.Now()
+		tlsCtx, stop := context.WithTimeout(ctx, handshakeTimeout)
+		err := secure.HandshakeContext(tlsCtx)
+		stop()
+		s.handshakes.Observe(time.Since(start).Seconds())
+		if err != nil {
+			s.counts.WithLabelValues("tls_failed").Inc()
+			return nil, errors.Join(errTLSHandshake, err)
+		}
+		version = tls.VersionName(secure.ConnectionState().Version)
+		s.counts.WithLabelValues("tls_success").Inc()
+	}
+	// 认证期限覆盖数据库激活和 AUTH_OK 写入，分阶段超时不随每一帧重置。
+	started = time.Now()
+	event.Stage = "hello"
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
-	}
-	// TLS 与设备认证共用一次总超时，握手之前已占用限流名额。
-	version := ""
-	if secure, ok := conn.(*tls.Conn); ok {
-		start := time.Now()
-		err := secure.HandshakeContext(ctx)
-		s.handshakes.Observe(time.Since(start).Seconds())
-		if err != nil {
-			s.counts.WithLabelValues("tls_failed").Inc()
-			return nil, errTLSHandshake
-		}
-		version = tls.VersionName(secure.ConnectionState().Version)
-		s.counts.WithLabelValues("tls_success").Inc()
 	}
 	minimum := uint32(60)
 	if transport == "wss" {
@@ -105,9 +123,15 @@ func (s *Service) login(ctx context.Context, conn net.Conn, transport string, in
 	}
 	f, err := c.in.Read(conn, wire.ControlMax)
 	var h pb.Hello
-	if err != nil || f.Type != wire.Hello || proto.Unmarshal(f.Body, &h) != nil || len(h.ClientNonce) != 32 || len(h.DeviceId) != 26 {
+	if err != nil {
+		return nil, err
+	}
+	if f.Type != wire.Hello || proto.Unmarshal(f.Body, &h) != nil || len(h.ClientNonce) != 32 || len(h.DeviceId) != 26 {
 		return nil, wire.ErrFrame
 	}
+	event.device = h.DeviceId
+	event.Trace = traceID(h.ClientNonce)
+	event.Stage = "credential"
 	channel, key, err := s.credential(ctx, &h)
 	if err != nil {
 		return nil, err
@@ -119,14 +143,21 @@ func (s *Service) login(ctx context.Context, conn net.Conn, transport string, in
 	if err != nil {
 		return nil, err
 	}
+	event.Stage = "challenge"
 	if err = c.out.WriteBytes(conn, wire.Challenge, challenge); err != nil {
 		return nil, err
 	}
 	c.in.Key, c.out.Key = wire.Keys(key, f.Body, challenge)
+	event.Stage = "auth"
 	f, err = c.in.Read(conn, wire.ControlMax)
-	if err != nil || f.Type != wire.Auth || proto.Unmarshal(f.Body, &c.auth) != nil {
+	if err != nil {
+		return nil, err
+	}
+	if f.Type != wire.Auth || proto.Unmarshal(f.Body, &c.auth) != nil {
 		return nil, wire.ErrFrame
 	}
+	event.Verified = true
+	event.Stage = "activate"
 	a := &c.auth
 	if len(a.Name) > 128 || len(a.Os) > 64 || len(a.Version) > 64 || len(a.Network) > 32 {
 		return nil, wire.ErrFrame
@@ -149,9 +180,15 @@ func (s *Service) login(ctx context.Context, conn net.Conn, transport string, in
 	if !s.cfg.Enabled || (transport == "tcp" && !s.routes.TCP()) || (transport == "wss" && (!s.routes.WS() || inner != s.routes.InnerTLS || maximum != uint32(s.routes.MaxHeartbeat))) {
 		return nil, ErrState
 	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err = s.activate(ctx, c, key, pair); err != nil {
 		return nil, err
 	}
+	event.Stage = "auth_ok"
+	event.At = started.UnixMilli()
+	c.event = event
 	s.mu.Lock()
 	old := s.live[channel]
 	s.live[channel] = c
@@ -213,7 +250,20 @@ func (c *session) read(ctx context.Context, frames chan<- wire.Frame) {
 }
 
 func (c *session) run(parent context.Context) error {
-	if err := c.send(wire.AuthOK, &pb.AuthOk{DeviceId: c.device, Config: c.config()}); err != nil {
+	// 继续使用登录期限，不让普通 send 的写超时延长认证预算。
+	err := c.out.Write(c.conn, wire.AuthOK, &pb.AuthOk{DeviceId: c.device, Config: c.config()})
+	c.event.Duration = time.Now().UnixMilli() - c.event.At
+	c.event.At = time.Now().UnixMilli()
+	c.event.Result = "connected"
+	if err != nil {
+		c.event.Result = failureKind(err)
+		c.service.counts.WithLabelValues("login_auth_ok_" + c.event.Result).Inc()
+	}
+	c.service.events.add(c.event)
+	if err != nil {
+		return err
+	}
+	if err = c.conn.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -317,6 +367,7 @@ func (c *session) run(parent context.Context) error {
 }
 
 func (c *session) disconnect(reason string) error {
+	c.ended = reason
 	delay := uint32(5)
 	if reason == "revoke" || reason == "replaced" {
 		delay = 0

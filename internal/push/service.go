@@ -25,6 +25,7 @@ type Options struct {
 }
 
 type Service struct {
+	events      recentEvents
 	listener    listenerState
 	certificate atomic.Pointer[tls.Certificate]
 	handshakes  prometheus.Histogram

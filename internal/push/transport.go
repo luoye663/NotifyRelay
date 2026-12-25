@@ -279,7 +279,22 @@ func (e *endpoint) handle(raw *slot, conn net.Conn, transport string, inner bool
 		}
 		s.mu.Unlock()
 	}()
-	if err := c.run(e.ctx); err != nil && !errors.Is(err, net.ErrClosed) {
+	err = c.run(e.ctx)
+	if c.event.Result == "connected" {
+		ev := c.event
+		ev.Stage = "link"
+		ev.Result = c.ended
+		if ev.Result == "" {
+			ev.Result = "closed"
+			if err != nil {
+				ev.Result = failureKind(err)
+			}
+		}
+		ev.At = time.Now().UnixMilli()
+		ev.Duration = ev.At - c.event.At
+		s.events.add(ev)
+	}
+	if err != nil && !errors.Is(err, net.ErrClosed) {
 		s.counts.WithLabelValues("connection_error").Inc()
 	}
 }
