@@ -71,6 +71,12 @@ export const routeAPI = {
       method: "POST",
       body: JSON.stringify({ ids }),
     }),
+  testMatch: (message: Record<string, unknown>, signal?: AbortSignal) =>
+    apiRequest<RoutePreview>("/routes/test-match", {
+      method: "POST",
+      body: JSON.stringify(message),
+      signal,
+    }),
   preview: (
     rule: Route,
     message: Record<string, unknown>,

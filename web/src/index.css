@@ -338,3 +338,207 @@
     animation: none;
   }
 }
+
+/* 以侧栏分配后的可用宽度决定布局，避免侧栏展开时挤掉操作区。 */
+.nr-list {
+  container: records / inline-size;
+  overflow-x: auto;
+}
+
+.nr-list table {
+  overflow-wrap: anywhere;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.nr-list th {
+  white-space: nowrap;
+}
+.nr-list [data-cell="identity"] {
+  white-space: nowrap;
+}
+@container records (width >= 43rem) {
+  .nr-list table {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: clip;
+    background: var(--card);
+  }
+  /* 长聚合键、IPv6 和通道标识不能以原始字符串宽度撑大整张表。 */
+  .nr-digests td[data-cell="headline"] {
+    width: 55%;
+    max-width: 0;
+  }
+  .nr-channels td[data-cell="headline"] {
+    min-width: 11rem;
+    max-width: 0;
+    width: 30%;
+  }
+  .nr-messages [data-cell="secondary"] {
+    max-width: 8rem;
+    white-space: normal;
+  }
+  .nr-messages [data-cell="source"] {
+    max-width: 7rem;
+  }
+  .nr-list th,
+  .nr-list tbody tr:not(:last-child) td {
+    border-bottom: 1px solid var(--border);
+  }
+  .nr-list [data-cell="actions"] {
+    position: sticky;
+    right: 0;
+    background: var(--card);
+    white-space: nowrap;
+  }
+  .nr-list th[data-cell="actions"] {
+    background: var(--muted);
+  }
+}
+@container records (43rem <= width < 66rem) {
+  .nr-list :is(th, td) {
+    padding-inline: 0.5rem;
+  }
+  .nr-list [data-cell="secondary"],
+  .nr-list [data-cell="identity"] {
+    display: none;
+  }
+  .nr-list [data-cell="result"] {
+    max-width: 9rem;
+  }
+  .nr-list [data-cell="headline"] {
+    min-width: 7.5rem;
+  }
+  .nr-list [data-cell="rate"] {
+    white-space: normal;
+  }
+  .nr-list [data-cell="provider"] .truncate {
+    white-space: normal;
+  }
+}
+@container records (43rem <= width < 53rem) {
+  .nr-channels [data-cell="rate"] {
+    display: none;
+  }
+}
+@container records (width < 66rem) {
+  .nr-channels [data-cell="headline"] code {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+@container records (width < 43rem) {
+  /* 卡片复用原表格控件和事件，避免在 DOM 中同时渲染两份密钥和操作按钮。 */
+  .nr-list table,
+  .nr-list tbody {
+    display: block;
+  }
+  .nr-list thead,
+  .nr-list [data-cell="secondary"] {
+    display: none;
+  }
+  .nr-list tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.625rem 0.875rem;
+    margin-bottom: 0.75rem;
+    padding: 0.875rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--card);
+  }
+  .nr-list tbody td {
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    white-space: normal;
+  }
+  .nr-list [data-cell="headline"] {
+    order: -2;
+    flex: 1 1 7rem;
+  }
+  .nr-channels [data-cell="headline"] {
+    flex-basis: calc(100% - 6rem);
+  }
+  .nr-channels [data-cell="rate"] {
+    margin-left: auto;
+  }
+  .nr-list [data-cell="select"] {
+    order: -3;
+  }
+  .nr-list [data-cell="state"] {
+    order: -1;
+    margin-left: auto;
+  }
+  .nr-list
+    :is(
+      [data-cell="time"],
+      [data-cell="result"],
+      [data-cell="usage"],
+      [data-cell="scopes"],
+      [data-cell="actions"]
+    ) {
+    flex-basis: 100%;
+  }
+  .nr-list [data-cell="time"] > * {
+    display: inline;
+    margin-right: 0.3rem;
+  }
+  .nr-list [data-cell="actions"]:has(button) {
+    border-top: 1px solid var(--border);
+    padding-top: 0.625rem;
+  }
+  .nr-list [data-cell="actions"]:not(:has(button)) {
+    display: none;
+  }
+  .nr-list [data-cell="actions"] > div {
+    flex-wrap: wrap;
+  }
+  .nr-list [data-cell="actions"] button:not([role="switch"]) {
+    min-height: 2.25rem;
+    min-width: 2.25rem;
+  }
+  .nr-list [data-cell="refs"]::before {
+    content: "引用 ";
+  }
+  .nr-list [data-cell="counts"]::before {
+    content: "总数 / 样本 / 省略　";
+  }
+  .nr-list [data-cell="identity"]::before {
+    content: "消息 ID　";
+  }
+  .nr-list [data-cell="source"]::before {
+    content: "来源 ";
+  }
+  .nr-list [data-cell="resource"]::before {
+    content: "资源 ";
+  }
+  .nr-list [data-cell="actor"]::before {
+    content: "操作者 ";
+  }
+  .nr-list [data-cell="rate"]::before {
+    content: "发送速率";
+    font-size: 0.75rem;
+  }
+  .nr-list [data-cell="usage"]::before {
+    content: "最近使用";
+    color: var(--muted-foreground);
+  }
+}
+@media (width < 40rem) {
+  .nr-token-counts > div > div {
+    padding: 0.625rem 0.125rem;
+    text-align: center;
+  }
+  .nr-token-counts p:first-child {
+    font-size: 0.6875rem;
+  }
+  .nr-token-counts p:last-child {
+    font-size: 1.125rem;
+  }
+}
+.nr-settings input {
+  scroll-margin-block: 8rem;
+}

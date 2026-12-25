@@ -1,19 +1,19 @@
 import * as React from "react";
+import { Link } from "react-router";
 import {
   Activity,
   Boxes,
   Cpu,
   Database,
   HardDrive,
-  Layers,
+  RefreshCw,
   MemoryStick,
-  Radio,
-  Send,
   ShieldAlert,
 } from "lucide-react";
 import {
   managementAPI,
   type DashboardData,
+  type DashboardTrends,
   type RuntimeDashboardData,
   type RuntimeRange,
 } from "@/api/management";
@@ -22,12 +22,7 @@ import {
   type DigestDashboard,
 } from "@/api/tokens-deliveries-digests";
 import { useEventInvalidation } from "@/hooks/use-event-invalidation";
-import {
-  displayStatus,
-  formatBytes,
-  formatDate,
-  statusTone,
-} from "@/lib/format";
+import { formatRatio, formatBytes, formatDate, statusTone } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   Card,
@@ -38,7 +33,9 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert, PageHeader } from "@/components/shared/page-header";
-import { HealthDot, StatusBadge } from "@/components/shared/status-badge";
+import { TrafficOverview } from "./traffic-overview";
+import { Button } from "@/components/ui/button";
+import { StatusBadge } from "@/components/shared/status-badge";
 import { RuntimeHistoryChart } from "@/components/shared/runtime-history-chart";
 
 const RANGES: Array<{ value: RuntimeRange; label: string }> = [
@@ -59,6 +56,11 @@ const BAR_COLORS: Record<string, string> = {
 export function DashboardPage() {
   const [data, setData] = React.useState<DashboardData | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [range, setRange] = React.useState<RuntimeRange>("24h");
+  const [trends, setTrends] = React.useState<DashboardTrends>();
+  const [updated, setUpdated] = React.useState(0);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [manual, refreshRuntime] = React.useReducer((n) => n + 1, 0);
   const [error, setError] = React.useState("");
 
   const [runtimeData, setRuntimeData] =
@@ -76,28 +78,36 @@ export function DashboardPage() {
   const runtimeControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
-  const runtimeRangeRef = React.useRef(runtimeRange);
-  runtimeRangeRef.current = runtimeRange;
-
-  const loadDashboard = React.useCallback(async (silent = false) => {
-    dashboardControllerRef.current?.abort();
-    const controller = new AbortController();
-    dashboardControllerRef.current = controller;
-    try {
-      const result = await managementAPI.dashboard(controller.signal, silent);
+  const loadDashboard = React.useCallback(
+    async (silent = false) => {
+      // 事件刷新与定时刷新共用一次请求，主动刷新或切换范围才取消旧请求。
+      if (silent && dashboardControllerRef.current) return;
+      dashboardControllerRef.current?.abort();
+      const controller = new AbortController();
+      dashboardControllerRef.current = controller;
+      if (!silent) setRefreshing(true);
+      const [dashboard, traffic, digests] = await Promise.allSettled([
+        managementAPI.dashboard(controller.signal, silent),
+        managementAPI.trends(range, controller.signal, silent),
+        digestAPI.dashboard(controller.signal, silent),
+      ]);
       if (controller.signal.aborted) return;
-      setData(result);
-      setError("");
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      setError(reason instanceof Error ? reason.message : "无法加载概览数据");
-    } finally {
-      if (dashboardControllerRef.current === controller) {
-        dashboardControllerRef.current = undefined;
-      }
+      const errors: string[] = [];
+      if (dashboard.status === "fulfilled") {
+        setData(dashboard.value);
+        setUpdated(Date.now());
+      } else errors.push("概览加载失败");
+      if (traffic.status === "fulfilled") setTrends(traffic.value);
+      else errors.push("趋势加载失败");
+      if (digests.status === "fulfilled") setDigestStats(digests.value);
+      else errors.push("摘要统计加载失败");
+      setError(errors.length ? errors.join("，") + "，请重试。" : "");
       setLoading(false);
-    }
-  }, []);
+      setRefreshing(false);
+      dashboardControllerRef.current = undefined;
+    },
+    [range],
+  );
 
   const loadRuntime = React.useCallback(
     async (range: RuntimeRange, silent = false) => {
@@ -130,19 +140,17 @@ export function DashboardPage() {
   );
 
   React.useEffect(() => {
-    const digestController = new AbortController();
-    void loadDashboard(false);
-    void digestAPI
-      .dashboard(digestController.signal)
-      .then((res) => {
-        if (!digestController.signal.aborted) setDigestStats(res);
-      })
-      .catch(() => {
-        if (!digestController.signal.aborted) setDigestStats(null);
-      });
+    setTrends(undefined);
+    void loadDashboard();
+    const tick = () => {
+      if (!document.hidden) void loadDashboard(true);
+    };
+    const timer = window.setInterval(tick, 30000);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       dashboardControllerRef.current?.abort();
-      digestController.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, [loadDashboard]);
 
@@ -151,7 +159,7 @@ export function DashboardPage() {
     let timer = 0;
 
     const tick = async (silent = false) => {
-      const result = await loadRuntime(runtimeRangeRef.current, silent);
+      const result = await loadRuntime(runtimeRange, silent);
       if (!active || document.hidden) return;
       const seconds = result?.sample_interval_seconds ?? 15;
       timer = window.setTimeout(
@@ -178,10 +186,11 @@ export function DashboardPage() {
       document.removeEventListener("visibilitychange", onVisibility);
       runtimeControllerRef.current?.abort();
     };
-  }, [runtimeRange, loadRuntime]);
+  }, [runtimeRange, loadRuntime, manual]);
 
   const connected = useEventInvalidation(() => loadDashboard(true), {
     refreshOnInitialOpen: false,
+    debounceMS: 5000,
   });
 
   const deliveryEntries = Object.entries(data?.deliveries ?? {});
@@ -193,28 +202,46 @@ export function DashboardPage() {
   return (
     <section className="space-y-5">
       <PageHeader
-        eyebrow="工作台 / 概览"
         title="消息流概览"
         description="从接入、排队到外部投递，实时掌控当前消息链路与系统运行状态。"
         actions={
-          <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs">
-            <span className="relative flex size-2">
-              {connected && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
-              )}
-              <span
-                className={cn(
-                  "relative inline-flex size-2 rounded-full",
-                  connected
-                    ? "bg-emerald-600 dark:bg-emerald-500"
-                    : "bg-amber-600 dark:bg-amber-500",
+          <>
+            {updated > 0 && (
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {new Date(updated).toLocaleTimeString()} 更新
+              </span>
+            )}
+            <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs">
+              <span className="relative flex size-2">
+                {connected && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
                 )}
-              />
-            </span>
-            <span className="font-medium text-foreground">
-              {connected ? "实时流已连接" : "重连中"}
-            </span>
-          </div>
+                <span
+                  className={cn(
+                    "relative inline-flex size-2 rounded-full",
+                    connected
+                      ? "bg-emerald-600 dark:bg-emerald-500"
+                      : "bg-amber-600 dark:bg-amber-500",
+                  )}
+                />
+              </span>
+              <span className="font-medium text-foreground">
+                {connected ? "实时流已连接" : "定时刷新中"}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={refreshing}
+              onClick={() => {
+                void loadDashboard();
+                refreshRuntime();
+              }}
+            >
+              <RefreshCw className={cn(refreshing && "animate-spin")} />
+              刷新
+            </Button>
+          </>
         }
       />
 
@@ -237,8 +264,8 @@ export function DashboardPage() {
 
       {loading ? (
         <div className="space-y-4" aria-busy="true">
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-            {Array.from({ length: 3 }).map((_, i) => (
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-28 w-full rounded-lg" />
             ))}
           </div>
@@ -251,93 +278,13 @@ export function DashboardPage() {
         </div>
       ) : data ? (
         <>
-          {/* Primary traffic KPIs — clean white cards in light mode, tinted console accents in dark mode */}
-          <div
-            aria-label="消息链路核心指标"
-            className="grid grid-cols-1 gap-3.5 sm:grid-cols-3"
-          >
-            <Card className="dark:border-t-2 dark:border-t-blue-500/75">
-              <CardContent className="pt-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    1 小时接入
-                  </span>
-                  <span className="flex size-7 items-center justify-center rounded-md text-slate-500 dark:bg-blue-500/10 dark:text-blue-400 dark:ring-1 dark:ring-blue-500/15">
-                    <Radio className="size-4" />
-                  </span>
-                </div>
-                <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-foreground not-italic tabular-nums">
-                  {data.ingest["1h"].toLocaleString()}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  条消息进入中继
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="dark:border-t-2 dark:border-t-indigo-500/75">
-              <CardContent className="pt-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    24 小时接入
-                  </span>
-                  <span className="flex size-7 items-center justify-center rounded-md text-slate-500 dark:bg-indigo-500/10 dark:text-indigo-400 dark:ring-1 dark:ring-indigo-500/15">
-                    <Activity className="size-4" />
-                  </span>
-                </div>
-                <p className="mt-2 font-mono text-3xl font-semibold tracking-tight text-foreground not-italic tabular-nums">
-                  {data.ingest["24h"].toLocaleString()}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  过去一天累计
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card
-              className={cn(
-                data.pending > 0
-                  ? "border-amber-300 bg-amber-50/40 dark:border-amber-500/30 dark:border-t-2 dark:border-t-amber-500 dark:bg-amber-500/5"
-                  : "dark:border-t-2 dark:border-t-emerald-500/75",
-              )}
-            >
-              <CardContent className="pt-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-muted-foreground">
-                    队列积压
-                  </span>
-                  <span
-                    className={cn(
-                      "flex size-7 items-center justify-center rounded-md",
-                      data.pending > 0
-                        ? "text-amber-600 dark:bg-amber-500/12 dark:text-amber-400 dark:ring-1 dark:ring-amber-500/20"
-                        : "text-slate-500 dark:bg-emerald-500/10 dark:text-emerald-400 dark:ring-1 dark:ring-emerald-500/15",
-                    )}
-                  >
-                    <Layers className="size-4" />
-                  </span>
-                </div>
-                <p
-                  className={cn(
-                    "mt-2 font-mono text-3xl font-semibold tracking-tight not-italic tabular-nums",
-                    data.pending > 0
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-foreground",
-                  )}
-                >
-                  {data.pending.toLocaleString()}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                  最早待处理：
-                  <span className="font-mono">
-                    {formatDate(data.oldest_pending_at)}
-                  </span>
-                </p>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* System resources row — neutral slate icons in light mode */}
+          <TrafficOverview
+            data={data}
+            trends={trends}
+            range={range}
+            setRange={setRange}
+            updated={updated}
+          />
           <div
             aria-label="系统运行资源"
             className="grid grid-cols-2 gap-3.5 lg:grid-cols-4"
@@ -480,9 +427,7 @@ export function DashboardPage() {
                 <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
                   <div>
                     <CardTitle>摘要压缩效能</CardTitle>
-                    <CardDescription>
-                      高频重复消息自动聚合降噪统计
-                    </CardDescription>
+                    <CardDescription>全部保留的摘要桶</CardDescription>
                   </div>
                   <Boxes className="size-4 text-slate-500 dark:text-purple-400" />
                 </CardHeader>
@@ -493,7 +438,9 @@ export function DashboardPage() {
                         压缩比
                       </dt>
                       <dd className="mt-1 font-mono text-lg font-semibold text-indigo-600 not-italic tabular-nums dark:text-foreground">
-                        {(digestStats?.compression_ratio ?? 0).toFixed(1)}:1
+                        {digestStats?.output_deliveries
+                          ? digestStats.compression_ratio.toFixed(1) + ":1"
+                          : "—"}
                       </dd>
                     </div>
                     <div className="px-4 py-3.5">
@@ -501,7 +448,7 @@ export function DashboardPage() {
                         原始消息
                       </dt>
                       <dd className="mt-1 font-mono text-lg font-semibold text-foreground not-italic tabular-nums">
-                        {(digestStats?.raw_item_count ?? 0).toLocaleString()}
+                        {digestStats?.raw_item_count.toLocaleString() ?? "—"}
                       </dd>
                     </div>
                     <div className="px-4 py-3.5">
@@ -509,7 +456,7 @@ export function DashboardPage() {
                         摘要投递
                       </dt>
                       <dd className="mt-1 font-mono text-lg font-semibold text-foreground not-italic tabular-nums">
-                        {(digestStats?.output_deliveries ?? 0).toLocaleString()}
+                        {digestStats?.output_deliveries.toLocaleString() ?? "—"}
                       </dd>
                     </div>
                   </dl>
@@ -526,7 +473,7 @@ export function DashboardPage() {
                       <span className="font-mono not-italic tabular-nums">
                         {totalDeliveries.toLocaleString()}
                       </span>{" "}
-                      条投递任务
+                      条保留的投递任务
                     </CardDescription>
                   </div>
                   <Activity className="size-4 text-slate-500 dark:text-emerald-400" />
@@ -541,28 +488,21 @@ export function DashboardPage() {
                       {deliveryEntries.map(([status, count]) => {
                         const pct =
                           totalDeliveries > 0
-                            ? Math.max(
-                                2,
-                                Math.round((count / totalDeliveries) * 100),
-                              )
+                            ? (count / totalDeliveries) * 100
                             : 0;
                         const tone = statusTone(status);
                         return (
                           <div key={status} className="space-y-1.5">
                             <div className="flex items-center justify-between text-xs">
                               <dt>
-                                <StatusBadge status={status} />
+                                <Link to={`/deliveries?status=${status}`}>
+                                  <StatusBadge status={status} />
+                                </Link>
                               </dt>
                               <dd className="font-mono font-medium text-foreground not-italic tabular-nums">
                                 {count.toLocaleString()}
                                 <span className="ml-1.5 text-[11px] text-muted-foreground">
-                                  (
-                                  {totalDeliveries > 0
-                                    ? Math.round(
-                                        (count / totalDeliveries) * 100,
-                                      )
-                                    : 0}
-                                  %)
+                                  ({formatRatio(count, totalDeliveries)})
                                 </span>
                               </dd>
                             </div>
@@ -572,7 +512,10 @@ export function DashboardPage() {
                                   "h-full rounded-full transition-all",
                                   BAR_COLORS[tone] ?? BAR_COLORS.neutral,
                                 )}
-                                style={{ width: `${pct}%` }}
+                                style={{
+                                  width: `${pct}%`,
+                                  minWidth: count ? 2 : 0,
+                                }}
                               />
                             </div>
                           </div>
@@ -584,60 +527,6 @@ export function DashboardPage() {
               </Card>
             </div>
           </div>
-
-          {/* Channel Health Panel — full width multi-column grid */}
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
-              <div>
-                <CardTitle>通道健康状态</CardTitle>
-                <CardDescription>
-                  已配置通知通道的实时可用性与服务提供方
-                </CardDescription>
-              </div>
-              <Send className="size-4 text-slate-500 dark:text-sky-400" />
-            </CardHeader>
-            <CardContent className="p-0">
-              {data.channels.length === 0 ? (
-                <p className="py-10 text-center text-xs text-muted-foreground">
-                  暂无通道
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 divide-y divide-border md:grid-cols-2 md:divide-y-0 xl:grid-cols-3">
-                  {data.channels.map((ch, idx) => {
-                    const health = String(ch.health_status ?? "unknown");
-                    return (
-                      <div
-                        key={String(ch.id)}
-                        className={cn(
-                          "flex items-center justify-between gap-3 px-5 py-3.5 text-sm transition-colors hover:bg-gray-50 dark:hover:bg-muted/35",
-                          idx > 0 && "md:border-t md:border-border",
-                          idx < 2 && "md:border-t-0",
-                          idx < 3 && "xl:border-t-0",
-                          "md:border-r md:border-border/70 md:last:border-r-0",
-                        )}
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <HealthDot status={health} />
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-foreground">
-                              {String(ch.name)}
-                            </p>
-                            <p className="truncate font-mono text-[11px] text-muted-foreground not-italic">
-                              {String(ch.provider_type)}
-                            </p>
-                          </div>
-                        </div>
-                        <StatusBadge
-                          status={health}
-                          label={displayStatus(health)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
         </>
       ) : null}
     </section>

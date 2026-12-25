@@ -132,6 +132,7 @@ func (h *Handler) Routes() http.Handler {
 		}
 		if h.management != nil {
 			r.Get("/dashboard", h.dashboard)
+			r.Get("/dashboard/trends", h.dashboardTrends)
 			r.Get("/messages", h.listMessages)
 			r.Get("/messages/{id}", h.getMessage)
 			r.Get("/audit-logs", h.listAuditLogs)

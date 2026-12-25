@@ -427,6 +427,7 @@ paths:
   /api/admin/v1/deliveries:
     get:
       operationId: listDeliveries
+      description: The backlog filter includes pending, processing and retry. The succeeded_or_dead filter matches the denominator of the dashboard success rate.
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
@@ -438,6 +439,8 @@ paths:
                 type: string,
                 enum:
                   [
+                    backlog,
+                    succeeded_or_dead,
                     pending,
                     processing,
                     retry,
@@ -766,8 +769,24 @@ paths:
   /api/admin/v1/dashboard:
     get:
       operationId: getDashboard
+      description: recent_failures lists up to five retained deliveries in dead or retry status, ordered by most recent update.
       responses:
         "200": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/dashboard/trends:
+    get:
+      operationId: getDashboardTrends
+      description: >
+        Returns inclusive from_ms and to_ms and chronological buckets, including empty intervals.
+        Each bucket contains start_ms, ingest and no_route for external messages, and deliveries,
+        succeeded and dead for delivery tasks. Counts use creation time and current status of
+        retained records. Seven days uses 14 buckets, other ranges use 12.
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: [1h, 6h, 24h, 7d], default: 24h }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/dashboard/runtime:
     get:
       operationId: getRuntimeDashboard
@@ -786,6 +805,7 @@ paths:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
         - { name: q, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: origin, in: query, schema: { type: string, enum: [external, internal] } }
         - {
             name: status,
             in: query,
@@ -838,7 +858,11 @@ paths:
   /api/admin/v1/messages/{id}:
     get:
       operationId: getMessage
-      description: The message includes token_name (the saved token display name) and caller_ip (IPv4 or IPv6), both strings. Unavailable values are empty strings.
+      description: >
+        The message includes token_name (the saved token display name) and caller_ip (IPv4 or IPv6),
+        both strings. Unavailable values are empty strings. Delivery summaries include completed_at_ms
+        and replay_of_delivery_id when available. Optional attempts are sorted by started_at_ms and
+        contain delivery_id, attempt_no, outcome, finished_at_ms, duration_ms, http_status and provider_code.
       parameters: [{ $ref: "#/components/parameters/ID" }]
       responses:
         "200": { $ref: "#/components/responses/Success" }

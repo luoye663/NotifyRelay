@@ -5,6 +5,17 @@ export interface SecretState {
   masked: string;
 }
 
+export interface ChannelHealth {
+  status: "unknown" | "healthy" | "degraded" | "error";
+  consecutive_failures?: number;
+  blocked_until?: string;
+  last_test_at?: string;
+  last_success_at?: string;
+  last_error_at?: string;
+  last_error_code?: string;
+  last_error_message?: string;
+}
+
 export interface Channel {
   id: string;
   short_id: string;
@@ -19,7 +30,7 @@ export interface Channel {
   max_concurrency: number;
   timeout_ms: number;
   max_attempts: number;
-  health: { status: "unknown" | "healthy" | "degraded" | "error" };
+  health: ChannelHealth;
   secrets: Record<string, SecretState>;
   created_at: string;
   updated_at: string;
@@ -63,6 +74,10 @@ export const channelAPI = {
     apiRequest<Record<string, unknown>>(`/channels/${id}/${action}`, {
       method: "POST",
       body: "{}",
+    }),
+  health: (id: string, signal?: AbortSignal) =>
+    apiRequest<ChannelHealth>(`/channels/${encodeURIComponent(id)}/health`, {
+      signal,
     }),
   queueSummary: (id: string, signal?: AbortSignal) =>
     apiRequest<ChannelQueueSummary>(

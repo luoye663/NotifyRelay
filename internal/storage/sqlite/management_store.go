@@ -45,6 +45,13 @@ func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptio
 			where, args = append(where, column+`=?`), append(args, value)
 		}
 	}
+	// 与概览接入量使用同一口径，区分外部 API 消息与通道测试、摘要输出等内部消息。
+	switch opts.Origin {
+	case "external":
+		where = append(where, "m.api_token_id IS NOT NULL")
+	case "internal":
+		where = append(where, "m.api_token_id IS NULL")
+	}
 	addTextFilter("m.status", opts.Status)
 	addTextFilter("m.level", opts.Level)
 	addTextFilter("m.source", opts.Source)
@@ -125,10 +132,19 @@ func (s ManagementStore) Message(ctx context.Context, id string) (management.Mes
 	if err != nil {
 		return item, err
 	}
-	deliveries, err := queryMaps(ctx, s.DB.Read, `SELECT id,channel_id,channel_name_snapshot AS channel_name,provider_type_snapshot AS provider_type,status,attempt_count,max_attempts,created_at_ms,updated_at_ms FROM deliveries WHERE message_id=? ORDER BY created_at_ms,id`, id)
+	deliveries, err := queryMaps(ctx, s.DB.Read, `SELECT id,channel_id,channel_name_snapshot AS channel_name,provider_type_snapshot AS provider_type,status,attempt_count,max_attempts,created_at_ms,updated_at_ms,completed_at_ms,replay_of_delivery_id FROM deliveries WHERE message_id=? ORDER BY created_at_ms,id`, id)
 	if err != nil {
 		return item, err
 	}
+	// 按消息一次读取尝试摘要，避免多通道分别请求详情。只展示实际记录的时间和结果。
+	attempts, err := queryMaps(ctx, s.DB.Read, `SELECT a.delivery_id, a.attempt_no, a.started_at_ms, a.finished_at_ms, a.duration_ms,
+		a.outcome, a.http_status, a.provider_code
+		FROM deliveries d JOIN delivery_attempts a ON a.delivery_id=d.id
+		WHERE d.message_id=? ORDER BY a.started_at_ms, a.delivery_id, a.attempt_no`, id)
+	if err != nil {
+		return item, err
+	}
+	item.Attempts = attempts
 	targets, err := queryMaps(ctx, s.DB.Read, `SELECT dt.route_target_id,dt.bucket_id,b.status,b.aggregation_key,b.item_count,b.stored_count,b.dropped_count,b.window_start_ms,b.window_end_ms FROM message_digest_targets dt JOIN digest_buckets b ON b.id=dt.bucket_id WHERE dt.message_id=? ORDER BY dt.created_at_ms,dt.route_target_id`, id)
 	item.Deliveries, item.DigestTargets = deliveries, targets
 	return item, err
@@ -243,6 +259,49 @@ func (s ManagementStore) AuditLogs(ctx context.Context, opts management.ListOpti
 	return page, rows.Err()
 }
 
+func (s ManagementStore) Trends(ctx context.Context, now time.Time, history time.Duration) (management.Trends, error) {
+	// 与列表的起止毫秒（含两端）保持一致。七天按半天分组，其他范围均分为 12 段。
+	count := 12
+	if history == 7*24*time.Hour {
+		count = 14
+	}
+	step := history.Milliseconds() / int64(count)
+	if step <= 0 || history.Milliseconds()%int64(count) != 0 {
+		return management.Trends{}, management.ErrInvalid
+	}
+	to := now.UnixMilli()
+	from := to - history.Milliseconds() + 1
+	result := management.Trends{FromMS: from, ToMS: to, Buckets: make([]management.TrendBucket, count)}
+	for i := range result.Buckets {
+		result.Buckets[i].StartMS = from + int64(i)*step
+	}
+	// 分开聚合，避免一条消息的多个通道或重放任务重复计入接入量。
+	rows, err := s.DB.Read.QueryContext(ctx, `
+		SELECT (created_at_ms-?1)/?2 AS slot, count(*),sum(status='no_route'),0,0,0
+		FROM messages WHERE api_token_id IS NOT NULL AND created_at_ms BETWEEN ?1 AND ?3 GROUP BY slot
+		UNION ALL
+		SELECT (created_at_ms-?1)/?2 AS slot, 0,0,count(*),sum(status='succeeded'),sum(status='dead')
+		FROM deliveries WHERE created_at_ms BETWEEN ?1 AND ?3 GROUP BY slot`, from, step, to)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var slot int
+		var item management.TrendBucket
+		if err := rows.Scan(&slot, &item.Ingest, &item.NoRoute, &item.Deliveries, &item.Succeeded, &item.Dead); err != nil {
+			return result, err
+		}
+		b := &result.Buckets[slot]
+		b.Ingest += item.Ingest
+		b.NoRoute += item.NoRoute
+		b.Deliveries += item.Deliveries
+		b.Succeeded += item.Succeeded
+		b.Dead += item.Dead
+	}
+	return result, rows.Err()
+}
+
 func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (management.Dashboard, error) {
 	result := management.Dashboard{Ingest: map[string]int64{}, Deliveries: map[string]int64{}}
 	var ingest1H, ingest24H int64
@@ -270,6 +329,10 @@ func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (manageme
 	}
 	if oldest.Valid {
 		result.OldestPendingAt = managementTime(oldest.Int64)
+	}
+	result.RecentFailures, err = queryMaps(ctx, s.DB.Read, `SELECT id,channel_name_snapshot AS channel_name,status,last_error_code,updated_at_ms FROM deliveries WHERE status IN ('dead','retry') ORDER BY updated_at_ms DESC,id DESC LIMIT 5`)
+	if err != nil {
+		return result, err
 	}
 	result.Channels, err = queryMaps(ctx, s.DB.Read, `SELECT id,name,provider_type,enabled,health_status,consecutive_failures,blocked_until_ms,last_error_code FROM channels WHERE archived_at_ms IS NULL ORDER BY name,id`)
 	if err != nil {

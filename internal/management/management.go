@@ -61,38 +61,39 @@ type Page[T any] struct {
 }
 
 type ListOptions struct {
-	Cursor                    *Cursor
-	Limit                     int
-	Query, Status, Level      string
-	Source, RouteKey, Channel string
-	Provider, Actor, Action   string
-	Resource                  string
-	FromMS, ToMS              int64
+	Cursor                       *Cursor
+	Limit                        int
+	Query, Status, Level, Origin string
+	Source, RouteKey, Channel    string
+	Provider, Actor, Action      string
+	Resource                     string
+	FromMS, ToMS                 int64
 }
 
 type Message struct {
-	ID            string     `json:"id"`
-	TokenName     string     `json:"token_name"`
-	CallerIP      string     `json:"caller_ip"`
-	RequestID     string     `json:"request_id"`
-	Source        string     `json:"source"`
-	GroupKey      string     `json:"group_key,omitempty"`
-	RouteKey      string     `json:"route_key"`
-	Title         string     `json:"title"`
-	Content       string     `json:"content"`
-	ContentFormat string     `json:"content_format"`
-	Level         string     `json:"level"`
-	URL           string     `json:"url"`
-	Status        string     `json:"status"`
-	Tags          any        `json:"tags"`
-	Metadata      any        `json:"metadata"`
-	MatchedRules  any        `json:"matched_rules"`
-	ScheduledAt   *time.Time `json:"scheduled_at,omitempty"`
-	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
-	CreatedAt     *time.Time `json:"created_at,omitempty"`
-	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
-	Deliveries    any        `json:"deliveries,omitempty"`
-	DigestTargets any        `json:"digest_targets,omitempty"`
+	ID            string           `json:"id"`
+	TokenName     string           `json:"token_name"`
+	CallerIP      string           `json:"caller_ip"`
+	RequestID     string           `json:"request_id"`
+	Source        string           `json:"source"`
+	GroupKey      string           `json:"group_key,omitempty"`
+	RouteKey      string           `json:"route_key"`
+	Title         string           `json:"title"`
+	Content       string           `json:"content"`
+	ContentFormat string           `json:"content_format"`
+	Level         string           `json:"level"`
+	URL           string           `json:"url"`
+	Status        string           `json:"status"`
+	Tags          any              `json:"tags"`
+	Metadata      any              `json:"metadata"`
+	MatchedRules  any              `json:"matched_rules"`
+	ScheduledAt   *time.Time       `json:"scheduled_at,omitempty"`
+	ExpiresAt     *time.Time       `json:"expires_at,omitempty"`
+	CreatedAt     *time.Time       `json:"created_at,omitempty"`
+	UpdatedAt     *time.Time       `json:"updated_at,omitempty"`
+	Deliveries    any              `json:"deliveries,omitempty"`
+	Attempts      []map[string]any `json:"attempts,omitempty"`
+	DigestTargets any              `json:"digest_targets,omitempty"`
 }
 
 type AuditLog struct {
@@ -108,7 +109,23 @@ type AuditLog struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+type TrendBucket struct {
+	StartMS    int64 `json:"start_ms"`
+	Ingest     int64 `json:"ingest"`
+	NoRoute    int64 `json:"no_route"`
+	Deliveries int64 `json:"deliveries"`
+	Succeeded  int64 `json:"succeeded"`
+	Dead       int64 `json:"dead"`
+}
+
+type Trends struct {
+	FromMS  int64         `json:"from_ms"`
+	ToMS    int64         `json:"to_ms"`
+	Buckets []TrendBucket `json:"buckets"`
+}
+
 type Dashboard struct {
+	RecentFailures          []map[string]any `json:"recent_failures"`
 	Ingest                  map[string]int64 `json:"ingest"`
 	Deliveries              map[string]int64 `json:"deliveries"`
 	Pending                 int64            `json:"pending"`
@@ -174,6 +191,7 @@ type Store interface {
 	CancelMessage(context.Context, string, Actor, time.Time) error
 	AuditLogs(context.Context, ListOptions) (Page[AuditLog], error)
 	Dashboard(context.Context, time.Time) (Dashboard, error)
+	Trends(context.Context, time.Time, time.Duration) (Trends, error)
 	Settings(context.Context) (Settings, error)
 	UpdateSettings(context.Context, Settings, Actor, time.Time) (Settings, error)
 }
@@ -190,6 +208,8 @@ type Service struct {
 	dashboardMu       sync.Mutex
 	dashboard         Dashboard
 	dashboardAt       time.Time
+	trendsMu          sync.Mutex
+	trends            map[time.Duration]Trends
 }
 
 func New(store Store, timeSource clock.Clock) *Service {
@@ -251,9 +271,10 @@ func (s *Service) Messages(ctx context.Context, cursor string, limit int, filter
 	if !utf8.ValidString(filters.RouteKey) || utf8.RuneCountInString(filters.RouteKey) > 256 || !utf8.ValidString(filters.Source) || utf8.RuneCountInString(filters.Source) > 256 {
 		return Page[Message]{}, ErrInvalid
 	}
-	if len([]rune(filters.Query)) > 200 || !validRange(filters) || !validOptional(filters.Status, []string{"accepted", "routed", "aggregated", "no_route", "completed", "partial", "failed", "cancelled"}, 32) || !validOptional(filters.Level, []string{"debug", "info", "success", "warning", "error", "critical"}, 16) {
+	if !validOptional(filters.Origin, []string{"external", "internal"}, 16) || len([]rune(filters.Query)) > 200 || !validRange(filters) || !validOptional(filters.Status, []string{"accepted", "routed", "aggregated", "no_route", "completed", "partial", "failed", "cancelled"}, 32) || !validOptional(filters.Level, []string{"debug", "info", "success", "warning", "error", "critical"}, 16) {
 		return Page[Message]{}, ErrInvalid
 	}
+	opts.Origin = filters.Origin
 	opts.Query, opts.Status, opts.Level, opts.Source, opts.RouteKey, opts.FromMS, opts.ToMS = strings.TrimSpace(filters.Query), filters.Status, filters.Level, filters.Source, filters.RouteKey, filters.FromMS, filters.ToMS
 	return s.store.Messages(ctx, opts)
 }
@@ -274,6 +295,25 @@ func (s *Service) AuditLogs(ctx context.Context, cursor string, limit int, filte
 	opts.Actor, opts.Action, opts.Resource, opts.FromMS, opts.ToMS = filters.Actor, filters.Action, filters.Resource, filters.FromMS, filters.ToMS
 	return s.store.AuditLogs(ctx, opts)
 }
+
+// 按时间范围短暂缓存，避免多个控制台同时刷新时重复扫描投递记录。
+func (s *Service) Trends(ctx context.Context, history time.Duration) (Trends, error) {
+	s.trendsMu.Lock()
+	defer s.trendsMu.Unlock()
+	now := s.clock.Now()
+	if cached, ok := s.trends[history]; ok && now.UnixMilli() < cached.ToMS+5000 {
+		return cached, nil
+	}
+	result, err := s.store.Trends(ctx, now, history)
+	if err == nil {
+		if s.trends == nil {
+			s.trends = make(map[time.Duration]Trends)
+		}
+		s.trends[history] = result
+	}
+	return result, err
+}
+
 func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) {
 	s.dashboardMu.Lock()
 	defer s.dashboardMu.Unlock()

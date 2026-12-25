@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
 import {
   DatabaseBackup,
@@ -71,6 +72,7 @@ export function SettingsPage() {
   const [activeSection, setActiveSection] =
     React.useState<string>("retention-settings");
 
+  const { dirty, markSaved } = useUnsavedChanges(model !== null, model);
   const initialInnerTLS = React.useRef(true);
   const initialRetryRef = React.useRef("");
 
@@ -113,6 +115,26 @@ export function SettingsPage() {
     }
   }, [loading]);
 
+  React.useEffect(() => {
+    if (loading) return;
+    const updateSection = () => {
+      const current = SECTIONS.filter(
+        ({ id }) =>
+          (document.getElementById(id)?.getBoundingClientRect().top ??
+            Infinity) <= 135,
+      ).at(-1);
+      const end =
+        window.innerHeight + window.scrollY >=
+        document.documentElement.scrollHeight - 2;
+      setActiveSection(
+        end ? "maintenance-settings" : (current?.id ?? "retention-settings"),
+      );
+    };
+    updateSection();
+    window.addEventListener("scroll", updateSection, { passive: true });
+    return () => window.removeEventListener("scroll", updateSection);
+  }, [loading]);
+
   const updateModel = (patch: Partial<SettingsData>) => {
     setModel((prev) => (prev ? { ...prev, ...patch } : prev));
   };
@@ -125,7 +147,7 @@ export function SettingsPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!model) return;
+    if (!model || !dirty || busy) return;
     const expose = initialInnerTLS.current && !model.push_wss_inner_tls;
     if (
       expose &&
@@ -155,6 +177,7 @@ export function SettingsPage() {
         expose ? { ...model, confirm_wss_proxy_access: true } : model,
       );
       initialInnerTLS.current = updated.push_wss_inner_tls;
+      markSaved(updated);
       setModel(updated);
       initialRetryRef.current = JSON.stringify(updated.retry_policy);
       toast.success("系统设置已保存");
@@ -200,19 +223,10 @@ export function SettingsPage() {
   };
 
   return (
-    <section className="space-y-6 pb-20">
+    <section className="nr-settings space-y-4 pb-20">
       <PageHeader
-        eyebrow="系统 / 系统设置"
         title="系统设置"
         description="配置数据保留周期、登录安全、存储配额、全局重试与熔断策略。"
-        actions={
-          model && (
-            <Button type="submit" form="system-settings-form" disabled={busy}>
-              {busy ? <Loader2 className="animate-spin" /> : <Save />}
-              {busy ? "保存中..." : "保存设置"}
-            </Button>
-          )
-        }
       />
 
       <ErrorAlert message={error} />
@@ -225,6 +239,24 @@ export function SettingsPage() {
         </div>
       ) : model ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[210px_minmax(0,1fr)]">
+          <div className="sticky top-13 z-20 bg-background py-2 lg:hidden">
+            <select
+              aria-label="跳转设置分区"
+              className="h-10 w-full rounded-md border bg-card px-3 text-sm"
+              value={activeSection}
+              onChange={(e) => {
+                const id = e.target.value;
+                setActiveSection(id);
+                document.getElementById(id)?.scrollIntoView();
+              }}
+            >
+              {SECTIONS.map(({ id, label }) => (
+                <option value={id} key={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
           {/* Sticky left index */}
           <aside className="hidden lg:block">
             <nav
@@ -258,14 +290,17 @@ export function SettingsPage() {
             </nav>
           </aside>
 
-          <div className="max-w-5xl space-y-5">
+          <div className="min-w-0 max-w-5xl space-y-5">
             <form
               id="system-settings-form"
               onSubmit={handleSave}
               className="space-y-5"
             >
               {/* Retention */}
-              <Card id="retention-settings" className="scroll-mt-20">
+              <Card
+                id="retention-settings"
+                className="scroll-mt-30 lg:scroll-mt-20"
+              >
                 <CardHeader>
                   <CardTitle>保留策略</CardTitle>
                   <CardDescription>
@@ -355,7 +390,10 @@ export function SettingsPage() {
               </Card>
 
               {/* Login Security */}
-              <Card id="login-security-settings" className="scroll-mt-20">
+              <Card
+                id="login-security-settings"
+                className="scroll-mt-30 lg:scroll-mt-20"
+              >
                 <CardHeader>
                   <CardTitle>登录安全</CardTitle>
                   <CardDescription>
@@ -447,7 +485,10 @@ export function SettingsPage() {
               </Card>
 
               {/* Capacity */}
-              <Card id="capacity-settings" className="scroll-mt-20">
+              <Card
+                id="capacity-settings"
+                className="scroll-mt-30 lg:scroll-mt-20"
+              >
                 <CardHeader>
                   <CardTitle>队列与存储</CardTitle>
                   <CardDescription>
@@ -545,7 +586,10 @@ export function SettingsPage() {
               </Card>
 
               {/* Retry & Circuit Breaker */}
-              <Card id="retry-settings" className="scroll-mt-20">
+              <Card
+                id="retry-settings"
+                className="scroll-mt-30 lg:scroll-mt-20"
+              >
                 <CardHeader>
                   <CardTitle>重试与熔断</CardTitle>
                   <CardDescription>
@@ -959,7 +1003,7 @@ export function SettingsPage() {
                 </CardContent>
               </Card>
 
-              <Card id="push-settings" className="scroll-mt-20">
+              <Card id="push-settings" className="scroll-mt-30 lg:scroll-mt-20">
                 <CardHeader>
                   <CardTitle>服务端推送端口</CardTitle>
                   <CardDescription>
@@ -1163,20 +1207,14 @@ export function SettingsPage() {
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     关闭推送会断开连接并保留绑定。重新连接后自动补发有效期内的消息。
                   </p>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                  >
-                    {busy ? <Loader2 className="animate-spin" /> : <Save />}
-                    保存系统设置
-                  </Button>
                 </CardContent>
               </Card>
 
               {/* Runtime */}
-              <Card id="runtime-settings" className="scroll-mt-20">
+              <Card
+                id="runtime-settings"
+                className="scroll-mt-30 lg:scroll-mt-20"
+              >
                 <CardHeader>
                   <CardTitle>运行环境</CardTitle>
                   <CardDescription>
@@ -1245,7 +1283,10 @@ export function SettingsPage() {
             </form>
 
             {/* Maintenance & Backups */}
-            <Card id="maintenance-settings" className="scroll-mt-20">
+            <Card
+              id="maintenance-settings"
+              className="scroll-mt-30 lg:scroll-mt-20"
+            >
               <CardHeader>
                 <CardTitle>维护与备份</CardTitle>
                 <CardDescription>
@@ -1322,6 +1363,21 @@ export function SettingsPage() {
         </div>
       ) : null}
 
+      {model && (
+        <div className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-end gap-3 border-t bg-card/95 px-4 py-3 text-xs backdrop-blur-sm lg:left-[var(--sidebar-width)] lg:px-8">
+          <span className="text-muted-foreground" role="status">
+            {dirty ? "有未保存的修改" : "设置已同步"}
+          </span>
+          <Button
+            type="submit"
+            form="system-settings-form"
+            disabled={busy || !dirty}
+          >
+            {busy ? <Loader2 className="animate-spin" /> : <Save />}
+            {busy ? "保存中…" : "保存设置"}
+          </Button>
+        </div>
+      )}
       {/* Re-auth dialog */}
       <Dialog
         open={Boolean(pendingOp)}

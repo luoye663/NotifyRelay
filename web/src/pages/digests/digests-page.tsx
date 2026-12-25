@@ -1,5 +1,7 @@
+import { useRecordDetail } from "@/hooks/use-live-records";
+import { RecordID } from "@/components/shared/record-id";
 import * as React from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Boxes } from "lucide-react";
 import { toast } from "sonner";
 import { digestAPI, type DigestBucket } from "@/api/tokens-deliveries-digests";
@@ -32,101 +34,79 @@ export function DigestsPage() {
   const status = VALID_STATUSES.includes(rawStatus) ? rawStatus : "";
 
   const [items, setItems] = React.useState<DigestBucket[]>([]);
-  const [selected, setSelected] = React.useState<DigestBucket | null>(null);
+  const {
+    selected,
+    detailLoading,
+    detailError,
+    detailId,
+    openDetail,
+    closeDetail,
+    fetchDetail,
+  } = useRecordDetail("摘要桶", digestAPI.get);
   const [busy, setBusy] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
-  const [detailLoading, setDetailLoading] = React.useState(false);
   const [error, setError] = React.useState("");
-  const [detailError, setDetailError] = React.useState("");
 
   const listControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
-  const detailControllerRef = React.useRef<AbortController | undefined>(
-    undefined,
+  const load = React.useCallback(
+    async (silent = false) => {
+      listControllerRef.current?.abort();
+      const controller = new AbortController();
+      listControllerRef.current = controller;
+      try {
+        const result = await digestAPI.list(status, controller.signal, silent);
+        if (controller.signal.aborted) return;
+        setItems(result.items);
+        setError("");
+      } catch (reason) {
+        if (controller.signal.aborted) return;
+        setError(reason instanceof Error ? reason.message : "无法加载摘要桶");
+      } finally {
+        if (listControllerRef.current === controller) {
+          listControllerRef.current = undefined;
+          setLoading(false);
+        }
+      }
+    },
+    [status],
   );
 
-  const load = React.useCallback(async () => {
-    listControllerRef.current?.abort();
-    const controller = new AbortController();
-    listControllerRef.current = controller;
-    try {
-      const result = await digestAPI.list(status, controller.signal);
-      if (controller.signal.aborted) return;
-      setItems(result.items);
-      setError("");
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      setError(reason instanceof Error ? reason.message : "无法加载摘要桶");
-    } finally {
-      if (listControllerRef.current === controller) {
-        listControllerRef.current = undefined;
-      }
-      setLoading(false);
-    }
-  }, [status]);
+  React.useEffect(() => {
+    setLoading(true);
+    void load();
+    return () => listControllerRef.current?.abort();
+  }, [load]);
 
+  // 摘要窗口会在没有投递事件时变化，列表和打开的样本需要一起更新。
   React.useEffect(() => {
     let active = true;
     let timer = 0;
-
     const schedule = () => {
       window.clearTimeout(timer);
-      if (!active || document.hidden) return;
-      timer = window.setTimeout(async () => {
-        if (!active || document.hidden) return;
-        await load();
-        schedule();
-      }, 3000);
+      if (active && !document.hidden) timer = window.setTimeout(tick, 3000);
     };
-
-    const onVisibility = () => {
-      if (document.hidden) window.clearTimeout(timer);
-      else if (active) void load().then(schedule);
+    const tick = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden)
+        void Promise.all([load(true), fetchDetail(true)]).then(schedule);
     };
-
-    document.addEventListener("visibilitychange", onVisibility);
-    void load().then(schedule);
-
+    schedule();
+    document.addEventListener("visibilitychange", tick);
     return () => {
       active = false;
       window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-      listControllerRef.current?.abort();
-      detailControllerRef.current?.abort();
+      document.removeEventListener("visibilitychange", tick);
     };
-  }, [load]);
+  }, [load, fetchDetail]);
 
   const setStatusFilter = (next: string) => {
     const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("detail");
     if (next) nextParams.set("digest_status", next);
     else nextParams.delete("digest_status");
-    setSelected(null);
     setSearchParams(nextParams, { replace: true });
-  };
-
-  const inspect = async (item: DigestBucket) => {
-    detailControllerRef.current?.abort();
-    const controller = new AbortController();
-    detailControllerRef.current = controller;
-    setDetailError("");
-    setSelected(item);
-    setDetailLoading(true);
-    try {
-      const detail = await digestAPI.get(item.id, controller.signal);
-      if (controller.signal.aborted) return;
-      setSelected(detail);
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      setDetailError(
-        reason instanceof Error ? reason.message : "无法加载摘要桶详情",
-      );
-    } finally {
-      if (detailControllerRef.current === controller) {
-        detailControllerRef.current = undefined;
-        setDetailLoading(false);
-      }
-    }
   };
 
   const runAction = async (item: DigestBucket, action: "close" | "retry") => {
@@ -143,7 +123,7 @@ export function DigestsPage() {
     try {
       await digestAPI.action(item.id, action);
       toast.success(action === "close" ? "摘要桶已关闭" : "已触发重试");
-      setSelected(null);
+      closeDetail();
       await load();
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "摘要操作失败");
@@ -155,7 +135,6 @@ export function DigestsPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="运行记录 / 摘要桶"
         title="摘要桶"
         description="查看聚合窗口、压缩计数以及被省略的样本消息。"
       />
@@ -200,14 +179,25 @@ export function DigestsPage() {
           description="当路由目标配置为摘要投递模式后，聚合桶会显示在这里。"
         />
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+        <div className="nr-list nr-digests">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
               <tr>
-                <th className="px-4 py-2.5 font-medium">聚合键与窗口</th>
-                <th className="px-4 py-2.5 font-medium">状态</th>
-                <th className="px-4 py-2.5 font-medium">总数 / 样本 / 省略</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                <th data-cell="headline" className="px-4 py-2.5 font-medium">
+                  聚合键与窗口
+                </th>
+                <th data-cell="state" className="px-4 py-2.5 font-medium">
+                  状态
+                </th>
+                <th data-cell="counts" className="px-4 py-2.5 font-medium">
+                  总数 / 样本 / 省略
+                </th>
+                <th
+                  data-cell="actions"
+                  className="px-4 py-2.5 text-right font-medium"
+                >
+                  操作
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -215,20 +205,26 @@ export function DigestsPage() {
                 <tr
                   key={item.id}
                   tabIndex={0}
-                  onClick={() => void inspect(item)}
+                  onClick={() => openDetail(item)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
+                    if (
+                      e.currentTarget === e.target &&
+                      (e.key === "Enter" || e.key === " ")
+                    ) {
                       e.preventDefault();
-                      void inspect(item);
+                      openDetail(item);
                     }
                   }}
                   className="cursor-pointer transition-colors hover:bg-gray-50 focus-visible:bg-indigo-50/60 focus-visible:outline-none dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045] dark:focus-visible:bg-blue-500/[0.06]"
                 >
-                  <td className="px-4 py-3">
+                  <td data-cell="headline" className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
                       <HealthDot status={item.status} />
                       <div className="min-w-0">
-                        <p className="truncate font-mono text-xs font-semibold text-foreground">
+                        <p
+                          title={item.aggregation_key}
+                          className="truncate font-mono text-xs font-semibold text-foreground"
+                        >
                           {item.aggregation_key}
                         </p>
                         <p className="mt-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -238,14 +234,18 @@ export function DigestsPage() {
                       </div>
                     </div>
                   </td>
-                  <td className="px-4 py-3">
+                  <td data-cell="state" className="px-4 py-3">
                     <StatusBadge status={item.status} />
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-foreground tabular-nums">
+                  <td
+                    data-cell="counts"
+                    className="px-4 py-3 font-mono text-xs text-foreground tabular-nums"
+                  >
                     {item.item_count} / {item.stored_count} /{" "}
                     {item.dropped_count}
                   </td>
                   <td
+                    data-cell="actions"
                     className="px-4 py-3 text-right"
                     onClick={(e) => e.stopPropagation()}
                   >
@@ -280,16 +280,13 @@ export function DigestsPage() {
       )}
 
       <Dialog
-        open={Boolean(selected)}
+        open={Boolean(selected) || (!!detailId && detailLoading)}
         onOpenChange={(open) => {
-          if (!open) {
-            detailControllerRef.current?.abort();
-            setDetailLoading(false);
-            setSelected(null);
-          }
+          if (!open) closeDetail();
         }}
       >
         <DialogContent className="max-w-2xl">
+          {!selected && <DialogTitle>正在加载摘要详情…</DialogTitle>}
           {selected && (
             <>
               <DialogHeader>
@@ -299,13 +296,11 @@ export function DigestsPage() {
                 <DialogTitle className="font-mono">
                   {selected.aggregation_key}
                 </DialogTitle>
-                <code className="text-xs text-muted-foreground">
-                  {selected.id}
-                </code>
+                <RecordID value={selected.id} />
               </DialogHeader>
 
               <div className="mt-3 space-y-4">
-                <ErrorAlert message={selected.last_error} />
+                <ErrorAlert message={detailError || selected.last_error} />
 
                 <dl className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border bg-muted/30">
                   <div className="px-3 py-2.5 text-center">
@@ -331,9 +326,12 @@ export function DigestsPage() {
                 {selected.output_delivery_id && (
                   <p className="text-xs text-muted-foreground">
                     输出投递：
-                    <code className="text-foreground">
+                    <Link
+                      className="text-primary underline"
+                      to={`/deliveries?detail=${encodeURIComponent(selected.output_delivery_id)}`}
+                    >
                       {selected.output_delivery_id}
-                    </code>
+                    </Link>
                   </p>
                 )}
 
@@ -347,9 +345,12 @@ export function DigestsPage() {
                     <ol className="divide-y divide-border rounded-lg border border-border">
                       {selected.items.map((sample) => (
                         <li key={sample.id} className="space-y-1 px-3.5 py-2.5">
-                          <p className="text-xs font-medium text-foreground">
+                          <Link
+                            className="text-xs font-medium text-primary hover:underline"
+                            to={`/messages?detail=${encodeURIComponent(sample.id)}`}
+                          >
                             {sample.title || "(无标题)"}
-                          </p>
+                          </Link>
                           <p className="text-xs whitespace-pre-wrap text-muted-foreground">
                             {sample.content}
                           </p>

@@ -1,5 +1,10 @@
 import * as React from "react";
-import { BrowserRouter, Route, Routes } from "react-router";
+import {
+  createBrowserRouter,
+  createRoutesFromElements,
+  Route,
+  RouterProvider,
+} from "react-router";
 import { Loader2 } from "lucide-react";
 import { AuthProvider, useAuth } from "@/contexts/auth";
 import { ConfirmProvider } from "@/contexts/confirm";
@@ -8,6 +13,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { AdminLayout } from "@/layouts/admin-layout";
 import { AuditPage } from "@/pages/audit/audit-page";
+import { AccountPage } from "@/pages/auth/account-page";
 import { AuthShell } from "@/pages/auth/auth-shell";
 import { LoginPage } from "@/pages/auth/login-page";
 import { SetupPage } from "@/pages/auth/setup-page";
@@ -21,7 +27,9 @@ import { NotFoundPage } from "@/pages/not-found-page";
 import { RoutesPage } from "@/pages/routes/routes-page";
 import { SettingsPage } from "@/pages/settings/settings-page";
 import { TemplatesPage } from "@/pages/templates/templates-page";
-import { TokensPage } from "@/pages/tokens/tokens-page";
+const TokensPage = React.lazy(async () => ({
+  default: (await import("@/pages/tokens/tokens-page")).TokensPage,
+}));
 
 function AppGate() {
   const auth = useAuth();
@@ -79,34 +87,32 @@ function AppGate() {
     );
   }
 
-  return (
-    <BrowserRouter useTransitions={false}>
-      <Routes>
-        <Route element={<AdminLayout />}>
-          <Route index element={<DashboardPage />} />
-          <Route path="devices" element={<DevicesPage />} />
-          <Route path="channels" element={<ChannelsPage />} />
-          <Route path="templates" element={<TemplatesPage />} />
-          <Route path="routes" element={<RoutesPage />} />
-          <Route path="tokens" element={<TokensPage />} />
-          <Route path="messages" element={<MessagesPage />} />
-          <Route
-            path="deliveries"
-            element={<DeliveriesPage initialMode="all" />}
-          />
-          <Route
-            path="dead-letters"
-            element={<DeliveriesPage initialMode="dead" />}
-          />
-          <Route path="digests" element={<DigestsPage />} />
-          <Route path="settings" element={<SettingsPage />} />
-          <Route path="audit" element={<AuditPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
-  );
+  return <RouterProvider router={router} useTransitions={false} />;
 }
+
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <Route element={<AdminLayout />}>
+      <Route index element={<DashboardPage />} />
+      <Route path="account" element={<AccountPage />} />
+      <Route path="devices" element={<DevicesPage />} />
+      <Route path="channels" element={<ChannelsPage />} />
+      <Route path="templates" element={<TemplatesPage />} />
+      <Route path="routes" element={<RoutesPage />} />
+      <Route path="tokens" element={<TokensPage />} />
+      <Route path="messages" element={<MessagesPage />} />
+      <Route path="deliveries" element={<DeliveriesPage initialMode="all" />} />
+      <Route
+        path="dead-letters"
+        element={<DeliveriesPage initialMode="dead" />}
+      />
+      <Route path="digests" element={<DigestsPage />} />
+      <Route path="settings" element={<SettingsPage />} />
+      <Route path="audit" element={<AuditPage />} />
+      <Route path="*" element={<NotFoundPage />} />
+    </Route>,
+  ),
+);
 
 export function App() {
   return (

@@ -273,6 +273,38 @@ func testHandlerWithSecurity(t *testing.T, config Config) http.Handler {
 	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService}).Routes()))
 }
 
+func TestDashboardTrendRanges(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	created := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, "127.0.0.1:1234", nil)
+	if created.Code != http.StatusCreated {
+		t.Fatal(created.Code)
+	}
+	headers := map[string]string{"Cookie": created.Result().Cookies()[0].String()}
+	for _, tc := range []struct {
+		query    string
+		duration time.Duration
+		count    int
+	}{
+		{"", 24 * time.Hour, 12},
+		{"?range=1h", time.Hour, 12},
+		{"?range=6h", 6 * time.Hour, 12},
+		{"?range=7d", 7 * 24 * time.Hour, 14},
+	} {
+		res := request(handler, http.MethodGet, "/dashboard/trends"+tc.query, "", "127.0.0.1:1234", headers)
+		var body struct {
+			Data management.Trends `json:"data"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != http.StatusOK || len(body.Data.Buckets) != tc.count || body.Data.ToMS-body.Data.FromMS+1 != tc.duration.Milliseconds() {
+			t.Fatalf("trends %s: %d %s", tc.query, res.Code, res.Body.String())
+		}
+	}
+	for _, path := range []string{"/dashboard/trends?range=invalid", "/messages?origin=invalid"} {
+		if res := request(handler, http.MethodGet, path, "", "127.0.0.1:1234", headers); res.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s status = %d", path, res.Code)
+		}
+	}
+}
+
 func TestProviderTypesRequireSession(t *testing.T) {
 	handler := testHandler(t, Config{BindLoopback: true})
 	unauthorized := request(handler, http.MethodGet, "/provider-types", "", "127.0.0.1:1234", nil)

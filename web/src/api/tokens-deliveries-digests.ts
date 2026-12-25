@@ -193,20 +193,23 @@ export const deliveryAPI = {
       },
     ),
   get: (id: string, signal?: AbortSignal, silent = false) =>
-    apiRequest<Delivery>(`/deliveries/${id}`, {
+    apiRequest<Delivery>(`/deliveries/${encodeURIComponent(id)}`, {
       ...(signal ? { signal } : {}),
       silent,
     }),
   action: (id: string, action: "retry-now" | "replay" | "cancel") =>
-    apiRequest<Record<string, unknown>>(`/deliveries/${id}/${action}`, {
+    apiRequest<{ delivery_id?: string }>(`/deliveries/${id}/${action}`, {
       method: "POST",
       body: "{}",
     }),
   batch: (ids: string[], action: "replay" | "cancel") =>
-    apiRequest<Record<string, unknown>>(`/dead-letters/${action}-batch`, {
-      method: "POST",
-      body: JSON.stringify({ ids }),
-    }),
+    apiRequest<{ delivery_ids: string[]; count: number }>(
+      `/dead-letters/${action}-batch`,
+      {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      },
+    ),
 };
 
 export interface DigestSample {
@@ -245,24 +248,21 @@ export interface DigestDashboard {
 }
 
 export const digestAPI = {
-  list: (status = "", signal?: AbortSignal) =>
+  list: (status = "", signal?: AbortSignal, silent = false) =>
     apiRequest<{ items: DigestBucket[] }>(
       `/digest-buckets${status ? `?status=${encodeURIComponent(status)}` : ""}`,
-      signal ? { signal } : undefined,
+      { signal, silent },
     ),
-  get: (id: string, signal?: AbortSignal) =>
-    apiRequest<DigestBucket>(
-      `/digest-buckets/${id}`,
-      signal ? { signal } : undefined,
-    ),
+  get: (id: string, signal?: AbortSignal, silent = false) =>
+    apiRequest<DigestBucket>(`/digest-buckets/${encodeURIComponent(id)}`, {
+      signal,
+      silent,
+    }),
   action: (id: string, action: "close" | "retry") =>
     apiRequest<Record<string, boolean>>(`/digest-buckets/${id}/${action}`, {
       method: "POST",
       body: "{}",
     }),
-  dashboard: (signal?: AbortSignal) =>
-    apiRequest<DigestDashboard>(
-      "/dashboard/digests",
-      signal ? { signal } : undefined,
-    ),
+  dashboard: (signal?: AbortSignal, silent = false) =>
+    apiRequest<DigestDashboard>("/dashboard/digests", { signal, silent }),
 };

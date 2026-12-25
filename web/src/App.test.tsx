@@ -5,12 +5,20 @@ import {
   describeRatePerSecond,
   displayStatus,
   formatBytes,
+  formatRatio,
   formatRatePerSecond,
   shortRateInterval,
   statusTone,
 } from "./lib/format";
 
 describe("format utilities", () => {
+  it("无结果和极低失败率不会显示成全部成功", () => {
+    expect(formatRatio(0, 0)).toBe("—");
+    expect(formatRatio(1, 10000)).toBe("<1%");
+    expect(formatRatio(9999, 10000)).toBe(">99%");
+    expect(formatRatio(10, 10)).toBe("100%");
+  });
+
   it("formats byte sizes with tabular precision", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1024)).toBe("1.0 KiB");

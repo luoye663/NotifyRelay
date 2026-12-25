@@ -7,6 +7,15 @@ export function formatDate(value?: string | number | null) {
   return value ? dateFormatter.format(new Date(value)) : "-";
 }
 
+// 保留非零的长尾，接近全量时避免四舍五入掩盖失败。
+export function formatRatio(value: number, total: number) {
+  if (!total) return "—";
+  const percent = (value * 100) / total;
+  if (percent > 0 && percent < 1) return "<1%";
+  if (percent > 99 && percent < 100) return ">99%";
+  return Number(percent.toFixed(1)) + "%";
+}
+
 export function formatBytes(value: number) {
   if (value < 1024) return `${value} B`;
   const units = ["KiB", "MiB", "GiB", "TiB"];
@@ -34,6 +43,16 @@ export function millisFromDatetimeLocal(value: string) {
 }
 
 const statusLabels: Record<string, string> = {
+  external: "外部 API",
+  internal: "系统内部",
+  backlog: "待处理",
+  succeeded_or_dead: "成功或死信",
+  admin: "管理员",
+  system: "系统",
+  api_token: "API 令牌",
+  running: "投递中",
+  permanent_failure: "永久失败",
+  abandoned: "已中断",
   accepted: "已接收",
   aggregated: "已汇总",
   cancelled: "已取消",
@@ -87,6 +106,8 @@ export function statusTone(value: string): SemanticTone {
     case "expired":
     case "no_route":
       return "warning";
+    case "permanent_failure":
+    case "abandoned":
     case "error":
     case "failed":
     case "dead":

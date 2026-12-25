@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
 import { useSearchParams } from "react-router";
 import {
@@ -13,6 +14,7 @@ import {
   Send,
 } from "lucide-react";
 import { ChannelID } from "@/components/shared/channel-id";
+import { ChannelHealthDialog } from "./channel-health-dialog";
 import { DeviceDialog } from "./device-dialog";
 import { toast } from "sonner";
 import {
@@ -71,6 +73,15 @@ import { HealthDot, LifecycleBadge } from "@/components/shared/status-badge";
 export function ChannelsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const confirm = useConfirm();
+  const detailId = searchParams.get("detail");
+  const [test, setTest] = React.useState<{ channel: string; id: string }>();
+  const showHealth = (channel: string, id?: string) => {
+    setTest(id ? { channel, id } : undefined);
+    const next = new URLSearchParams(searchParams);
+    if (channel) next.set("detail", channel);
+    else next.delete("detail");
+    setSearchParams(next, { replace: true });
+  };
   const [device, setDevice] = React.useState<Channel>();
 
   const [providers, setProviders] = React.useState<ProviderDefinition[]>([]);
@@ -124,6 +135,19 @@ export function ChannelsPage() {
   const disableControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
+
+  const { canDiscard } = useUnsavedChanges(mode === "form", {
+    name,
+    shortID,
+    selectedType,
+    config,
+    clearSecretKeys,
+    ratePerSecond,
+    burst,
+    maxConcurrency,
+    timeoutMS,
+    maxAttempts,
+  });
 
   const selectedProvider = React.useMemo(
     () => providers.find((item) => item.type === selectedType),
@@ -203,7 +227,10 @@ export function ChannelsPage() {
         return (
           (!appliedProvider || item.provider_type === appliedProvider) &&
           (!appliedState || state === appliedState) &&
-          (!appliedHealth || item.health.status === appliedHealth)
+          (!appliedHealth ||
+            (appliedHealth === "blocked"
+              ? Date.parse(item.health.blocked_until ?? "") > Date.now()
+              : item.health.status === appliedHealth))
         );
       }),
     [channels, appliedProvider, appliedState, appliedHealth],
@@ -248,7 +275,17 @@ export function ChannelsPage() {
     setMaxConcurrency(item.max_concurrency);
     setTimeoutMS(item.timeout_ms);
     setMaxAttempts(item.max_attempts);
-    setConfig({ ...item.config });
+    // 提前补齐表单默认值，避免打开旧配置时触发未保存提醒。
+    const fields =
+      providers
+        .find((p) => p.type === item.provider_type)
+        ?.form.sections.flatMap((section) => section.fields) ?? [];
+    const defaults = Object.fromEntries(
+      fields
+        .filter((f) => f.default !== undefined)
+        .map((f) => [f.key, f.default]),
+    );
+    setConfig({ ...defaults, ...item.config });
     setClearSecretKeys([]);
     setError("");
     setMode("form");
@@ -395,14 +432,16 @@ export function ChannelsPage() {
     setError("");
     try {
       const result = await channelAPI.action(item.id, action);
+      if (action === "test" && typeof result.delivery_id === "string") {
+        showHealth(item.id, result.delivery_id);
+        return;
+      }
       toast.success(
-        action === "test"
-          ? `测试任务已进入队列：${String(result.delivery_id)}`
-          : action === "clone"
-            ? "通道已克隆"
-            : action === "archive"
-              ? "通道已归档"
-              : "通道已启用",
+        action === "clone"
+          ? "通道已克隆"
+          : action === "archive"
+            ? "通道已归档"
+            : "通道已启用",
       );
       await reloadChannels();
     } catch (reason) {
@@ -417,7 +456,6 @@ export function ChannelsPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="编排 / 通知通道"
         title={mode === "list" ? "通知通道" : editing ? "编辑通道" : "新建通道"}
         description={
           mode === "list"
@@ -431,7 +469,12 @@ export function ChannelsPage() {
               新建通道
             </Button>
           ) : (
-            <Button variant="outline" onClick={() => setMode("list")}>
+            <Button
+              variant="outline"
+              onClick={async () => {
+                if (await canDiscard()) setMode("list");
+              }}
+            >
               <ArrowLeft />
               返回列表
             </Button>
@@ -490,6 +533,7 @@ export function ChannelsPage() {
                 <option value="healthy">正常</option>
                 <option value="degraded">降级</option>
                 <option value="error">异常</option>
+                <option value="blocked">暂停投递</option>
               </NativeSelect>
             </div>
             <div className="flex items-center gap-2">
@@ -536,16 +580,44 @@ export function ChannelsPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
-              <table className="w-full min-w-[760px] text-left text-sm">
+            <div className="nr-list nr-channels">
+              <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-muted/65 text-xs font-medium text-muted-foreground">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">通道名称与 ID</th>
-                    <th className="w-44 px-4 py-2.5 font-medium">服务提供方</th>
-                    <th className="w-28 px-4 py-2.5 font-medium">状态</th>
-                    <th className="w-28 px-4 py-2.5 font-medium">健康</th>
-                    <th className="w-40 px-4 py-2.5 font-medium">发送速率</th>
-                    <th className="w-60 px-4 py-2.5 text-right font-medium">
+                    <th
+                      data-cell="headline"
+                      className="px-4 py-2.5 font-medium"
+                    >
+                      通道名称与 ID
+                    </th>
+                    <th
+                      data-cell="provider"
+                      className="w-44 px-4 py-2.5 font-medium"
+                    >
+                      服务提供方
+                    </th>
+                    <th
+                      data-cell="state"
+                      className="w-28 px-4 py-2.5 font-medium"
+                    >
+                      状态
+                    </th>
+                    <th
+                      data-cell="health"
+                      className="w-28 px-4 py-2.5 font-medium"
+                    >
+                      健康
+                    </th>
+                    <th
+                      data-cell="rate"
+                      className="w-40 px-4 py-2.5 font-medium"
+                    >
+                      发送速率
+                    </th>
+                    <th
+                      data-cell="actions"
+                      className="w-60 px-4 py-2.5 text-right font-medium"
+                    >
                       操作
                     </th>
                   </tr>
@@ -573,6 +645,7 @@ export function ChannelsPage() {
                         )}
                       >
                         <td
+                          data-cell="headline"
                           className={cn(
                             "px-4 py-3.5 dark:border-l-[3px]",
                             archived
@@ -582,8 +655,11 @@ export function ChannelsPage() {
                                 : "dark:border-l-amber-500/75",
                           )}
                         >
-                          <div className="flex min-w-72 items-baseline gap-2">
-                            <p className="truncate font-medium text-foreground">
+                          <div className="flex min-w-0 items-baseline gap-2">
+                            <p
+                              title={item.name}
+                              className="truncate font-medium text-foreground"
+                            >
                               {item.name}
                             </p>
                             <span className="font-mono text-xs text-muted-foreground">
@@ -593,7 +669,7 @@ export function ChannelsPage() {
                           <ChannelID channel={item} />
                           {item.short_id && <ChannelID channel={item} system />}
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td data-cell="provider" className="px-4 py-3.5">
                           <p className="truncate text-xs font-medium text-foreground">
                             {providerLabel}
                           </p>
@@ -614,7 +690,10 @@ export function ChannelsPage() {
                               </p>
                             )}
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
+                        <td
+                          data-cell="state"
+                          className="px-4 py-3.5 whitespace-nowrap"
+                        >
                           <LifecycleBadge
                             state={lifecycle}
                             label={
@@ -626,13 +705,24 @@ export function ChannelsPage() {
                             }
                           />
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-2 text-xs text-foreground">
+                        <td
+                          data-cell="health"
+                          className="px-4 py-3.5 whitespace-nowrap"
+                        >
+                          <button
+                            type="button"
+                            aria-label={`查看 ${item.name} 的健康详情`}
+                            className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-xs text-foreground underline decoration-dotted underline-offset-4 hover:text-primary"
+                            onClick={() => showHealth(item.id)}
+                          >
                             <HealthDot status={item.health.status} />
                             <span>{displayStatus(item.health.status)}</span>
-                          </span>
+                          </button>
                         </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap tabular-nums">
+                        <td
+                          data-cell="rate"
+                          className="px-4 py-3.5 whitespace-nowrap tabular-nums"
+                        >
                           <p className="font-mono text-xs font-medium text-foreground">
                             {formatRatePerSecond(item.rate_per_second)}
                           </p>
@@ -642,7 +732,7 @@ export function ChannelsPage() {
                               : `突发 ${item.burst}`}
                           </p>
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td data-cell="actions" className="px-4 py-3.5">
                           <div className="flex items-center justify-end gap-2">
                             <Button
                               variant="outline"
@@ -900,7 +990,9 @@ export function ChannelsPage() {
               type="button"
               variant="outline"
               disabled={busy}
-              onClick={() => setMode("list")}
+              onClick={async () => {
+                if (await canDiscard()) setMode("list");
+              }}
             >
               取消
             </Button>
@@ -915,6 +1007,16 @@ export function ChannelsPage() {
         </form>
       )}
 
+      {detailId && (
+        <ChannelHealthDialog
+          key={detailId}
+          id={detailId}
+          channel={channels.find((item) => item.id === detailId)}
+          testId={test?.channel === detailId ? test.id : undefined}
+          onClose={() => showHealth("")}
+          reload={reloadChannels}
+        />
+      )}
       {device && (
         <DeviceDialog
           channel={device}

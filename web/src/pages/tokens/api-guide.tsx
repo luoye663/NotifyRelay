@@ -377,6 +377,7 @@ function ApiCallDialog({
   const [result, setResult] = React.useState<{
     status: number;
     statusText: string;
+    messageIds: string[];
     elapsed: number;
     headers: string;
     body: string;
@@ -594,13 +595,23 @@ function ApiCallDialog({
         .join("\n");
       const rawBody = await response.text();
       let pretty = rawBody || "(空响应)";
+      const messageIds = new Set<string>();
       try {
-        if (rawBody) pretty = JSON.stringify(JSON.parse(rawBody), null, 2);
+        const parsed = JSON.parse(rawBody);
+        pretty = JSON.stringify(parsed, null, 2);
+        if (response.ok) {
+          const data = parsed?.data;
+          for (const item of Array.isArray(data?.items) ? data.items : [data]) {
+            if (typeof item?.message_id === "string" && item.message_id)
+              messageIds.add(item.message_id);
+          }
+        }
       } catch {
         // keep raw
       }
       setResult({
         status: response.status,
+        messageIds: [...messageIds],
         statusText: response.statusText,
         elapsed: Math.round(performance.now() - started),
         headers: respHeaders || "(无可展示的响应头)",
@@ -1118,6 +1129,26 @@ function ApiCallDialog({
                   {copied === "response" ? <Check /> : <Copy />}
                 </Button>
               </div>
+              {result?.messageIds.map((id) => (
+                <div
+                  key={id}
+                  className="flex flex-wrap items-center gap-3 text-xs"
+                >
+                  <code className="break-all">{id}</code>
+                  <a
+                    className="text-primary hover:underline"
+                    href={`/messages?detail=${encodeURIComponent(id)}`}
+                  >
+                    消息详情
+                  </a>
+                  <a
+                    className="text-primary hover:underline"
+                    href={`/deliveries?message_id=${encodeURIComponent(id)}`}
+                  >
+                    关联投递
+                  </a>
+                </div>
+              ))}
               <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-100">
                 {responsePreview}
               </pre>
