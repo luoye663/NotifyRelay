@@ -4,16 +4,32 @@
 
 ## 业务令牌与权限
 
-在控制台创建令牌，通过 `Authorization: Bearer YOUR_TOKEN` 发送。下文假设已创建匹配 `operations` 的路由。令牌可以设置过期时间、速率、突发容量、默认路由键和无路由时的拒绝策略。
+在控制台创建令牌，通过 `Authorization: Bearer YOUR_TOKEN` 发送。路由示例假设已创建匹配 `operations` 的规则，单独直发无需配置路由。令牌可以设置过期时间、速率、突发容量、默认路由键和无路由时的拒绝策略。
 
 | 操作 | 所需权限 |
 |---|---|
 | 提交消息 | `messages:send` |
 | 查询当前令牌创建的消息 | `messages:read:self` |
-| 指定 `channel_ids` 直发 | 发送权限加 `messages:send:direct`，所有通道须在令牌白名单中 |
+| 指定 `channel_ids` 直发 | 发送权限加 `messages:send:direct`，所有指定通道须在令牌的直发允许列表中 |
 | 直发并同时应用路由 | 满足直发条件，再增加 `messages:send:routes-and-direct` 并设 `also_apply_routes: true` |
 
-`also_apply_routes` 也可通过查询参数传入。请求体与查询参数冲突时返回 `400`。
+## 选择投递方式
+
+在 **通知通道** 或 **访问令牌 → 允许直接投递的通道** 复制短 ID 或系统 ID。通道名称用于展示，可以重复或修改，不能用来寻址。在线调试时可按名称勾选通道，控制台会把对应 ID 填进 JSON。
+
+下面的示例假设手机通道的短 ID 是 `my-phone`，值班群由 `operations` 路由选中。使用 `POST /api/v1/messages` 和 `Content-Type: application/json` 提交。
+
+| 目标 | JSON 请求体 |
+|---|---|
+| 由路由选择值班群和模板 | `{"content":"告警","route_key":"operations"}` |
+| 仅直发到手机 | `{"content":"告警","channel_ids":["my-phone"]}` |
+| 直发给手机，同时通知值班群 | `{"content":"告警","channel_ids":["my-phone"],"route_key":"operations","also_apply_routes":true}` |
+
+- 省略 `channel_ids` 或传空数组时按路由投递。指定通道时默认跳过路由，即使设置了 `route_key`。授权同时应用路由后，仍须在请求里显式开启。
+- 直发允许列表只约束 `channel_ids`，路由可以选择列表外的目标。合并时同一通道和同一模板只保留一次，直发优先。模板不同可能产生多条通知。
+- 直发按服务提供方自动选择启用且未归档的模板，内置模板优先，同类按创建时间、模板 ID 升序选择。Fake 通道优先使用已有自定义模板，缺少时使用 Fake Text。若需固定模板或配置摘要，请使用路由。
+- 单条和批量 JSON 请求均支持直发。批量时在每条消息里分别设置。`also_apply_routes` 也可通过查询参数为整批指定，与任一消息的显式值冲突时返回 `400`。简化推送和纯文本接口只走路由。
+- 请求会先将短 ID 转为系统 ID 再去重。同一次幂等重试可以切换这两种写法，其他字段和通道顺序须保持一致。
 
 ## 单条消息
 
@@ -79,9 +95,11 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/messages/batch \
 
 | HTTP 状态 | 处理方法 |
 |---|---|
-| 400、415、422 | 按错误详情检查参数冲突、媒体类型与字段格式 |
-| 401、403 | 检查令牌、有效期、权限和通道白名单 |
-| 409 | 核对幂等键对应的原始请求 |
+| 400、415、其他 422 | 按错误详情检查参数冲突、媒体类型与字段格式 |
+| 401 | 检查令牌、启用状态和有效期 |
+| 403 | 检查 `error.details.required_scope` 提示的权限，或核对 `channel_ids` 中的每个 ID 是否有效且已获授权 |
+| 409 | 核对幂等键对应的原始请求。`CHANNEL_DISABLED` 或 `CHANNEL_ARCHIVED` 表示指定的通道不可用 |
+| 422 `DIRECT_TEMPLATE_UNAVAILABLE` | 为通道的服务提供方创建或启用消息模板 |
 | 429 | 查看 `X-RateLimit-Limit`、`X-RateLimit-Remaining` 和 `Retry-After`。若 `details.reason` 为 `burst_exceeded`，需拆分批次或调整突发容量 |
 | 503 | 检查服务就绪状态、积压和磁盘空间，按 `Retry-After` 退避 |
 
@@ -90,5 +108,15 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/messages/batch \
 ## 管理接口
 
 `/api/admin/v1` 使用同源会话 Cookie。写请求携带初始化或登录时取得的 `X-CSRF-Token`。敏感维护与备份操作还需要一次性 `X-Reauth-Token`。分页请求直接使用响应返回的游标。
+
+### 设置通道短 ID
+
+创建通道时可在 `POST /api/admin/v1/channels` 中填写 `short_id`，留空时直接使用系统生成的 `id`。在 `PUT /api/admin/v1/channels/{id}` 中传 `{"short_id":"ops-wecom"}` 可为已有通道设置或修改短 ID，传空字符串清除，省略则保留原值。列表与详情均返回这两个字段。
+
+短 ID 由 1–64 位英文字母、数字、横线和下划线组成，区分大小写。格式无效返回 `422`，与系统 ID 或其他通道保留的短 ID 冲突返回 `409 CHANNEL_SHORT_ID_TAKEN`。改名或清空后，旧短 ID 立即失效，仅原通道可以恢复使用。请同步更新使用旧短 ID 的脚本。克隆的通道会获得新的系统 ID，短 ID 留空。
+
+管理接口路径、路由目标和令牌的 `allowed_channel_ids` 都使用系统 ID。开启直发时允许列表需包含 1–500 个不同的未归档通道。变更短 ID 不影响这些关联。
+
+### 查看令牌
 
 查看可恢复的令牌时，向 `POST /api/admin/v1/api-tokens/unlock` 提交管理员密码，再将短期授权放入 `X-Token-Vault-Grant` 请求头，调用 `POST /api/admin/v1/api-tokens/{id}/reveal`。授权绑定当前会话，默认有效 120 秒，可通过 `POST /api/admin/v1/api-tokens/lock` 提前锁定。

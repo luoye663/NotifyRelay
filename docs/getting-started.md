@@ -16,7 +16,7 @@
 
 ## 2. 创建并测试通道
 
-在 **通知通道 → 新建通道** 中选择 **Fake**，结果设为 **成功**，命名为 `demo`。保存后点击 **测试**，在 **投递任务** 确认成功，再启用通道。
+在 **通知通道 → 新建通道** 中选择 **Fake**，结果设为 **成功**，命名为 `demo`，将可选的短 ID 设为 `demo-fake`。保存后点击 **测试**，在 **投递任务** 确认成功，再启用通道。
 
 ## 3. 配置消息模板（可选）
 
@@ -32,7 +32,7 @@
 
 ## 4. 配置路由规则
 
-进入 **路由规则 → 新建路由**，创建并启用一条规则，匹配 `route_key` 等于 `operations`，目标选择 `demo` 和内置文本模板，使用即时投递。
+进入 **路由规则 → 新建路由**，创建并启用一条规则，匹配 `route_key` 等于 `operations`，目标选择 `demo` 和内置模板 `Fake Text`，使用即时投递。
 
 1. **匹配条件** — 按「全部满足 / 任一满足 / 均不满足」组合条件，支持按 `route_key`、`level`、`source`、`title`、`content`、`tags` 和 `metadata` 匹配。
 2. **投递目标** — 选择上一步创建的通道和模板。若想合并高频告警，可将投递模式切换为 **摘要聚合（digest）**，设置聚合窗口与上限，后续可在 **摘要桶** 查看聚合状态。
@@ -44,8 +44,8 @@
 
 - 常规业务按路由推送保留 `messages:send` 即可。需要查询自己发出的消息状态时追加 `messages:read:self`。
 - 可设置默认路由键（例如 `operations`），调用方即可省略 `route_key`。
-- 勾选 **无匹配路由时拒绝请求**，便于联调时发现路由漏配。
-- 如需绕过路由直接指定通道，还需勾选 `messages:send:direct` 并配置通道白名单。同时应用路由时再增加 `messages:send:routes-and-direct`。
+- 勾选 **没有可投递目标时拒绝请求**，便于联调时发现路由漏配。
+- 如需直发，勾选 **允许通过 channel_ids 指定通道**，再勾选 `demo`。仅当直发时也要匹配路由，才需要开启下方高级选项，并在请求中传入 `also_apply_routes: true`。
 
 创建后保存令牌。对于支持查看的令牌，可在控制台使用管理员密码解锁后再次查看。也可以进入 **API 调用与调试** 在线发送请求。
 
@@ -68,6 +68,15 @@ curl --fail-with-body http://127.0.0.1:8080/api/v1/messages \
     "tags": ["env:prod", "service:api"],
     "metadata": { "service": "api", "region": "cn-east" }
   }'
+```
+
+若已授权直发，可用下面的请求跳过路由。将 `demo-fake` 替换为从通知通道列表复制的短 ID 或系统 ID。
+
+```bash
+curl --fail-with-body -i http://127.0.0.1:8080/api/v1/messages \
+  -H 'Authorization: Bearer YOUR_TOKEN' \
+  -H 'Content-Type: application/json' \
+  --data '{"content":"直发测试","channel_ids":["demo-fake"]}'
 ```
 
 收到 `202 Accepted` 后，记下响应中的消息 ID。使用相同的幂等键和相同请求内容重试会复用已有结果。发送新的告警时请更换幂等键。
