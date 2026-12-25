@@ -10,24 +10,34 @@
 
 ## 创建 Release
 
-在 GitHub **Actions → Release → Run workflow** 选择 `main`，填写版本号并启动。也可以使用已登录的 GitHub CLI，替换示例版本号。
+在 GitHub **Actions → Release → Run workflow** 选择 `main`，填写版本号，在 **Container image architecture** 选择镜像架构。
+
+| 选项 | 构建平台 | 镜像标签示例 |
+|---|---|---|
+| `both`（默认） | `linux/amd64` 和 `linux/arm64` | `1.2.3`、`latest` |
+| `amd64` | `linux/amd64` | `1.2.3-amd64`、`latest-amd64` |
+| `arm64` | `linux/arm64` | `1.2.3-arm64`、`latest-arm64` |
+
+单架构发布只更新带架构后缀的镜像标签，保留通用标签。架构选择只影响容器镜像，GitHub Release 的独立安装包仍为 Linux AMD64。同一版本需要两个架构时，选择 `both` 一次发布。
+
+也可以使用已登录的 GitHub CLI，替换示例版本号和架构。
 
 ```bash
-gh workflow run release.yml --ref main -f version=v1.2.3
+gh workflow run release.yml --ref main -f version=v1.2.3 -f architecture=both
 ```
 
-工作流校验本次运行的提交 SHA，构建 Linux amd64 静态二进制包和多架构容器。两项构建成功后，发布任务将压缩包与校验文件附加到 GitHub Release，并自动生成版本说明。
+工作流校验提交 SHA 后，在对应的原生 Runner 上构建镜像。AMD64 使用 `ubuntu-latest`，ARM64 使用 `ubuntu-24.04-arm`，选择 `both` 时两者并行构建。所选镜像全部推送到 GHCR 后，`image` 任务发布镜像清单。安装包和镜像任务均成功后，工作流将压缩包与校验文件附加到 GitHub Release，并自动生成版本说明。
 
 | 产物 | 检查项 |
 |---|---|
 | `notifyrelay_linux_amd64.tar.gz` | 含 `notifyd` 与 `notifyrelay.service`，`notifyd version` 显示目标版本、提交和 CGO 驱动 |
 | `SHA256SUMS` | 在下载目录执行 `sha256sum -c SHA256SUMS` |
-| `ghcr.io/luoye663/notifyrelay` | 含 `linux/amd64`、`linux/arm64`，检查完整版本、主次版本、主版本及 `latest` 标签 |
+| `ghcr.io/luoye663/notifyrelay` | 检查完整版本、主次版本、主版本及 `latest` 对应的标签，确认镜像平台与所选架构一致 |
 
 发布后从 [Releases](https://github.com/luoye663/NotifyRelay/releases) 下载并校验产物，按[部署指南](deployment.md)启动，检查 `/readyz` 并测试 Fake 通道。
 
 ## 失败处理
 
 - CI 未通过时，查看相同 SHA 的最新主分支运行。修复代码后在新提交上重新发起发布。
-- 短暂的网络或上传失败可在原运行选择 **Re-run failed jobs**。容器镜像可能已推送，应检查 GHCR 中的版本及 `latest` 标签。
+- 短暂的网络或上传失败可在原运行选择 **Re-run failed jobs**。容器镜像可能已推送，应检查 GHCR 中对应架构的标签。
 - 已有标签或草稿指向其他提交时，先核实目标版本。已发布的版本使用新版本号修复，保留原标签。

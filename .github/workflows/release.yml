@@ -1,5 +1,5 @@
 name: Release
-run-name: Release ${{ inputs.version }}
+run-name: Release ${{ inputs.version }} (${{ inputs.architecture }})
 
 on:
   workflow_dispatch:
@@ -8,6 +8,15 @@ on:
         description: Release version (vX.Y.Z)
         required: true
         type: string
+      architecture:
+        description: Container image architecture (both = amd64 + arm64, single arch adds a tag suffix)
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - amd64
+          - arm64
 
 concurrency:
   group: release
@@ -32,12 +41,16 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       build_time: ${{ steps.version.outputs.build_time }}
       target_sha: ${{ steps.version.outputs.target_sha }}
+      image_arches: ${{ steps.version.outputs.image_arches }}
+      image_tags: ${{ steps.meta.outputs.tags }}
+      image_labels: ${{ steps.meta.outputs.labels }}
     steps:
-      - name: Validate release tag
+      - name: Validate release inputs
         id: version
         shell: bash
         env:
           VERSION_INPUT: ${{ inputs.version }}
+          ARCHITECTURE: ${{ inputs.architecture }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
@@ -49,6 +62,12 @@ jobs:
             echo "Invalid release tag: $tag (expected vX.Y.Z)" >&2
             exit 1
           fi
+          case "$ARCHITECTURE" in
+            both) arches='["amd64","arm64"]' ;;
+            amd64|arm64) arches="[\"$ARCHITECTURE\"]" ;;
+            *) echo "Invalid image architecture: $ARCHITECTURE" >&2; exit 1 ;;
+          esac
+          echo "image_arches=$arches" >> "$GITHUB_OUTPUT"
           echo "version=$tag" >> "$GITHUB_OUTPUT"
           echo "build_time=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
           echo "target_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
@@ -123,6 +142,17 @@ jobs:
             if (release) {
               core.info(`Reusing draft release: ${release.html_url}`);
             }
+      - name: Generate image metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{raw}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{version}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.version }}
+            type=semver,pattern={{major}},value=${{ steps.version.outputs.version }}
+            type=raw,value=latest
 
   binary:
     needs: validate
@@ -183,19 +213,24 @@ jobs:
             release/notifyrelay_linux_amd64.tar.gz
             release/SHA256SUMS
 
-  image:
+  build-image:
     needs: validate
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.validate.outputs.image_arches) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
-      attestations: write
-      id-token: write
+    # GitHub 合并矩阵输出时会忽略空值，按架构分别返回摘要，避免后完成的任务覆盖前一个。
+    outputs:
+      amd64: ${{ matrix.arch == 'amd64' && steps.build.outputs.digest || '' }}
+      arm64: ${{ matrix.arch == 'arm64' && steps.build.outputs.digest || '' }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.validate.outputs.target_sha }}
-      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - name: Log in to GHCR
         uses: docker/login-action@v4
@@ -203,38 +238,74 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Generate image metadata
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{raw}},value=${{ needs.validate.outputs.version }}
-            type=semver,pattern={{version}},value=${{ needs.validate.outputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.validate.outputs.version }}
-            type=semver,pattern={{major}},value=${{ needs.validate.outputs.version }}
-            type=raw,value=latest
-      - name: Build and push image
-        id: push
+      - name: Build and push image by digest
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ needs.validate.outputs.image_labels }}
           build-args: |
             VERSION=${{ needs.validate.outputs.version }}
             COMMIT=${{ needs.validate.outputs.target_sha }}
             BUILD_TIME=${{ needs.validate.outputs.build_time }}
-          cache-from: type=gha,scope=notifyrelay-image
-          cache-to: type=gha,mode=max,scope=notifyrelay-image
+          cache-from: type=gha,scope=notifyrelay-image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=notifyrelay-image-${{ matrix.arch }}
+
+  image:
+    needs: [validate, build-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver: docker
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish image manifest
+        id: manifest
+        env:
+          IMAGE_ARCHES: ${{ join(fromJSON(needs.validate.outputs.image_arches), ' ') }}
+          IMAGE_TAGS: ${{ needs.validate.outputs.image_tags }}
+          AMD64_DIGEST: ${{ needs.build-image.outputs.amd64 }}
+          ARM64_DIGEST: ${{ needs.build-image.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          read -ra arches <<< "$IMAGE_ARCHES"
+          declare -A digests=([amd64]="$AMD64_DIGEST" [arm64]="$ARM64_DIGEST")
+          sources=()
+          for arch in "${arches[@]}"; do
+            sources+=("${IMAGE_NAME}@${digests[$arch]:?Missing digest for $arch}")
+          done
+
+          # 单架构发布使用独立标签，避免覆盖其他架构仍在使用的通用标签。
+          suffix=""
+          if [[ ${#arches[@]} == 1 ]]; then
+            suffix="-${arches[0]}"
+          fi
+          tags=()
+          while IFS= read -r tag; do
+            tags+=(--tag "${tag}${suffix}")
+          done <<< "$IMAGE_TAGS"
+          docker buildx imagetools create "${tags[@]}" \
+            --metadata-file manifest.json "${sources[@]}"
+          digest=$(jq -er '."containerimage.descriptor".digest' manifest.json)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Attest container image
         if: ${{ github.event.repository.visibility == 'public' }}
         uses: actions/attest@v4
         with:
           subject-name: ${{ env.IMAGE_NAME }}
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
 
   release:
