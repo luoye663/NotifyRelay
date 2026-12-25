@@ -172,9 +172,11 @@ func TestPushRequiresTLSAndPinnedIdentity(t *testing.T) {
 	// 失败的尝试不能消耗配对码。
 	c := connect(t, cred, salt)
 	defer c.Close()
+	// 收到 AUTH_OK 时服务端可能尚未标记在线。首轮 SYNC_END 在状态发布后才会发出。
+	receive(t, c, wire.SyncEnd, nil)
 	st, err := s.Status(t.Context(), "ch-0")
-	if err != nil || st.TLSVersion != "TLS 1.3" {
-		t.Fatalf("negotiated version %q: %v", st.TLSVersion, err)
+	if err != nil || !st.Online || st.TLSVersion != "TLS 1.3" {
+		t.Fatalf("online=%t negotiated version %q: %v", st.Online, st.TLSVersion, err)
 	}
 }
 
