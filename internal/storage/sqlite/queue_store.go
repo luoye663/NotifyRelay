@@ -527,7 +527,18 @@ func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.
 	if options.Dead {
 		where = append(where, "d.status='dead'")
 	}
-	for _, filter := range []struct{ column, value string }{{"d.status", options.Status}, {"d.channel_id", options.Channel}, {"d.provider_type_snapshot", options.Provider}, {"d.message_id", options.MessageID}} {
+	// 复用概览中待处理数量和成功率分母的定义，组合筛选不改变任务的实际状态。
+	switch options.Status {
+	case "backlog":
+		where = append(where, "d.status IN ('pending','processing','retry')")
+	case "succeeded_or_dead":
+		where = append(where, "d.status IN ('succeeded','dead')")
+	default:
+		if options.Status != "" {
+			where, args = append(where, "d.status=?"), append(args, options.Status)
+		}
+	}
+	for _, filter := range []struct{ column, value string }{{"d.channel_id", options.Channel}, {"d.provider_type_snapshot", options.Provider}, {"d.message_id", options.MessageID}} {
 		if filter.value != "" {
 			where, args = append(where, filter.column+"=?"), append(args, filter.value)
 		}

@@ -1,4 +1,6 @@
 import * as React from "react";
+import * as Drawer from "@radix-ui/react-dialog";
+import { DirtyContext, useNavigationGuard } from "@/hooks/use-unsaved-changes";
 import { NavLink, Outlet, useLocation } from "react-router";
 import {
   Activity,
@@ -293,6 +295,8 @@ function SidebarNav({
 }
 
 export function AdminLayout() {
+  const { setDirty, canLogout } = useNavigationGuard();
+  const menuRef = React.useRef<HTMLButtonElement>(null);
   const { user, buildInfo, logout } = useAuth();
   const { mode, label: themeLabel, cycleMode } = useTheme();
   const location = useLocation();
@@ -314,7 +318,9 @@ export function AdminLayout() {
     );
   }, [location.pathname]);
 
-  const currentSection = currentItem?.label ?? "控制台";
+  const currentSection =
+    currentItem?.label ??
+    (location.pathname === "/account" ? "账号安全" : "控制台");
 
   React.useEffect(() => {
     document.title = `${currentSection} · NotifyRelay`;
@@ -326,11 +332,12 @@ export function AdminLayout() {
 
   React.useEffect(() => {
     if (!mobileOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobileOpen(false);
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const close = () => {
+      if (desktop.matches) setMobileOpen(false);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    desktop.addEventListener("change", close);
+    return () => desktop.removeEventListener("change", close);
   }, [mobileOpen]);
 
   const ThemeIcon = mode === "light" ? Sun : mode === "dark" ? Moon : Monitor;
@@ -463,31 +470,42 @@ export function AdminLayout() {
       </aside>
 
       {/* Mobile Drawer */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <div
-            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-[2px]"
-            aria-hidden="true"
-            onClick={() => setMobileOpen(false)}
-          />
-          <aside
-            aria-label="主导航"
-            aria-modal="true"
-            className="fixed inset-y-0 left-0 z-10 w-64 border-r border-border bg-sidebar shadow-xl"
+      <Drawer.Root open={mobileOpen} onOpenChange={setMobileOpen}>
+        <Drawer.Portal>
+          <Drawer.Overlay className="fixed inset-0 z-50 bg-zinc-950/40 backdrop-blur-[2px]" />
+          <Drawer.Content
+            aria-describedby={undefined}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              menuRef.current?.focus();
+            }}
+            onClick={(event) => {
+              if ((event.target as Element).closest("a")) setMobileOpen(false);
+            }}
+            className="fixed inset-y-0 left-0 z-50 w-64 max-w-full border-r border-border bg-sidebar shadow-xl"
           >
+            <Drawer.Title className="sr-only">主导航</Drawer.Title>
             {renderNavContent(false)}
-          </aside>
-        </div>
-      )}
+          </Drawer.Content>
+        </Drawer.Portal>
+      </Drawer.Root>
 
       {/* Main Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div
+        className="flex min-w-0 flex-1 flex-col"
+        style={
+          {
+            "--sidebar-width": collapsed ? "3.5rem" : "14.5rem",
+          } as React.CSSProperties
+        }
+      >
         <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-topbar/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
             <Button
               variant="ghost"
               size="icon-sm"
               className="lg:hidden"
+              ref={menuRef}
               title="打开导航"
               aria-label="打开导航"
               aria-expanded={mobileOpen}
@@ -524,7 +542,7 @@ export function AdminLayout() {
                   )}
                 >
                   <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                  <span>
+                  <span className="hidden sm:inline">
                     {statusPhase === "slow" ? "网络较慢，正在加载…" : "加载中…"}
                   </span>
                 </span>
@@ -544,22 +562,31 @@ export function AdminLayout() {
             </Button>
             <div className="mx-1 h-4 w-px bg-border" />
             <div className="flex items-center gap-2 rounded-md border border-border bg-card py-1 pr-1 pl-2">
-              <span
-                aria-hidden="true"
-                className="flex size-5 items-center justify-center rounded-full bg-indigo-50 font-mono text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-600/15 dark:bg-blue-400/15 dark:text-blue-300 dark:ring-blue-400/25"
+              <NavLink
+                to="/account"
+                aria-label="账号安全"
+                title="账号安全"
+                className="flex min-h-6 items-center gap-2 hover:underline"
               >
-                {user?.username?.slice(0, 1).toUpperCase() ?? "A"}
-              </span>
-              <span className="hidden text-xs font-medium text-foreground sm:inline">
-                {user?.username}
-              </span>
+                <span
+                  aria-hidden="true"
+                  className="flex size-5 items-center justify-center rounded-full bg-indigo-50 font-mono text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-600/15 dark:bg-blue-400/15 dark:text-blue-300 dark:ring-blue-400/25"
+                >
+                  {user?.username?.slice(0, 1).toUpperCase() ?? "A"}
+                </span>
+                <span className="hidden max-w-40 truncate text-xs font-medium text-foreground sm:inline">
+                  {user?.username}
+                </span>
+              </NavLink>
               <Button
                 variant="ghost"
                 size="icon-sm"
                 className="size-6 text-muted-foreground hover:text-red-600 dark:hover:text-rose-400"
                 title="退出登录"
                 aria-label="退出登录"
-                onClick={() => void logout()}
+                onClick={async () => {
+                  if (await canLogout()) await logout();
+                }}
               >
                 <LogOut className="size-3.5" />
               </Button>
@@ -590,7 +617,9 @@ export function AdminLayout() {
           <div key={location.pathname} className="nr-page-enter">
             <RouteErrorBoundary resetKey={location.pathname}>
               <React.Suspense fallback={<RouteFallback />}>
-                <Outlet />
+                <DirtyContext.Provider value={setDirty}>
+                  <Outlet />
+                </DirtyContext.Provider>
               </React.Suspense>
             </RouteErrorBoundary>
           </div>

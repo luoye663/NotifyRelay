@@ -79,6 +79,10 @@ func (s *clockStore) CancelMessage(_ context.Context, _ string, _ Actor, at time
 func (s *clockStore) AuditLogs(context.Context, ListOptions) (Page[AuditLog], error) {
 	return Page[AuditLog]{}, nil
 }
+func (s *clockStore) Trends(_ context.Context, at time.Time, history time.Duration) (Trends, error) {
+	return Trends{FromMS: at.Add(-history).UnixMilli(), ToMS: at.UnixMilli()}, nil
+}
+
 func (s *clockStore) Dashboard(_ context.Context, at time.Time) (Dashboard, error) {
 	s.dashboardAt = at
 	return Dashboard{}, nil

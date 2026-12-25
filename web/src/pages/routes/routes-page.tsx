@@ -1,3 +1,5 @@
+import { RouteTestDialog } from "./route-test-dialog";
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
 import {
   ArrowLeft,
@@ -462,6 +464,8 @@ export function RoutesPage() {
     return () => window.clearTimeout(timer);
   }, [mode, validateDraft, routePayload, messagePayload]);
 
+  const { canDiscard } = useUnsavedChanges(mode === "edit", draft);
+
   const openEditor = (item?: Route) => {
     setDraft(
       item
@@ -592,7 +596,6 @@ export function RoutesPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="编排 / 路由规则"
         title={
           mode === "list" ? "路由规则" : draft.id ? "编辑路由" : "新建路由"
         }
@@ -603,12 +606,24 @@ export function RoutesPage() {
         }
         actions={
           mode === "list" ? (
-            <Button onClick={() => openEditor()}>
-              <Plus />
-              新建路由
-            </Button>
+            <>
+              <RouteTestDialog
+                rules={items}
+                channelName={channelName}
+                templateName={templateName}
+              />
+              <Button onClick={() => openEditor()}>
+                <Plus />
+                新建路由
+              </Button>
+            </>
           ) : (
-            <Button variant="outline" onClick={() => setMode("list")}>
+            <Button
+              variant="outline"
+              onClick={async () => {
+                if (await canDiscard()) setMode("list");
+              }}
+            >
               <ArrowLeft />
               返回列表
             </Button>
@@ -1311,7 +1326,9 @@ export function RoutesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setMode("list")}
+                  onClick={async () => {
+                    if (await canDiscard()) setMode("list");
+                  }}
                 >
                   取消
                 </Button>

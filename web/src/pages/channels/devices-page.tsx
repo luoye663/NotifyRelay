@@ -145,7 +145,6 @@ export function DevicesPage() {
   return (
     <div className="space-y-5">
       <PageHeader
-        eyebrow="编排"
         title="客户端"
         description="管理手机绑定，检查消息接收与连接状态。"
         actions={

@@ -945,7 +945,7 @@ func (s *Service) List(ctx context.Context, options ListOptions) (Page, error) {
 	if options.Limit == 0 {
 		options.Limit = 50
 	}
-	validStatus := options.Status == "" || slices.Contains([]string{"pending", "processing", "retry", "succeeded", "dead", "cancelled", "skipped"}, options.Status)
+	validStatus := options.Status == "" || slices.Contains([]string{"backlog", "succeeded_or_dead", "pending", "processing", "retry", "succeeded", "dead", "cancelled", "skipped"}, options.Status)
 	validProvider := options.Provider == "" || (len(options.Provider) <= 64 && strings.IndexFunc(options.Provider, func(r rune) bool { return !(unicode.IsLower(r) || unicode.IsDigit(r) || r == '_') }) < 0)
 	if options.Limit < 1 || options.Limit > 200 || !validStatus || !validProvider || len(options.Channel) > 128 || len(options.MessageID) > 128 || options.FromMS < 0 || options.ToMS < 0 || (options.FromMS > 0 && options.ToMS > 0 && options.FromMS > options.ToMS) {
 		return Page{}, ErrInvalid

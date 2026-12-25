@@ -99,9 +99,11 @@ describe("请求字段表单", () => {
   });
 
   it("必填模式的正文、预览和发送只包含正文及路由键，切回时恢复选填项", async () => {
-    const send = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response("{}", { status: 202 }));
+    const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: { message_id: "msg-1" } }), {
+        status: 202,
+      }),
+    );
     openEditor(/发送单条消息/);
     edit(/正文content必填/, "告警");
     edit(/路由键route_key/, "ops");
@@ -141,6 +143,14 @@ describe("请求字段表单", () => {
     );
     fireEvent.click(screen.getByText("发送请求"));
     await screen.findByText(/HTTP 202/);
+    expect(screen.getByRole("link", { name: "消息详情" })).toHaveAttribute(
+      "href",
+      "/messages?detail=msg-1",
+    );
+    expect(screen.getByRole("link", { name: "关联投递" })).toHaveAttribute(
+      "href",
+      "/deliveries?message_id=msg-1",
+    );
     const request = send.mock.calls[0]?.[1];
     expect(JSON.parse(String(request?.body))).toEqual(edited);
     expect((request?.headers as Headers).has("Idempotency-Key")).toBe(false);

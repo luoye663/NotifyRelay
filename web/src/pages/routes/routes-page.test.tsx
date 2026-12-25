@@ -139,3 +139,46 @@ it("编辑时只展示通道名称、可选短 ID 和归档标记，保存仍使
     }),
   );
 });
+
+it("全局路由试算仅在提交有效消息时执行，修改输入后清除旧结果", async () => {
+  const test = vi.spyOn(routeAPI, "testMatch").mockResolvedValue({
+    rules: [
+      {
+        rule_id: "ops",
+        name: rule.name,
+        matched: true,
+        conditions: [{ field: "source", op: "eq", matched: true }],
+      },
+    ],
+    matched_ids: ["ops"],
+    targets: [target],
+  });
+  await renderRoutes([{ ...rule, stop_on_match: true }]);
+  fireEvent.click(screen.getByRole("button", { name: "路由试算" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const input = dialog.getByLabelText("测试消息 JSON");
+  const submit = dialog.getByText("开始试算");
+  fireEvent.change(input, { target: { value: "[]" } });
+  fireEvent.click(submit);
+  expect(test).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: '{"source":"ci"}' } });
+  fireEvent.click(submit);
+  expect(await dialog.findByText("命中后停止匹配")).toBeVisible();
+  expect(dialog.getByText("运维群 · 告警模板 · 即时")).toBeVisible();
+  expect(test.mock.calls[0][0]).toEqual({ source: "ci" });
+  fireEvent.change(input, { target: { value: "{}" } });
+  expect(dialog.queryByText("命中后停止匹配")).toBeNull();
+});
+
+it("返回列表时允许继续编辑未保存的路由", async () => {
+  await renderRoutes([rule]);
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  const name = screen.getByDisplayValue(rule.name);
+  fireEvent.change(name, { target: { value: "尚未保存" } });
+  fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+  fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
+  expect(name).toHaveValue("尚未保存");
+  fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+  fireEvent.click(await screen.findByRole("button", { name: "放弃修改" }));
+  expect(await screen.findByRole("article")).toHaveTextContent(rule.name);
+});

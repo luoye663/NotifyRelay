@@ -20,19 +20,72 @@ export interface MessageItem {
   status: string;
   tags: string[];
   metadata: Record<string, unknown>;
-  matched_rules: unknown[];
+  matched_rules: string[] | null;
   created_at: string;
   updated_at: string;
-  deliveries?: Array<Record<string, unknown>>;
-  digest_targets?: Array<Record<string, unknown>>;
+  deliveries?: Array<{
+    id: string;
+    channel_name: string;
+    status: string;
+    created_at_ms?: number;
+    completed_at_ms?: number;
+    replay_of_delivery_id?: string;
+  }>;
+  attempts?: Array<{
+    delivery_id: string;
+    attempt_no: number;
+    started_at_ms: number;
+    finished_at_ms?: number;
+    duration_ms?: number;
+    outcome: string;
+    http_status?: number;
+    provider_code?: string;
+  }>;
+  digest_targets?: Array<{
+    bucket_id: string;
+    aggregation_key: string;
+    status: string;
+    item_count: number;
+    window_start_ms: number;
+    window_end_ms: number;
+  }>;
 }
 
+export interface TrendBucket {
+  start_ms: number;
+  ingest: number;
+  no_route: number;
+  deliveries: number;
+  succeeded: number;
+  dead: number;
+}
+export interface DashboardTrends {
+  from_ms: number;
+  to_ms: number;
+  buckets: TrendBucket[];
+}
 export interface DashboardData {
   ingest: { "1h": number; "24h": number };
   deliveries: Record<string, number>;
   pending: number;
   oldest_pending_at?: string;
-  channels: Array<Record<string, unknown>>;
+  channels: Array<{
+    id: string;
+    name: string;
+    provider_type: string;
+    enabled: number;
+    health_status: string;
+    consecutive_failures: number;
+    blocked_until_ms: number | null;
+    last_error_code: string | null;
+  }>;
+  recent_failures?: Array<{
+    id: string;
+    channel_name: string;
+    status: string;
+    last_error_code: string | null;
+    updated_at_ms: number;
+  }>;
   database_bytes: number;
   wal_bytes: number;
   disk_free_bytes: number;
@@ -137,10 +190,36 @@ export interface AuditItem {
   created_at: string;
 }
 
+export interface AdminSession {
+  id: string;
+  ip_address: string;
+  user_agent: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
 export const managementAPI = {
+  sessions: (signal?: AbortSignal) =>
+    apiRequest<{ items: AdminSession[] }>("/auth/sessions", { signal }),
+  revokeSession: (id: string) =>
+    apiRequest(`/auth/sessions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  changePassword: (current: string, next: string) =>
+    apiRequest("/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: current, new_password: next }),
+    }),
   dashboard: (signal?: AbortSignal, silent = false) =>
     apiRequest<DashboardData>("/dashboard", {
       ...(signal ? { signal } : {}),
+      silent,
+    }),
+  trends: (range: RuntimeRange, signal?: AbortSignal, silent = false) =>
+    apiRequest<DashboardTrends>(`/dashboard/trends${toQuery({ range })}`, {
+      signal,
       silent,
     }),
   runtimeDashboard: (
@@ -167,11 +246,11 @@ export const managementAPI = {
         silent,
       },
     ),
-  message: (id: string, signal?: AbortSignal) =>
-    apiRequest<MessageItem>(
-      `/messages/${encodeURIComponent(id)}`,
-      signal ? { signal } : {},
-    ),
+  message: (id: string, signal?: AbortSignal, silent = false) =>
+    apiRequest<MessageItem>(`/messages/${encodeURIComponent(id)}`, {
+      signal,
+      silent,
+    }),
   cancelMessage: (id: string) =>
     apiRequest(`/messages/${encodeURIComponent(id)}/cancel`, {
       method: "POST",

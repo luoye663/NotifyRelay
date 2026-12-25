@@ -1,15 +1,13 @@
 import * as React from "react";
-import { AlertCircle, Inbox } from "lucide-react";
+import { AlertCircle, CircleHelp, Inbox } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function PageHeader({
-  eyebrow,
   title,
   description,
   actions,
   className,
 }: {
-  eyebrow?: string;
   title: string;
   description?: string;
   actions?: React.ReactNode;
@@ -18,19 +16,34 @@ export function PageHeader({
   return (
     <header
       className={cn(
-        "flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-end sm:justify-between",
+        "flex flex-wrap items-center justify-between gap-3",
         className,
       )}
     >
-      <div className="space-y-1">
-        {eyebrow && (
-          <p className="text-xs font-medium text-muted-foreground">{eyebrow}</p>
-        )}
+      <div className="relative flex min-w-0 items-center gap-1">
         <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
           {title}
         </h1>
         {description && (
-          <p className="text-sm text-muted-foreground">{description}</p>
+          <details
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget))
+                e.currentTarget.open = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") e.currentTarget.open = false;
+            }}
+          >
+            <summary
+              aria-label="页面说明"
+              className="flex size-7 cursor-pointer list-none items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+            >
+              <CircleHelp className="size-4" />
+            </summary>
+            <p className="absolute left-0 top-full z-20 mt-1 w-72 max-w-[calc(100vw-3rem)] rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md">
+              {description}
+            </p>
+          </details>
         )}
       </div>
       {actions && (
@@ -58,7 +71,7 @@ export function ErrorAlert({
         className,
       )}
     >
-      <div className="flex items-start gap-2.5">
+      <div className="flex min-w-0 items-start gap-2.5 wrap-anywhere">
         <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-rose-400" />
         <span className="leading-relaxed">{message}</span>
       </div>

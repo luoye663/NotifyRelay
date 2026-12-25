@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -11,8 +12,12 @@ import { ConfirmProvider } from "@/contexts/confirm";
 import { MessagesPage } from "@/pages/messages/messages-page";
 import { DeliveriesPage } from "./deliveries-page";
 
+let invalidate: () => Promise<void>;
 vi.mock("@/hooks/use-event-invalidation", () => ({
-  useEventInvalidation: () => true,
+  useEventInvalidation: (refresh: () => Promise<void>) => {
+    invalidate = refresh;
+    return true;
+  },
 }));
 
 function jsonResponse(data: unknown, status = 200) {
@@ -300,5 +305,108 @@ describe("Cross-page ID links and detail deep-linking", () => {
         screen.getByText("未找到投递记录 missing，可能已被清理或不存在。"),
       ).toBeInTheDocument();
     });
+  });
+});
+
+describe("运行记录查询与实时更新", () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it("翻页只使用已提交的条件，死信队列忽略外部状态参数", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        jsonResponse({ items: [deadDelivery], next_cursor: "next" }),
+      );
+    renderWithRoutes("/dead-letters?status=retry&message_id=applied");
+    await screen.findByText("Alert Webhook");
+    fireEvent.change(screen.getByLabelText("消息 ID"), {
+      target: { value: "draft" },
+    });
+    fireEvent.click(screen.getByText("下一页"));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    const url = new URL(String(fetch.mock.calls[1][0]), "http://local");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      message_id: "applied",
+      cursor: "next",
+      limit: "20",
+    });
+    expect(screen.getByLabelText("消息 ID")).toHaveValue("applied");
+    fireEvent.click(screen.getByText("上一页"));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(fetch.mock.calls[2][0]).toEqual(fetch.mock.calls[0][0]);
+  });
+
+  it("确认框打开期间移出当前页的死信不会被批量重放", async () => {
+    const fetch = mockCommonFetch();
+    renderWithRoutes("/dead-letters");
+    const box = await screen.findByRole("checkbox");
+    fireEvent.keyDown(box, { key: " " });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "重放所选" }));
+    const confirm = await screen.findByRole("alertdialog");
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ items: [{ ...deadDelivery, id: "other" }] }),
+    );
+    await act(() => invalidate());
+    fireEvent.click(within(confirm).getByRole("button", { name: "重放所选" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("checkbox")).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(screen.queryByText("重放所选")).toBeNull();
+    expect(fetch.mock.calls.some(([, opts]) => opts?.method === "POST")).toBe(
+      false,
+    );
+  });
+
+  it("重放成功后链接到新任务，操作按钮的回车不会打开行详情", async () => {
+    const fetch = mockCommonFetch();
+    renderWithRoutes("/dead-letters");
+    const replay = await screen.findByRole("button", { name: "重放" });
+    fireEvent.keyDown(replay, { key: "Enter" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(replay);
+    fetch.mockResolvedValueOnce(jsonResponse({ delivery_id: "del-new" }));
+    fireEvent.click(await screen.findByRole("button", { name: "创建重放" }));
+    expect(
+      await screen.findByRole("link", { name: /查看任务/ }),
+    ).toHaveAttribute("href", "/deliveries?detail=del-new");
+  });
+
+  it("消息移出列表后仍更新详情中的尝试与可用操作", async () => {
+    let finished = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const detail = String(input).endsWith("/messages/msg-ok");
+      const message = {
+        ...sampleMessage,
+        status: finished ? "completed" : "routed",
+        deliveries: finished ? [succeededDelivery] : [],
+        attempts: finished
+          ? [
+              {
+                delivery_id: "del-ok",
+                attempt_no: 1,
+                started_at_ms: 1700000000000,
+                duration_ms: 42,
+                http_status: 200,
+                outcome: "success",
+              },
+            ]
+          : [],
+      };
+      return jsonResponse(
+        detail ? message : { items: finished ? [] : [message] },
+      );
+    });
+    renderWithRoutes("/messages?status=routed&detail=msg-ok");
+    await screen.findByRole("button", { name: "取消消息" });
+    finished = true;
+    await act(() => invalidate());
+    const detail = within(screen.getByRole("dialog"));
+    expect(detail.getByText("已完成")).toBeVisible();
+    expect(detail.getByText(/HTTP 200 · 42 ms/)).toBeVisible();
+    expect(detail.queryByRole("button", { name: "取消消息" })).toBeNull();
   });
 });

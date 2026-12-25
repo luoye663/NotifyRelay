@@ -9,6 +9,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/operations"
+	"github.com/luoye663/NotifyRelay/internal/queue"
 )
 
 func TestManagementMessagesCursorFTSAndCancel(t *testing.T) {
@@ -161,5 +162,76 @@ func TestDashboardCountsOnlyExternalIngest(t *testing.T) {
 	}
 	if dashboard.Ingest["1h"] != 1 || dashboard.Ingest["24h"] != 2 {
 		t.Fatalf("ingest = %#v", dashboard.Ingest)
+	}
+}
+
+func TestTrendBucketsAndMessageAttempts(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	from := now.Add(-time.Hour + time.Millisecond)
+	seedQueueDelivery(t, db, "channel", "first", "normal", true, 3, from)
+	seedAdditionalDelivery(t, db, "channel", "last", "normal", 3, now, nil)
+	seedAdditionalDelivery(t, db, "channel", "before", "normal", 3, from.Add(-time.Millisecond), nil)
+	seedAdditionalDelivery(t, db, "channel", "after", "normal", 3, now.Add(time.Millisecond), nil)
+	seedAdditionalDelivery(t, db, "channel", "test", "test", 3, now, nil)
+	if _, err := db.Write.Exec(`
+		INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('token','test','prefix',x'01',1,1);
+		UPDATE messages SET api_token_id='token' WHERE id<>'message-test';
+		INSERT INTO messages(id,request_id,api_token_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms)
+			SELECT 'unmatched','unmatched','token','body','no_route',scheduled_at_ms,created_at_ms,updated_at_ms FROM messages WHERE id='message-first';
+		UPDATE deliveries SET status='succeeded' WHERE id='first';
+		UPDATE deliveries SET status='dead',last_error_code='TIMEOUT' WHERE id='last';
+		INSERT INTO delivery_attempts(id,delivery_id,attempt_no,lease_token,started_at_ms,duration_ms,outcome,http_status,created_at_ms) VALUES
+			('a2','first',2,'lease2',2000,10,'success',200,2000),
+			('a1','first',1,'lease1',1000,5,'retry',429,1000),
+			('other','last',1,'lease3',3000,9,'permanent_failure',400,3000)`); err != nil {
+		t.Fatal(err)
+	}
+	store := ManagementStore{DB: db}
+	trends, err := store.Trends(t.Context(), now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trends.FromMS != from.UnixMilli() || trends.ToMS != now.UnixMilli() || len(trends.Buckets) != 12 {
+		t.Fatalf("window: %+v", trends)
+	}
+	first, last := trends.Buckets[0], trends.Buckets[11]
+	if first.Ingest != 2 || first.NoRoute != 1 || first.Deliveries != 1 || first.Succeeded != 1 || last.Ingest != 1 || last.Deliveries != 2 || last.Dead != 1 {
+		t.Fatalf("buckets: %+v", trends)
+	}
+	if trends.Buckets[1] != (management.TrendBucket{StartMS: from.Add(5 * time.Minute).UnixMilli()}) {
+		t.Fatal("empty bucket not filled")
+	}
+	external, err := store.Messages(t.Context(), management.ListOptions{Origin: "external", FromMS: trends.FromMS, ToMS: trends.ToMS, Limit: 10})
+	if err != nil || int64(len(external.Items)) != first.Ingest+last.Ingest {
+		t.Fatalf("external messages = %+v, %v", external, err)
+	}
+	for _, tc := range []struct {
+		status string
+		want   int64
+	}{
+		{"succeeded_or_dead", first.Succeeded + last.Dead},
+		{"backlog", 1},
+	} {
+		page, err := (QueueStore{DB: db}).List(t.Context(), queue.ListOptions{Status: tc.status, FromMS: trends.FromMS, ToMS: trends.ToMS, Limit: 10})
+		if err != nil || int64(len(page.Items)) != tc.want {
+			t.Fatalf("delivery filter %s = %+v, %v", tc.status, page, err)
+		}
+	}
+	week, err := store.Trends(t.Context(), now, 7*24*time.Hour)
+	if err != nil || len(week.Buckets) != 14 {
+		t.Fatalf("weekly buckets: %+v %v", week, err)
+	}
+	dash, err := store.Dashboard(t.Context(), now)
+	if err != nil || len(dash.RecentFailures) != 1 || dash.RecentFailures[0]["id"] != "last" {
+		t.Fatalf("recent failures: %+v %v", dash.RecentFailures, err)
+	}
+	msg, err := store.Message(t.Context(), "message-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := msg.Attempts
+	if len(attempts) != 2 || attempts[0]["http_status"] != int64(429) || attempts[1]["outcome"] != "success" {
+		t.Fatalf("attempts: %+v", attempts)
 	}
 }

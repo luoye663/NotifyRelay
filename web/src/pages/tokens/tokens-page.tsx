@@ -438,7 +438,6 @@ export function TokensPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="编排 / 访问令牌"
         title="访问令牌"
         description="管理外部调用凭据、权限范围，并在线调试消息接入 API。"
         actions={
@@ -470,7 +469,7 @@ export function TokensPage() {
         </TabsList>
 
         <TabsContent value="tokens" className="space-y-4">
-          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+          <div className="grid grid-cols-4 gap-1.5 sm:gap-3.5 nr-token-counts">
             {[
               {
                 label: "全部令牌",
@@ -627,15 +626,31 @@ export function TokensPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+            <div className="nr-list">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">令牌</th>
-                    <th className="px-4 py-2.5 font-medium">权限与限流</th>
-                    <th className="px-4 py-2.5 font-medium">使用情况</th>
-                    <th className="px-4 py-2.5 font-medium">状态</th>
-                    <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                    <th
+                      data-cell="headline"
+                      className="px-4 py-2.5 font-medium"
+                    >
+                      令牌
+                    </th>
+                    <th data-cell="scopes" className="px-4 py-2.5 font-medium">
+                      权限与限流
+                    </th>
+                    <th data-cell="usage" className="px-4 py-2.5 font-medium">
+                      使用情况
+                    </th>
+                    <th data-cell="state" className="px-4 py-2.5 font-medium">
+                      状态
+                    </th>
+                    <th
+                      data-cell="actions"
+                      className="px-4 py-2.5 text-right font-medium"
+                    >
+                      操作
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -650,7 +665,7 @@ export function TokensPage() {
                         key={item.id}
                         className="transition-colors hover:bg-gray-50 dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]"
                       >
-                        <td className="px-4 py-3">
+                        <td data-cell="headline" className="px-4 py-3">
                           <div className="flex items-center gap-2">
                             <p className="font-medium text-foreground">
                               {item.name}
@@ -694,7 +709,7 @@ export function TokensPage() {
                             </span>
                           </p>
                         </td>
-                        <td className="px-4 py-3">
+                        <td data-cell="scopes" className="px-4 py-3">
                           <div className="flex flex-wrap gap-1">
                             {item.scopes.map((s) => (
                               <Badge key={s} variant="neutral">
@@ -715,7 +730,10 @@ export function TokensPage() {
                             <span className="font-mono">{item.burst}</span>
                           </p>
                         </td>
-                        <td className="px-4 py-3 text-xs tabular-nums">
+                        <td
+                          data-cell="usage"
+                          className="px-4 py-3 text-xs tabular-nums"
+                        >
                           <p
                             className={
                               item.last_used_at
@@ -740,13 +758,13 @@ export function TokensPage() {
                             </span>
                           </p>
                         </td>
-                        <td className="px-4 py-3">
+                        <td data-cell="state" className="px-4 py-3">
                           <LifecycleBadge
                             state={lifecycle}
                             label={STATUS_LABELS[status]}
                           />
                         </td>
-                        <td className="px-4 py-3">
+                        <td data-cell="actions" className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
                             <Button
                               variant="ghost"

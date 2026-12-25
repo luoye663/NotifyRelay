@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
 import { useSearchParams } from "react-router";
 import {
@@ -315,6 +316,11 @@ export function TemplatesPage() {
     },
     [],
   );
+
+  const { canDiscard } = useUnsavedChanges(mode === "edit", [
+    draft,
+    defaultJSONValues,
+  ]);
 
   const openEditor = (
     item?: MessageTemplate,
@@ -676,7 +682,6 @@ export function TemplatesPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        eyebrow="编排 / 消息模板"
         title={
           mode === "list"
             ? "消息模板"
@@ -698,7 +703,8 @@ export function TemplatesPage() {
             {mode !== "list" && (
               <Button
                 variant="outline"
-                onClick={() => {
+                onClick={async () => {
+                  if (!(await canDiscard())) return;
                   setMode("list");
                   setEditing(null);
                   setError("");
@@ -847,15 +853,37 @@ export function TemplatesPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+            <div className="nr-list">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">模板</th>
-                    <th className="px-4 py-2.5 font-medium">提供方</th>
-                    <th className="px-4 py-2.5 font-medium">状态</th>
-                    <th className="px-4 py-2.5 text-right font-medium">引用</th>
-                    <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                    <th
+                      data-cell="headline"
+                      className="px-4 py-2.5 font-medium"
+                    >
+                      模板
+                    </th>
+                    <th
+                      data-cell="provider"
+                      className="px-4 py-2.5 font-medium"
+                    >
+                      提供方
+                    </th>
+                    <th data-cell="state" className="px-4 py-2.5 font-medium">
+                      状态
+                    </th>
+                    <th
+                      data-cell="refs"
+                      className="px-4 py-2.5 text-right font-medium"
+                    >
+                      引用
+                    </th>
+                    <th
+                      data-cell="actions"
+                      className="px-4 py-2.5 text-right font-medium"
+                    >
+                      操作
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -869,7 +897,7 @@ export function TemplatesPage() {
                           archived && "opacity-65",
                         )}
                       >
-                        <td className="px-4 py-3">
+                        <td data-cell="headline" className="px-4 py-3">
                           <p className="font-medium text-foreground">
                             {item.name}
                           </p>
@@ -877,7 +905,7 @@ export function TemplatesPage() {
                             v{item.version} · {formatName(item.format)}
                           </p>
                         </td>
-                        <td className="px-4 py-3">
+                        <td data-cell="provider" className="px-4 py-3">
                           <p className="text-xs font-medium text-foreground">
                             {providerName(item.provider_type)}
                           </p>
@@ -885,7 +913,7 @@ export function TemplatesPage() {
                             {item.provider_type}
                           </p>
                         </td>
-                        <td className="px-4 py-3">
+                        <td data-cell="state" className="px-4 py-3">
                           <LifecycleBadge
                             state={
                               archived
@@ -903,10 +931,13 @@ export function TemplatesPage() {
                             }
                           />
                         </td>
-                        <td className="px-4 py-3 text-right font-mono text-xs text-muted-foreground tabular-nums">
+                        <td
+                          data-cell="refs"
+                          className="px-4 py-3 text-right font-mono text-xs text-muted-foreground tabular-nums"
+                        >
                           {item.reference_count}
                         </td>
-                        <td className="px-4 py-3">
+                        <td data-cell="actions" className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
                             {item.is_builtin && (
                               <Button

@@ -90,7 +90,16 @@ const queued: Record<string, string> = {
   succeeded: "已完成投递，暂无设备回执",
 };
 
-export function TestProgress({ id }: { id: string }) {
+export function TestProgress({
+  id,
+  native = true,
+  onFinish,
+}: {
+  id: string;
+  native?: boolean;
+  onFinish?: () => void;
+}) {
+  const [expired, setExpired] = React.useState(false);
   const [delivery, setDelivery] = React.useState<Delivery>();
   const [error, setError] = React.useState(false);
   React.useEffect(() => {
@@ -105,26 +114,32 @@ export function TestProgress({ id }: { id: string }) {
         setDelivery(next);
         setError(false);
         if (
+          (!native && next.status === "succeeded") ||
           ["dead", "cancelled", "skipped"].includes(next.status) ||
           ["read", "cancelled", "expired"].includes(next.device_status ?? "")
-        )
+        ) {
+          onFinish?.();
           return;
+        }
       } catch {
         if (controller.signal.aborted) return;
         setError(true);
       }
       if (Date.now() - started < 120000)
         timer = setTimeout(() => void poll(), 2000);
+      else setExpired(true);
     }
     void poll();
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [id]);
+  }, [id, native, onFinish]);
   const text = delivery?.device_status
     ? states[delivery.device_status]
-    : queued[delivery?.status ?? "pending"];
+    : !native && delivery?.status === "succeeded"
+      ? "投递成功"
+      : queued[delivery?.status ?? "pending"];
   return (
     <div role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">
       <div className="flex items-center justify-between gap-2">
@@ -136,11 +151,20 @@ export function TestProgress({ id }: { id: string }) {
           投递详情
         </a>
       </div>
-      {delivery?.last_error_code && (
-        <p className="mt-1 text-xs text-destructive">
-          {delivery.last_error_code}
+      {expired && (
+        <p className="mt-1 text-xs">
+          已停止自动刷新，可在投递详情查看最新状态。
         </p>
       )}
+      {delivery &&
+        delivery.status !== "succeeded" &&
+        (delivery.last_error_code || delivery.last_error_message) && (
+          <p className="mt-1 text-xs text-destructive">
+            {[delivery.last_error_code, delivery.last_error_message]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
     </div>
   );
 }

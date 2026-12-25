@@ -56,7 +56,7 @@ func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	page, err := h.management.Messages(r.Context(), q.Get("cursor"), limit, management.ListOptions{Query: q.Get("q"), Status: q.Get("status"), Level: q.Get("level"), Source: q.Get("source"), RouteKey: q.Get("route_key"), FromMS: from, ToMS: to})
+	page, err := h.management.Messages(r.Context(), q.Get("cursor"), limit, management.ListOptions{Query: q.Get("q"), Origin: q.Get("origin"), Status: q.Get("status"), Level: q.Get("level"), Source: q.Get("source"), RouteKey: q.Get("route_key"), FromMS: from, ToMS: to})
 	if err != nil {
 		managementError(w, r, err)
 		return
@@ -90,13 +90,32 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, item)
 }
 
-func (h *Handler) runtimeDashboard(w http.ResponseWriter, r *http.Request) {
+func dashboardRange(r *http.Request, fallback string) (time.Duration, bool) {
 	ranges := map[string]time.Duration{"1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour}
 	value := r.URL.Query().Get("range")
 	if value == "" {
-		value = "1h"
+		value = fallback
 	}
 	history, ok := ranges[value]
+	return history, ok
+}
+
+func (h *Handler) dashboardTrends(w http.ResponseWriter, r *http.Request) {
+	history, ok := dashboardRange(r, "24h")
+	if !ok {
+		managementError(w, r, management.ErrInvalid)
+		return
+	}
+	item, err := h.management.Trends(r.Context(), history)
+	if err != nil {
+		managementError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, item)
+}
+
+func (h *Handler) runtimeDashboard(w http.ResponseWriter, r *http.Request) {
+	history, ok := dashboardRange(r, "1h")
 	if !ok {
 		managementError(w, r, management.ErrInvalid)
 		return
