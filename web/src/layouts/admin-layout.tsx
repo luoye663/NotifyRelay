@@ -199,6 +199,12 @@ function SidebarNav({
   const { pathname } = useLocation();
   const listRef = React.useRef<HTMLDivElement>(null);
   const indicatorRef = React.useRef<HTMLDivElement>(null);
+  // 展开时触发器仍在 DOM 中，不能让悬停过的菜单各自记录打开状态。
+  const [tooltipItem, setTooltipItem] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!collapsed) setTooltipItem(null);
+  }, [collapsed]);
 
   React.useLayoutEffect(() => {
     const list = listRef.current!;
@@ -258,7 +264,19 @@ function SidebarNav({
               // TooltipTrigger 会合并子元素的 className，需传入字符串，避免选中项也应用悬停背景。
               const isActive = currentItem === item;
               return (
-                <Tooltip key={item.to}>
+                <Tooltip
+                  key={item.to}
+                  disableHoverableContent
+                  open={collapsed && tooltipItem === item.to}
+                  onOpenChange={(open) => {
+                    if (!collapsed) return;
+                    if (open) setTooltipItem(item.to);
+                    else
+                      setTooltipItem((prev) =>
+                        prev === item.to ? null : prev,
+                      );
+                  }}
+                >
                   <TooltipTrigger asChild>
                     <NavLink
                       to={item.to}
