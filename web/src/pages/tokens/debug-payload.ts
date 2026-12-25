@@ -134,6 +134,111 @@ export function readDebugPayload(
   }
 }
 
+// 调试器的必填模式额外保留用户指定的路由键。使用白名单，避免手写扩展字段随请求发出。
+export function requiredPayload(
+  text: string,
+  simple: boolean,
+  batch: boolean,
+  version: ApiVersion,
+): string | null {
+  const parsed = readDebugPayload(text, simple, batch, version);
+  if (!parsed) return null;
+  if (!text.trim()) return text;
+  // 只编辑允许字段时保留缩进、参数顺序及光标位置。
+  const matchesBatch =
+    !batch ||
+    (Object.keys(parsed.body).length === (version === "v1" ? 2 : 1) &&
+      (version === "v2" || parsed.body.atomic === true));
+  if (
+    matchesBatch &&
+    parsed.messages.every((message) =>
+      Object.keys(message).every(
+        (key) => key === "content" || key === "route_key",
+      ),
+    )
+  )
+    return text;
+  const messages = parsed.messages.map(({ content, route_key }) => ({
+    ...(content && { content }),
+    ...(route_key && { route_key }),
+  }));
+  if (simple) return new URLSearchParams(messages[0]).toString();
+  const body = batch
+    ? { ...(version === "v1" && { atomic: true }), messages }
+    : messages[0];
+  return JSON.stringify(body, null, 2);
+}
+
+export function syncRouteMode(message: DebugMessage, version: ApiVersion) {
+  if (version !== "v2" || !message.channel_ids?.length) return;
+  if (message.route_key?.trim() && !message.target_mode)
+    message.target_mode = "direct";
+  else if (!message.route_key?.trim() && message.target_mode === "direct")
+    delete message.target_mode;
+}
+
+// 批量原文没有稳定的消息 ID。先按正文和路由键识别移动过的条目，再按原位置
+// 合并就地编辑。增删时无法唯一匹配的条目不继承旧通道，避免把通知发给错误的目标。
+function matchBatchDrafts(previous: DebugMessage[], edited: DebugMessage[]) {
+  const key = (item: DebugMessage) =>
+    JSON.stringify([item.content ?? "", item.route_key ?? ""]);
+  const byKey = new Map<string, DebugMessage | undefined>();
+  for (const item of previous) {
+    const id = key(item);
+    byKey.set(id, byKey.has(id) ? undefined : item);
+  }
+  const editedKeys = edited.map(key);
+  const seen = new Set<string>();
+  for (const id of editedKeys) {
+    if (seen.has(id)) byKey.delete(id);
+    seen.add(id);
+  }
+  const matches = editedKeys.map((id) => byKey.get(id));
+  if (previous.length !== edited.length) return matches;
+  const used = new Set(matches);
+  return matches.map(
+    (match, index) =>
+      match ?? (used.has(previous[index]) ? undefined : previous[index]),
+  );
+}
+
+// 在必填模式手改原文时，将正文和路由键写回完整草稿，保留暂未发送的选填项。
+export function mergeRequiredPayload(
+  original: string,
+  text: string,
+  simple: boolean,
+  batch: boolean,
+  version: ApiVersion,
+): string | null {
+  const edited = readDebugPayload(text, simple, batch, version);
+  if (!edited) return null;
+  const previous = readDebugPayload(original, simple, batch, version);
+  if (!previous) return text;
+  const drafts = batch
+    ? matchBatchDrafts(previous.messages, edited.messages)
+    : previous.messages;
+  const messages = edited.messages.map((item, index) => {
+    const before = drafts[index];
+    const merged = { ...before };
+    delete merged.content;
+    delete merged.route_key;
+    const next = { ...merged, ...item };
+    if (before?.route_key !== next.route_key) syncRouteMode(next, version);
+    return next;
+  });
+  if (simple) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(messages[0])) {
+      if (typeof value === "string" && value) params.set(key, value);
+    }
+    return params.toString();
+  }
+  const body = batch
+    ? { ...previous.body, ...edited.body, messages }
+    : messages[0];
+  return JSON.stringify(body, null, 2);
+}
+
 export function targetError(message: DebugMessage) {
   const direct = !!message.channel_ids?.length;
   if (direct && message.route_key?.trim() && !message.target_mode)

@@ -10,12 +10,14 @@ import {
 
 export function DirectChannelPicker({
   version,
+  summaryOnly,
   channels,
   token,
   message,
   onChange,
 }: {
   version: ApiVersion;
+  summaryOnly: boolean;
   channels: Channel[];
   token?: APIToken;
   message: DebugMessage;
@@ -35,7 +37,10 @@ export function DirectChannelPicker({
     if (next.length) edited.channel_ids = next;
     else delete edited.channel_ids;
     if (version === "v2") {
-      if (next.length) edited.target_mode = also ? "both" : "direct";
+      // 仅选通道时接口默认直发，同时填写路由键才需要显式指定 direct。
+      if (next.length && also) edited.target_mode = "both";
+      else if (next.length && edited.route_key?.trim())
+        edited.target_mode = "direct";
       else delete edited.target_mode;
     } else if (next.length && also) edited.also_apply_routes = true;
     else delete edited.also_apply_routes;
@@ -49,6 +54,48 @@ export function DirectChannelPicker({
     : applyRoutes
       ? "直发并应用路由"
       : "仅直发";
+  // 必填模式按路由投递。列出完整草稿里暂不生效的通道，方便核对收件目标。
+  if (summaryOnly) {
+    if (!ids.length) return null;
+    return (
+      <div className="space-y-1 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs">
+        <p className="font-medium text-amber-700 dark:text-amber-400">
+          本次按路由投递，不直发到以下 {ids.length} 个通道
+        </p>
+        <ul
+          aria-label="本次不直发的通道"
+          className="max-h-36 divide-y divide-border overflow-y-auto"
+        >
+          {ids.map((id, index) => {
+            const channel = channels.find((ch) => matches(ch, id));
+            const status = !channel
+              ? "未识别的通道"
+              : channel.archived_at
+                ? "已归档"
+                : !channel.enabled
+                  ? "已停用"
+                  : "";
+            return (
+              <li
+                key={index}
+                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 break-all py-1.5"
+              >
+                <span>
+                  {channel?.name}
+                  {status && (
+                    <span className="text-amber-700 dark:text-amber-400">
+                      {channel ? `（${status}）` : status}
+                    </span>
+                  )}
+                </span>
+                <code className="text-[11px] text-muted-foreground">{id}</code>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
   return (
     <fieldset className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
       <legend className="px-1 font-medium">
@@ -133,7 +180,7 @@ export function DirectChannelPicker({
           同时应用路由
           <code className="text-[11px] text-muted-foreground">
             {version === "v2"
-              ? `target_mode: ${message.target_mode ?? (conflict ? "未设置" : "direct")}`
+              ? `target_mode: ${message.target_mode ?? (conflict ? "未设置" : "direct（默认）")}`
               : "also_apply_routes"}
           </code>
           {modeRequired && <span className="text-destructive">模式必填</span>}

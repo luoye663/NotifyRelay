@@ -10,9 +10,57 @@ function jsonResponse(data: unknown, status = 200) {
   });
 }
 
-describe("TokensPage vault unlock and reveal", () => {
+describe("TokensPage", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  it("返回页面时恢复上次的标签页、消息接口和版本，手动切回令牌列表也会保留", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({ items: [], vault_initialized: true }),
+    );
+    const page = () =>
+      render(
+        <ConfirmProvider>
+          <TokensPage />
+        </ConfirmProvider>,
+      );
+    const selectTab = (name: string) =>
+      fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
+    const first = page();
+    selectTab("API 调用与调试");
+    fireEvent.click(screen.getByRole("button", { name: /发送单条消息/ }));
+    fireEvent.change(screen.getByLabelText("API 版本"), {
+      target: { value: "v1" },
+    });
+    first.unmount();
+    window.sessionStorage.clear();
+
+    const second = page();
+    expect(screen.getByRole("tab", { name: "API 调用与调试" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByLabelText("API 版本")).toHaveValue("v1");
+    expect(
+      screen.getByRole("button", { name: /发送单条消息/ }),
+    ).toHaveAttribute("aria-current", "true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    selectTab("访问令牌");
+    second.unmount();
+
+    const third = page();
+    expect(screen.getByRole("tab", { name: "访问令牌" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    selectTab("API 调用与调试");
+    expect(
+      await screen.findByRole("heading", { name: "发送单条消息" }),
+    ).toBeVisible();
+    third.unmount();
   });
 
   it("unlocks once, reveals multiple tokens, and clears secrets on lock", async () => {

@@ -46,6 +46,7 @@ import {
 } from "@/components/shared/page-header";
 import { LifecycleBadge } from "@/components/shared/status-badge";
 import { ApiGuide } from "@/pages/tokens/api-guide";
+import { useTokenView } from "./use-token-view";
 import {
   TokenFormDialog,
   TokenSecretDialog,
@@ -83,7 +84,7 @@ export function TokensPage() {
 
   const [items, setItems] = React.useState<APIToken[]>([]);
   const [channels, setChannels] = React.useState<Channel[]>([]);
-  const [activeTab, setActiveTab] = React.useState<"tokens" | "api">("tokens");
+  const [activeTab, setActiveTab] = useTokenView("tab", ["tokens", "api"]);
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"" | TokenStatus>("");
   const [loading, setLoading] = React.useState(true);
@@ -456,10 +457,7 @@ export function TokensPage() {
         }
       />
 
-      <Tabs
-        value={activeTab}
-        onValueChange={(v) => setActiveTab(v as "tokens" | "api")}
-      >
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="tokens">
             <KeyRound />

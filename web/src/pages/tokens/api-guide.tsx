@@ -14,10 +14,13 @@ import {
 import { toast } from "sonner";
 import type { Channel } from "@/api/channels";
 import type { APIToken } from "@/api/tokens-deliveries-digests";
-import { RequestFields } from "./request-fields";
+import { MoreFields, RequestFields, ShowAllFields } from "./request-fields";
+import { useTokenView } from "./use-token-view";
 import {
   jsonError,
+  mergeRequiredPayload,
   parseMetadata,
+  requiredPayload,
   simpleError,
   type ApiVersion,
   type FieldDraft,
@@ -49,7 +52,7 @@ export interface GuideEndpoint {
   scope: string;
   description: string;
   payloadKind: "form" | "json" | "text" | "none";
-  defaultPayload: string;
+  examplePayload: string;
   curl: string;
   response: string;
 }
@@ -197,7 +200,7 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       description:
         "使用 URL 编码表单提交标题、正文和路由键，持久化后返回 202。",
       payloadKind: "form",
-      defaultPayload:
+      examplePayload:
         "title=部署完成&content=orders-api+已成功发布。&route_key=operations",
       curl: `curl --request POST '${baseURL}${prefix}/push' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --data-urlencode 'title=部署完成' \\\n  --data-urlencode 'content=orders-api 已成功发布。' \\\n  --data-urlencode 'route_key=operations'`,
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 2,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
@@ -211,7 +214,7 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       description:
         "通过 query 参数提交简化消息，适用于只能发起 GET 请求的调用方。",
       payloadKind: "form",
-      defaultPayload:
+      examplePayload:
         "title=节点恢复&content=worker-03+已恢复健康检查&route_key=infrastructure",
       curl: `curl --get '${baseURL}${prefix}/push' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --data-urlencode 'title=节点恢复' \\\n  --data-urlencode 'content=worker-03 已恢复健康检查' \\\n  --data-urlencode 'route_key=infrastructure'`,
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 1,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
@@ -224,7 +227,7 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       scope: "messages:send",
       description: "接收一条消息，完成持久化和路由计算后返回 202。",
       payloadKind: "json",
-      defaultPayload: `{\n  "title": "部署完成",\n  "content": "**orders-api** 已成功发布。",\n  "content_format": "markdown",\n  "level": "success",\n  "source": "deploy",\n  "route_key": "operations",\n  "tags": ["production", "deploy"],\n  "metadata": {"version": "v1.4.0"}\n}`,
+      examplePayload: `{\n  "title": "部署完成",\n  "content": "**orders-api** 已成功发布。",\n  "content_format": "markdown",\n  "level": "success",\n  "source": "deploy",\n  "route_key": "operations",\n  "tags": ["production", "deploy"],\n  "metadata": {"version": "v1.4.0"}\n}`,
       curl: `curl --request POST '${baseURL}${prefix}/messages' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --header 'Content-Type: application/json' \\\n  --header 'Idempotency-Key: deploy-production-v1.4.0' \\\n  --data '{\n    "title": "部署完成",\n    "content": "**orders-api** 已成功发布。",\n    "content_format": "markdown",\n    "level": "success",\n    "source": "deploy",\n    "route_key": "operations",\n    "tags": ["production", "deploy"],\n    "metadata": {"version": "v1.4.0"}\n  }'`,
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 2,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
     },
@@ -237,7 +240,7 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       description:
         "使用 Content-Type: text/plain 直接以请求体作为消息正文，无需 JSON 转义；标题、路由键等参数通过 URL 查询参数（或 X-* 请求头）传递。",
       payloadKind: "text",
-      defaultPayload: "orders-api 已成功发布。\n集群健康检查全部通过。",
+      examplePayload: "orders-api 已成功发布。\n集群健康检查全部通过。",
       curl: `curl --request POST '${baseURL}${prefix}/messages?title=%E9%83%A8%E7%BD%B2%E5%AE%8C%E6%88%90&route_key=operations&level=success&source=deploy&content_format=text' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --header 'Content-Type: text/plain; charset=utf-8' \\\n  --header 'Idempotency-Key: deploy-production-v1.4.0' \\\n  --data-binary $'orders-api 已成功发布。\\n集群健康检查全部通过。'`,
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 2,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
     },
@@ -250,7 +253,7 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       description:
         "在一个原子事务中提交 1 到 500 条消息，任一条失败则全部回滚。",
       payloadKind: "json",
-      defaultPayload: batchPayload,
+      examplePayload: batchPayload,
       curl: `curl --request POST '${baseURL}${prefix}/messages/batch' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --header 'Content-Type: application/json' \\\n  --data '${batchPayload}'`,
       response: `{\n  "data": {\n    "items": [\n      {"message_id": "01JZ...", "status": "routed", "delivery_count": 1, "digest_target_count": 0, "deduplicated": false}\n    ]\n  },\n  "request_id": "01JZ..."\n}`,
     },
@@ -262,7 +265,7 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       scope: "messages:read:self",
       description: "查询当前令牌创建的消息。其他令牌创建的消息不会被暴露。",
       payloadKind: "none",
-      defaultPayload: "",
+      examplePayload: "",
       curl: `curl --request GET "${baseURL}${prefix}/messages/\${MESSAGE_ID}" \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}"`,
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "completed",\n    "delivery_count": 2,\n    "digest_target_count": 0,\n    "delivery_summary": {"pending": 0, "processing": 0, "retry": 0, "succeeded": 2, "dead": 0, "cancelled": 0, "skipped": 0},\n    "created_at": "2026-08-02T10:30:00Z",\n    "updated_at": "2026-08-02T10:30:03Z"\n  },\n  "request_id": "01JZ..."\n}`,
     },
@@ -308,9 +311,19 @@ function ApiCallDialog({
   });
   const [showToken, setShowToken] = React.useState(false);
 
+  const emptyPayload =
+    endpoint.id === "single"
+      ? "{}"
+      : endpoint.id === "batch"
+        ? JSON.stringify(
+            { ...(version === "v1" ? { atomic: true } : {}), messages: [{}] },
+            null,
+            2,
+          )
+        : "";
   const initial = React.useMemo(() => {
     const defaults = {
-      payload: endpoint.defaultPayload,
+      payload: emptyPayload,
       messageID: "",
       idempotencyKey: "",
       title: "",
@@ -323,20 +336,29 @@ function ApiCallDialog({
     try {
       const raw = window.sessionStorage?.getItem(paramsKey);
       if (!raw) return defaults;
-      const parsed = JSON.parse(raw) as Partial<typeof defaults>;
+      const parsed = JSON.parse(raw) as Partial<typeof defaults> & {
+        draftFormat?: number;
+      };
+      // 旧版打开弹窗就会缓存完整示例。只移除原样保存的示例，保留用户改过的草稿。
+      if (!parsed.draftFormat && parsed.payload === endpoint.examplePayload)
+        parsed.payload = emptyPayload;
       return { ...defaults, ...parsed };
     } catch {
       return defaults;
     }
-  }, [endpoint.defaultPayload, paramsKey]);
+  }, [emptyPayload, endpoint.examplePayload, paramsKey]);
 
-  const [payload, setPayload] = React.useState(initial.payload);
+  const [fullPayload, setFullPayload] = React.useState(initial.payload);
+  const [requiredInput, setRequiredInput] = React.useState<string | null>(null);
   const [showRaw, setShowRaw] = React.useState(false);
+  const [fields, setFields] = useTokenView("fields", ["required", "all"]);
+  const requiredOnly = fields === "required";
+  const panelRef = React.useRef<HTMLDivElement>(null);
   const editorRef = React.useRef<HTMLDivElement>(null);
   // 仅保留尚在输入中的分隔符和元数据文本。手改原文后以原文为准。
   const [draft, setDraft] = React.useState<FieldDraft>({});
   const invalidMetadata =
-    !!draft.metadata?.trim() && !parseMetadata(draft.metadata);
+    !requiredOnly && !!draft.metadata?.trim() && !parseMetadata(draft.metadata);
   const responseRef = React.useRef<HTMLDivElement>(null);
   const [messageID, setMessageID] = React.useState(initial.messageID);
   const [idempotencyKey, setIdempotencyKey] = React.useState(
@@ -367,11 +389,33 @@ function ApiCallDialog({
 
   const supportsFields =
     endpoint.payloadKind === "json" || endpoint.payloadKind === "form";
+  const simple = endpoint.payloadKind === "form";
+  const batch = endpoint.id === "batch";
+  // 表单始终维护完整草稿。编辑器、复制、预览和发送统一使用当前模式的请求。
+  const projected = React.useMemo(
+    () =>
+      requiredOnly && supportsFields
+        ? requiredPayload(requiredInput ?? fullPayload, simple, batch, version)
+        : fullPayload,
+    [
+      requiredOnly,
+      supportsFields,
+      requiredInput,
+      fullPayload,
+      simple,
+      batch,
+      version,
+    ],
+  );
+  const payload = projected ?? "";
+  const invalidProjection = projected === null;
   React.useEffect(() => {
     if (result) responseRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [result]);
   const supportsIdempotency =
     endpoint.id === "single" || endpoint.id === "single-text";
+  const showIdempotency = supportsIdempotency && !requiredOnly;
+  const headerKey = showIdempotency ? idempotencyKey.trim() : "";
   const supportsPlainText = endpoint.payloadKind === "text";
 
   React.useEffect(() => {
@@ -388,7 +432,8 @@ function ApiCallDialog({
       window.sessionStorage?.setItem(
         paramsKey,
         JSON.stringify({
-          payload,
+          draftFormat: 2,
+          payload: fullPayload,
           messageID,
           idempotencyKey,
           title,
@@ -404,7 +449,7 @@ function ApiCallDialog({
     }
   }, [
     paramsKey,
-    payload,
+    fullPayload,
     messageID,
     idempotencyKey,
     title,
@@ -433,18 +478,21 @@ function ApiCallDialog({
       new URLSearchParams(payload).forEach((v, k) => query.append(k, v));
     }
     if (supportsPlainText) {
-      if (title) query.set("title", title);
       if (routeKey.trim()) query.set("route_key", routeKey.trim());
-      if (groupKey.trim()) query.set("group_key", groupKey.trim());
-      if (level) query.set("level", level);
-      if (source.trim()) query.set("source", source.trim());
-      if (contentFormat) query.set("content_format", contentFormat);
+      if (!requiredOnly) {
+        if (title) query.set("title", title);
+        if (groupKey.trim()) query.set("group_key", groupKey.trim());
+        if (level) query.set("level", level);
+        if (source.trim()) query.set("source", source.trim());
+        if (contentFormat) query.set("content_format", contentFormat);
+      }
     }
     return `${resolvedPath}${query.size ? `?${query}` : ""}`;
   }, [
     endpoint.id,
     payload,
     supportsPlainText,
+    requiredOnly,
     title,
     routeKey,
     groupKey,
@@ -465,8 +513,7 @@ function ApiCallDialog({
       headers.push("Content-Type: text/plain; charset=utf-8");
     if (endpoint.payloadKind === "form" && endpoint.id !== "simple-get")
       headers.push("Content-Type: application/x-www-form-urlencoded");
-    if (supportsIdempotency && idempotencyKey.trim())
-      headers.push(`Idempotency-Key: ${idempotencyKey.trim()}`);
+    if (headerKey) headers.push(`Idempotency-Key: ${headerKey}`);
     const lines = [`${endpoint.method} ${requestURL} HTTP/1.1`, ...headers];
     if (endpoint.method !== "GET" && endpoint.payloadKind !== "none") {
       lines.push("", payload);
@@ -476,10 +523,9 @@ function ApiCallDialog({
     endpoint.id,
     endpoint.method,
     endpoint.payloadKind,
-    idempotencyKey,
+    headerKey,
     payload,
     requestURL,
-    supportsIdempotency,
   ]);
 
   const responsePreview = result
@@ -495,12 +541,7 @@ function ApiCallDialog({
     if (!token.trim()) return "请输入 API Token";
     if (endpoint.id === "status" && !messageID.trim()) return "请输入消息 ID";
     if (endpoint.payloadKind === "json") {
-      return jsonError(
-        payload,
-        endpoint.id === "batch",
-        version,
-        idempotencyKey,
-      );
+      return jsonError(payload, batch, version, headerKey);
     }
     if (endpoint.payloadKind === "form") {
       const values = new URLSearchParams(payload);
@@ -533,8 +574,7 @@ function ApiCallDialog({
         headers.set("Content-Type", "text/plain; charset=utf-8");
       if (endpoint.payloadKind === "form" && endpoint.id !== "simple-get")
         headers.set("Content-Type", "application/x-www-form-urlencoded");
-      if (supportsIdempotency && idempotencyKey.trim())
-        headers.set("Idempotency-Key", idempotencyKey.trim());
+      if (headerKey) headers.set("Idempotency-Key", headerKey);
 
       const response = await fetch(requestURL, {
         method: endpoint.method,
@@ -579,9 +619,38 @@ function ApiCallDialog({
     }
   };
 
-  const resetParams = () => {
-    setPayload(endpoint.defaultPayload);
+  function showFields(onlyRequired: boolean) {
+    if (requiredOnly !== onlyRequired)
+      setFields(onlyRequired ? "required" : "all");
+    setRequiredInput(null);
+    setError("");
     setShowRaw(false);
+    // 新展开的标题和请求头位于正文上方，窄屏滚动后也应能立即看到。
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+  }
+
+  function editPayload(text: string) {
+    setError("");
+    setDraft({});
+    if (requiredOnly && supportsFields) {
+      // 原文未输入完整时暂停回写，避免覆盖完整草稿的直发设置和其他选填字段。
+      setRequiredInput(text);
+      const merged = mergeRequiredPayload(
+        fullPayload,
+        text,
+        simple,
+        batch,
+        version,
+      );
+      if (merged !== null) setFullPayload(merged);
+    } else {
+      setFullPayload(text);
+    }
+  }
+
+  const resetParams = () => {
+    setFullPayload(emptyPayload);
+    showFields(requiredOnly);
     setDraft({});
     setMessageID("");
     setIdempotencyKey("");
@@ -640,14 +709,38 @@ function ApiCallDialog({
     >
       <DialogContent className="flex max-h-[92dvh] max-w-5xl flex-col overflow-hidden p-0">
         <DialogHeader className="shrink-0 border-b border-border py-3 pl-4 pr-14 sm:pl-6">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 md:flex">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
               <MethodBadge method={endpoint.method} />
               <DialogTitle className="text-base">{endpoint.name}</DialogTitle>
               <code className="break-all text-xs text-muted-foreground">
                 {endpoint.path}
               </code>
             </div>
+            {endpoint.payloadKind !== "none" && (
+              <div
+                role="radiogroup"
+                aria-label="显示请求字段"
+                className="col-span-2 row-start-2 flex w-fit shrink-0 items-center rounded-lg border border-border bg-muted p-0.5 text-xs"
+              >
+                {[true, false].map((only) => (
+                  <label
+                    key={String(only)}
+                    className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2 font-medium text-muted-foreground transition-colors hover:text-foreground has-checked:bg-card has-checked:text-foreground has-checked:shadow-sm"
+                  >
+                    <input
+                      type="radio"
+                      name="debug-fields"
+                      value={only ? "required" : "all"}
+                      className="size-3.5 cursor-pointer accent-primary"
+                      checked={requiredOnly === only}
+                      onChange={() => showFields(only)}
+                    />
+                    {only ? "仅显示必填字段" : "全部字段"}
+                  </label>
+                ))}
+              </div>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -656,16 +749,19 @@ function ApiCallDialog({
               onClick={resetParams}
             >
               <RotateCcw className="size-3.5" />
-              重置参数
+              <span className="max-[370px]:sr-only">重置参数</span>
             </Button>
           </div>
         </DialogHeader>
 
-        <div className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+        <div
+          ref={panelRef}
+          className="min-h-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-6"
+        >
           <div
             className={cn(
               "grid min-w-0 gap-3 border-b border-border pb-4",
-              supportsIdempotency || endpoint.id === "status"
+              showIdempotency || endpoint.id === "status" || supportsPlainText
                 ? "sm:grid-cols-2"
                 : "grid-cols-1",
             )}
@@ -714,6 +810,9 @@ function ApiCallDialog({
               </div>
               <p className="text-[11px] text-muted-foreground">
                 令牌仅保存在当前标签页会话中，预览会隐藏令牌。
+                {requiredOnly &&
+                  idempotencyKey.trim() &&
+                  "本次不发送幂等请求头。"}
               </p>
             </div>
 
@@ -736,7 +835,7 @@ function ApiCallDialog({
               </div>
             )}
 
-            {supportsIdempotency && (
+            {showIdempotency && (
               <div className="space-y-1.5">
                 <Label htmlFor="api-debug-key">
                   Idempotency-Key{" "}
@@ -759,15 +858,17 @@ function ApiCallDialog({
 
             {supportsPlainText && (
               <>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-debug-title">标题 (title)</Label>
-                  <Input
-                    id="api-debug-title"
-                    placeholder="可选，如：部署完成"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                </div>
+                {!requiredOnly && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="api-debug-title">标题 (title)</Label>
+                    <Input
+                      id="api-debug-title"
+                      placeholder="可选，如：部署完成"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                    />
+                  </div>
+                )}
                 <div className="space-y-1.5">
                   <Label htmlFor="api-debug-route">路由键 (route_key)</Label>
                   <Input
@@ -778,56 +879,65 @@ function ApiCallDialog({
                     onChange={(e) => setRouteKey(e.target.value)}
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-debug-group-key">
-                    分组键 (group_key)
-                  </Label>
-                  <Input
-                    id="api-debug-group-key"
-                    placeholder="可选，如 host-1/cpu"
-                    value={groupKey}
-                    onChange={(e) => setGroupKey(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-debug-level">级别 (level)</Label>
-                  <NativeSelect
-                    id="api-debug-level"
-                    value={level}
-                    onChange={(e) => setLevel(e.target.value)}
-                  >
-                    <option value="">默认 (info)</option>
-                    <option value="debug">debug</option>
-                    <option value="info">info</option>
-                    <option value="success">success</option>
-                    <option value="warning">warning</option>
-                    <option value="error">error</option>
-                    <option value="critical">critical</option>
-                  </NativeSelect>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-debug-source">来源 (source)</Label>
-                  <Input
-                    id="api-debug-source"
-                    placeholder="可选，如：deploy"
-                    value={source}
-                    onChange={(e) => setSource(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="api-debug-format">
-                    正文格式 (content_format)
-                  </Label>
-                  <NativeSelect
-                    id="api-debug-format"
-                    value={contentFormat}
-                    onChange={(e) => setContentFormat(e.target.value)}
-                  >
-                    <option value="">默认 (text)</option>
-                    <option value="text">text</option>
-                    <option value="markdown">markdown</option>
-                  </NativeSelect>
-                </div>
+                <MoreFields
+                  hidden={requiredOnly}
+                  count={
+                    [groupKey, level, source, contentFormat].filter(Boolean)
+                      .length
+                  }
+                  hint="分组、级别、来源与正文格式"
+                >
+                  <div className="space-y-1.5">
+                    <Label htmlFor="api-debug-group-key">
+                      分组键 (group_key)
+                    </Label>
+                    <Input
+                      id="api-debug-group-key"
+                      placeholder="可选，如 host-1/cpu"
+                      value={groupKey}
+                      onChange={(e) => setGroupKey(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="api-debug-level">级别 (level)</Label>
+                    <NativeSelect
+                      id="api-debug-level"
+                      value={level}
+                      onChange={(e) => setLevel(e.target.value)}
+                    >
+                      <option value="">默认 (info)</option>
+                      <option value="debug">debug</option>
+                      <option value="info">info</option>
+                      <option value="success">success</option>
+                      <option value="warning">warning</option>
+                      <option value="error">error</option>
+                      <option value="critical">critical</option>
+                    </NativeSelect>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="api-debug-source">来源 (source)</Label>
+                    <Input
+                      id="api-debug-source"
+                      placeholder="可选，如：deploy"
+                      value={source}
+                      onChange={(e) => setSource(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="api-debug-format">
+                      正文格式 (content_format)
+                    </Label>
+                    <NativeSelect
+                      id="api-debug-format"
+                      value={contentFormat}
+                      onChange={(e) => setContentFormat(e.target.value)}
+                    >
+                      <option value="">默认 (text)</option>
+                      <option value="text">text</option>
+                      <option value="markdown">markdown</option>
+                    </NativeSelect>
+                  </div>
+                </MoreFields>
               </>
             )}
           </div>
@@ -869,19 +979,26 @@ function ApiCallDialog({
                   <div className={cn("min-w-0", showRaw && "hidden md:block")}>
                     <RequestFields
                       version={version}
+                      requiredOnly={requiredOnly}
+                      onShowAll={() => showFields(false)}
                       channels={channels}
                       token={tokens.find(
                         (item) =>
                           item.prefix && token.trim().startsWith(item.prefix),
                       )}
-                      payload={payload}
-                      simple={endpoint.payloadKind === "form"}
-                      batch={endpoint.id === "batch"}
+                      payload={
+                        invalidProjection && requiredInput !== null
+                          ? requiredInput
+                          : fullPayload
+                      }
+                      simple={simple}
+                      batch={batch}
                       draft={draft}
                       invalidMetadata={invalidMetadata}
                       setDraft={setDraft}
                       onChange={(next) => {
-                        setPayload(next);
+                        setRequiredInput(null);
+                        setFullPayload(next);
                         setError("");
                       }}
                     />
@@ -932,17 +1049,25 @@ function ApiCallDialog({
                     endpoint.payloadKind === "json" &&
                       "h-[clamp(15rem,40dvh,25rem)]",
                   )}
-                  value={payload}
-                  onChange={(e) => {
-                    setPayload(e.target.value);
-                    setDraft({});
-                    setError("");
-                  }}
+                  value={invalidProjection ? (requiredInput ?? "") : payload}
+                  onChange={(e) => editPayload(e.target.value)}
                 />
                 {supportsFields && (
                   <p className="text-[11px] text-muted-foreground">
-                    填写字段后自动生成，清空字段即可移除。发送以此处内容为准。
+                    {requiredOnly
+                      ? "仅发送正文和已填写的路由键。选填项保留在全部字段中。"
+                      : "填写字段后自动生成，清空字段即可移除。发送以此处内容为准。"}
                   </p>
+                )}
+                {supportsPlainText && requiredOnly && (
+                  <ShowAllFields
+                    onClick={() => showFields(false)}
+                    hint={
+                      title || groupKey || level || source || contentFormat
+                        ? "本次不发送选填项"
+                        : "标题、正文格式、级别等"
+                    }
+                  />
                 )}
               </div>
             </div>
@@ -1002,9 +1127,13 @@ function ApiCallDialog({
         <div className="shrink-0 space-y-2 border-t border-border px-4 py-3 sm:px-6">
           <ErrorAlert message={error} />
           <div className="flex items-center justify-between gap-3">
-            {invalidMetadata ? (
+            {invalidProjection || invalidMetadata ? (
               <p role="alert" className="text-xs text-destructive">
-                请修正或清空元数据后再发送。
+                {invalidProjection
+                  ? requiredInput === null
+                    ? "请切换到全部字段修正原文。"
+                    : "请修正请求参数后再发送。"
+                  : "请修正或清空元数据后再发送。"}
               </p>
             ) : (
               <p className="text-[11px] text-muted-foreground sm:text-xs">
@@ -1014,7 +1143,7 @@ function ApiCallDialog({
               </p>
             )}
             <Button
-              disabled={busy || invalidMetadata}
+              disabled={busy || invalidMetadata || invalidProjection}
               onClick={() => void send()}
             >
               {busy ? (
@@ -1036,12 +1165,15 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
     typeof window !== "undefined"
       ? window.location.origin
       : "https://notifyrelay.example.com";
-  const [version, setVersion] = React.useState<ApiVersion>("v2");
+  const [version, setVersion] = useTokenView("version", ["v2", "v1"]);
   const endpoints = React.useMemo(
     () => buildEndpoints(baseURL, version),
     [baseURL, version],
   );
-  const [selectedID, setSelectedID] = React.useState<EndpointID>("simple-post");
+  const [selectedID, setSelectedID] = useTokenView(
+    "endpoint",
+    endpoints.map((endpoint) => endpoint.id),
+  );
   const [copiedKey, setCopiedKey] = React.useState("");
   const [debugEndpoint, setDebugEndpoint] =
     React.useState<GuideEndpoint | null>(null);
@@ -1081,19 +1213,20 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-end xl:flex-row xl:items-center xl:gap-3">
             <Badge variant="neutral" className="w-fit shrink-0">
               202 表示已持久化，异步投递
             </Badge>
-            <NativeSelect
-              aria-label="API 版本"
-              className="w-auto"
-              value={version}
-              onChange={(event) => setVersion(event.target.value as ApiVersion)}
-            >
-              <option value="v2">v2（推荐）</option>
-              <option value="v1">v1</option>
-            </NativeSelect>
+            <div className="w-36 sm:w-40">
+              <NativeSelect
+                aria-label="API 版本"
+                value={version}
+                onChange={(event) => setVersion(event.target.value)}
+              >
+                <option value="v2">v2（推荐）</option>
+                <option value="v1">v1</option>
+              </NativeSelect>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -1110,6 +1243,7 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
             <button
               key={ep.id}
               type="button"
+              aria-current={ep.id === selected.id ? "true" : undefined}
               onClick={() => setSelectedID(ep.id)}
               className={cn(
                 "relative flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors",

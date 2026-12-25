@@ -89,8 +89,36 @@ describe("令牌直发设置", () => {
 });
 
 describe("在线调试", () => {
-  beforeEach(() => window.sessionStorage.clear());
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
   afterEach(() => vi.restoreAllMocks());
+
+  it("必填模式列出不参与本次直发的通道，切回全部字段后恢复实际 ID", () => {
+    render(<ApiGuide channels={channels} tokens={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /发送单条消息/ }));
+    fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    const raw = JSON.stringify({
+      content: "告警",
+      channel_ids: ["system-2", "ops", "system-3", "unknown"],
+    });
+    const body = screen.getByLabelText("JSON 正文");
+    fireEvent.change(body, { target: { value: raw } });
+    const items = screen.getAllByRole("listitem");
+    expect(items).toHaveLength(4);
+    expect(items[0]).toHaveTextContent("手机system-2");
+    expect(items[1]).toHaveTextContent("运维群ops");
+    expect(items[2]).toHaveTextContent("旧通道（已归档）system-3");
+    expect(items[3]).toHaveTextContent("未识别的通道unknown");
+    expect(JSON.parse((body as HTMLTextAreaElement).value)).toEqual({
+      content: "告警",
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "全部字段" }));
+    expect(JSON.parse((body as HTMLTextAreaElement).value)).toEqual(
+      JSON.parse(raw),
+    );
+  });
 
   it("根据令牌展示可用通道，按名称选中后填写短 ID，取消后保留其他字段", () => {
     render(
@@ -111,6 +139,10 @@ describe("在线调试", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /发送单条消息/ }));
     fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    fireEvent.click(screen.getByRole("radio", { name: "全部字段" }));
+    fireEvent.change(screen.getByLabelText(/正文content必填/), {
+      target: { value: "测试直发" },
+    });
     fireEvent.change(screen.getByPlaceholderText("粘贴完整 API Token"), {
       target: { value: "nr_live_test_value" },
     });
@@ -137,6 +169,7 @@ describe("在线调试", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /批量发送消息/ }));
     fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    fireEvent.click(screen.getByRole("radio", { name: "全部字段" }));
     const body = screen.getByLabelText("JSON 正文") as HTMLTextAreaElement;
     const first = {
       content: "A",
@@ -171,10 +204,11 @@ describe("在线调试", () => {
     render(<ApiGuide channels={channels} tokens={[]} />);
     fireEvent.click(screen.getByRole("button", { name: /批量发送消息/ }));
     fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+    fireEvent.click(screen.getByRole("radio", { name: "全部字段" }));
     const body = screen.getByLabelText("JSON 正文") as HTMLTextAreaElement;
     const original = JSON.parse(body.value);
     expect(original.atomic).toBeUndefined();
-    const first = original.messages[0];
+    const first = { content: "first" };
     const second = { content: "manual", route_key: "ops" };
     fireEvent.change(body, {
       target: { value: JSON.stringify({ messages: [first, second] }) },
@@ -207,7 +241,7 @@ describe("在线调试", () => {
       JSON.parse(
         (screen.getByLabelText("JSON 正文") as HTMLTextAreaElement).value,
       ),
-    ).toEqual({ atomic: true, messages: [first] });
+    ).toEqual({ atomic: true, messages: [{}] });
   });
 
   it.each(["表单正文", "查询参数", "纯文本正文"])(
@@ -225,10 +259,15 @@ describe("在线调试", () => {
         );
       }
       fireEvent.click(screen.getByRole("button", { name: "在线调试" }));
+      fireEvent.click(screen.getByRole("radio", { name: "全部字段" }));
       fireEvent.change(screen.getByPlaceholderText("粘贴完整 API Token"), {
         target: { value: "nr_test" },
       });
       if (label === "纯文本正文") {
+        fireEvent.change(screen.getByLabelText(label), {
+          target: { value: "ok" },
+        });
+        fireEvent.click(screen.getByText("更多选填字段"));
         fireEvent.change(screen.getByLabelText(/分组键/), {
           target: { value: "host/cpu" },
         });

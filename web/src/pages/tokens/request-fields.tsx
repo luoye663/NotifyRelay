@@ -1,5 +1,11 @@
 import * as React from "react";
-import { ChevronDown, ListPlus, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ListPlus,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 import type { Channel } from "@/api/channels";
 import type { APIToken } from "@/api/tokens-deliveries-digests";
 import { Button } from "@/components/ui/button";
@@ -11,6 +17,7 @@ import { DirectChannelPicker } from "./direct-channel-picker";
 import {
   parseMetadata,
   readDebugPayload,
+  syncRouteMode,
   type ApiVersion,
   type DebugMessage,
   type FieldDraft,
@@ -48,8 +55,66 @@ function FieldLabel({
   );
 }
 
+export function ShowAllFields({
+  onClick,
+  hint,
+}: {
+  onClick: () => void;
+  hint: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-ring/40 bg-ring/5 px-3 py-2.5 text-left text-xs transition-colors hover:border-ring hover:bg-ring/10 focus-visible:outline-ring"
+    >
+      <SlidersHorizontal className="size-4 shrink-0 text-ring" />
+      <span className="shrink-0 font-medium text-ring">切换到全部字段</span>
+      <span className="min-w-0 text-muted-foreground">{hint}</span>
+      <ChevronRight className="ml-auto size-4 shrink-0 text-ring" />
+    </button>
+  );
+}
+
+export function MoreFields({
+  count,
+  hint,
+  hidden,
+  children,
+}: {
+  count: number;
+  hint: string;
+  hidden: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <details
+      hidden={hidden}
+      className="group min-w-0 rounded-lg border border-border sm:col-span-2"
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs font-medium">
+        <ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" />
+        <span className="shrink-0">更多选填字段</span>
+        <span className="truncate font-normal text-muted-foreground">
+          {hint}
+        </span>
+        {count > 0 && (
+          <span className="ml-auto shrink-0 text-muted-foreground">
+            已填 {count}
+          </span>
+        )}
+      </summary>
+      <div className="grid min-w-0 gap-3 border-t border-border p-3 sm:grid-cols-2">
+        {children}
+      </div>
+    </details>
+  );
+}
+
 interface RequestFieldsProps {
   payload: string;
+  requiredOnly: boolean;
+  onShowAll: () => void;
   simple: boolean;
   batch: boolean;
   version: ApiVersion;
@@ -63,6 +128,8 @@ interface RequestFieldsProps {
 
 export function RequestFields({
   payload,
+  requiredOnly,
+  onShowAll,
   simple,
   batch,
   version,
@@ -122,14 +189,7 @@ export function RequestFields({
     const next = { ...message };
     if (value === "" || value === undefined) delete next[key];
     else next[key] = value;
-    if (
-      version === "v2" &&
-      key === "route_key" &&
-      next.route_key?.trim() &&
-      next.channel_ids?.length &&
-      !next.target_mode
-    )
-      next.target_mode = "direct";
+    if (key === "route_key") syncRouteMode(next, version);
     write(next);
   }
   const select = (next: number) => {
@@ -141,6 +201,9 @@ export function RequestFields({
     draft.metadata ??
     (message.metadata ? JSON.stringify(message.metadata, null, 2) : "");
   const extraCount = [
+    message.content_format,
+    message.level,
+    message.source,
     message.group_key,
     message.tags,
     message.url,
@@ -213,7 +276,7 @@ export function RequestFields({
         <h3 className="text-sm font-semibold">
           请求字段{" "}
           <span className="ml-1 text-[11px] font-normal text-muted-foreground">
-            未标必填的字段可留空
+            {requiredOnly ? "路由键可留空" : "未标必填的字段可留空"}
           </span>
         </h3>
         <Button
@@ -234,25 +297,32 @@ export function RequestFields({
             <FieldLabel name="messages" required>
               消息列表
             </FieldLabel>
-            <label className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <input
-                type="checkbox"
-                checked={body.atomic === true}
-                disabled={version === "v1" && body.atomic === true}
-                onChange={(e) =>
-                  onChange(
-                    JSON.stringify(
-                      { ...body, atomic: e.target.checked ? true : undefined },
-                      null,
-                      2,
-                    ),
-                  )
-                }
-              />
-              {version === "v1"
-                ? "atomic: true（必填）"
-                : "显式传入 atomic: true"}
-            </label>
+            {(!requiredOnly || version === "v1") && (
+              <label className="inline-flex items-center gap-1.5 text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={requiredOnly || body.atomic === true}
+                  disabled={
+                    requiredOnly || (version === "v1" && body.atomic === true)
+                  }
+                  onChange={(e) =>
+                    onChange(
+                      JSON.stringify(
+                        {
+                          ...body,
+                          atomic: e.target.checked ? true : undefined,
+                        },
+                        null,
+                        2,
+                      ),
+                    )
+                  }
+                />
+                {version === "v1"
+                  ? "atomic: true（必填）"
+                  : "显式传入 atomic: true"}
+              </label>
+            )}
           </div>
           <div className="flex items-center gap-1.5">
             <div className="min-w-0 flex-1">
@@ -266,7 +336,7 @@ export function RequestFields({
                 {messages.map((item, i) => (
                   <option key={i} value={i}>
                     第 {i + 1} / {messages.length} 条
-                    {item.title && ` · ${item.title}`}
+                    {!requiredOnly && item.title && ` · ${item.title}`}
                   </option>
                 ))}
               </NativeSelect>
@@ -316,7 +386,14 @@ export function RequestFields({
           </div>
         </div>
       )}
-      {textField("title", "标题", "例如，部署完成")}
+      <div
+        className={
+          requiredOnly ? undefined : "grid min-w-0 gap-3 sm:grid-cols-2"
+        }
+      >
+        {!requiredOnly && textField("title", "标题", "例如，部署完成")}
+        {textField("route_key", "路由键", "留空使用令牌默认值")}
+      </div>
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <FieldLabel name="content" required>
@@ -341,104 +418,103 @@ export function RequestFields({
           aria-invalid={contentBytes > 65536}
         />
       </div>
-      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-        {!simple &&
-          selectField(
-            "content_format",
-            "正文格式",
-            ["text", "markdown"],
-            "text",
-          )}
-        {!simple &&
-          selectField(
-            "level",
-            "级别",
-            ["debug", "info", "success", "warning", "error", "critical"],
-            "info",
-          )}
-        {textField("route_key", "路由键", "留空使用令牌默认值")}
-        {simple
-          ? textField("group_key", "分组键", "例如，host-1/cpu")
-          : textField("source", "来源", "例如，monitor")}
-      </div>
+      {simple &&
+        !requiredOnly &&
+        textField("group_key", "分组键", "例如，host-1/cpu")}
       {!simple && (
         <>
           <DirectChannelPicker
             version={version}
+            summaryOnly={requiredOnly}
             channels={channels}
             token={token}
             message={message}
             onChange={write}
           />
-          <details className="group rounded-lg border border-border">
-            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs font-medium">
-              <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
-              更多选填字段
-              <span className="truncate font-normal text-muted-foreground">
-                分组、链接、标签、元数据、时间与幂等
-              </span>
-              {extraCount > 0 && (
-                <span className="ml-auto shrink-0 text-muted-foreground">
-                  已填 {extraCount}
-                </span>
-              )}
-            </summary>
-            <div className="grid min-w-0 gap-3 border-t border-border p-3 sm:grid-cols-2">
-              {textField("group_key", "分组键", "例如，host-1/cpu")}
-              {textField("idempotency_key", "幂等键", "同一令牌下的唯一键")}
-              <div className="sm:col-span-2">
-                {textField("url", "链接", "https://example.com")}
-              </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <FieldLabel name="tags">标签</FieldLabel>
-                <Input
-                  id="debug-tags"
-                  value={draft.tags ?? message.tags?.join(", ") ?? ""}
-                  placeholder="用逗号分隔，例如 prod, api"
-                  onChange={(e) => {
-                    const tags = e.target.value;
-                    setDraft({ ...draft, tags });
-                    const list = tags
-                      .split(/[,，]/)
-                      .map((s) => s.trim())
-                      .filter(Boolean);
-                    setField("tags", list.length ? list : undefined);
-                  }}
-                />
-              </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <FieldLabel name="metadata">元数据</FieldLabel>
-                <Textarea
-                  id="debug-metadata"
-                  spellCheck={false}
-                  className="font-mono text-xs"
-                  placeholder='{"service":"api"}'
-                  aria-invalid={invalidMetadata}
-                  value={metadata}
-                  onChange={(e) => {
-                    const metadata = e.target.value;
-                    setDraft({ ...draft, metadata });
-                    if (!metadata.trim()) setField("metadata", undefined);
-                    else {
-                      const value = parseMetadata(metadata);
-                      if (value) setField("metadata", value);
-                    }
-                  }}
-                />
-                {invalidMetadata && (
-                  <p className="text-xs text-destructive">
-                    请输入有效的 JSON 对象，包含超大整数时请直接编辑 JSON 正文。
-                  </p>
-                )}
-              </div>
-              {timeField("scheduled_at", "定时发送")}
-              {timeField("expires_at", "过期时间")}
-              <p className="text-[11px] text-muted-foreground sm:col-span-2">
-                按本地时间选择，自动转为 UTC。过期时间须晚于发送时间。
-              </p>
+          <MoreFields
+            hidden={requiredOnly}
+            count={extraCount}
+            hint="格式、级别、来源、分组、标签与定时等"
+          >
+            {selectField(
+              "content_format",
+              "正文格式",
+              ["text", "markdown"],
+              "text",
+            )}
+            {selectField(
+              "level",
+              "级别",
+              ["debug", "info", "success", "warning", "error", "critical"],
+              "info",
+            )}
+            {textField("source", "来源", "例如，monitor")}
+            {textField("group_key", "分组键", "例如，host-1/cpu")}
+            <div className="sm:col-span-2">
+              {textField("url", "链接", "https://example.com")}
             </div>
-          </details>
+            <div className="space-y-1.5">
+              <FieldLabel name="tags">标签</FieldLabel>
+              <Input
+                id="debug-tags"
+                value={draft.tags ?? message.tags?.join(", ") ?? ""}
+                placeholder="用逗号分隔，例如 prod, api"
+                onChange={(e) => {
+                  const tags = e.target.value;
+                  setDraft({ ...draft, tags });
+                  const list = tags
+                    .split(/[,，]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  setField("tags", list.length ? list : undefined);
+                }}
+              />
+            </div>
+            {textField("idempotency_key", "幂等键", "同一令牌下的唯一键")}
+            <div className="space-y-1.5 sm:col-span-2">
+              <FieldLabel name="metadata">元数据</FieldLabel>
+              <Textarea
+                id="debug-metadata"
+                spellCheck={false}
+                className="font-mono text-xs"
+                placeholder='{"service":"api"}'
+                aria-invalid={invalidMetadata}
+                value={metadata}
+                onChange={(e) => {
+                  const metadata = e.target.value;
+                  setDraft({ ...draft, metadata });
+                  if (!metadata.trim()) setField("metadata", undefined);
+                  else {
+                    const value = parseMetadata(metadata);
+                    if (value) setField("metadata", value);
+                  }
+                }}
+              />
+              {invalidMetadata && (
+                <p className="text-xs text-destructive">
+                  请输入有效的 JSON 对象，包含超大整数时请直接编辑 JSON 正文。
+                </p>
+              )}
+            </div>
+            {timeField("scheduled_at", "定时发送")}
+            {timeField("expires_at", "过期时间")}
+            <p className="text-[11px] text-muted-foreground sm:col-span-2">
+              按本地时间选择，自动转为 UTC。过期时间须晚于发送时间。
+            </p>
+          </MoreFields>
         </>
+      )}
+      {requiredOnly && (
+        <ShowAllFields
+          onClick={onShowAll}
+          hint={
+            message.title || extraCount || message.channel_ids?.length
+              ? "本次不发送选填项"
+              : simple
+                ? "标题、分组键"
+                : "标题、直发通道、级别等"
+          }
+        />
       )}
     </section>
   );
