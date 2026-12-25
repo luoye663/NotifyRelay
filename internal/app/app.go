@@ -113,6 +113,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	application.metrics = metrics
 	// 环境变量只提供未保存时的初始值。实际启用状态由 TCP 监听器维护。
 	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, WSBind: opts.Push.WSBind, TrustedProxies: opts.Push.TrustedProxies, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
+	application.push.SetOnDevices(func(at time.Time) {
+		eventBus.Publish(events.Event{Type: "device.updated", At: at})
+	})
 	application.push.SetOnReceipts(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: at})
 	})

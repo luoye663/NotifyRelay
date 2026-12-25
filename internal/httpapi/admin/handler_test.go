@@ -687,6 +687,13 @@ func TestPairingRequiresSingleUseReauthAndHidesSeed(t *testing.T) {
 	if status.Code != 200 || strings.Contains(status.Body.String(), seed) || strings.Contains(status.Body.String(), `"secret"`) || !strings.Contains(status.Body.String(), `"paired":false`) {
 		t.Fatal("unexpected device status or exposed pairing secret")
 	}
+	list := request(handler, http.MethodGet, "/devices", "", remote, headers)
+	if list.Code != http.StatusOK || list.Header().Get("Cache-Control") != "no-store" || !strings.Contains(list.Body.String(), `"channel_name":"device"`) || strings.Contains(list.Body.String(), seed) || strings.Contains(list.Body.String(), `"device_id"`) {
+		t.Fatal("unexpected device list or sensitive data")
+	}
+	if anonymous := request(handler, http.MethodGet, "/devices", "", remote, nil); anonymous.Code != http.StatusUnauthorized {
+		t.Fatal(anonymous.Code)
+	}
 	post(path+"/cancel", "{}", http.StatusOK)
 	post(path+"/cancel", "{}", http.StatusConflict)
 }

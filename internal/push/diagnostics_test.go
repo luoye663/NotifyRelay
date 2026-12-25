@@ -58,3 +58,30 @@ func TestAuthenticationInterruptedBeforeProof(t *testing.T) {
 		t.Fatal(events)
 	}
 }
+
+func TestDeviceListAndOfflineHistory(t *testing.T) {
+	db, keys := fixture(t, 2)
+	s, stop := startServer(t, db, keys)
+	cred, salt := invite(t, s, "ch-0")
+	c, err := wire.Dial(t.Context(), cred, salt, &pb.Auth{Network: "wifi", Name: "Test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receive(t, c, wire.SyncEnd, nil)
+	rows, err := s.Devices(t.Context())
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	for _, row := range rows {
+		if row.Online != (row.ChannelID == "ch-0") || len(row.Events) > 0 {
+			t.Fatal(row)
+		}
+	}
+	c.Close()
+	stop()
+	single, err := s.Status(t.Context(), "ch-0")
+	if err != nil || single.Online || single.Connected <= 0 || single.Last < single.Connected ||
+		single.Offline < single.Connected || single.LastTransport != "tcp" || single.Network != "wifi" || len(single.Events) < 2 {
+		t.Fatal(single, err)
+	}
+}

@@ -16,14 +16,14 @@ import (
 
 // 两个监听器共享连接、未认证握手和来源速率限额，以及唯一回执队列。
 type pushRun struct {
-	s                  *Service
-	tls                *tls.Config
-	active, handshakes chan struct{}
-	mu                 sync.Mutex
-	ips                map[string]int
-	reset              time.Time
-	cancel, stopFlush  context.CancelFunc
-	done, maintained   chan struct{}
+	s                              *Service
+	tls                            *tls.Config
+	active, handshakes             chan struct{}
+	mu                             sync.Mutex
+	ips                            map[string]int
+	reset                          time.Time
+	cancel, stopFlush              context.CancelFunc
+	done, maintained, activityDone chan struct{}
 }
 
 func (s *Service) startRun() *pushRun {
@@ -31,6 +31,9 @@ func (s *Service) startRun() *pushRun {
 	flush, stopFlush := context.WithCancel(context.Background())
 	r := &pushRun{s: s, tls: s.serverTLS(), active: make(chan struct{}, s.cfg.MaxConnections), handshakes: make(chan struct{}, min(256, s.cfg.MaxConnections)), ips: map[string]int{}, cancel: cancel, stopFlush: stopFlush, done: make(chan struct{}), maintained: make(chan struct{})}
 	s.pending = make(chan receipt, 1024)
+	s.activity = make(chan activity, 2048)
+	r.activityDone = make(chan struct{})
+	go func() { defer close(r.activityDone); s.batchActivity(flush) }()
 	go func() { defer close(r.done); s.batchReceipts(flush) }()
 	go func() {
 		defer close(r.maintained)
@@ -43,6 +46,8 @@ func (r *pushRun) finish() {
 	r.cancel()
 	<-r.maintained
 	close(r.s.pending)
+	close(r.s.activity)
+	<-r.activityDone
 	<-r.done
 	r.stopFlush()
 }
@@ -293,6 +298,7 @@ func (e *endpoint) handle(raw *slot, conn net.Conn, transport string, inner bool
 		ev.At = time.Now().UnixMilli()
 		ev.Duration = ev.At - c.event.At
 		s.events.add(ev)
+		c.recordActivity(ev.At)
 	}
 	if err != nil && !errors.Is(err, net.ErrClosed) {
 		s.counts.WithLabelValues("connection_error").Inc()

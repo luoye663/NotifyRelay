@@ -27,6 +27,7 @@ const (
 )
 
 type session struct {
+	connected                  atomic.Int64
 	event                      ConnectionEvent
 	ended                      string
 	service                    *Service
@@ -263,6 +264,9 @@ func (c *session) run(parent context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.connected.Store(c.event.At)
+	c.last.Store(c.event.At)
+	c.recordActivity(0)
 	if err = c.conn.SetDeadline(time.Time{}); err != nil {
 		return err
 	}

@@ -43,6 +43,8 @@ type Service struct {
 	counts      *prometheus.CounterVec
 	latency     prometheus.Histogram
 	onReceipts  func(time.Time)
+	activity    chan activity
+	onDevices   func(time.Time)
 }
 
 func New(db *storage.Database, keys *secrets.Manager, cfg Options, reg *prometheus.Registry, log *slog.Logger) *Service {

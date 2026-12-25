@@ -54,3 +54,14 @@ func (h *Handler) device(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, http.StatusOK, data)
 }
+
+func (h *Handler) devices(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	items, err := h.push.Devices(r.Context())
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	tcp, ws := h.push.Listening()
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": items, "tcp_listening": tcp, "ws_listening": ws})
+}

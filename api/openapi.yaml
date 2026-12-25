@@ -262,6 +262,29 @@ paths:
         - $ref: "#/components/parameters/CSRF"
       responses:
         "201": { $ref: "#/components/responses/Success" }
+  /api/admin/v1/devices:
+    get:
+      operationId: listPushDevices
+      security: [{ adminSession: [] }]
+      responses:
+        "200":
+          description: Active native channels, including unpaired devices
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      tcp_listening: { type: boolean }
+                      ws_listening: { type: boolean }
+                      items:
+                        type: array
+                        items: { $ref: "#/components/schemas/PushDevice" }
+        "401": { $ref: "#/components/responses/Error" }
   /api/admin/v1/channels/{id}/device:
     get:
       operationId: getPushDevice
@@ -1282,6 +1305,25 @@ components:
       type: object
       required: [enabled, paired, online, name, os, version, network, heartbeat_seconds, last_activity, pending, pair_until]
       properties:
+        channel_id: { type: string }
+        channel_name: { type: string }
+        channel_enabled: { type: boolean }
+        last_connected: { type: integer, format: int64 }
+        last_offline: { type: integer, format: int64 }
+        last_transport: { type: string, enum: [tcp, wss] }
+        events:
+          type: array
+          description: Recent events in device detail only. Unverified attempts are not proof of identity.
+          items:
+            type: object
+            properties:
+              at: { type: integer, format: int64 }
+              stage: { type: string }
+              result: { type: string }
+              trace: { type: string }
+              duration_ms: { type: integer, format: int64 }
+              transport: { type: string }
+              verified: { type: boolean }
         enabled: { type: boolean, description: Whether the push service is enabled }
         transport: { type: string, enum: [tcp, wss] }
         inner_tls: { type: boolean, description: True when the online session has pinned origin TLS }
@@ -1294,7 +1336,7 @@ components:
         version: { type: string }
         network: { type: string }
         heartbeat_seconds: { type: integer, minimum: 0 }
-        last_activity: { type: integer, format: int64, description: Unix milliseconds or zero if offline }
+        last_activity: { type: integer, format: int64, description: Unix milliseconds or zero if unknown }
         pending: { type: integer, minimum: 0 }
         pair_until: { type: integer, format: int64, description: QR expiry in Unix milliseconds or zero }
     Delivery:
