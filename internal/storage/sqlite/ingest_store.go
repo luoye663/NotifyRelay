@@ -27,17 +27,47 @@ type IngestStore struct {
 	Disk                 *operations.DiskMonitor
 }
 
+func (s IngestStore) DirectShortIDs(ctx context.Context, allowed []string) (map[string]string, error) {
+	raw, err := json.Marshal(allowed)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT a.short_id, a.channel_id
+        FROM json_each(?) ids JOIN channel_short_ids a ON a.channel_id=ids.value AND a.active=1`, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string]string)
+	for rows.Next() {
+		var shortID, channelID string
+		if err := rows.Scan(&shortID, &channelID); err != nil {
+			return nil, err
+		}
+		result[shortID] = channelID
+	}
+	return result, rows.Err()
+}
+
 func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing.Target, error) {
 	result := make([]routing.Target, 0, len(ids))
 	for _, id := range ids {
-		row := s.DB.Read.QueryRowContext(ctx, `SELECT c.id,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,mt.id,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.variable_definitions_json,mt.version,mt.enabled,mt.archived_at_ms FROM channels c JOIN message_templates mt ON mt.id=(SELECT id FROM message_templates WHERE provider_type=c.provider_type AND enabled=1 AND archived_at_ms IS NULL ORDER BY is_builtin DESC,created_at_ms,id LIMIT 1) WHERE c.id=? AND c.archived_at_ms IS NULL`, id)
+		// 保留缺少模板或已归档的授权通道，以便接入层给出准确的配置错误。
+		// Fake 原来没有内置模板，已有自定义模板仍优先于新增的兜底模板。
+		row := s.DB.Read.QueryRowContext(ctx, `SELECT c.id,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,
+            coalesce(mt.id,''),coalesce(mt.format,''),coalesce(mt.subject_template,''),coalesce(mt.title_template,''),
+            coalesce(mt.body_template,''),coalesce(mt.extra_template_json,'{}'),coalesce(mt.variable_definitions_json,'[]'),coalesce(mt.version,0)
+            FROM channels c LEFT JOIN message_templates mt ON mt.id=(
+                SELECT id FROM message_templates WHERE provider_type=c.provider_type AND enabled=1 AND archived_at_ms IS NULL
+                ORDER BY id='builtin.fake.text',is_builtin DESC,created_at_ms,id LIMIT 1
+            ) WHERE c.id=?`, id)
 		var target routing.Target
-		var archived, templateArchived sql.NullInt64
-		var channelEnabled int
+		var archived sql.NullInt64
 		var extra, definitions string
-		var templateEnabled int
-		if err := row.Scan(&target.Channel.ID, &target.Channel.Name, &target.Channel.ProviderType, &target.Channel.ConfigJSON, &target.Channel.ConfigVersion, &target.Channel.MaxAttempts, &channelEnabled, &archived, &target.Template.ID, &target.Template.ProviderType, &target.Template.Draft.Format, &target.Template.Draft.SubjectTemplate, &target.Template.Draft.TitleTemplate, &target.Template.Draft.BodyTemplate, &extra, &definitions, &target.Template.Version, &templateEnabled, &templateArchived); errors.Is(err, sql.ErrNoRows) {
-			continue
+		if err := row.Scan(&target.Channel.ID, &target.Channel.Name, &target.Channel.ProviderType, &target.Channel.ConfigJSON, &target.Channel.ConfigVersion,
+			&target.Channel.MaxAttempts, &target.Channel.Enabled, &archived, &target.Template.ID, &target.Template.Draft.Format, &target.Template.Draft.SubjectTemplate,
+			&target.Template.Draft.TitleTemplate, &target.Template.Draft.BodyTemplate, &extra, &definitions, &target.Template.Version); errors.Is(err, sql.ErrNoRows) {
+			return nil, ingest.ErrPermission
 		} else if err != nil {
 			return nil, err
 		}
@@ -50,9 +80,8 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 		target.AggregateMaxItems = 100
 		target.AggregateOverflow = "count_only"
 		target.Channel.Archived = archived.Valid
-		target.Channel.Enabled = channelEnabled == 1
-		target.Template.Enabled = templateEnabled == 1
-		target.Template.Archived = templateArchived.Valid
+		target.Template.ProviderType = target.Channel.ProviderType
+		target.Template.Enabled = target.Template.ID != ""
 		target.Template.Draft.ExtraTemplateFields = map[string]string{}
 		if err := json.Unmarshal([]byte(extra), &target.Template.Draft.ExtraTemplateFields); err != nil {
 			return nil, err

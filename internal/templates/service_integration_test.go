@@ -55,7 +55,7 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 12 {
+	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 13 {
 		t.Fatalf("built-ins=%d err=%v", count, err)
 	}
 	var digestVersion int

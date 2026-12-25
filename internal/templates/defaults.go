@@ -4,6 +4,7 @@ import "time"
 
 func DefaultTemplates(now time.Time) []Template {
 	items := []Template{
+		{ID: "builtin.fake.text", Name: "Fake Text", ProviderType: "fake", Draft: Draft{Format: "text", TitleTemplate: "{{ .Title }}", BodyTemplate: "{{ .Content }}"}},
 		{ID: "builtin.notifyrelay.text", Name: "NotifyRelay 客户端", ProviderType: "notifyrelay", Draft: Draft{Format: "text", TitleTemplate: "{{ .Title }}", BodyTemplate: "{{ .Content }}"}},
 		{ID: "builtin.telegram.html", Name: "Telegram HTML", ProviderType: "telegram", Draft: Draft{Format: "html", BodyTemplate: "<b>{{ escapeHTML .Title }}</b>\n{{ escapeHTML .Content }}"}},
 		{ID: "builtin.telegram.markdown-v2", Name: "Telegram MarkdownV2", ProviderType: "telegram", Draft: Draft{Format: "markdown_v2", BodyTemplate: "*{{ escapeMarkdownV2 .Title }}*\n{{ escapeMarkdownV2 .Content }}"}},
