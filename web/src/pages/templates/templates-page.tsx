@@ -752,13 +752,13 @@ export function TemplatesPage() {
               <TabsList>
                 <TabsTrigger value="custom">
                   自定义模板
-                  <span className="ml-1 font-mono text-[11px] opacity-75 tabular-nums">
+                  <span className="ml-1 text-caption tabular-nums">
                     {customCount}
                   </span>
                 </TabsTrigger>
                 <TabsTrigger value="builtin">
                   内置模板
-                  <span className="ml-1 font-mono text-[11px] opacity-75 tabular-nums">
+                  <span className="ml-1 text-caption tabular-nums">
                     {builtinCount}
                   </span>
                 </TabsTrigger>
@@ -855,7 +855,7 @@ export function TemplatesPage() {
           ) : (
             <div className="nr-list">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                <thead>
                   <tr>
                     <th
                       data-cell="headline"
@@ -894,14 +894,14 @@ export function TemplatesPage() {
                         key={item.id}
                         className={cn(
                           "transition-colors hover:bg-gray-50 dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
-                          archived && "opacity-65",
+                          archived && "bg-muted/40",
                         )}
                       >
                         <td data-cell="headline" className="px-4 py-3">
                           <p className="font-medium text-foreground">
                             {item.name}
                           </p>
-                          <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                          <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                             v{item.version} · {formatName(item.format)}
                           </p>
                         </td>
@@ -909,7 +909,7 @@ export function TemplatesPage() {
                           <p className="text-xs font-medium text-foreground">
                             {providerName(item.provider_type)}
                           </p>
-                          <p className="font-mono text-[11px] text-muted-foreground">
+                          <p className="font-mono text-caption text-muted-foreground">
                             {item.provider_type}
                           </p>
                         </td>
@@ -933,7 +933,7 @@ export function TemplatesPage() {
                         </td>
                         <td
                           data-cell="refs"
-                          className="px-4 py-3 text-right font-mono text-xs text-muted-foreground tabular-nums"
+                          className="px-4 py-3 text-right text-xs text-muted-foreground tabular-nums"
                         >
                           {item.reference_count}
                         </td>
@@ -1129,7 +1129,7 @@ export function TemplatesPage() {
                       <p className="text-xs font-medium text-foreground">
                         启用状态
                       </p>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-caption text-muted-foreground">
                         {draft.enabled ? "保存后可用于投递" : "暂不用于投递"}
                       </p>
                     </div>
@@ -1278,7 +1278,7 @@ export function TemplatesPage() {
                   <CardTitle>自定义变量</CardTitle>
                   <CardDescription>
                     在模板中输入{" "}
-                    <code className="rounded bg-muted px-1 py-0.5 text-[11px]">
+                    <code className="rounded bg-muted px-1 py-0.5 text-caption">
                       {"{{ .Content1 }}"}
                     </code>{" "}
                     后会自动识别并生成变量配置。
@@ -1302,7 +1302,7 @@ export function TemplatesPage() {
                               <code className="text-xs font-semibold text-foreground">
                                 .{def.name}
                               </code>
-                              <p className="font-mono text-[11px] text-muted-foreground">
+                              <p className="font-mono text-caption text-muted-foreground">
                                 metadata.{def.name}
                               </p>
                             </div>
@@ -1387,7 +1387,7 @@ export function TemplatesPage() {
 
                           {def.has_default && (
                             <div className="space-y-1">
-                              <Label className="text-[11px] text-muted-foreground">
+                              <Label className="text-muted-foreground">
                                 缺失时使用
                               </Label>
                               {def.type === "json" ? (
@@ -1501,7 +1501,7 @@ export function TemplatesPage() {
                       <h4 className="text-xs font-semibold text-foreground">
                         示例消息
                       </h4>
-                      <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-[11px]">
+                      <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-caption">
                         <button
                           type="button"
                           onClick={() => switchSampleMode("form")}
@@ -1532,7 +1532,7 @@ export function TemplatesPage() {
                     {sampleMode === "form" ? (
                       <div className="space-y-2.5">
                         <div className="space-y-1">
-                          <Label className="text-[11px]">
+                          <Label>
                             标题{" "}
                             <code className="text-muted-foreground">
                               .Title
@@ -1550,7 +1550,7 @@ export function TemplatesPage() {
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label className="text-[11px]">
+                          <Label>
                             正文{" "}
                             <code className="text-muted-foreground">
                               .Content
@@ -1569,7 +1569,7 @@ export function TemplatesPage() {
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
-                            <Label className="text-[11px]">级别</Label>
+                            <Label>级别</Label>
                             <NativeSelect
                               className="h-8 text-xs"
                               value={sample.level}
@@ -1588,7 +1588,7 @@ export function TemplatesPage() {
                             </NativeSelect>
                           </div>
                           <div className="space-y-1">
-                            <Label className="text-[11px]">来源</Label>
+                            <Label>来源</Label>
                             <Input
                               className="h-8 text-xs"
                               value={sample.source}
@@ -1602,7 +1602,7 @@ export function TemplatesPage() {
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <Label className="text-[11px]">路由键</Label>
+                          <Label>路由键</Label>
                           <Input
                             className="h-8 font-mono text-xs"
                             value={sample.route_key}
@@ -1617,12 +1617,12 @@ export function TemplatesPage() {
 
                         {draft.variable_definitions.length > 0 && (
                           <div className="space-y-2 border-t border-border pt-2.5">
-                            <p className="text-[11px] font-semibold text-muted-foreground">
+                            <p className="text-caption font-semibold text-muted-foreground">
                               自定义变量值
                             </p>
                             {draft.variable_definitions.map((def) => (
                               <div key={def.name} className="space-y-1">
-                                <Label className="font-mono text-[11px]">
+                                <Label className="font-mono">
                                   metadata.{def.name}
                                 </Label>
                                 {def.type === "json" ? (

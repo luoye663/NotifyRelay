@@ -251,7 +251,7 @@ function SidebarNav({
         {NAV_GROUPS.map((group) => (
           <div key={group.label} className="relative space-y-0.5">
             <div className="relative overflow-hidden">
-              <p className="nr-sidebar-label px-2.5 pb-1 text-[11px] font-medium tracking-wider text-muted-foreground/85 uppercase">
+              <p className="nr-sidebar-label px-2.5 pb-1 text-caption font-medium text-muted-foreground">
                 {group.label}
               </p>
               <span
@@ -282,7 +282,7 @@ function SidebarNav({
                       to={item.to}
                       end={item.end}
                       className={cn(
-                        "group grid grid-cols-[min(2.25rem,100%)_1fr] items-center overflow-hidden rounded-md py-1.5 text-[13px] font-medium transition-colors",
+                        "group grid grid-cols-[min(2.25rem,100%)_1fr] items-center overflow-hidden rounded-md py-1.5 text-label font-medium transition-colors",
                         isActive
                           ? "text-indigo-700 dark:text-foreground"
                           : "text-muted-foreground hover:bg-gray-100 hover:text-foreground dark:hover:bg-card/60",
@@ -371,7 +371,7 @@ export function AdminLayout() {
             <p className="truncate text-sm font-semibold tracking-tight text-foreground">
               NotifyRelay
             </p>
-            <p className="font-mono text-[10px] font-medium tracking-wider text-muted-foreground">
+            <p className="font-mono text-[0.625rem] font-medium tracking-wider text-muted-foreground">
               RELAY CONSOLE
             </p>
           </div>
@@ -429,13 +429,13 @@ export function AdminLayout() {
                   {buildMeta.badge && (
                     <span
                       data-testid="sidebar-version"
-                      className="max-w-[120px] shrink-0 truncate rounded bg-muted/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground ring-1 ring-border/70"
+                      className="max-w-30 shrink-0 truncate rounded bg-muted/80 px-1.5 py-0.5 font-mono text-xs font-medium text-muted-foreground ring-1 ring-border/70"
                     >
                       {buildMeta.badge}
                     </span>
                   )}
                 </span>
-                <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                <span className="mt-0.5 block text-caption text-muted-foreground">
                   管理会话可用
                 </span>
               </span>
@@ -445,17 +445,17 @@ export function AdminLayout() {
             <TooltipContent side="right" className="space-y-0.5 py-1.5">
               {isCollapsed && <p className="font-medium">本地实例</p>}
               {buildMeta.version && (
-                <p className="font-mono text-[11px]">
+                <p className="font-mono text-caption">
                   版本：{buildMeta.version}
                 </p>
               )}
               {buildMeta.shortCommit && (
-                <p className="font-mono text-[11px]">
+                <p className="font-mono text-caption">
                   提交：{buildMeta.shortCommit}
                 </p>
               )}
               {buildMeta.buildTime && (
-                <p className="font-mono text-[11px]">
+                <p className="font-mono text-caption">
                   构建：{buildMeta.buildTime}
                 </p>
               )}
@@ -510,14 +510,14 @@ export function AdminLayout() {
 
       {/* Main Column */}
       <div
-        className="flex min-w-0 flex-1 flex-col"
+        className="@container/shell flex min-w-0 flex-1 flex-col"
         style={
           {
             "--sidebar-width": collapsed ? "3.5rem" : "14.5rem",
           } as React.CSSProperties
         }
       >
-        <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-topbar/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-topbar/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8 @max-[18rem]/shell:gap-1 @max-[18rem]/shell:px-2">
           <div className="flex items-center gap-2.5">
             <Button
               variant="ghost"
@@ -531,7 +531,7 @@ export function AdminLayout() {
             >
               <Menu />
             </Button>
-            <div className="flex items-center gap-2 text-sm">
+            <div className="flex items-center gap-2 text-sm @max-[18rem]/shell:sr-only">
               <span className="hidden text-muted-foreground sm:inline">
                 工作区
               </span>
@@ -553,7 +553,7 @@ export function AdminLayout() {
                   role="status"
                   aria-live="polite"
                   className={cn(
-                    "ml-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    "ml-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-caption font-medium transition-colors",
                     statusPhase === "slow"
                       ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
                       : "border-border bg-muted/70 text-muted-foreground",
@@ -568,7 +568,7 @@ export function AdminLayout() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 @max-[18rem]/shell:gap-1">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -588,7 +588,7 @@ export function AdminLayout() {
               >
                 <span
                   aria-hidden="true"
-                  className="flex size-5 items-center justify-center rounded-full bg-indigo-50 font-mono text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-600/15 dark:bg-blue-400/15 dark:text-blue-300 dark:ring-blue-400/25"
+                  className="flex size-5 items-center justify-center rounded-full bg-indigo-50 font-mono text-xs font-semibold text-indigo-700 ring-1 ring-indigo-600/15 dark:bg-blue-400/15 dark:text-blue-300 dark:ring-blue-400/25"
                 >
                   {user?.username?.slice(0, 1).toUpperCase() ?? "A"}
                 </span>
@@ -630,7 +630,7 @@ export function AdminLayout() {
         <main
           id="main-content"
           tabIndex={-1}
-          className="w-full flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8"
+          className="w-full flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 @max-[18rem]/shell:px-2"
         >
           <div key={location.pathname} className="nr-page-enter">
             <RouteErrorBoundary resetKey={location.pathname}>

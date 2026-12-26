@@ -197,7 +197,7 @@ function ConditionSummary({ match }: { match: Route["match"] }) {
   }
 
   return (
-    <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2 md:grid-cols-[max-content_minmax(0,1fr)]">
+    <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2 md:grid-cols-[max-content_minmax(0,1fr)] @max-[18rem]/shell:grid-cols-1">
       {GROUPS.map(([group, label]) => {
         const conditions = match[group];
         if (!conditions?.length) return null;
@@ -242,7 +242,7 @@ function TargetSummary({
   const remaining = targets.length - COLLAPSED_TARGET_LIMIT;
 
   return (
-    <div className="grid grid-cols-[minmax(5rem,max-content)_minmax(0,1fr)] gap-x-3 md:self-stretch md:border-l md:border-border md:pl-5">
+    <div className="grid grid-cols-[minmax(5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 @max-[18rem]/shell:grid-cols-1 md:self-stretch md:border-l md:border-border md:pl-5">
       <p className="font-medium whitespace-nowrap text-muted-foreground tabular-nums">
         投递目标 ({targets.length})
       </p>
@@ -666,7 +666,7 @@ export function RoutesPage() {
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <div className="flex min-w-0 items-baseline gap-2">
-                    <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                       #{item.priority}
                     </span>
                     <h3 className="text-sm font-semibold wrap-anywhere text-foreground">
@@ -684,7 +684,7 @@ export function RoutesPage() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-[13px] leading-5 wrap-anywhere sm:col-span-2 md:grid-cols-2">
+                <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-label leading-5 wrap-anywhere sm:col-span-2 md:grid-cols-2">
                   <ConditionSummary match={item.match} />
                   <TargetSummary
                     targets={item.targets ?? []}
@@ -777,7 +777,7 @@ export function RoutesPage() {
               <Card>
                 <CardHeader>
                   <div className="flex items-center gap-2">
-                    <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-[11px] font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
+                    <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-caption font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
                       1
                     </span>
                     <CardTitle>基本设置</CardTitle>
@@ -804,7 +804,7 @@ export function RoutesPage() {
                       <Input
                         id="route-priority"
                         type="number"
-                        className="font-mono tabular-nums"
+                        className="tabular-nums"
                         value={draft.priority}
                         onChange={(e) =>
                           setDraft((p) => ({
@@ -842,7 +842,7 @@ export function RoutesPage() {
               <Card>
                 <CardHeader>
                   <div className="flex items-center gap-2">
-                    <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-[11px] font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
+                    <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-caption font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
                       2
                     </span>
                     <CardTitle>匹配条件</CardTitle>
@@ -863,7 +863,7 @@ export function RoutesPage() {
                           <h4 className="text-xs font-semibold text-foreground">
                             {title}
                           </h4>
-                          <p className="text-[11px] text-muted-foreground">
+                          <p className="text-caption text-muted-foreground">
                             {desc}
                           </p>
                         </div>
@@ -890,7 +890,7 @@ export function RoutesPage() {
                       </div>
 
                       {draft.match[group].length === 0 ? (
-                        <p className="text-xs text-muted-foreground/80">
+                        <p className="text-caption text-muted-foreground">
                           未添加条件
                         </p>
                       ) : (
@@ -1056,7 +1056,7 @@ export function RoutesPage() {
                 <CardHeader className="flex flex-row items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-[11px] font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
+                      <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-caption font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
                         3
                       </span>
                       <CardTitle>投递目标</CardTitle>
@@ -1206,7 +1206,7 @@ export function RoutesPage() {
                                 <Label>投递优先级</Label>
                                 <Input
                                   type="number"
-                                  className="font-mono tabular-nums"
+                                  className="tabular-nums"
                                   value={target.delivery_priority}
                                   onChange={(e) =>
                                     updateTarget({
@@ -1221,7 +1221,7 @@ export function RoutesPage() {
                                   type="number"
                                   min={1}
                                   placeholder="默认"
-                                  className="font-mono tabular-nums"
+                                  className="tabular-nums"
                                   value={target.max_attempts_override ?? ""}
                                   onChange={(e) =>
                                     updateTarget({
@@ -1253,7 +1253,7 @@ export function RoutesPage() {
                                   type="number"
                                   min={1000}
                                   max={3600000}
-                                  className="font-mono tabular-nums"
+                                  className="tabular-nums"
                                   value={target.aggregate_window_ms ?? 60000}
                                   onChange={(e) =>
                                     updateTarget({
@@ -1270,7 +1270,7 @@ export function RoutesPage() {
                                   type="number"
                                   min={1}
                                   max={1000}
-                                  className="font-mono tabular-nums"
+                                  className="tabular-nums"
                                   value={target.aggregate_max_items ?? 100}
                                   onChange={(e) =>
                                     updateTarget({
@@ -1349,7 +1349,7 @@ export function RoutesPage() {
               <Card className="sticky top-18">
                 <CardHeader className="flex flex-row items-start justify-between gap-2">
                   <div>
-                    <p className="text-[11px] font-medium text-muted-foreground">
+                    <p className="text-caption font-medium text-muted-foreground">
                       路由调试
                     </p>
                     <CardTitle className="mt-0.5">草稿测试台</CardTitle>
@@ -1367,7 +1367,7 @@ export function RoutesPage() {
                 <CardContent className="space-y-4">
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <Label className="text-[11px]">标题</Label>
+                      <Label>标题</Label>
                       <Input
                         className="h-8 text-xs"
                         value={message.title}
@@ -1377,7 +1377,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-[11px]">级别</Label>
+                      <Label>级别</Label>
                       <NativeSelect
                         className="h-8 text-xs"
                         value={message.level}
@@ -1393,7 +1393,7 @@ export function RoutesPage() {
                       </NativeSelect>
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-[11px]">来源</Label>
+                      <Label>来源</Label>
                       <Input
                         className="h-8 text-xs"
                         value={message.source}
@@ -1403,7 +1403,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-[11px]">路由键</Label>
+                      <Label>路由键</Label>
                       <Input
                         className="h-8 font-mono text-xs"
                         value={message.route_key}
@@ -1416,7 +1416,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="col-span-2 space-y-1">
-                      <Label className="text-[11px]">内容</Label>
+                      <Label>内容</Label>
                       <Textarea
                         className="min-h-[60px] text-xs"
                         value={message.content}
@@ -1426,7 +1426,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="col-span-2 space-y-1">
-                      <Label className="text-[11px]">标签（逗号分隔）</Label>
+                      <Label>标签（逗号分隔）</Label>
                       <Input
                         className="h-8 font-mono text-xs"
                         value={message.tags}
@@ -1538,7 +1538,7 @@ export function RoutesPage() {
                         ))}
 
                         <div className="pt-1">
-                          <p className="mb-1.5 text-[11px] font-semibold text-muted-foreground">
+                          <p className="mb-1.5 text-caption font-semibold text-muted-foreground">
                             最终目标
                           </p>
                           {(preview?.targets ?? []).length === 0 ? (
@@ -1579,16 +1579,16 @@ export function RoutesPage() {
                       查看只读 JSON
                     </summary>
                     <div className="mt-2 space-y-2">
-                      <p className="text-[11px] font-medium text-muted-foreground">
+                      <p className="text-caption font-medium text-muted-foreground">
                         路由规则
                       </p>
-                      <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100">
+                      <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-caption text-zinc-100">
                         {JSON.stringify(routePayload(), null, 2)}
                       </pre>
-                      <p className="text-[11px] font-medium text-muted-foreground">
+                      <p className="text-caption font-medium text-muted-foreground">
                         测试消息
                       </p>
-                      <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100">
+                      <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-caption text-zinc-100">
                         {JSON.stringify(messagePayload(), null, 2)}
                       </pre>
                     </div>

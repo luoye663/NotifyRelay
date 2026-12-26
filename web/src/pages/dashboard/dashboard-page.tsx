@@ -200,7 +200,7 @@ export function DashboardPage() {
   );
 
   return (
-    <section className="space-y-5">
+    <section className="@container/dashboard space-y-5">
       <PageHeader
         title="消息流概览"
         description="从接入、排队到外部投递，实时掌控当前消息链路与系统运行状态。"
@@ -264,12 +264,12 @@ export function DashboardPage() {
 
       {loading ? (
         <div className="space-y-4" aria-busy="true">
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 @min-[17rem]/dashboard:grid-cols-2 @min-[60rem]/dashboard:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-28 w-full rounded-lg" />
             ))}
           </div>
-          <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3.5 @min-[17rem]/dashboard:grid-cols-2 @min-[44rem]/dashboard:grid-cols-4">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-24 w-full rounded-lg" />
             ))}
@@ -287,7 +287,7 @@ export function DashboardPage() {
           />
           <div
             aria-label="系统运行资源"
-            className="grid grid-cols-2 gap-3.5 lg:grid-cols-4"
+            className="grid grid-cols-1 gap-3.5 @min-[17rem]/dashboard:grid-cols-2 @min-[44rem]/dashboard:grid-cols-4"
           >
             <Card>
               <CardContent className="pt-4">
@@ -299,10 +299,10 @@ export function DashboardPage() {
                     <Database className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
+                <p className="mt-2 text-lg font-semibold tabular-nums">
                   {formatBytes(data.database_bytes)}
                 </p>
-                <p className="font-mono text-[11px] text-muted-foreground not-italic tabular-nums">
+                <p className="text-caption text-muted-foreground tabular-nums">
                   {formatBytes(data.wal_bytes)} WAL
                 </p>
               </CardContent>
@@ -318,10 +318,10 @@ export function DashboardPage() {
                     <HardDrive className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
+                <p className="mt-2 text-lg font-semibold tabular-nums">
                   {formatBytes(data.disk_free_bytes)}
                 </p>
-                <p className="text-[11px] text-muted-foreground">实例数据卷</p>
+                <p className="text-caption text-muted-foreground">实例数据卷</p>
               </CardContent>
             </Card>
 
@@ -335,12 +335,12 @@ export function DashboardPage() {
                     <Cpu className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
+                <p className="mt-2 text-lg font-semibold tabular-nums">
                   {runtimeData?.current
                     ? `${runtimeData.current.cpu_percent.toFixed(1)}%`
                     : "--"}
                 </p>
-                <p className="text-[11px] text-muted-foreground">进程采样</p>
+                <p className="text-caption text-muted-foreground">进程采样</p>
               </CardContent>
             </Card>
 
@@ -354,48 +354,38 @@ export function DashboardPage() {
                     <MemoryStick className="size-3.5" />
                   </span>
                 </div>
-                <p className="mt-2 font-mono text-lg font-semibold not-italic tabular-nums">
+                <p className="mt-2 text-lg font-semibold tabular-nums">
                   {runtimeData?.current
                     ? formatBytes(runtimeData.current.memory_rss_bytes)
                     : "--"}
                 </p>
-                <p className="text-[11px] text-muted-foreground tabular-nums">
-                  {runtimeData?.current ? (
-                    <>
-                      Go 堆{" "}
-                      <span className="font-mono">
-                        {formatBytes(runtimeData.current.memory_heap_bytes)}
-                      </span>
-                    </>
-                  ) : (
-                    "等待采样"
-                  )}
+                <p className="text-caption text-muted-foreground tabular-nums">
+                  {runtimeData?.current
+                    ? `Go 堆 ${formatBytes(runtimeData.current.memory_heap_bytes)}`
+                    : "等待采样"}
                 </p>
               </CardContent>
             </Card>
           </div>
 
           {/* Balanced Bento Row: Runtime Chart (8 cols) + Compact Digest & Delivery Distribution stacked (4 cols) */}
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            <Card className="xl:col-span-8">
-              <CardHeader className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="grid grid-cols-1 gap-4 @min-[60rem]/dashboard:grid-cols-12">
+            <Card className="@min-[60rem]/dashboard:col-span-8">
+              <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
                 <div>
-                  <p className="text-[11px] font-medium text-muted-foreground dark:text-indigo-400">
+                  <p className="text-caption font-medium text-muted-foreground dark:text-indigo-400">
                     运行时指标
                   </p>
                   <CardTitle className="mt-0.5">内存与 GC 历史</CardTitle>
                   {runtimeData?.current && (
                     <CardDescription className="tabular-nums">
-                      最近采样{" "}
-                      <span className="font-mono">
-                        {formatDate(runtimeData.current.sampled_at)}
-                      </span>
+                      最近采样 {formatDate(runtimeData.current.sampled_at)}
                     </CardDescription>
                   )}
                 </div>
                 <div
                   aria-label="运行历史范围"
-                  className="inline-flex w-fit items-center rounded-md border border-border bg-muted p-0.5"
+                  className="inline-flex max-w-full flex-wrap items-center rounded-md border border-border bg-muted p-0.5"
                 >
                   {RANGES.map((range) => (
                     <button
@@ -404,7 +394,7 @@ export function DashboardPage() {
                       aria-pressed={runtimeRange === range.value}
                       onClick={() => setRuntimeRange(range.value)}
                       className={cn(
-                        "cursor-pointer rounded px-2.5 py-1 font-mono text-xs font-medium not-italic transition-colors",
+                        "cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors",
                         runtimeRange === range.value
                           ? "bg-card text-indigo-700 ring-1 ring-border dark:text-foreground"
                           : "text-muted-foreground hover:text-foreground",
@@ -421,7 +411,7 @@ export function DashboardPage() {
               </CardContent>
             </Card>
 
-            <div className="flex flex-col gap-4 xl:col-span-4">
+            <div className="flex flex-col gap-4 @min-[60rem]/dashboard:col-span-4">
               {/* Compact Digest Compression — zero nested cards, zero vertical void */}
               <Card aria-label="摘要压缩数据">
                 <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
@@ -432,30 +422,30 @@ export function DashboardPage() {
                   <Boxes className="size-4 text-slate-500 dark:text-purple-400" />
                 </CardHeader>
                 <CardContent className="p-0">
-                  <dl className="grid grid-cols-3 divide-x divide-border">
-                    <div className="px-4 py-3.5">
-                      <dt className="text-[11px] text-muted-foreground">
+                  <dl className="flex flex-wrap divide-x divide-border">
+                    <div className="max-w-full flex-auto px-3 py-3.5 wrap-anywhere">
+                      <dt className="text-caption text-muted-foreground">
                         压缩比
                       </dt>
-                      <dd className="mt-1 font-mono text-lg font-semibold text-indigo-600 not-italic tabular-nums dark:text-foreground">
+                      <dd className="mt-1 text-lg font-semibold text-indigo-600 tabular-nums dark:text-foreground">
                         {digestStats?.output_deliveries
                           ? digestStats.compression_ratio.toFixed(1) + ":1"
                           : "—"}
                       </dd>
                     </div>
-                    <div className="px-4 py-3.5">
-                      <dt className="text-[11px] text-muted-foreground">
+                    <div className="max-w-full flex-auto px-3 py-3.5 wrap-anywhere">
+                      <dt className="text-caption text-muted-foreground">
                         原始消息
                       </dt>
-                      <dd className="mt-1 font-mono text-lg font-semibold text-foreground not-italic tabular-nums">
+                      <dd className="mt-1 text-lg font-semibold text-foreground tabular-nums">
                         {digestStats?.raw_item_count.toLocaleString() ?? "—"}
                       </dd>
                     </div>
-                    <div className="px-4 py-3.5">
-                      <dt className="text-[11px] text-muted-foreground">
+                    <div className="max-w-full flex-auto px-3 py-3.5 wrap-anywhere">
+                      <dt className="text-caption text-muted-foreground">
                         摘要投递
                       </dt>
-                      <dd className="mt-1 font-mono text-lg font-semibold text-foreground not-italic tabular-nums">
+                      <dd className="mt-1 text-lg font-semibold text-foreground tabular-nums">
                         {digestStats?.output_deliveries.toLocaleString() ?? "—"}
                       </dd>
                     </div>
@@ -470,7 +460,7 @@ export function DashboardPage() {
                     <CardTitle>投递状态分布</CardTitle>
                     <CardDescription>
                       共{" "}
-                      <span className="font-mono not-italic tabular-nums">
+                      <span className="tabular-nums">
                         {totalDeliveries.toLocaleString()}
                       </span>{" "}
                       条保留的投递任务
@@ -493,15 +483,15 @@ export function DashboardPage() {
                         const tone = statusTone(status);
                         return (
                           <div key={status} className="space-y-1.5">
-                            <div className="flex items-center justify-between text-xs">
+                            <div className="flex flex-wrap items-center justify-between text-xs">
                               <dt>
                                 <Link to={`/deliveries?status=${status}`}>
                                   <StatusBadge status={status} />
                                 </Link>
                               </dt>
-                              <dd className="font-mono font-medium text-foreground not-italic tabular-nums">
+                              <dd className="font-medium text-foreground tabular-nums">
                                 {count.toLocaleString()}
-                                <span className="ml-1.5 text-[11px] text-muted-foreground">
+                                <span className="ml-1.5 text-caption text-muted-foreground">
                                   ({formatRatio(count, totalDeliveries)})
                                 </span>
                               </dd>

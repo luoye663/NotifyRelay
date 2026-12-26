@@ -24,7 +24,7 @@ export function ChannelID({
   };
 
   return (
-    <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1 text-caption text-muted-foreground">
       <span className="shrink-0">{label}</span>
       <code title={value} className="min-w-0 break-all select-all">
         {value}

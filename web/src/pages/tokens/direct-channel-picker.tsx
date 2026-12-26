@@ -88,7 +88,7 @@ export function DirectChannelPicker({
                     </span>
                   )}
                 </span>
-                <code className="text-[11px] text-muted-foreground">{id}</code>
+                <code className="text-caption text-muted-foreground">{id}</code>
               </li>
             );
           })}
@@ -178,7 +178,7 @@ export function DirectChannelPicker({
             }
           />
           同时应用路由
-          <code className="text-[11px] text-muted-foreground">
+          <code className="text-caption text-muted-foreground">
             {version === "v2"
               ? `target_mode: ${message.target_mode ?? (conflict ? "未设置" : "direct（默认）")}`
               : "also_apply_routes"}

@@ -144,7 +144,7 @@ export function MessagesPage() {
       ) : (
         <div className="nr-list nr-messages">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase">
+            <thead>
               <tr>
                 <th data-cell="level" className="px-4 py-2.5 font-medium">
                   级别
@@ -155,10 +155,7 @@ export function MessagesPage() {
                 <th data-cell="source" className="px-4 py-2.5 font-medium">
                   来源
                 </th>
-                <th
-                  data-cell="secondary"
-                  className="px-4 py-2.5 font-medium normal-case"
-                >
+                <th data-cell="secondary" className="px-4 py-2.5 font-medium">
                   Token
                 </th>
                 <th data-cell="secondary" className="px-4 py-2.5 font-medium">
@@ -199,11 +196,8 @@ export function MessagesPage() {
                   <td data-cell="level" className="px-4 py-3">
                     <StatusBadge status={item.level} />
                   </td>
-                  <td
-                    data-cell="headline"
-                    className="max-w-64 min-w-44 px-4 py-3 2xl:max-w-md"
-                  >
-                    <p className="truncate font-medium text-foreground">
+                  <td data-cell="headline" className="min-w-44 px-4 py-3">
+                    <p className="line-clamp-2 font-medium text-foreground @min-[43rem]/records:line-clamp-1">
                       {item.title || "(无标题)"}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -212,21 +206,22 @@ export function MessagesPage() {
                   </td>
                   <td
                     data-cell="source"
-                    className="max-w-36 truncate px-4 py-3 text-xs text-muted-foreground"
+                    className="truncate px-4 py-3 text-xs text-muted-foreground"
                     title={item.source}
                   >
                     {item.source || "-"}
                   </td>
                   <td
                     data-cell="secondary"
-                    className="max-w-40 truncate px-4 py-3 text-xs"
+                    className="truncate px-4 py-3 text-xs"
                     title={item.token_name}
                   >
                     {item.token_name || "-"}
                   </td>
                   <td
                     data-cell="secondary"
-                    className="px-4 py-3 font-mono text-xs whitespace-nowrap text-muted-foreground"
+                    className="truncate px-4 py-3 font-mono text-xs text-muted-foreground"
+                    title={item.caller_ip}
                   >
                     {item.caller_ip || "-"}
                   </td>
@@ -235,7 +230,7 @@ export function MessagesPage() {
                   </td>
                   <td
                     data-cell="time"
-                    className="px-4 py-3 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+                    className="px-4 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
                   >
                     {formatDate(item.created_at)}
                   </td>
@@ -276,20 +271,20 @@ export function MessagesPage() {
           {selected ? (
             <>
               <DialogHeader>
-                <p className="text-[11px] font-medium text-muted-foreground">
+                <p className="text-caption font-medium text-muted-foreground">
                   消息详情
                 </p>
                 <DialogTitle>{selected.title || "(无标题)"}</DialogTitle>
                 <RecordID value={selected.id} />
               </DialogHeader>
 
-              <div className="mt-3 space-y-4">
+              <div className="@container mt-3 space-y-4">
                 <ErrorAlert message={detailError} />
                 <div className="rounded-lg border border-border bg-muted/30 p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-foreground">
                   {selected.content}
                 </div>
 
-                <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border p-3.5 text-xs sm:grid-cols-4">
+                <dl className="grid grid-cols-1 gap-3 rounded-lg border border-border p-1.5 text-caption @min-[15rem]:grid-cols-2 @min-[15rem]:p-3.5 @lg:grid-cols-4">
                   <div>
                     <dt className="text-muted-foreground">状态</dt>
                     <dd className="mt-1">
@@ -322,16 +317,16 @@ export function MessagesPage() {
                       <RecordID label="请求 ID" value={selected.request_id} />
                     </dd>
                   </div>
-                  <div className="col-span-2">
+                  <div className="@min-[15rem]:col-span-2">
                     <dt className="text-muted-foreground">Token</dt>
                     <dd className="mt-1 font-medium wrap-anywhere text-foreground">
                       {selected.token_name || "-"}
                     </dd>
                   </div>
-                  <div className="col-span-2">
+                  <div className="@min-[15rem]:col-span-2">
                     <dt className="text-muted-foreground">调用者 IP</dt>
-                    <dd className="mt-1 font-mono wrap-anywhere text-foreground">
-                      {selected.caller_ip || "-"}
+                    <dd className="mt-1 text-foreground">
+                      <RecordID label="调用者 IP" value={selected.caller_ip} />
                     </dd>
                   </div>
                 </dl>
@@ -366,7 +361,7 @@ export function MessagesPage() {
           ) : (
             <div className="space-y-4 py-2">
               <DialogHeader>
-                <p className="text-[11px] font-medium text-muted-foreground">
+                <p className="text-caption font-medium text-muted-foreground">
                   消息详情
                 </p>
                 <DialogTitle>正在加载消息详情...</DialogTitle>

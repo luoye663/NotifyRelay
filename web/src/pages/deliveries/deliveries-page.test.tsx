@@ -191,6 +191,25 @@ describe("DeliveriesPage detail dialog error alert", () => {
     vi.restoreAllMocks();
   });
 
+  it("列表分别展示 HTTP 状态和错误码，长错误摘要保留完整原文", async () => {
+    const message = "上游服务请求超过频率限制，详见响应标识 " + "a".repeat(64);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      jsonResponse({
+        items: [
+          { ...deadDelivery, last_error_message: message },
+          succeededDelivery,
+        ],
+      }),
+    );
+    renderWithRoutes("/deliveries");
+
+    const row = await screen.findByRole("row", { name: /Alert Webhook/ });
+    expect(within(row).getByText("HTTP 500")).toBeInTheDocument();
+    expect(within(row).getByText("SERVER_ERROR")).toBeInTheDocument();
+    expect(within(row).getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText("OK")).not.toBeInTheDocument();
+  });
+
   it("does not show an error alert for succeeded deliveries even with legacy OK code", async () => {
     mockCommonFetch();
     renderWithRoutes("/deliveries");
@@ -271,6 +290,9 @@ describe("Cross-page ID links and detail deep-linking", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("部署流水线")).toBeInTheDocument();
     expect(within(dialog).getByText("2001:db8::42")).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "复制调用者 IP" }),
+    ).toBeVisible();
   });
 
   it("links from /messages detail to /deliveries filtered by message_id", async () => {

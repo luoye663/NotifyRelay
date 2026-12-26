@@ -8,7 +8,7 @@ import { Activity, ArrowUpRight, RotateCcw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { deliveryAPI, type Delivery } from "@/api/tokens-deliveries-digests";
 import { useConfirm } from "@/contexts/confirm";
-import { formatDate, truncateText } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,30 +42,37 @@ function hasDeliveryError(item: Delivery) {
   return Boolean(item.last_error_code || item.last_error_message);
 }
 
-function resultLabel(item: Delivery) {
-  if (item.last_http_status) return `HTTP ${item.last_http_status}`;
-  if (item.status !== "succeeded" && item.last_error_code)
-    return item.last_error_code;
-  return (
-    {
-      succeeded: "发送成功",
-      pending: "等待发送",
-      processing: "正在发送",
-      retry: "等待重试",
-      cancelled: "已取消",
-      skipped: "已跳过",
-      dead: "投递失败",
-    }[item.status] ?? "-"
-  );
-}
+const resultLabels: Record<string, string> = {
+  succeeded: "发送成功",
+  pending: "等待发送",
+  processing: "正在发送",
+  retry: "等待重试",
+  cancelled: "已取消",
+  skipped: "已跳过",
+  dead: "投递失败",
+};
 
-function resultDetail(item: Delivery) {
-  if (item.status === "succeeded") return "";
-  const parts = [];
-  if (item.last_http_status && item.last_error_code)
-    parts.push(item.last_error_code);
-  if (item.last_error_message) parts.push(item.last_error_message);
-  return truncateText(parts.join(" · "), 48);
+function DeliveryResult({ item }: { item: Delivery }) {
+  // 成功记录可能带有历史提供方代码 OK。只对失败摘要限行，保留完整的排障代码。
+  const error = hasDeliveryError(item);
+  const code = error && item.last_error_code;
+  const message = error && item.last_error_message;
+  return (
+    <div className="text-caption wrap-anywhere">
+      <div className="flex flex-wrap gap-x-2 font-medium">
+        {item.last_http_status ? (
+          <code>HTTP {item.last_http_status}</code>
+        ) : null}
+        {code && <code>{code}</code>}
+        {!item.last_http_status && !code && (resultLabels[item.status] ?? "-")}
+      </div>
+      {message && (
+        <p title={message} className="line-clamp-2 text-muted-foreground">
+          {message}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function keyTime(item: Delivery) {
@@ -248,7 +255,7 @@ export function DeliveriesPage({
   };
 
   const deliveryActions = (item: Delivery) => (
-    <div className="inline-flex items-center gap-1.5">
+    <div className="inline-flex items-center gap-1.5 @max-[12rem]:flex-wrap">
       {item.status === "retry" && (
         <Button
           variant="outline"
@@ -348,7 +355,7 @@ export function DeliveriesPage({
             <Badge
               key={code}
               variant="danger"
-              className="font-mono tabular-nums"
+              className="max-w-full font-mono wrap-anywhere whitespace-normal"
             >
               <strong>{count}</strong> {code}
             </Badge>
@@ -399,7 +406,7 @@ export function DeliveriesPage({
       ) : (
         <div className="nr-list">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            <thead>
               <tr>
                 {mode === "dead" && (
                   <th data-cell="select" className="w-10 px-3 py-2.5" />
@@ -430,7 +437,6 @@ export function DeliveriesPage({
             <tbody className="divide-y divide-border">
               {items.map((item) => {
                 const kt = keyTime(item);
-                const detail = resultDetail(item);
                 return (
                   <tr
                     key={item.id}
@@ -474,7 +480,7 @@ export function DeliveriesPage({
                       <p className="font-medium text-foreground">
                         {item.channel_name}
                       </p>
-                      <p className="mt-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                      <p className="mt-0.5 font-mono text-caption text-muted-foreground tabular-nums">
                         {item.provider_type} · {item.kind} ·{" "}
                         {item.attempt_count}/{item.max_attempts}
                       </p>
@@ -487,27 +493,17 @@ export function DeliveriesPage({
                         </span>
                       )}
                     </td>
-                    <td data-cell="result" className="max-w-[220px] px-4 py-3">
-                      <p className="font-mono text-xs font-medium text-foreground">
-                        {resultLabel(item)}
-                      </p>
-                      {detail && (
-                        <p
-                          title={detail}
-                          className="truncate text-[11px] text-muted-foreground"
-                        >
-                          {detail}
-                        </p>
-                      )}
+                    <td data-cell="result" className="max-w-64 px-4 py-3">
+                      <DeliveryResult item={item} />
                     </td>
                     <td
                       data-cell="time"
                       className="px-4 py-3 whitespace-nowrap"
                     >
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-caption text-muted-foreground">
                         {kt.label}
                       </p>
-                      <time className="font-mono text-xs text-foreground tabular-nums">
+                      <time className="text-caption text-foreground tabular-nums">
                         {formatDate(kt.value)}
                       </time>
                     </td>
@@ -555,16 +551,16 @@ export function DeliveriesPage({
           {selected ? (
             <>
               <DialogHeader>
-                <p className="text-[11px] font-medium text-muted-foreground">
+                <p className="text-caption font-medium text-muted-foreground">
                   投递详情
                 </p>
                 <DialogTitle>{selected.channel_name}</DialogTitle>
                 <RecordID value={selected.id} />
               </DialogHeader>
 
-              <div className="mt-3 space-y-4">
+              <div className="@container mt-3 space-y-4">
                 <ErrorAlert message={detailError} />
-                <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border p-3.5 text-xs sm:grid-cols-3">
+                <dl className="grid grid-cols-1 gap-3 rounded-lg border border-border p-1.5 text-caption @min-[15rem]:grid-cols-2 @min-[15rem]:p-3.5 @lg:grid-cols-3">
                   <div>
                     <dt className="text-muted-foreground">状态</dt>
                     <dd className="mt-1">
@@ -584,11 +580,11 @@ export function DeliveriesPage({
                   </div>
                   <div>
                     <dt className="text-muted-foreground">尝试次数</dt>
-                    <dd className="mt-1 font-mono text-foreground tabular-nums">
+                    <dd className="mt-1 text-foreground tabular-nums">
                       {selected.attempt_count}/{selected.max_attempts}
                     </dd>
                   </div>
-                  <div className="sm:col-span-2">
+                  <div className="@lg:col-span-2">
                     <dt className="text-muted-foreground">消息 ID</dt>
                     <dd className="mt-1">
                       <Link
@@ -603,12 +599,12 @@ export function DeliveriesPage({
                   </div>
                   <div>
                     <dt className="text-muted-foreground">重试策略</dt>
-                    <dd className="mt-1 truncate font-mono text-foreground">
+                    <dd className="mt-1 font-mono text-foreground">
                       {selected.retry_policy_id}
                     </dd>
                   </div>
                   {selected.replay_of_delivery_id && (
-                    <div className="sm:col-span-3">
+                    <div className="col-span-full">
                       <dt className="text-muted-foreground">重放来源</dt>
                       <dd className="mt-1">
                         <Link
@@ -643,7 +639,7 @@ export function DeliveriesPage({
                       {selected.attempts.map((a) => (
                         <div
                           key={a.id}
-                          className="space-y-1 px-3.5 py-2.5 text-xs"
+                          className="space-y-1 px-2 py-2.5 text-xs @min-[15rem]:px-3.5"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-2">
@@ -651,11 +647,11 @@ export function DeliveriesPage({
                                 #{a.attempt_no}
                               </span>
                               <StatusBadge status={a.outcome} />
-                              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                              <span className="text-caption text-muted-foreground tabular-nums">
                                 {formatDate(a.started_at)} ·{" "}
                                 {a.duration_ms == null
                                   ? "—"
-                                  : a.duration_ms + "ms"}
+                                  : a.duration_ms + " ms"}
                               </span>
                             </div>
                             <Badge variant="outline" className="font-mono">
@@ -663,8 +659,11 @@ export function DeliveriesPage({
                             </Badge>
                           </div>
                           {(a.provider_code || a.error_message) && (
-                            <p className="font-mono text-[11px] text-muted-foreground">
-                              {a.provider_code} {a.error_message}
+                            <p className="text-caption text-muted-foreground">
+                              {a.provider_code && (
+                                <code>{a.provider_code} </code>
+                              )}
+                              {a.error_message}
                             </p>
                           )}
                         </div>
@@ -686,7 +685,7 @@ export function DeliveriesPage({
           ) : (
             <div className="space-y-4 py-2">
               <DialogHeader>
-                <p className="text-[11px] font-medium text-muted-foreground">
+                <p className="text-caption font-medium text-muted-foreground">
                   投递详情
                 </p>
                 <DialogTitle>正在加载投递详情...</DialogTitle>

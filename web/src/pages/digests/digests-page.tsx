@@ -181,7 +181,7 @@ export function DigestsPage() {
       ) : (
         <div className="nr-list nr-digests">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            <thead>
               <tr>
                 <th data-cell="headline" className="px-4 py-2.5 font-medium">
                   聚合键与窗口
@@ -227,7 +227,7 @@ export function DigestsPage() {
                         >
                           {item.aggregation_key}
                         </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                        <p className="mt-0.5 text-caption text-muted-foreground tabular-nums">
                           {item.channel_name} · {formatDate(item.window_start)}{" "}
                           – {formatDate(item.window_end)}
                         </p>
@@ -239,7 +239,7 @@ export function DigestsPage() {
                   </td>
                   <td
                     data-cell="counts"
-                    className="px-4 py-3 font-mono text-xs text-foreground tabular-nums"
+                    className="px-4 py-3 text-xs text-foreground tabular-nums"
                   >
                     {item.item_count} / {item.stored_count} /{" "}
                     {item.dropped_count}
@@ -290,7 +290,7 @@ export function DigestsPage() {
           {selected && (
             <>
               <DialogHeader>
-                <p className="text-[11px] font-medium text-muted-foreground">
+                <p className="text-caption font-medium text-muted-foreground">
                   摘要详情
                 </p>
                 <DialogTitle className="font-mono">
@@ -304,20 +304,20 @@ export function DigestsPage() {
 
                 <dl className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border bg-muted/30">
                   <div className="px-3 py-2.5 text-center">
-                    <dt className="text-[11px] text-muted-foreground">总数</dt>
-                    <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                    <dt className="text-caption text-muted-foreground">总数</dt>
+                    <dd className="mt-1 text-lg font-semibold tabular-nums">
                       {selected.item_count}
                     </dd>
                   </div>
                   <div className="px-3 py-2.5 text-center">
-                    <dt className="text-[11px] text-muted-foreground">样本</dt>
-                    <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                    <dt className="text-caption text-muted-foreground">样本</dt>
+                    <dd className="mt-1 text-lg font-semibold tabular-nums">
                       {selected.stored_count}
                     </dd>
                   </div>
                   <div className="px-3 py-2.5 text-center">
-                    <dt className="text-[11px] text-muted-foreground">省略</dt>
-                    <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                    <dt className="text-caption text-muted-foreground">省略</dt>
+                    <dd className="mt-1 text-lg font-semibold tabular-nums">
                       {selected.dropped_count}
                     </dd>
                   </div>

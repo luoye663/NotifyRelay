@@ -42,7 +42,7 @@ function TrafficChart({
   const index = selected ?? buckets.length - 1;
   const active = buckets[index];
   return (
-    <div className="space-y-2 text-xs tabular-nums">
+    <div className="@container/chart space-y-2 text-xs tabular-nums">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span className="flex items-center gap-1">
           <span className="size-2 rounded-sm bg-indigo-500" />
@@ -65,7 +65,7 @@ function TrafficChart({
             aria-label={`${formatDate(b.start_ms)} 起，接入 ${b.ingest} 条，新建投递 ${b.deliveries} 条`}
             aria-pressed={i === index}
             className={cn(
-              "flex min-w-0 flex-1 cursor-pointer items-end justify-center gap-0.5 px-0.5 focus-visible:outline-2 focus-visible:outline-ring",
+              "flex min-w-0 flex-1 cursor-pointer items-end justify-evenly focus-visible:outline-2 focus-visible:outline-ring",
               i === index && "bg-muted",
             )}
             onClick={() => setSelected(i)}
@@ -89,13 +89,18 @@ function TrafficChart({
           </button>
         ))}
       </div>
-      <div className="flex justify-between text-muted-foreground">
+      <div className="flex justify-between gap-2 text-muted-foreground">
         {[
           trends.from_ms,
           buckets[Math.floor(buckets.length / 2)].start_ms,
           trends.to_ms,
-        ].map((ms) => (
-          <span key={ms}>{labels.format(ms)}</span>
+        ].map((ms, i) => (
+          <span
+            key={ms}
+            className={i === 1 ? "hidden @xs/chart:inline" : undefined}
+          >
+            {labels.format(ms)}
+          </span>
         ))}
       </div>
     </div>
@@ -132,7 +137,7 @@ export function TrafficOverview({
   return (
     <>
       <div
-        className="grid grid-cols-2 gap-3 xl:grid-cols-4"
+        className="grid grid-cols-1 gap-3 @min-[17rem]/dashboard:grid-cols-2 @min-[60rem]/dashboard:grid-cols-4"
         aria-label="消息链路核心指标"
       >
         {[
@@ -193,14 +198,14 @@ export function TrafficOverview({
           </Link>
         ))}
       </div>
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Card>
+      <div className="grid grid-cols-1 gap-4 @min-[60rem]/dashboard:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <Card className="min-w-0">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle>接入与投递趋势</CardTitle>
             <div
               role="group"
               aria-label="业务统计范围"
-              className="flex rounded-md border bg-muted p-0.5"
+              className="flex flex-wrap rounded-md border bg-muted p-0.5"
             >
               {(["1h", "6h", "24h", "7d"] as const).map((r) => (
                 <button
@@ -247,8 +252,8 @@ export function TrafficOverview({
             </div>
           </CardContent>
         </Card>
-        <Card>
-          <CardHeader className="flex-row items-center justify-between">
+        <Card className="min-w-0">
+          <CardHeader className="flex-row flex-wrap items-center justify-between">
             <CardTitle>最近失败与重试</CardTitle>
             <Link
               className="text-xs text-primary hover:underline"
@@ -267,13 +272,23 @@ export function TrafficOverview({
               <Link
                 key={f.id}
                 to={`/${f.status === "dead" ? "dead-letters" : "deliveries"}?detail=${encodeURIComponent(f.id)}`}
-                className="flex items-center justify-between gap-2 py-2 text-xs hover:bg-muted"
+                className="flex items-start justify-between gap-2 py-2 text-caption hover:bg-muted @max-[16rem]/dashboard:flex-col"
               >
-                <span className="min-w-0">
-                  <strong className="block truncate font-medium">
-                    {f.channel_name} · {f.last_error_code || "投递失败"}
+                <span className="min-w-0 wrap-anywhere">
+                  <strong
+                    className="line-clamp-2 text-label font-medium"
+                    title={f.channel_name}
+                  >
+                    {f.channel_name}
                   </strong>
-                  <span className="text-muted-foreground">
+                  <span className="block">
+                    {f.last_error_code ? (
+                      <code>{f.last_error_code}</code>
+                    ) : (
+                      "投递失败"
+                    )}
+                  </span>
+                  <span className="text-muted-foreground tabular-nums">
                     {formatDate(f.updated_at_ms)}
                   </span>
                 </span>
@@ -292,7 +307,7 @@ export function TrafficOverview({
             管理通道 →
           </Link>
         </CardHeader>
-        <CardContent className="grid max-h-72 gap-2 overflow-auto sm:grid-cols-2 xl:grid-cols-3">
+        <CardContent className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto @min-[36rem]/dashboard:grid-cols-2 @min-[60rem]/dashboard:grid-cols-3">
           {!channels.length && (
             <p className="text-xs text-muted-foreground">尚未配置通道</p>
           )}
@@ -300,19 +315,27 @@ export function TrafficOverview({
             <Link
               key={c.id}
               to={`/channels?detail=${encodeURIComponent(c.id)}`}
-              className="space-y-1 rounded-md border p-3 text-xs hover:bg-muted"
+              className="min-w-0 space-y-1 rounded-md border p-3 text-caption wrap-anywhere hover:bg-muted"
             >
-              <span className="flex items-center gap-2">
+              <span className="flex items-center gap-2 @max-[16rem]/dashboard:flex-wrap">
                 <HealthDot status={c.health_status} />
-                <strong className="flex-1 truncate">{c.name}</strong>
-                <span>
+                <strong
+                  className="min-w-0 flex-1 truncate text-label font-medium @max-[16rem]/dashboard:basis-3/4"
+                  title={c.name}
+                >
+                  {c.name}
+                </strong>
+                <span className="shrink-0">
                   {c.enabled ? displayStatus(c.health_status) : "已禁用"}
                 </span>
               </span>
-              <span className="block truncate text-muted-foreground">
-                {c.provider_type} · 连续失败 {c.consecutive_failures ?? 0} 次{" "}
-                {c.last_error_code}
+              <span className="block text-muted-foreground tabular-nums">
+                <code>{c.provider_type}</code> · 连续失败{" "}
+                {c.consecutive_failures ?? 0} 次
               </span>
+              {c.last_error_code && (
+                <code className="block">{c.last_error_code}</code>
+              )}
               {blocked(c) && (
                 <span className="block text-destructive">
                   暂停至 {formatDate(c.blocked_until_ms)}

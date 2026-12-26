@@ -34,12 +34,10 @@ export function SetupPage({
       }}
     >
       <div className="space-y-1">
-        <p className="text-[11px] font-medium tracking-wider text-muted-foreground">
+        <p className="text-caption font-medium text-muted-foreground">
           首次运行
         </p>
-        <h2 className="text-lg font-semibold tracking-tight">
-          初始化 NotifyRelay
-        </h2>
+        <h2 className="text-lg font-semibold">初始化 NotifyRelay</h2>
         <p className="text-xs text-muted-foreground">创建首个管理员账户。</p>
       </div>
 
@@ -71,7 +69,7 @@ export function SetupPage({
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <p className="text-[11px] text-muted-foreground">12 至 128 个字符</p>
+        <p className="text-caption text-muted-foreground">12 至 128 个字符</p>
       </div>
 
       <div className="space-y-1.5">

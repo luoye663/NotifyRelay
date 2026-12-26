@@ -469,7 +469,7 @@ export function TokensPage() {
         </TabsList>
 
         <TabsContent value="tokens" className="space-y-4">
-          <div className="grid grid-cols-4 gap-1.5 sm:gap-3.5 nr-token-counts">
+          <div className="nr-token-counts grid grid-cols-2 gap-1.5 sm:gap-3.5 @min-[18rem]/shell:grid-cols-4">
             {[
               {
                 label: "全部令牌",
@@ -502,7 +502,7 @@ export function TokensPage() {
                     {stat.label}
                   </p>
                   <p
-                    className={`mt-1.5 font-mono text-2xl font-semibold tabular-nums ${stat.text}`}
+                    className={`mt-1.5 text-2xl font-semibold tabular-nums ${stat.text}`}
                   >
                     {stat.val}
                   </p>
@@ -570,7 +570,7 @@ export function TokensPage() {
                 <LockOpen className="size-4 shrink-0" />
                 <span>
                   已解锁令牌查看 · 剩余{" "}
-                  <span className="font-mono font-semibold tabular-nums">
+                  <span className="font-semibold tabular-nums">
                     {formatCountdown(remainingSeconds)}
                   </span>
                   （期间可连续点击查看多条密钥，到期或离开页面自动锁定）
@@ -628,7 +628,7 @@ export function TokensPage() {
           ) : (
             <div className="nr-list">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                <thead>
                   <tr>
                     <th
                       data-cell="headline"
@@ -702,60 +702,46 @@ export function TokensPage() {
                               <code>{item.prefix}…</code>
                             </p>
                           )}
-                          <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">
-                            创建于{" "}
-                            <span className="font-mono">
-                              {formatDate(item.created_at)}
-                            </span>
+                          <p className="mt-0.5 text-caption text-muted-foreground tabular-nums">
+                            创建于 {formatDate(item.created_at)}
                           </p>
                         </td>
                         <td data-cell="scopes" className="px-4 py-3">
                           <div className="flex flex-wrap gap-1">
                             {item.scopes.map((s) => (
-                              <Badge key={s} variant="neutral">
+                              <Badge
+                                key={s}
+                                variant="neutral"
+                                className="max-w-full whitespace-normal"
+                              >
                                 {scopeName(s)}
                                 {s === "messages:send:direct" &&
                                   ` · ${item.allowed_channel_ids?.length ?? 0} 个通道`}
                               </Badge>
                             ))}
                           </div>
-                          <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
-                            <span className="font-mono">
-                              {formatRatePerSecond(item.rate_per_second)}
-                            </span>
+                          <p className="mt-1 text-caption text-muted-foreground tabular-nums">
+                            {formatRatePerSecond(item.rate_per_second)}
                             {shortRateInterval(item.rate_per_second)
                               ? `（${shortRateInterval(item.rate_per_second)}）`
                               : ""}
-                            {" · "}突发{" "}
-                            <span className="font-mono">{item.burst}</span>
+                            {" · "}突发 {item.burst}
                           </p>
                         </td>
                         <td
                           data-cell="usage"
                           className="px-4 py-3 text-xs tabular-nums"
                         >
-                          <p
-                            className={
-                              item.last_used_at
-                                ? "font-mono text-foreground"
-                                : "text-foreground"
-                            }
-                          >
+                          <p className="text-foreground">
                             {item.last_used_at
                               ? formatDate(item.last_used_at)
                               : "从未使用"}
                           </p>
-                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          <p className="mt-0.5 text-caption text-muted-foreground">
                             过期：
-                            <span
-                              className={
-                                item.expires_at ? "font-mono" : undefined
-                              }
-                            >
-                              {item.expires_at
-                                ? formatDate(item.expires_at)
-                                : "永不过期"}
-                            </span>
+                            {item.expires_at
+                              ? formatDate(item.expires_at)
+                              : "永不过期"}
                           </p>
                         </td>
                         <td data-cell="state" className="px-4 py-3">

@@ -13,10 +13,7 @@ export function StatusBadge({
   className?: string;
 }) {
   return (
-    <Badge
-      variant={statusTone(status)}
-      className={cn("tabular-nums", className)}
-    >
+    <Badge variant={statusTone(status)} className={className}>
       {label ?? displayStatus(status)}
     </Badge>
   );
@@ -50,10 +47,7 @@ export function LifecycleBadge({
 }) {
   const { icon: Icon, variant } = lifecycleConfig[state];
   return (
-    <Badge
-      variant={variant}
-      className={cn("text-[11px] font-medium", className)}
-    >
+    <Badge variant={variant} className={className}>
       <Icon className="size-3 stroke-[2.2]" aria-hidden="true" />
       <span>{label}</span>
     </Badge>

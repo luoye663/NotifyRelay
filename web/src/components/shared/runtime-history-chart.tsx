@@ -29,7 +29,10 @@ export function RuntimeHistoryChart({
   const [hoverIndex, setHoverIndex] = React.useState<number | null>(null);
   const [hidden, setHidden] = React.useState<Record<string, boolean>>({});
   const containerRef = React.useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = React.useState(0);
+  const [{ width, charWidth }, setMetrics] = React.useState({
+    width: 820,
+    charWidth: 8,
+  });
   const chartId = React.useId().replace(/:/g, "");
   const rssGradientId = `nr-rss-fill-${chartId}`;
   const heapGradientId = `nr-heap-fill-${chartId}`;
@@ -52,20 +55,29 @@ export function RuntimeHistoryChart({
     const el = containerRef.current;
     if (!el) return;
 
-    const updateWidth = (nextWidth: number) => {
-      const rounded = Math.round(nextWidth);
-      if (rounded > 0) {
-        setContainerWidth((prev) => (prev === rounded ? prev : rounded));
-      }
+    const updateMetrics = (nextWidth: number) => {
+      if (nextWidth <= 0) return;
+      const style = getComputedStyle(el);
+      // 为等宽坐标轴预留字形和用户自定义字距，避免文字放大后左右刻度被裁掉。
+      const fontSize = parseFloat(style.fontSize) || 12;
+      const charWidth = Math.ceil(
+        fontSize * 0.65 + (parseFloat(style.letterSpacing) || 0),
+      );
+      const width = Math.round(nextWidth);
+      setMetrics((prev) =>
+        prev.width === width && prev.charWidth === charWidth
+          ? prev
+          : { width, charWidth },
+      );
     };
 
-    updateWidth(el.getBoundingClientRect().width);
+    updateMetrics(el.getBoundingClientRect().width);
 
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (entry) {
-        updateWidth(entry.contentRect.width);
+        updateMetrics(entry.contentRect.width);
       }
     });
     observer.observe(el);
@@ -83,15 +95,14 @@ export function RuntimeHistoryChart({
   const maxMem = Math.max(10, Math.ceil((maxMemValue * 1.15) / 5) * 5);
   const maxGc = Math.max(1, Number((maxGcValue * 1.2).toFixed(2)));
 
-  const width = containerWidth > 0 ? Math.max(160, containerWidth) : 820;
   const height = 250;
-  const leftLabelWidth = Math.max(3, String(Math.round(maxMem)).length) * 6.5;
-  const rightLabelWidth = Math.max(3, maxGc.toFixed(1).length) * 6.5;
+  const leftLabelWidth = Math.max(3, String(maxMem).length) * charWidth;
+  const rightLabelWidth = Math.max(3, maxGc.toFixed(1).length) * charWidth;
   const pad = {
-    top: 16,
-    right: Math.ceil(Math.max(36, rightLabelWidth + 16)),
-    bottom: 28,
-    left: Math.ceil(Math.max(36, leftLabelWidth + 16)),
+    top: Math.max(16, charWidth),
+    right: rightLabelWidth + 12,
+    bottom: 2 * charWidth + 12,
+    left: leftLabelWidth + 12,
   };
   const plotW = Math.max(1, width - pad.left - pad.right);
   const plotH = height - pad.top - pad.bottom;
@@ -141,17 +152,24 @@ export function RuntimeHistoryChart({
   const hovered = validHoverIndex !== null ? points[validHoverIndex]! : null;
   const hoverX = validHoverIndex !== null ? xFor(validHoverIndex) : 0;
   const tooltipOnLeft = hoverX > pad.left + plotW * 0.5;
-  const maxTooltipOffset = Math.max(8, width - 196);
+  const maxTooltipOffset = Math.max(0, width - 24 * charWidth);
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1];
-  const xTickIndices =
-    points.length <= 1
-      ? points.length === 1
-        ? [0]
-        : []
-      : [0, 0.25, 0.5, 0.75, 1].map((r) =>
-          Math.min(points.length - 1, Math.round(r * (points.length - 1))),
-        );
+  const xTickIndices: number[] = [];
+  if (points.length > 0) {
+    // 优先保留最新时间。采样可能不均匀，按实际横坐标检查相邻标签间距。
+    const last = points.length - 1;
+    const label = shortTimeFmt.format(points[last].time);
+    const gap = (label.length + 2) * charWidth;
+    const intervals = Math.min(4, last, Math.floor(plotW / (gap + charWidth)));
+    for (let i = 0; i < intervals; i++) {
+      const index = Math.round((last * i) / intervals);
+      const prev = xTickIndices.at(-1);
+      if (prev !== undefined && xFor(index) - xFor(prev) < gap) continue;
+      if (xFor(last) - xFor(index) >= gap) xTickIndices.push(index);
+    }
+    xTickIndices.push(last);
+  }
 
   const handleMouseMove = (event: React.MouseEvent<SVGSVGElement>) => {
     if (points.length === 0) return;
@@ -217,10 +235,13 @@ export function RuntimeHistoryChart({
         </div>
       ) : (
         <div className="w-full overflow-hidden dark:rounded-lg dark:border dark:border-border/60 dark:bg-field/60 dark:p-2">
-          <div ref={containerRef} className="relative w-full">
+          <div
+            ref={containerRef}
+            className="@container/chart relative w-full text-xs"
+          >
             <svg
               viewBox={`0 0 ${width} ${height}`}
-              className="block h-[250px] w-full cursor-crosshair select-none"
+              className="block h-[250px] w-full cursor-crosshair fill-muted-foreground font-mono select-none"
               role="img"
               aria-label="内存占用和 GC 暂停时间折线图"
               onMouseLeave={() => setHoverIndex(null)}
@@ -254,17 +275,17 @@ export function RuntimeHistoryChart({
                     />
                     <text
                       x={pad.left - 8}
-                      y={y + 3.5}
+                      y={y}
+                      dominantBaseline="central"
                       textAnchor="end"
-                      className="fill-muted-foreground font-mono text-[10px]"
                     >
                       {memLabel}
                     </text>
                     <text
                       x={pad.left + plotW + 8}
-                      y={y + 3.5}
+                      y={y}
+                      dominantBaseline="central"
                       textAnchor="start"
-                      className="fill-muted-foreground font-mono text-[10px]"
                     >
                       {gcLabel}
                     </text>
@@ -272,13 +293,16 @@ export function RuntimeHistoryChart({
                 );
               })}
 
-              {Array.from(new Set(xTickIndices)).map((idx) => (
+              {xTickIndices.map((idx) => (
                 <text
                   key={idx}
                   x={xFor(idx)}
-                  y={height - 6}
-                  textAnchor="middle"
-                  className="fill-muted-foreground font-mono text-[10px]"
+                  y={height - charWidth}
+                  textAnchor={
+                    xTickIndices.length === 1 && points.length > 1
+                      ? "end"
+                      : "middle"
+                  }
                 >
                   {shortTimeFmt.format(new Date(points[idx]!.time))}
                 </text>
@@ -368,7 +392,7 @@ export function RuntimeHistoryChart({
 
             {hovered && validHoverIndex !== null && (
               <div
-                className="pointer-events-none absolute top-3 z-10 rounded-lg border border-border bg-popover/95 px-3 py-2 text-xs shadow-md backdrop-blur-xs"
+                className="pointer-events-none absolute top-3 z-10 max-w-full rounded-lg border border-border bg-popover/95 px-3 py-2 text-caption wrap-anywhere tabular-nums shadow-md backdrop-blur-xs @max-[12rem]/chart:static @max-[12rem]/chart:px-1.5"
                 style={
                   tooltipOnLeft
                     ? {
@@ -379,10 +403,10 @@ export function RuntimeHistoryChart({
                       }
                 }
               >
-                <p className="mb-1.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums">
+                <p className="mb-1.5 font-medium text-muted-foreground">
                   {hovered.label}
                 </p>
-                <div className="space-y-1 font-mono text-[11px] tabular-nums">
+                <div className="space-y-1 @max-[12rem]/chart:[&>div]:flex-wrap @max-[12rem]/chart:[&>div]:gap-1">
                   <div className="flex items-center justify-between gap-4">
                     <span className="flex items-center gap-1.5 text-muted-foreground">
                       <span className="size-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />

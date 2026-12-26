@@ -86,7 +86,7 @@ export function AuditPage() {
       ) : (
         <div className="nr-list">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/65 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            <thead>
               <tr>
                 <th data-cell="time" className="px-4 py-2.5 font-medium">
                   时间
@@ -127,7 +127,7 @@ export function AuditPage() {
                 >
                   <td
                     data-cell="time"
-                    className="px-4 py-3 font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+                    className="px-4 py-3 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
                   >
                     {formatDate(item.created_at)}
                   </td>
@@ -162,7 +162,7 @@ export function AuditPage() {
                   </td>
                   <td
                     data-cell="secondary"
-                    className="max-w-[200px] truncate px-4 py-3 font-mono text-[11px] text-muted-foreground"
+                    className="max-w-[200px] truncate px-4 py-3 font-mono text-caption text-muted-foreground"
                   >
                     {JSON.stringify(item.summary)}
                   </td>
@@ -185,7 +185,7 @@ export function AuditPage() {
           {selected && (
             <>
               <DialogHeader>
-                <p className="text-[11px] font-medium text-muted-foreground">
+                <p className="text-caption font-medium text-muted-foreground">
                   审计详情
                 </p>
                 <DialogTitle className="font-mono">
@@ -198,7 +198,7 @@ export function AuditPage() {
                 <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-border p-3.5 text-xs">
                   <div>
                     <dt className="text-muted-foreground">时间</dt>
-                    <dd className="mt-1 font-mono text-foreground tabular-nums">
+                    <dd className="mt-1 text-foreground tabular-nums">
                       {formatDate(selected.created_at)}
                     </dd>
                   </div>
