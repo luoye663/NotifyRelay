@@ -276,7 +276,7 @@ function MethodBadge({ method }: { method: "GET" | "POST" }) {
   return (
     <Badge
       variant={method === "GET" ? "info" : "success"}
-      className="w-12 justify-center font-mono text-[10px] font-semibold"
+      className="min-w-12 justify-center font-mono font-semibold"
     >
       {method}
     </Badge>
@@ -780,7 +780,7 @@ function ApiCallDialog({
             <div className="min-w-0 space-y-1.5">
               <Label htmlFor="api-debug-token">
                 API Token{" "}
-                <span className="ml-1 text-[11px] text-destructive">必填</span>
+                <span className="ml-1 text-caption text-destructive">必填</span>
               </Label>
               <div className="flex items-center gap-1.5">
                 <Input
@@ -819,7 +819,7 @@ function ApiCallDialog({
                   <Trash2 />
                 </Button>
               </div>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-caption text-muted-foreground">
                 令牌仅保存在当前标签页会话中，预览会隐藏令牌。
                 {requiredOnly &&
                   idempotencyKey.trim() &&
@@ -831,7 +831,7 @@ function ApiCallDialog({
               <div className="space-y-1.5">
                 <Label htmlFor="api-debug-id">
                   消息 ID{" "}
-                  <span className="ml-1 text-[11px] text-destructive">
+                  <span className="ml-1 text-caption text-destructive">
                     必填
                   </span>
                 </Label>
@@ -850,7 +850,7 @@ function ApiCallDialog({
               <div className="space-y-1.5">
                 <Label htmlFor="api-debug-key">
                   Idempotency-Key{" "}
-                  <span className="ml-1 text-[11px] text-muted-foreground">
+                  <span className="ml-1 text-caption text-muted-foreground">
                     请求头 · 选填
                   </span>
                 </Label>
@@ -1032,7 +1032,7 @@ function ApiCallDialog({
                   </Label>
                   <div className="flex items-center gap-2">
                     {supportsFields ? (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-caption text-muted-foreground">
                         可直接编辑
                       </span>
                     ) : (
@@ -1064,7 +1064,7 @@ function ApiCallDialog({
                   onChange={(e) => editPayload(e.target.value)}
                 />
                 {supportsFields && (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-caption text-muted-foreground">
                     {requiredOnly
                       ? "仅发送正文和已填写的路由键。选填项保留在全部字段中。"
                       : "填写字段后自动生成，清空字段即可移除。发送以此处内容为准。"}
@@ -1097,7 +1097,7 @@ function ApiCallDialog({
                   {copied === "request" ? <Check /> : <Copy />}
                 </Button>
               </div>
-              <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-100">
+              <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-caption leading-relaxed text-zinc-100">
                 {requestPreview}
               </pre>
             </div>
@@ -1149,7 +1149,7 @@ function ApiCallDialog({
                   </a>
                 </div>
               ))}
-              <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-100">
+              <pre className="max-h-60 overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-caption leading-relaxed text-zinc-100">
                 {responsePreview}
               </pre>
             </div>
@@ -1167,7 +1167,7 @@ function ApiCallDialog({
                   : "请修正或清空元数据后再发送。"}
               </p>
             ) : (
-              <p className="text-[11px] text-muted-foreground sm:text-xs">
+              <p className="text-caption text-muted-foreground">
                 {endpoint.id !== "status"
                   ? "发送后可能触发真实通知。"
                   : "仅查询当前令牌拥有的消息。"}
@@ -1267,7 +1267,7 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
           aria-label="API 端点"
           className="h-fit space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
         >
-          <p className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+          <p className="px-2 py-1 text-caption font-semibold text-muted-foreground">
             消息 API
           </p>
           {endpoints.map((ep) => (
@@ -1288,7 +1288,7 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
                 <p className="truncate text-xs font-medium text-foreground">
                   {ep.name}
                 </p>
-                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                <p className="truncate font-mono text-caption text-muted-foreground">
                   {ep.path}
                 </p>
               </div>
@@ -1313,7 +1313,7 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
                   {selected.description}
                 </p>
                 <div className="pt-0.5">
-                  <Badge variant="outline" className="text-[11px]">
+                  <Badge variant="outline">
                     需要权限：
                     <span className="font-mono">{selected.scope}</span>
                   </Badge>

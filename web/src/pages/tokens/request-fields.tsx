@@ -47,10 +47,10 @@ function FieldLabel({
       className="inline-flex flex-wrap items-center gap-1.5"
     >
       {children}
-      <code className="text-[11px] font-normal text-muted-foreground">
+      <code className="text-caption font-normal text-muted-foreground">
         {name}
       </code>
-      {required && <span className="text-[11px] text-destructive">必填</span>}
+      {required && <span className="text-caption text-destructive">必填</span>}
     </Label>
   );
 }
@@ -275,7 +275,7 @@ export function RequestFields({
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">
           请求字段{" "}
-          <span className="ml-1 text-[11px] font-normal text-muted-foreground">
+          <span className="ml-1 text-caption font-normal text-muted-foreground">
             {requiredOnly ? "路由键可留空" : "未标必填的字段可留空"}
           </span>
         </h3>
@@ -403,7 +403,7 @@ export function RequestFields({
             className={
               contentBytes > 65536
                 ? "text-xs text-destructive"
-                : "text-[11px] tabular-nums text-muted-foreground"
+                : "text-caption tabular-nums text-muted-foreground"
             }
           >
             {contentBytes.toLocaleString()} / 65,536 字节
@@ -498,7 +498,7 @@ export function RequestFields({
             </div>
             {timeField("scheduled_at", "定时发送")}
             {timeField("expires_at", "过期时间")}
-            <p className="text-[11px] text-muted-foreground sm:col-span-2">
+            <p className="text-caption text-muted-foreground sm:col-span-2">
               按本地时间选择，自动转为 UTC。过期时间须晚于发送时间。
             </p>
           </MoreFields>

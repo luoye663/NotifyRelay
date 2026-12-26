@@ -2,14 +2,26 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@theme {
+  --text-xs--line-height: 1.4;
+  --text-sm--line-height: 1.5;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1.5;
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1.5;
+  --text-section: 1rem;
+  --text-section--line-height: 1.4;
+}
+
 @theme inline {
   --font-sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial,
+    "Noto Sans CJK SC", sans-serif;
   --font-mono:
     "SFMono-Regular", Menlo, Monaco, Consolas, "DejaVu Sans Mono",
     "Liberation Mono", "Courier New", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", monospace;
+    "Microsoft YaHei", "Noto Sans CJK SC", monospace;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -350,7 +362,11 @@
   border-collapse: separate;
   border-spacing: 0;
 }
+.nr-list thead {
+  @apply border-b bg-muted/65 text-xs text-muted-foreground;
+}
 .nr-list th {
+  font-weight: 500;
   white-space: nowrap;
 }
 .nr-list [data-cell="identity"] {
@@ -373,9 +389,13 @@
     max-width: 0;
     width: 30%;
   }
+  /* 消息列占用其余宽度，不让单行预览决定表格的最小宽度。 */
+  .nr-messages td[data-cell="headline"] {
+    width: 100%;
+    max-width: 0;
+  }
   .nr-messages [data-cell="secondary"] {
     max-width: 8rem;
-    white-space: normal;
   }
   .nr-messages [data-cell="source"] {
     max-width: 7rem;
@@ -408,6 +428,11 @@
     inset: 0;
     z-index: -1;
     background-color: inherit;
+  }
+}
+@container records (66rem <= width < 76rem) {
+  .nr-messages :is(th, td) {
+    padding-inline: 0.5rem;
   }
 }
 @container records (43rem <= width < 66rem) {
@@ -488,6 +513,19 @@
     order: -1;
     margin-left: auto;
   }
+  /* 消息标题独占首行，级别与状态按表格原顺序排在下方。 */
+  .nr-messages [data-cell="headline"] {
+    flex-basis: 100%;
+  }
+  .nr-messages [data-cell="level"] {
+    order: -1;
+  }
+  .nr-messages [data-cell="state"] {
+    margin-left: 0;
+  }
+  .nr-messages [data-cell="source"] {
+    flex-basis: 100%;
+  }
   .nr-list
     :is(
       [data-cell="time"],
@@ -548,11 +586,17 @@
     padding: 0.625rem 0.125rem;
     text-align: center;
   }
-  .nr-token-counts p:first-child {
-    font-size: 0.6875rem;
-  }
   .nr-token-counts p:last-child {
     font-size: 1.125rem;
+  }
+}
+/* 窄屏同时放大文字时，名称、标识和操作按钮都需要独立换行。 */
+@container records (width < 16rem) {
+  .nr-list [data-cell="headline"] {
+    flex-basis: 100%;
+  }
+  .nr-list [data-cell="identity"]::before {
+    display: block;
   }
 }
 @media (width >= 64rem) {

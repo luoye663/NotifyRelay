@@ -179,7 +179,7 @@ export function TokenFormDialog({
     >
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <p className="text-[11px] font-medium text-muted-foreground">
+          <p className="text-caption font-medium text-muted-foreground">
             访问控制
           </p>
           <DialogTitle>{editing ? "编辑访问令牌" : "创建访问令牌"}</DialogTitle>
@@ -214,7 +214,7 @@ export function TokenFormDialog({
                   value={expiresLocal}
                   onChange={(e) => setExpiresLocal(e.target.value)}
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-caption text-muted-foreground">
                   留空表示永不过期
                 </p>
               </div>
@@ -255,10 +255,10 @@ export function TokenFormDialog({
                     <span className="block text-xs font-medium text-foreground">
                       {scope.name}
                     </span>
-                    <code className="block truncate text-[11px] text-muted-foreground">
+                    <code className="block truncate text-caption text-muted-foreground">
                       {scope.value}
                     </code>
-                    <span className="block text-[11px] text-muted-foreground">
+                    <span className="block text-caption text-muted-foreground">
                       {scope.description}
                     </span>
                   </span>
@@ -423,7 +423,7 @@ export function TokenFormDialog({
                   max={10000}
                   step={0.1}
                   required
-                  className="font-mono tabular-nums"
+                  className="tabular-nums"
                   value={form.rate_per_second}
                   onChange={(e) =>
                     setForm((p) => ({
@@ -432,7 +432,7 @@ export function TokenFormDialog({
                     }))
                   }
                 />
-                <p className="text-[11px] text-muted-foreground tabular-nums">
+                <p className="text-caption text-muted-foreground tabular-nums">
                   {form.rate_per_second > 0
                     ? `支持小数（如 0.5 表示每 2 秒 1 次）· 当前：${describeRatePerSecond(form.rate_per_second)}`
                     : "支持小数，例如 0.5 表示每 2 秒 1 次"}
@@ -446,7 +446,7 @@ export function TokenFormDialog({
                   min={1}
                   max={100000}
                   required
-                  className="font-mono tabular-nums"
+                  className="tabular-nums"
                   value={form.burst}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, burst: Number(e.target.value) }))
@@ -527,7 +527,7 @@ export function TokenSecretDialog({
             <KeyRound className="size-4" />
           </div>
           <DialogHeader className="pr-0">
-            <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            <p className="text-caption font-medium text-emerald-600 dark:text-emerald-400">
               {mode === "rotated" ? "令牌已轮换" : "令牌已创建"}
             </p>
             <DialogTitle>
@@ -633,7 +633,7 @@ export function TokenVaultUnlockDialog({
             <Lock className="size-4" />
           </div>
           <DialogHeader className="pr-0">
-            <p className="text-[11px] font-medium text-muted-foreground">
+            <p className="text-caption font-medium text-muted-foreground">
               密钥保险箱
             </p>
             <DialogTitle>

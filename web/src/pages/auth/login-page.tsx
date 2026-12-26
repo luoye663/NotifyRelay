@@ -143,12 +143,10 @@ export function LoginPage({
       }}
     >
       <div className="space-y-1">
-        <p className="text-[11px] font-medium tracking-wider text-muted-foreground">
+        <p className="text-caption font-medium text-muted-foreground">
           管理控制台
         </p>
-        <h2 className="text-lg font-semibold tracking-tight">
-          登录 NotifyRelay
-        </h2>
+        <h2 className="text-lg font-semibold">登录 NotifyRelay</h2>
         <p className="text-xs text-muted-foreground">使用管理员账户继续。</p>
       </div>
 

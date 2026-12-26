@@ -21,7 +21,7 @@ export function PageHeader({
       )}
     >
       <div className="relative flex min-w-0 items-center gap-1">
-        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+        <h1 className="text-xl leading-[1.3] font-semibold text-foreground sm:text-2xl">
           {title}
         </h1>
         {description && (

@@ -488,7 +488,7 @@ export function ChannelsPage() {
         <>
           <form
             onSubmit={applyFilters}
-            className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card p-3.5"
+            className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card p-3.5 @max-[18rem]/shell:p-2"
           >
             <div className="min-w-[160px] flex-1 space-y-1">
               <Label htmlFor="ch-filter-provider">服务提供方</Label>
@@ -536,7 +536,7 @@ export function ChannelsPage() {
                 <option value="blocked">暂停投递</option>
               </NativeSelect>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button type="submit" size="default">
                 筛选
               </Button>
@@ -582,7 +582,7 @@ export function ChannelsPage() {
           ) : (
             <div className="nr-list nr-channels">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-border bg-muted/65 text-xs font-medium text-muted-foreground">
+                <thead>
                   <tr>
                     <th
                       data-cell="headline"
@@ -641,7 +641,7 @@ export function ChannelsPage() {
                         key={item.id}
                         className={cn(
                           "transition-colors hover:bg-gray-50 dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
-                          archived && "opacity-65",
+                          archived && "bg-muted/40",
                         )}
                       >
                         <td
@@ -685,7 +685,7 @@ export function ChannelsPage() {
                             )}
                           {(archived || item.provider_type !== "notifyrelay") &&
                             providerLabel !== item.provider_type && (
-                              <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                              <p className="mt-0.5 truncate font-mono text-caption text-muted-foreground">
                                 {item.provider_type}
                               </p>
                             )}
@@ -723,10 +723,10 @@ export function ChannelsPage() {
                           data-cell="rate"
                           className="px-4 py-3.5 whitespace-nowrap tabular-nums"
                         >
-                          <p className="font-mono text-xs font-medium text-foreground">
+                          <p className="text-xs font-medium text-foreground">
                             {formatRatePerSecond(item.rate_per_second)}
                           </p>
-                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          <p className="mt-0.5 text-caption text-muted-foreground">
                             {intervalHint
                               ? `${intervalHint} · 突发 ${item.burst}`
                               : `突发 ${item.burst}`}
@@ -916,11 +916,11 @@ export function ChannelsPage() {
                       min={0.01}
                       step={0.01}
                       required
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={ratePerSecond}
                       onChange={(e) => setRatePerSecond(Number(e.target.value))}
                     />
-                    <p className="text-[11px] text-muted-foreground tabular-nums">
+                    <p className="text-caption text-muted-foreground tabular-nums">
                       {ratePerSecond > 0
                         ? `支持小数（如 0.25 表示每 4 秒 1 次）· 当前：${describeRatePerSecond(ratePerSecond)}`
                         : "支持小数，例如 0.25 表示每 4 秒 1 次"}
@@ -933,7 +933,7 @@ export function ChannelsPage() {
                       type="number"
                       min={1}
                       required
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={burst}
                       onChange={(e) => setBurst(Number(e.target.value))}
                     />
@@ -946,7 +946,7 @@ export function ChannelsPage() {
                       min={1}
                       max={64}
                       required
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={maxConcurrency}
                       onChange={(e) =>
                         setMaxConcurrency(Number(e.target.value))
@@ -962,7 +962,7 @@ export function ChannelsPage() {
                       max={120000}
                       step={1000}
                       required
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={timeoutMS}
                       onChange={(e) => setTimeoutMS(Number(e.target.value))}
                     />
@@ -975,7 +975,7 @@ export function ChannelsPage() {
                       min={1}
                       max={32}
                       required
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={maxAttempts}
                       onChange={(e) => setMaxAttempts(Number(e.target.value))}
                     />
@@ -1035,7 +1035,7 @@ export function ChannelsPage() {
       >
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <p className="text-[11px] font-medium text-muted-foreground">
+            <p className="text-caption font-medium text-muted-foreground">
               投递控制
             </p>
             <DialogTitle>停用 {pendingDisable?.name}</DialogTitle>
@@ -1052,20 +1052,20 @@ export function ChannelsPage() {
               className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border bg-muted/30"
             >
               <div className="px-3 py-2.5 text-center">
-                <dt className="text-[11px] text-muted-foreground">等待发送</dt>
-                <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                <dt className="text-caption text-muted-foreground">等待发送</dt>
+                <dd className="mt-1 text-lg font-semibold tabular-nums">
                   {disableLoading ? "…" : disableSummary.pending_retry_count}
                 </dd>
               </div>
               <div className="px-3 py-2.5 text-center">
-                <dt className="text-[11px] text-muted-foreground">正在发送</dt>
-                <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                <dt className="text-caption text-muted-foreground">正在发送</dt>
+                <dd className="mt-1 text-lg font-semibold tabular-nums">
                   {disableLoading ? "…" : disableSummary.processing_count}
                 </dd>
               </div>
               <div className="px-3 py-2.5 text-center">
-                <dt className="text-[11px] text-muted-foreground">测试任务</dt>
-                <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                <dt className="text-caption text-muted-foreground">测试任务</dt>
+                <dd className="mt-1 text-lg font-semibold tabular-nums">
                   {disableLoading ? "…" : disableSummary.test_pending_count}
                 </dd>
               </div>

@@ -257,7 +257,7 @@ export function SettingsPage() {
   };
 
   return (
-    <section className="nr-settings space-y-4 pb-20 lg:flex lg:flex-col lg:gap-4 lg:space-y-0 lg:pb-14">
+    <section className="nr-settings space-y-4 pb-20 @max-[18rem]/shell:pb-28 lg:flex lg:flex-col lg:gap-4 lg:space-y-0 lg:pb-14">
       <PageHeader
         title="系统设置"
         description="配置数据保留周期、登录安全、存储配额、全局重试与熔断策略。"
@@ -294,7 +294,7 @@ export function SettingsPage() {
               aria-label="设置分区"
               className="space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
             >
-              <p className="px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
+              <p className="px-2.5 py-1 text-caption font-semibold text-muted-foreground">
                 设置分区
               </p>
               {SECTIONS.map((s) => (
@@ -303,7 +303,7 @@ export function SettingsPage() {
                   to={`#${s.id}`}
                   aria-current={activeSection === s.id ? "location" : undefined}
                   className={cn(
-                    "relative block rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                    "relative block rounded-md px-2.5 py-1.5 text-label font-medium transition-colors",
                     activeSection === s.id
                       ? "bg-indigo-50 text-indigo-700 dark:bg-blue-400/15 dark:text-blue-300"
                       : "text-muted-foreground hover:bg-gray-100 hover:text-foreground dark:hover:bg-muted/60",
@@ -324,7 +324,7 @@ export function SettingsPage() {
           {/* 让表单控件的绝对定位辅助输入留在面板内，避免它们撑高整个文档。 */}
           <div
             ref={panelRef}
-            className="relative min-w-0 max-w-5xl space-y-5 lg:overflow-y-auto lg:overscroll-contain lg:pr-3"
+            className="@container/settings relative min-w-0 max-w-5xl space-y-5 lg:overflow-y-auto lg:overscroll-contain lg:pr-3"
           >
             <form
               id="system-settings-form"
@@ -342,7 +342,7 @@ export function SettingsPage() {
                     控制各类历史数据与运行时指标采样的清理周期。
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <CardContent className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2 @3xl/settings:grid-cols-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="set-completed">成功/取消天数</Label>
                     <Input
@@ -350,7 +350,7 @@ export function SettingsPage() {
                       type="number"
                       min={1}
                       max={3650}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.completed_days}
                       onChange={(e) =>
                         updateModel({ completed_days: Number(e.target.value) })
@@ -364,7 +364,7 @@ export function SettingsPage() {
                       type="number"
                       min={1}
                       max={3650}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.dead_days}
                       onChange={(e) =>
                         updateModel({ dead_days: Number(e.target.value) })
@@ -378,7 +378,7 @@ export function SettingsPage() {
                       type="number"
                       min={1}
                       max={3650}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.audit_days}
                       onChange={(e) =>
                         updateModel({ audit_days: Number(e.target.value) })
@@ -392,7 +392,7 @@ export function SettingsPage() {
                       type="number"
                       min={5}
                       max={300}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.runtime_sample_interval_seconds}
                       onChange={(e) =>
                         updateModel({
@@ -410,7 +410,7 @@ export function SettingsPage() {
                       type="number"
                       min={1}
                       max={720}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.runtime_history_retention_hours}
                       onChange={(e) =>
                         updateModel({
@@ -445,7 +445,7 @@ export function SettingsPage() {
                     />
                     登录时启用 Cloudflare Turnstile
                   </label>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="set-ts-site">Site Key</Label>
                       <Input
@@ -467,21 +467,26 @@ export function SettingsPage() {
                       <SecretInput
                         id="set-ts-secret"
                         maxLength={256}
-                        placeholder="留空以保留当前密钥"
+                        aria-describedby="set-ts-secret-help"
                         value={model.turnstile_secret_key ?? ""}
                         onChange={(val) =>
                           updateModel({ turnstile_secret_key: val })
                         }
                       />
-                      <p className="text-[11px] text-muted-foreground">
-                        {model.turnstile_secret_configured
-                          ? "已配置 Secret Key"
-                          : "未配置 Secret Key"}
+                      <p
+                        id="set-ts-secret-help"
+                        className="text-caption text-muted-foreground"
+                      >
+                        {model.turnstile_clear_secret
+                          ? "保存时将清除当前密钥。"
+                          : model.turnstile_secret_configured
+                            ? "已配置 Secret Key，留空可保留当前密钥。"
+                            : "未配置 Secret Key"}
                       </p>
                     </div>
                   </div>
                   {model.turnstile_secret_configured && (
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-rose-600 dark:text-rose-400">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-label text-rose-600 dark:text-rose-400">
                       <Checkbox
                         checked={Boolean(model.turnstile_clear_secret)}
                         onCheckedChange={(c) =>
@@ -502,7 +507,7 @@ export function SettingsPage() {
                         min={30}
                         max={900}
                         step={10}
-                        className="font-mono tabular-nums"
+                        className="tabular-nums"
                         value={model.token_reveal_ttl_seconds}
                         onChange={(e) =>
                           updateModel({
@@ -510,7 +515,7 @@ export function SettingsPage() {
                           })
                         }
                       />
-                      <p className="text-[11px] text-muted-foreground tabular-nums">
+                      <p className="text-caption text-muted-foreground tabular-nums">
                         在访问令牌页验证管理员密码后可连续查看多条密钥的有效时长（默认
                         120 秒，范围 30–900 秒，立即生效）。
                       </p>
@@ -530,7 +535,7 @@ export function SettingsPage() {
                     保护单机 SQLite 数据库和磁盘空间，超出阈值时自动触发保护。
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <CardContent className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2 @3xl/settings:grid-cols-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="set-max-pending">最大待处理投递</Label>
                     <Input
@@ -538,7 +543,7 @@ export function SettingsPage() {
                       type="number"
                       min={100}
                       max={10000000}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.max_pending_deliveries}
                       onChange={(e) =>
                         updateModel({
@@ -554,7 +559,7 @@ export function SettingsPage() {
                       type="number"
                       min={1}
                       max={1000000}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.max_open_digest_buckets}
                       onChange={(e) =>
                         updateModel({
@@ -569,7 +574,7 @@ export function SettingsPage() {
                       id="set-max-db"
                       type="number"
                       min={1048576}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.max_database_bytes}
                       onChange={(e) =>
                         updateModel({
@@ -577,7 +582,7 @@ export function SettingsPage() {
                         })
                       }
                     />
-                    <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    <p className="text-caption text-muted-foreground tabular-nums">
                       ≈ {formatBytes(model.max_database_bytes)}
                     </p>
                   </div>
@@ -587,7 +592,7 @@ export function SettingsPage() {
                       id="set-min-disk"
                       type="number"
                       min={1048576}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.min_free_disk_bytes}
                       onChange={(e) =>
                         updateModel({
@@ -595,7 +600,7 @@ export function SettingsPage() {
                         })
                       }
                     />
-                    <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    <p className="text-caption text-muted-foreground tabular-nums">
                       ≈ {formatBytes(model.min_free_disk_bytes)}
                     </p>
                   </div>
@@ -608,7 +613,7 @@ export function SettingsPage() {
                       type="number"
                       min={1}
                       max={100}
-                      className="font-mono tabular-nums"
+                      className="tabular-nums"
                       value={model.min_free_disk_percent}
                       onChange={(e) =>
                         updateModel({
@@ -631,12 +636,12 @@ export function SettingsPage() {
                 <CardContent className="space-y-6">
                   {/* Backoff sequence */}
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h4 className="text-xs font-semibold text-foreground">
+                        <h4 className="text-label font-semibold text-foreground">
                           逐次退避（秒）
                         </h4>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-caption text-muted-foreground">
                           超过序列长度后重复最后一项。
                         </p>
                       </div>
@@ -665,9 +670,9 @@ export function SettingsPage() {
                       {model.retry_policy.backoff_seconds.map((sec, idx) => (
                         <div
                           key={idx}
-                          className="flex items-center gap-1 rounded-md border border-border bg-muted/20 px-2 py-1"
+                          className="flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/20 px-2 py-1"
                         >
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-caption text-muted-foreground">
                             #{idx + 1}
                           </span>
                           <input
@@ -685,9 +690,9 @@ export function SettingsPage() {
                                 ),
                               }))
                             }
-                            className="w-16 bg-transparent text-right font-mono text-xs text-foreground tabular-nums focus:outline-none"
+                            className="w-16 min-w-0 bg-transparent text-right text-xs text-foreground tabular-nums focus:outline-none"
                           />
-                          <span className="text-[11px] text-muted-foreground">
+                          <span className="text-caption text-muted-foreground">
                             s
                           </span>
                           <button
@@ -712,7 +717,7 @@ export function SettingsPage() {
                       ))}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="grid grid-cols-1 gap-3 pt-1 @lg/settings:grid-cols-2 @3xl/settings:grid-cols-4">
                       <div className="space-y-1">
                         <Label>随机抖动上限 (%)</Label>
                         <Input
@@ -720,7 +725,7 @@ export function SettingsPage() {
                           min={0}
                           max={50}
                           required
-                          className="font-mono tabular-nums"
+                          className="tabular-nums"
                           value={model.retry_policy.jitter_percent}
                           onChange={(e) =>
                             updateRetry((r) => ({
@@ -730,7 +735,7 @@ export function SettingsPage() {
                           }
                         />
                       </div>
-                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                      <label className="flex cursor-pointer items-center gap-2 text-label @lg/settings:min-h-9 @lg/settings:self-end">
                         <Checkbox
                           checked={model.retry_policy.retry_network_errors}
                           onCheckedChange={(c) =>
@@ -742,7 +747,7 @@ export function SettingsPage() {
                         />
                         重试网络错误
                       </label>
-                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                      <label className="flex cursor-pointer items-center gap-2 text-label @lg/settings:min-h-9 @lg/settings:self-end">
                         <Checkbox
                           checked={model.retry_policy.retry_timeouts}
                           onCheckedChange={(c) =>
@@ -754,7 +759,7 @@ export function SettingsPage() {
                         />
                         重试超时
                       </label>
-                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                      <label className="flex cursor-pointer items-center gap-2 text-label @lg/settings:min-h-9 @lg/settings:self-end">
                         <Checkbox
                           checked={
                             model.retry_policy.retry_response_read_errors
@@ -773,12 +778,12 @@ export function SettingsPage() {
 
                   {/* HTTP Status Ranges */}
                   <div className="space-y-3 border-t border-border pt-4">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h4 className="text-xs font-semibold text-foreground">
+                        <h4 className="text-label font-semibold text-foreground">
                           可重试 HTTP 状态码范围
                         </h4>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-caption text-muted-foreground">
                           400、401、403、404、422 始终视为永久失败。
                         </p>
                       </div>
@@ -809,7 +814,7 @@ export function SettingsPage() {
                         (range, idx) => (
                           <div
                             key={idx}
-                            className="flex items-center gap-1.5 rounded-md border border-border bg-muted/20 px-2.5 py-1.5"
+                            className="flex max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/20 px-2.5 py-1.5"
                           >
                             <input
                               type="number"
@@ -831,7 +836,7 @@ export function SettingsPage() {
                                     ),
                                 }))
                               }
-                              className="w-14 bg-transparent text-center font-mono text-xs tabular-nums focus:outline-none"
+                              className="w-14 min-w-0 bg-transparent text-center text-xs tabular-nums focus:outline-none"
                             />
                             <span className="text-xs text-muted-foreground">
                               –
@@ -856,7 +861,7 @@ export function SettingsPage() {
                                     ),
                                 }))
                               }
-                              className="w-14 bg-transparent text-center font-mono text-xs tabular-nums focus:outline-none"
+                              className="w-14 min-w-0 bg-transparent text-center text-xs tabular-nums focus:outline-none"
                             />
                             <button
                               type="button"
@@ -878,8 +883,8 @@ export function SettingsPage() {
                         ),
                       )}
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs">
+                    <div className="grid grid-cols-1 gap-3 @lg/settings:grid-cols-2">
+                      <label className="flex cursor-pointer items-center gap-2 text-label @lg/settings:min-h-9 @lg/settings:self-end">
                         <Checkbox
                           checked={model.retry_policy.respect_retry_after}
                           onCheckedChange={(c) =>
@@ -899,7 +904,7 @@ export function SettingsPage() {
                           max={86400}
                           required
                           disabled={!model.retry_policy.respect_retry_after}
-                          className="font-mono tabular-nums"
+                          className="tabular-nums"
                           value={model.retry_policy.max_retry_after_seconds}
                           onChange={(e) =>
                             updateRetry((r) => ({
@@ -914,16 +919,16 @@ export function SettingsPage() {
 
                   {/* Circuit Breaker */}
                   <div className="space-y-3 border-t border-border pt-4">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <h4 className="text-xs font-semibold text-foreground">
+                        <h4 className="text-label font-semibold text-foreground">
                           通道熔断
                         </h4>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-caption text-muted-foreground">
                           连续可重试失败达到阈值后，按分级时长阻塞通道。
                         </p>
                       </div>
-                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-label font-medium">
                         <Checkbox
                           checked={model.retry_policy.circuit_breaker_enabled}
                           onCheckedChange={(c) =>
@@ -936,7 +941,7 @@ export function SettingsPage() {
                         启用熔断
                       </label>
                     </div>
-                    <div className="w-48 space-y-1">
+                    <div className="w-full max-w-48 space-y-1">
                       <Label>连续失败阈值</Label>
                       <Input
                         type="number"
@@ -944,7 +949,7 @@ export function SettingsPage() {
                         max={100}
                         required
                         disabled={!model.retry_policy.circuit_breaker_enabled}
-                        className="font-mono tabular-nums"
+                        className="tabular-nums"
                         value={model.retry_policy.circuit_failure_threshold}
                         onChange={(e) =>
                           updateRetry((r) => ({
@@ -959,9 +964,9 @@ export function SettingsPage() {
                         (sec, idx) => (
                           <div
                             key={idx}
-                            className="flex items-center gap-1 rounded-md border border-border bg-muted/20 px-2 py-1"
+                            className="flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/20 px-2 py-1"
                           >
-                            <span className="font-mono text-[11px] text-muted-foreground">
+                            <span className="font-mono text-caption text-muted-foreground">
                               L{idx + 1}
                             </span>
                             <input
@@ -982,9 +987,9 @@ export function SettingsPage() {
                                     ),
                                 }))
                               }
-                              className="w-16 bg-transparent text-right font-mono text-xs tabular-nums focus:outline-none disabled:opacity-50"
+                              className="w-16 min-w-0 bg-transparent text-right text-xs tabular-nums focus:outline-none disabled:opacity-50"
                             />
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-caption text-muted-foreground">
                               s
                             </span>
                             <button
@@ -1254,7 +1259,7 @@ export function SettingsPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="set-tz">默认时区</Label>
                       <Input
@@ -1269,7 +1274,7 @@ export function SettingsPage() {
                       />
                     </div>
                     <div className="flex flex-col justify-end gap-2 pb-1">
-                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-label">
                         <Checkbox
                           checked={model.allow_private_webhook_targets}
                           onCheckedChange={(c) =>
@@ -1280,7 +1285,7 @@ export function SettingsPage() {
                         />
                         允许受控私网回调
                       </label>
-                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-label">
                         <Checkbox
                           checked={model.use_outbound_proxy}
                           onCheckedChange={(c) =>
@@ -1304,7 +1309,7 @@ export function SettingsPage() {
                         updateModel({ outbound_proxy_url: e.target.value })
                       }
                     />
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-caption text-muted-foreground">
                       {model.outbound_proxy_configured
                         ? "已配置代理"
                         : "未配置代理"}
@@ -1381,7 +1386,7 @@ export function SettingsPage() {
                         <code className="font-medium text-foreground">
                           {b.name}
                         </code>
-                        <div className="flex items-center gap-4 font-mono text-muted-foreground tabular-nums">
+                        <div className="flex items-center gap-4 text-muted-foreground tabular-nums">
                           <span>{formatBytes(b.size_bytes)}</span>
                           <span>{formatDate(b.created_at)}</span>
                         </div>
@@ -1396,7 +1401,7 @@ export function SettingsPage() {
       ) : null}
 
       {model && (
-        <div className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-end gap-3 border-t bg-card/95 px-4 py-3 text-xs backdrop-blur-sm lg:left-[var(--sidebar-width)] lg:px-8">
+        <div className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-end gap-3 border-t bg-card/95 px-4 py-3 text-xs backdrop-blur-sm lg:left-[var(--sidebar-width)] lg:px-8 @max-[18rem]/shell:flex-col @max-[18rem]/shell:gap-1 @max-[18rem]/shell:py-2">
           <span className="text-muted-foreground" role="status">
             {dirty ? "有未保存的修改" : "设置已同步"}
           </span>
@@ -1419,7 +1424,7 @@ export function SettingsPage() {
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <p className="text-[11px] font-medium text-muted-foreground">
+            <p className="text-caption font-medium text-muted-foreground">
               安全确认
             </p>
             <DialogTitle>

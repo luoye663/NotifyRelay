@@ -74,6 +74,13 @@ describe("RuntimeHistoryChart", () => {
       name: "内存占用和 GC 暂停时间折线图",
     });
     expect(svg).toHaveAttribute("viewBox", "0 0 1120 250");
+    const times = () =>
+      Array.from(
+        svg.querySelectorAll(":scope > text"),
+        (node) => node.textContent,
+      );
+    const wideTimes = times();
+    expect(wideTimes).toHaveLength(3);
 
     act(() => {
       observerCallback?.(
@@ -87,6 +94,13 @@ describe("RuntimeHistoryChart", () => {
     });
 
     expect(svg).toHaveAttribute("viewBox", "0 0 640 250");
+    act(() => {
+      observerCallback?.(
+        [{ contentRect: { width: 160 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+    });
+    expect(times()).toEqual([wideTimes[0], wideTimes[2]]);
     rectSpy.mockRestore();
   });
 

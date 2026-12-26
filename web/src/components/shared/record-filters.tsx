@@ -152,7 +152,7 @@ export function RecordFilters({ records }: { records: Query }) {
         ) : (
           <Input
             id={id}
-            className="min-w-0"
+            className="min-w-0 @max-[14rem]:px-1.5"
             maxLength={maxLength}
             type={time ? "datetime-local" : "text"}
             placeholder={placeholder || label}
@@ -169,13 +169,13 @@ export function RecordFilters({ records }: { records: Query }) {
         e.preventDefault();
         submit(draft);
       }}
-      className="@container space-y-3 rounded-lg border bg-card p-3.5"
+      className="@container space-y-3 rounded-lg border bg-card p-3.5 @max-[18rem]/shell:p-2"
     >
       <div className="flex flex-wrap items-end gap-3">
-        <div className="grid w-full min-w-0 grid-cols-2 gap-2 @xl:flex-1 @xl:grid-cols-[1.6fr_1fr]">
+        <div className="grid w-full min-w-0 grid-cols-1 gap-2 @min-[18rem]:grid-cols-2 @xl:flex-1 @xl:grid-cols-[1.6fr_1fr]">
           {fields[kind].slice(0, 2).map(field)}
         </div>
-        <div className="flex gap-2 max-sm:w-full">
+        <div className="flex flex-wrap gap-2 max-sm:w-full">
           <Button
             type="button"
             className="max-sm:flex-1"
@@ -272,7 +272,7 @@ export function RecordPager({
   loading: boolean;
 }) {
   return (
-    <div className="flex items-center justify-end gap-2">
+    <div className="flex flex-wrap items-center justify-end gap-2">
       <Button
         variant="outline"
         size="sm"

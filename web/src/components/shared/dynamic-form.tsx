@@ -237,7 +237,7 @@ export const DynamicForm = React.forwardRef<DynamicFormHandle, DynamicFormProps>
                           min={field.validation?.min}
                           max={field.validation?.max}
                           aria-invalid={Boolean(err)}
-                          className="font-mono tabular-nums"
+                          className="tabular-nums"
                           onChange={(e) =>
                             setValue(field.key, Number(e.target.value))
                           }
