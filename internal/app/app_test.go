@@ -207,7 +207,7 @@ func TestInjectedCriticalDiskProtectsReadinessAndIngest(t *testing.T) {
 		t.Fatal("application remained ready with injected full disk")
 	}
 	resultChannel := make(chan ingest.Result, 1)
-	if err := application.ingest.Submit(ingest.Command{Auth: auth.APIToken{ID: "token"}, Inputs: []ingest.MessageInput{{Content: "disk protection"}}, Atomic: true, ResultCh: resultChannel}); err != nil {
+	if err := application.ingest.Submit(ingest.Command{Auth: auth.TokenMetadata{ID: "token"}, Inputs: []ingest.MessageInput{{Content: "disk protection"}}, Atomic: true, ResultCh: resultChannel}); err != nil {
 		t.Fatal(err)
 	}
 	select {

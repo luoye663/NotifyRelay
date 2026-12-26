@@ -127,12 +127,12 @@ func decodeSimplePush(w http.ResponseWriter, r *http.Request) (url.Values, bool)
 	return values, true
 }
 
-func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request, parameterToken string) (auth.APIToken, bool) {
+func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request, parameterToken string) (auth.TokenMetadata, bool) {
 	ip := auth.RequestClientIP(r)
 	if limited, retryAfter := h.auth.APITokenAuthRateLimited(ip); limited {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "认证失败次数过多，请稍后重试", nil)
-		return auth.APIToken{}, false
+		return auth.TokenMetadata{}, false
 	}
 	value := parameterToken
 	authorization := r.Header.Get("Authorization")
@@ -141,11 +141,11 @@ func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request,
 		if !ok || !strings.EqualFold(scheme, "Bearer") || bearerToken == "" {
 			h.auth.RecordAPITokenAuthFailure(ip)
 			response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "API Token 无效", nil)
-			return auth.APIToken{}, false
+			return auth.TokenMetadata{}, false
 		}
 		if value != "" && value != bearerToken {
 			response.Error(w, r, http.StatusBadRequest, "INVALID_PARAMS", "Token 参数与 Authorization 不一致", nil)
-			return auth.APIToken{}, false
+			return auth.TokenMetadata{}, false
 		}
 		value = bearerToken
 	}
@@ -157,7 +157,7 @@ func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request,
 			h.auth.RecordAPITokenAuthFailure(ip)
 			response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "API Token 无效", nil)
 		}
-		return auth.APIToken{}, false
+		return auth.TokenMetadata{}, false
 	}
 	return item, true
 }
@@ -331,7 +331,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, item)
 }
 
-func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.APIToken, inputs []ingest.MessageInput, headerKey string) (ingest.Result, bool) {
+func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.TokenMetadata, inputs []ingest.MessageInput, headerKey string) (ingest.Result, bool) {
 	defaultKey := token.DefaultRouteKey
 	if h.v2 {
 		defaultKey = strings.TrimSpace(defaultKey)
@@ -378,7 +378,7 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.APIT
 		return ingest.Result{}, false
 	}
 }
-func (h *Handler) allow(w http.ResponseWriter, r *http.Request, token auth.APIToken, cost int) bool {
+func (h *Handler) allow(w http.ResponseWriter, r *http.Request, token auth.TokenMetadata, cost int) bool {
 	allowed, burstExceeded, remaining, retryAfter := h.limiter.Allow(token.ID, token.RatePerSecond, token.Burst, cost, h.clock.Now())
 	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(token.Burst))
 	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(max(0, remaining)))

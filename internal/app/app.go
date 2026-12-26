@@ -76,7 +76,10 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	if opts.Push.MaxConnections == 0 {
 		opts.Push.MaxConnections = defaults.MaxConnections
 	}
-	authService := auth.NewService(storage.AuthStore{DB: db}, timeSource, generator)
+	authService, err := auth.NewService(context.Background(), storage.AuthStore{DB: db}, timeSource, generator)
+	if err != nil {
+		return nil, err
+	}
 	diskMonitor := operations.NewDiskMonitor(db.Path, opts.DiskProbe)
 	diskMonitor.Refresh(context.Background())
 	application.disk = diskMonitor

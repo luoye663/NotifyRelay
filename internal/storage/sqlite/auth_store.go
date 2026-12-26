@@ -2,9 +2,11 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
@@ -210,8 +212,67 @@ func (s AuthStore) ListAPITokens(ctx context.Context) ([]auth.APIToken, error) {
 	return items, rows.Err()
 }
 
-func (s AuthStore) CreateAPIToken(ctx context.Context, item auth.APIToken, secret *auth.APITokenSecret, audit auth.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+const tokenAuthSelect = `SELECT id,name,token_hash,scopes_json,allowed_channel_ids_json,
+	coalesce(default_route_key,''),reject_if_no_route,rate_per_second,burst,enabled,expires_at_ms
+	FROM api_tokens WHERE revoked_at_ms IS NULL`
+
+func scanTokenAuth(row scanner) (auth.APIToken, error) {
+	var item auth.APIToken
+	var scopes, allowed []byte
+	var expires sql.NullInt64
+	if err := row.Scan(&item.ID, &item.Name, &item.Hash, &scopes, &allowed, &item.DefaultRouteKey,
+		&item.RejectIfNoRoute, &item.RatePerSecond, &item.Burst, &item.Enabled, &expires); err != nil {
+		return auth.APIToken{}, err
+	}
+	if len(item.Hash) != sha256.Size {
+		return auth.APIToken{}, fmt.Errorf("invalid hash length for API token %s", item.ID)
+	}
+	if err := json.Unmarshal(scopes, &item.Scopes); err != nil {
+		return auth.APIToken{}, fmt.Errorf("decode scopes for API token %s: %w", item.ID, err)
+	}
+	if err := json.Unmarshal(allowed, &item.AllowedChannelIDs); err != nil {
+		return auth.APIToken{}, fmt.Errorf("decode allowed channels for API token %s: %w", item.ID, err)
+	}
+	item.ExpiresAt = timePtr(expires)
+	return item, nil
+}
+
+func (s AuthStore) LoadEnabledAPITokens(ctx context.Context) ([]auth.APIToken, error) {
+	rows, err := s.DB.Read.QueryContext(ctx, tokenAuthSelect+` AND enabled=1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []auth.APIToken
+	for rows.Next() {
+		item, err := scanTokenAuth(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+// 编辑请求不含哈希，轮换请求不含权限。事务内读取完整鉴权数据，读取失败时连同变更和审计一起回滚。
+func (s AuthStore) writeAPIToken(ctx context.Context, id string, audit auth.Audit, write func(*sql.Tx) error) (auth.APIToken, error) {
+	var saved auth.APIToken
+	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		if err := insertAudit(ctx, tx, audit); err != nil {
+			return err
+		}
+		var err error
+		saved, err = scanTokenAuth(tx.QueryRowContext(ctx, tokenAuthSelect+` AND id=?`, id))
+		return err
+	})
+	return saved, err
+}
+
+func (s AuthStore) CreateAPIToken(ctx context.Context, item auth.APIToken, secret *auth.APITokenSecret, audit auth.Audit) (auth.APIToken, error) {
+	return s.writeAPIToken(ctx, item.ID, audit, func(tx *sql.Tx) error {
 		if err := validateAllowedChannels(ctx, tx, item.AllowedChannelIDs); err != nil {
 			return err
 		}
@@ -221,16 +282,14 @@ func (s AuthStore) CreateAPIToken(ctx context.Context, item auth.APIToken, secre
 			return err
 		}
 		if secret != nil {
-			if err := upsertAPITokenSecretTx(ctx, tx, *secret); err != nil {
-				return err
-			}
+			return upsertAPITokenSecretTx(ctx, tx, *secret)
 		}
-		return insertAudit(ctx, tx, audit)
+		return nil
 	})
 }
 
-func (s AuthStore) UpdateAPIToken(ctx context.Context, item auth.APIToken, audit auth.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+func (s AuthStore) UpdateAPIToken(ctx context.Context, item auth.APIToken, audit auth.Audit) (auth.APIToken, error) {
+	return s.writeAPIToken(ctx, item.ID, audit, func(tx *sql.Tx) error {
 		if err := validateAllowedChannels(ctx, tx, item.AllowedChannelIDs); err != nil {
 			return err
 		}
@@ -244,7 +303,7 @@ func (s AuthStore) UpdateAPIToken(ctx context.Context, item auth.APIToken, audit
 		if affected == 0 {
 			return auth.ErrNotFound
 		}
-		return insertAudit(ctx, tx, audit)
+		return nil
 	})
 }
 func validateAllowedChannels(ctx context.Context, tx *sql.Tx, ids []string) error {
@@ -260,8 +319,8 @@ func validateAllowedChannels(ctx context.Context, tx *sql.Tx, ids []string) erro
 	}
 	return nil
 }
-func (s AuthStore) RotateAPIToken(ctx context.Context, item auth.APIToken, secret *auth.APITokenSecret, audit auth.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+func (s AuthStore) RotateAPIToken(ctx context.Context, item auth.APIToken, secret *auth.APITokenSecret, audit auth.Audit) (auth.APIToken, error) {
+	return s.writeAPIToken(ctx, item.ID, audit, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix=?,token_hash=?,last_used_at_ms=NULL,updated_at_ms=? WHERE id=? AND revoked_at_ms IS NULL`, item.Prefix, item.Hash, millis(item.UpdatedAt), item.ID)
 		if err != nil {
 			return err
@@ -271,15 +330,10 @@ func (s AuthStore) RotateAPIToken(ctx context.Context, item auth.APIToken, secre
 			return auth.ErrNotFound
 		}
 		if secret != nil {
-			if err := upsertAPITokenSecretTx(ctx, tx, *secret); err != nil {
-				return err
-			}
-		} else {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM api_token_secrets WHERE token_id=?`, item.ID); err != nil {
-				return err
-			}
+			return upsertAPITokenSecretTx(ctx, tx, *secret)
 		}
-		return insertAudit(ctx, tx, audit)
+		_, err = tx.ExecContext(ctx, `DELETE FROM api_token_secrets WHERE token_id=?`, item.ID)
+		return err
 	})
 }
 func (s AuthStore) RevokeAPIToken(ctx context.Context, id string, audit auth.Audit, now time.Time) (bool, error) {
@@ -328,14 +382,6 @@ func (s AuthStore) DeleteAPIToken(ctx context.Context, id string, audit auth.Aud
 		}
 		return insertAudit(ctx, tx, audit)
 	})
-}
-func (s AuthStore) APITokenByHash(ctx context.Context, hash []byte) (auth.APIToken, error) {
-	row := s.DB.Read.QueryRowContext(ctx, apiTokenSelect+` WHERE t.token_hash=?`, hash)
-	item, err := scanAPIToken(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return auth.APIToken{}, auth.ErrTokenInvalid
-	}
-	return item, err
 }
 func (s AuthStore) APITokenSecretByID(ctx context.Context, id string) (auth.APIToken, *auth.APITokenSecret, error) {
 	var item auth.APIToken

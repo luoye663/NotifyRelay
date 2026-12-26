@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -246,7 +245,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		routeMessage := routing.Message{Title: normalized.Title, Content: normalized.Content, ContentFormat: normalized.ContentFormat, Level: normalized.Level, Source: normalized.Source, RouteKey: normalized.RouteKey, URL: normalized.URL, Tags: normalized.Tags, Metadata: normalized.Metadata}
 		targets := []routing.Target{}
 		if len(normalized.ChannelIDs) > 0 {
-			if normalized.AlsoApplyRoutes && !slices.Contains(command.Auth.Scopes, "messages:send:routes-and-direct") {
+			if normalized.AlsoApplyRoutes && !command.Auth.HasScope("messages:send:routes-and-direct") {
 				result.Err = ErrRoutesAndDirectScope
 				return result
 			}
@@ -389,30 +388,23 @@ func deduplicateTargets(items []routing.Target) []routing.Target {
 }
 
 // 每批消息共享一份授权快照。只在遇到系统 ID 以外的值时，才读取允许列表对应的短 ID。
-func (w *Writer) directResolver(token auth.APIToken) func(string) (string, error) {
-	var allowed map[string]bool
+func (w *Writer) directResolver(token auth.TokenMetadata) func(string) (string, error) {
 	var shortIDs map[string]string
 	return func(id string) (string, error) {
-		if allowed == nil {
-			if !slices.Contains(token.Scopes, "messages:send:direct") {
-				return "", ErrDirectScope
-			}
-			allowed = make(map[string]bool, len(token.AllowedChannelIDs))
-			for _, channelID := range token.AllowedChannelIDs {
-				allowed[channelID] = true
-			}
+		if !token.HasScope("messages:send:direct") {
+			return "", ErrDirectScope
 		}
-		if allowed[id] {
+		if token.AllowsChannel(id) {
 			return id, nil
 		}
 		if shortIDs == nil {
 			var err error
-			shortIDs, err = w.store.DirectShortIDs(context.Background(), token.AllowedChannelIDs)
+			shortIDs, err = w.store.DirectShortIDs(context.Background(), token.AllowedChannelIDs())
 			if err != nil {
 				return "", err
 			}
 		}
-		if resolved, ok := shortIDs[id]; ok && allowed[resolved] {
+		if resolved, ok := shortIDs[id]; ok && token.AllowsChannel(resolved) {
 			return resolved, nil
 		}
 		return "", ErrPermission

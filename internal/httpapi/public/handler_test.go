@@ -72,10 +72,9 @@ func TestSimplePushGETAndPOST(t *testing.T) {
 }
 
 func TestSimplePushUsesTokenDefaultRoute(t *testing.T) {
-	handler, db, token := newHTTPIngestHarness(t, 1000)
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET default_route_key='immediate' WHERE id='token'`); err != nil {
-		t.Fatal(err)
-	}
+	api, db, token := newIngestAPI(t, 1000)
+	handler := api.Routes()
+	updatePublicToken(t, api, func(item *auth.APIToken) { item.DefaultRouteKey = "immediate" })
 	response := performSimplePush(handler, http.MethodPost, url.Values{"token": {token}, "content": {"body"}}, "")
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
@@ -106,10 +105,12 @@ func TestSimplePushTokenSources(t *testing.T) {
 }
 
 func TestSimplePushRequiresSendScope(t *testing.T) {
-	handler, db, token := newHTTPIngestHarness(t, 1000)
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET scopes_json='["messages:read:self"]' WHERE id='token'`); err != nil {
-		t.Fatal(err)
-	}
+	api, _, token := newIngestAPI(t, 1000)
+	handler := api.Routes()
+	updatePublicToken(t, api, func(item *auth.APIToken) {
+		item.Scopes = []string{"messages:read:self"}
+		item.AllowedChannelIDs = nil
+	})
 	response := performSimplePush(handler, http.MethodPost, url.Values{"token": {token}, "content": {"body"}}, "")
 	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"SCOPE_DENIED"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
@@ -303,8 +304,24 @@ func newIngestAPI(t *testing.T, burst int) (*Handler, *storage.Database, string)
 			t.Errorf("close writer: %v", err)
 		}
 	})
-	authService := auth.NewService(storage.AuthStore{DB: db}, clock.Fixed{Time: now}, ids.NewULIDGenerator())
-	return New(authService, writer, clock.Fixed{Time: now}), db, token
+	timeSource := &clock.Fixed{Time: now}
+	authService, err := auth.NewService(t.Context(), storage.AuthStore{DB: db}, timeSource, ids.NewULIDGenerator())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(authService, writer, timeSource), db, token
+}
+
+func updatePublicToken(t *testing.T, api *Handler, edit func(*auth.APIToken)) {
+	t.Helper()
+	items, err := api.auth.ListAPITokens(t.Context())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("tokens=%d err=%v", len(items), err)
+	}
+	edit(&items[0])
+	if err := api.auth.UpdateAPIToken(t.Context(), auth.Session{}, items[0], auth.Client{}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func performPublicRequest(handler http.Handler, token, path string, body []byte, idempotencyKey string) *httptest.ResponseRecorder {
@@ -337,7 +354,11 @@ func TestFullWriterQueueReturns503WithoutFalse202(t *testing.T) {
 	_ = registry.Reload(ctx)
 	writer := ingest.NewWriter(store, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, ids.NewULIDGenerator(), 1)
 	defer writer.Close(ctx)
-	handler := New(auth.NewService(storage.AuthStore{DB: db}, clock.System{}, ids.NewULIDGenerator()), writer, clock.System{}).Routes()
+	authService, err := auth.NewService(t.Context(), storage.AuthStore{DB: db}, clock.System{}, ids.NewULIDGenerator())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := New(authService, writer, clock.System{}).Routes()
 	request := func() int {
 		req := httptest.NewRequest(http.MethodPost, "/messages", strings.NewReader(`{"content":"body"}`))
 		req.Header.Set("Authorization", "Bearer "+value)
@@ -526,10 +547,9 @@ func TestBatchRejectsUnsupportedMediaTypeAndBurstExceeded(t *testing.T) {
 }
 
 func TestRateLimitDynamicRetryAfter(t *testing.T) {
-	handler, db, token := newHTTPIngestHarness(t, 1)
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET rate_per_second=0.2, burst=1 WHERE id='token'`); err != nil {
-		t.Fatal(err)
-	}
+	api, _, token := newIngestAPI(t, 1)
+	handler := api.Routes()
+	updatePublicToken(t, api, func(item *auth.APIToken) { item.RatePerSecond = 0.2 })
 	first := performPublicRequest(handler, token, "/messages", []byte(`{"content":"one","route_key":"immediate"}`), "")
 	if first.Code != http.StatusAccepted {
 		t.Fatalf("first status=%d body=%s", first.Code, first.Body.String())
@@ -598,7 +618,11 @@ func TestMessageStatusDeliverySummaryAndDBErrorMapping(t *testing.T) {
 	_ = registry.Reload(ctx)
 	writer := ingest.NewWriter(httpErrorStatusStore{err: errors.New("sqlite io error")}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, ids.NewULIDGenerator(), 8)
 	defer writer.Close(ctx)
-	errHandler := New(auth.NewService(storage.AuthStore{DB: db}, clock.System{}, ids.NewULIDGenerator()), writer, clock.System{}).Routes()
+	authService, err := auth.NewService(t.Context(), storage.AuthStore{DB: db}, clock.System{}, ids.NewULIDGenerator())
+	if err != nil {
+		t.Fatal(err)
+	}
+	errHandler := New(authService, writer, clock.System{}).Routes()
 
 	errReq := httptest.NewRequest(http.MethodGet, "/messages/any", nil)
 	errReq.Header.Set("Authorization", "Bearer "+errToken)
@@ -680,8 +704,8 @@ func (s *httpBlockingStore) Status(context.Context, string, string) (ingest.Mess
 func (s *httpBlockingStore) Protected(context.Context, bool) error { return nil }
 
 func TestMessageCallerSnapshotSurvivesReplayAndTokenRemoval(t *testing.T) {
-	handler, db, token := newHTTPIngestHarness(t, 1000)
-	handler = middleware.Security()(handler)
+	api, db, token := newIngestAPI(t, 1000)
+	handler := middleware.Security()(api.Routes())
 	send := func(ip string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/messages", strings.NewReader(`{"content":"deploy","route_key":"immediate"}`))
@@ -696,11 +720,13 @@ func TestMessageCallerSnapshotSurvivesReplayAndTokenRemoval(t *testing.T) {
 		}
 	}
 	send("2001:db8::42")
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET name='renamed' WHERE id='token'`); err != nil {
+	updatePublicToken(t, api, func(item *auth.APIToken) { item.Name = "renamed" })
+	send("192.0.2.9")
+	if _, err := api.auth.RevokeAPIToken(t.Context(), auth.Session{}, "token", auth.Client{}); err != nil {
 		t.Fatal(err)
 	}
-	send("192.0.2.9")
-	if _, err := db.Write.Exec(`UPDATE messages SET api_token_id=NULL WHERE api_token_id='token'; DELETE FROM api_tokens WHERE id='token'`); err != nil {
+	api.clock.(*clock.Fixed).Time = api.clock.Now().Add(auth.RevokedTokenDeleteDelay)
+	if err := api.auth.DeleteAPIToken(t.Context(), auth.Session{}, "token", auth.Client{}); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -722,13 +748,17 @@ func TestMessageCallerSnapshotSurvivesReplayAndTokenRemoval(t *testing.T) {
 }
 
 func TestDirectShortIDsAndRouteTargets(t *testing.T) {
-	handler, db, token := newHTTPIngestHarness(t, 1000)
+	api, db, token := newIngestAPI(t, 1000)
+	handler := api.Routes()
 	if _, err := db.Write.Exec(`
 		INSERT INTO channels(id,name,provider_type,enabled,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('phone-id','手机','fake',1,10,10,1,1);
-		INSERT INTO channel_short_ids VALUES ('My-phone','phone-id',1), ('old','phone-id',0), ('group','channel',1);
-		UPDATE api_tokens SET scopes_json='["messages:send","messages:send:direct"]',allowed_channel_ids_json='["phone-id"]'`); err != nil {
+		INSERT INTO channel_short_ids VALUES ('My-phone','phone-id',1), ('old','phone-id',0), ('group','channel',1)`); err != nil {
 		t.Fatal(err)
 	}
+	updatePublicToken(t, api, func(item *auth.APIToken) {
+		item.Scopes = []string{"messages:send", "messages:send:direct"}
+		item.AllowedChannelIDs = []string{"phone-id"}
+	})
 	if err := (storage.TemplateStore{DB: db}).Seed(t.Context(), templates.DefaultTemplates(time.Now())); err != nil {
 		t.Fatal(err)
 	}
@@ -754,18 +784,17 @@ func TestDirectShortIDsAndRouteTargets(t *testing.T) {
 	if err := db.Read.QueryRow(`SELECT count(*) FROM messages`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("messages=%d err=%v", count, err)
 	}
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET scopes_json='["messages:send","messages:send:direct","messages:send:routes-and-direct"]'`); err != nil {
-		t.Fatal(err)
-	}
+	updatePublicToken(t, api, func(item *auth.APIToken) {
+		item.Scopes = append(item.Scopes, "messages:send:routes-and-direct")
+	})
 	// 群由路由选中，无需加入直发列表。两条路径都应继续使用原有的 Fake 自定义模板。
 	send(`["My-phone"]`, "", true, 202, `"delivery_count":2`)
 	send(`[]`, "", false, 202, `"delivery_count":1`)
 	if err := db.Read.QueryRow(`SELECT count(*) FROM deliveries WHERE template_id='template' AND channel_id='channel'`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("route deliveries=%d err=%v", count, err)
 	}
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET allowed_channel_ids_json='["channel"]'`); err != nil {
-		t.Fatal(err)
-	}
+	updatePublicToken(t, api, func(item *auth.APIToken) { item.AllowedChannelIDs = []string{"channel"} })
+	send(`["phone-id"]`, "", false, 403, "DIRECT_CHANNEL_DENIED")
 	send(`["group"]`, "", true, 202, `"delivery_count":1`)
 	// 同一通道绑定不同模板时分别投递。
 	if _, err := db.Write.Exec(`INSERT INTO message_templates(id,name,provider_type,format,body_template,created_at_ms,updated_at_ms)
@@ -783,7 +812,8 @@ func TestDirectShortIDsAndRouteTargets(t *testing.T) {
 }
 
 func TestDirectConfigurationErrors(t *testing.T) {
-	handler, db, token := newHTTPIngestHarness(t, 1000)
+	api, db, token := newIngestAPI(t, 1000)
+	handler := api.Routes()
 	for _, tc := range []struct {
 		sql    string
 		status int
@@ -792,7 +822,6 @@ func TestDirectConfigurationErrors(t *testing.T) {
 		{`UPDATE message_templates SET enabled=0`, 422, "DIRECT_TEMPLATE_UNAVAILABLE"},
 		{`UPDATE channels SET enabled=0`, 409, "CHANNEL_DISABLED"},
 		{`UPDATE channels SET archived_at_ms=1`, 409, "CHANNEL_ARCHIVED"},
-		{`UPDATE api_tokens SET scopes_json='["messages:send"]'`, 403, `"required_scope":"messages:send:direct"`},
 	} {
 		if _, err := db.Write.Exec(tc.sql); err != nil {
 			t.Fatal(err)
@@ -801,5 +830,13 @@ func TestDirectConfigurationErrors(t *testing.T) {
 		if got.Code != tc.status || !strings.Contains(got.Body.String(), tc.want) {
 			t.Fatalf("%s: got %d %s, want %d %s", tc.sql, got.Code, got.Body.String(), tc.status, tc.want)
 		}
+	}
+	updatePublicToken(t, api, func(item *auth.APIToken) {
+		item.Scopes = []string{"messages:send"}
+		item.AllowedChannelIDs = nil
+	})
+	got := performPublicRequest(handler, token, "/messages", []byte(`{"content":"body","channel_ids":["channel"]}`), "")
+	if got.Code != 403 || !strings.Contains(got.Body.String(), `"required_scope":"messages:send:direct"`) {
+		t.Fatalf("missing direct scope: %d %s", got.Code, got.Body.String())
 	}
 }

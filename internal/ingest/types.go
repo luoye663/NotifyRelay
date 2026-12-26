@@ -58,7 +58,7 @@ type MessageInput struct {
 
 type Options struct{ AlsoApplyRoutes bool }
 type Command struct {
-	Auth                 auth.APIToken
+	Auth                 auth.TokenMetadata
 	Inputs               []MessageInput
 	Atomic               bool
 	Options              Options
@@ -108,7 +108,7 @@ type PreparedMessage struct {
 	Status        string
 }
 type PreparedCommand struct {
-	Auth     auth.APIToken
+	Auth     auth.TokenMetadata
 	CallerIP string
 	Messages []PreparedMessage
 	Results  []MessageResult
