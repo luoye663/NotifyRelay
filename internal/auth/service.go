@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -46,10 +47,6 @@ var (
 	ErrTokenNotRevoked     = errors.New("API token must be revoked before deletion")
 	ErrTokenDeleteCooldown = errors.New("revoked API token can only be deleted after 24 hours")
 )
-
-var ValidScopes = map[string]struct{}{
-	"messages:send": {}, "messages:read:self": {}, "messages:send:direct": {}, "messages:send:routes-and-direct": {},
-}
 
 type User struct {
 	ID, Username, PasswordHash string
@@ -122,12 +119,12 @@ type Store interface {
 	TokenVaultByUserID(context.Context, string) (TokenVault, error)
 	UpsertTokenVault(context.Context, TokenVault) error
 	ListAPITokens(context.Context) ([]APIToken, error)
-	CreateAPIToken(context.Context, APIToken, *APITokenSecret, Audit) error
-	UpdateAPIToken(context.Context, APIToken, Audit) error
-	RotateAPIToken(context.Context, APIToken, *APITokenSecret, Audit) error
+	LoadEnabledAPITokens(context.Context) ([]APIToken, error)
+	CreateAPIToken(context.Context, APIToken, *APITokenSecret, Audit) (APIToken, error)
+	UpdateAPIToken(context.Context, APIToken, Audit) (APIToken, error)
+	RotateAPIToken(context.Context, APIToken, *APITokenSecret, Audit) (APIToken, error)
 	RevokeAPIToken(context.Context, string, Audit, time.Time) (bool, error)
 	DeleteAPIToken(context.Context, string, Audit, time.Time) error
-	APITokenByHash(context.Context, []byte) (APIToken, error)
 	APITokenSecretByID(context.Context, string) (APIToken, *APITokenSecret, error)
 	TouchAPIToken(context.Context, string, time.Time) error
 }
@@ -136,6 +133,7 @@ type Service struct {
 	store           Store
 	clock           clock.Clock
 	ids             ids.Generator
+	tokens          tokenRegistry
 	mu              sync.Mutex
 	failures        map[string]failureState
 	apiAuthFailures map[string]failureState
@@ -174,12 +172,16 @@ type Credentials struct {
 	Session                 Session
 }
 
-func NewService(store Store, timeSource clock.Clock, generator ids.Generator, capacity ...int) *Service {
+func NewService(ctx context.Context, store Store, timeSource clock.Clock, generator ids.Generator, capacity ...int) (*Service, error) {
+	items, err := store.LoadEnabledAPITokens(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load API token registry: %w", err)
+	}
 	failureCapacity := maxFailureEntries
 	if len(capacity) > 0 && capacity[0] > 0 {
 		failureCapacity = capacity[0]
 	}
-	return &Service{
+	s := &Service{
 		store:           store,
 		clock:           timeSource,
 		ids:             generator,
@@ -193,6 +195,8 @@ func NewService(store Store, timeSource clock.Clock, generator ids.Generator, ca
 		vaultGrants:     map[[32]byte]vaultUnlockGrant{},
 		failureCapacity: failureCapacity,
 	}
+	s.tokens.init(items)
+	return s, nil
 }
 
 func (s *Service) SetTokenRevealTTL(provider func(context.Context) time.Duration) {
@@ -766,9 +770,13 @@ func (s *Service) CreateAPITokenWithOptions(ctx context.Context, actor Session, 
 	if err != nil {
 		return APIToken{}, "", err
 	}
-	if err := s.store.CreateAPIToken(ctx, item, secret, audit); err != nil {
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
+	saved, err := s.store.CreateAPIToken(ctx, item, secret, audit)
+	if err != nil {
 		return APIToken{}, "", err
 	}
+	s.tokens.replace(saved)
 	return item, token, nil
 }
 
@@ -781,7 +789,14 @@ func (s *Service) UpdateAPIToken(ctx context.Context, actor Session, item APITok
 	if err != nil {
 		return err
 	}
-	return s.store.UpdateAPIToken(ctx, item, audit)
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
+	saved, err := s.store.UpdateAPIToken(ctx, item, audit)
+	if err != nil {
+		return err
+	}
+	s.tokens.replace(saved)
+	return nil
 }
 
 func validateTokenOptions(options APITokenOptions, now time.Time) error {
@@ -839,9 +854,13 @@ func (s *Service) RotateAPIToken(ctx context.Context, actor Session, id string, 
 	if err != nil {
 		return "", false, err
 	}
-	if err := s.store.RotateAPIToken(ctx, item, secret, audit); err != nil {
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
+	saved, err := s.store.RotateAPIToken(ctx, item, secret, audit)
+	if err != nil {
 		return "", false, err
 	}
+	s.tokens.replace(saved)
 	return token, secret != nil, nil
 }
 
@@ -851,7 +870,13 @@ func (s *Service) RevokeAPIToken(ctx context.Context, actor Session, id string, 
 	if err != nil {
 		return false, err
 	}
-	return s.store.RevokeAPIToken(ctx, id, audit, now)
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
+	changed, err := s.store.RevokeAPIToken(ctx, id, audit, now)
+	if err == nil {
+		s.tokens.replace(APIToken{ID: id})
+	}
+	return changed, err
 }
 
 func (s *Service) DeleteAPIToken(ctx context.Context, actor Session, id string, client Client) error {
@@ -860,9 +885,12 @@ func (s *Service) DeleteAPIToken(ctx context.Context, actor Session, id string, 
 	if err != nil {
 		return err
 	}
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
 	if err := s.store.DeleteAPIToken(ctx, id, audit, now.Add(-RevokedTokenDeleteDelay)); err != nil {
 		return err
 	}
+	s.tokens.replace(APIToken{ID: id})
 	s.mu.Lock()
 	delete(s.tokenActivity, id)
 	delete(s.tokenWrites, id)
@@ -870,23 +898,21 @@ func (s *Service) DeleteAPIToken(ctx context.Context, actor Session, id string, 
 	return nil
 }
 
-func (s *Service) AuthenticateAPIToken(ctx context.Context, value string, requiredScopes ...string) (APIToken, error) {
+func (s *Service) AuthenticateAPIToken(ctx context.Context, value string, requiredScopes ...string) (TokenMetadata, error) {
 	if !strings.HasPrefix(value, "nr_live_") {
-		return APIToken{}, ErrTokenInvalid
+		return TokenMetadata{}, ErrTokenInvalid
 	}
-	hash := sha256.Sum256([]byte(value))
-	item, err := s.store.APITokenByHash(ctx, hash[:])
+	// 常规令牌为 51 字节，在栈上完成字符串到字节切片的转换。
+	var buf [sha256.BlockSize]byte
+	hash := sha256.Sum256(append(buf[:0], value...))
+	item := (*s.tokens.snapshot.Load())[hash]
 	now := s.clock.Now()
-	if err != nil || !item.Enabled || item.RevokedAt != nil || (item.ExpiresAt != nil && !item.ExpiresAt.After(now)) {
-		return APIToken{}, ErrTokenInvalid
-	}
-	has := map[string]bool{}
-	for _, scope := range item.Scopes {
-		has[scope] = true
+	if item == nil || (item.expiresAt != nil && !item.expiresAt.After(now)) {
+		return TokenMetadata{}, ErrTokenInvalid
 	}
 	for _, required := range requiredScopes {
-		if !has[required] {
-			return APIToken{}, ErrScope
+		if !item.HasScope(required) {
+			return TokenMetadata{}, ErrScope
 		}
 	}
 	s.mu.Lock()
@@ -900,7 +926,7 @@ func (s *Service) AuthenticateAPIToken(ctx context.Context, value string, requir
 	if shouldWrite {
 		_ = s.store.TouchAPIToken(ctx, item.ID, now)
 	}
-	return item, nil
+	return *item, nil
 }
 
 func (s *Service) FlushActivity(ctx context.Context) {
@@ -1103,7 +1129,7 @@ func validateTokenInput(name string, scopes []string, expiresAt *time.Time, now 
 	}
 	seen := map[string]bool{}
 	for _, scope := range scopes {
-		if _, ok := ValidScopes[scope]; !ok {
+		if _, ok := scopeBits[scope]; !ok {
 			return errors.New("invalid API token scope")
 		}
 		if seen[scope] {

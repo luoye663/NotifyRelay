@@ -69,7 +69,7 @@ func TestShortIDMigrationPreservesExistingChannelAndToken(t *testing.T) {
         DELETE FROM schema_migrations WHERE version=14;
         INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('legacy','旧通道','fake',1,1,1,1);
         INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms)
-        VALUES('token','direct','prefix',x'01','["messages:send","messages:send:direct"]','["legacy"]',1,1,1,1)`); err != nil {
+        VALUES('token','direct','prefix',zeroblob(32),'["messages:send","messages:send:direct"]','["legacy"]',1,1,1,1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(t.Context(), db.Write); err != nil {
@@ -79,9 +79,9 @@ func TestShortIDMigrationPreservesExistingChannelAndToken(t *testing.T) {
 	if err != nil || channel.ShortID != "" || channel.Name != "旧通道" {
 		t.Fatalf("channel=%+v err=%v", channel, err)
 	}
-	token, err := (AuthStore{DB: db}).APITokenByHash(t.Context(), []byte{1})
-	if err != nil || len(token.AllowedChannelIDs) != 1 || token.AllowedChannelIDs[0] != channel.ID {
-		t.Fatalf("allowed=%v err=%v", token.AllowedChannelIDs, err)
+	tokens, err := (AuthStore{DB: db}).LoadEnabledAPITokens(t.Context())
+	if err != nil || len(tokens) != 1 || len(tokens[0].AllowedChannelIDs) != 1 || tokens[0].AllowedChannelIDs[0] != channel.ID {
+		t.Fatalf("tokens=%v err=%v", tokens, err)
 	}
 }
 

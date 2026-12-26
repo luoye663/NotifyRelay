@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/httpapi/middleware"
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 )
@@ -16,12 +17,15 @@ import (
 func TestV2TargetModes(t *testing.T) {
 	api, db, token := newIngestAPI(t, 1000)
 	handler := api.RoutesV2()
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET default_route_key='immediate';
+	if _, err := db.Write.Exec(`
 		INSERT INTO channels(id,name,provider_type,enabled,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('phone','Phone','fake',1,10,10,1,1);
-		INSERT INTO channel_short_ids VALUES ('mobile','phone',1);
-		UPDATE api_tokens SET allowed_channel_ids_json='["phone"]'`); err != nil {
+		INSERT INTO channel_short_ids VALUES ('mobile','phone',1)`); err != nil {
 		t.Fatal(err)
 	}
+	updatePublicToken(t, api, func(item *auth.APIToken) {
+		item.DefaultRouteKey = "immediate"
+		item.AllowedChannelIDs = []string{"phone"}
+	})
 	for _, tc := range []struct {
 		body, targets string
 	}{
@@ -53,9 +57,9 @@ func TestV2TargetModes(t *testing.T) {
 			t.Fatalf("%s: targets=%q want=%q err=%v", tc.body, targets, tc.targets, err)
 		}
 	}
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET scopes_json='["messages:send","messages:send:direct"]'`); err != nil {
-		t.Fatal(err)
-	}
+	updatePublicToken(t, api, func(item *auth.APIToken) {
+		item.Scopes = []string{"messages:send", "messages:send:direct"}
+	})
 	res := performPublicRequest(handler, token, "/messages", []byte(`{"content":"test","target_mode":"both","channel_ids":["phone"]}`), "")
 	if res.Code != 403 || !strings.Contains(res.Body.String(), "messages:send:routes-and-direct") {
 		t.Fatalf("scope check: %d %s", res.Code, res.Body.String())
@@ -124,9 +128,7 @@ func TestVersionedBatchAndIdempotency(t *testing.T) {
 
 func TestV2RouteKeysAndSharedRateLimit(t *testing.T) {
 	api, db, token := newIngestAPI(t, 4)
-	if _, err := db.Write.Exec(`UPDATE api_tokens SET default_route_key='immediate'`); err != nil {
-		t.Fatal(err)
-	}
+	updatePublicToken(t, api, func(item *auth.APIToken) { item.DefaultRouteKey = "immediate" })
 	router := chi.NewRouter()
 	router.Mount("/api/v1", api.Routes())
 	router.Mount("/api/v2", api.RoutesV2())

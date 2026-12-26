@@ -187,7 +187,7 @@ func loadBatch(t *testing.T, db *storage.Database, ids []string) {
 	now := time.Now()
 	body := `{"title":"监控","body":"服务运行正常","action":{"kind":0}}`
 	hash := sha256.Sum256([]byte(body))
-	cmd := ingest.PreparedCommand{Auth: auth.APIToken{ID: "load", Name: "load"}}
+	cmd := ingest.PreparedCommand{Auth: auth.TokenMetadata{ID: "load", Name: "load"}}
 	for _, id := range ids {
 		target := routing.Target{ChannelID: id, Channel: routing.ChannelSnapshot{Name: id, ProviderType: "notifyrelay", ConfigVersion: 1}, TemplateID: "builtin.notifyrelay.text", Template: routing.TemplateSnapshot{Version: 1}}
 		input := ingest.Normalized{Created: now, Scheduled: now, MessageInput: ingest.MessageInput{Content: "服务运行正常", Level: "info", ContentFormat: "text"}}

@@ -52,7 +52,10 @@ func testHandlerWithPush(t *testing.T, config Config, enabled bool) http.Handler
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	generator := &sequenceGenerator{}
-	service := auth.NewService(sqlite.AuthStore{DB: database}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	service, err := auth.NewService(t.Context(), sqlite.AuthStore{DB: database}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	if err != nil {
+		t.Fatal(err)
+	}
 	manager, err := secrets.NewManager(make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +258,10 @@ func testHandlerWithSecurity(t *testing.T, config Config) http.Handler {
 	t.Cleanup(func() { _ = database.Close() })
 	generator := &sequenceGenerator{}
 	timeSource := clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
-	service := auth.NewService(sqlite.AuthStore{DB: database}, timeSource, generator)
+	service, err := auth.NewService(t.Context(), sqlite.AuthStore{DB: database}, timeSource, generator)
+	if err != nil {
+		t.Fatal(err)
+	}
 	manager, _ := secrets.NewManager(make([]byte, 32))
 	registry := builtin.MustRegistry()
 	channelService := channels.NewService(sqlite.ChannelStore{DB: database}, registry, manager, timeSource, generator)

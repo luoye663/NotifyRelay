@@ -40,7 +40,7 @@ func (g *sequenceIDs) New() (string, error) {
 	return fmt.Sprintf("id-%03d", g.next), nil
 }
 
-func newService(t *testing.T, capacity ...int) (*auth.Service, *sqlite.Database, *mutableClock) {
+func newService(t testing.TB, capacity ...int) (*auth.Service, *sqlite.Database, *mutableClock) {
 	t.Helper()
 	database, err := sqlite.Open(context.Background(), t.TempDir())
 	if err != nil {
@@ -48,7 +48,37 @@ func newService(t *testing.T, capacity ...int) (*auth.Service, *sqlite.Database,
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	clock := &mutableClock{now: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
-	return auth.NewService(sqlite.AuthStore{DB: database}, clock, &sequenceIDs{}, capacity...), database, clock
+	service, err := auth.NewService(t.Context(), sqlite.AuthStore{DB: database}, clock, &sequenceIDs{}, capacity...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, database, clock
+}
+
+func BenchmarkAuthenticateAPIToken(b *testing.B) {
+	service, _, _ := newService(b)
+	ctx := b.Context()
+	_, token, err := service.CreateAPIToken(ctx, auth.Session{}, "benchmark", []string{"messages:send", "messages:read:self"}, nil, auth.Client{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, value, scope string
+		want               error
+	}{
+		{"valid", token, "messages:send", nil},
+		{"unknown", "nr_live_" + strings.Repeat("x", 43), "messages:send", auth.ErrTokenInvalid},
+		{"denied", token, "messages:send:direct", auth.ErrScope},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := service.AuthenticateAPIToken(ctx, tc.value, tc.scope); err != tc.want {
+					b.Fatalf("got %v, want %v", err, tc.want)
+				}
+			}
+		})
+	}
 }
 
 func TestReauthIsSessionBoundSingleUseAndExpires(t *testing.T) {

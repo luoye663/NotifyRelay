@@ -13,8 +13,8 @@ import (
 
 type apiTokenKey struct{}
 
-func APITokenFromContext(ctx context.Context) (APIToken, bool) {
-	item, ok := ctx.Value(apiTokenKey{}).(APIToken)
+func APITokenFromContext(ctx context.Context) (TokenMetadata, bool) {
+	item, ok := ctx.Value(apiTokenKey{}).(TokenMetadata)
 	return item, ok
 }
 

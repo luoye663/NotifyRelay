@@ -231,7 +231,7 @@ func TestWriterCloseFlushesAndQueueIsBounded(t *testing.T) {
 	registry := routing.NewRegistry(emptyLoader{})
 	_ = registry.Reload(context.Background())
 	writer := ingest.NewWriter(store, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, ids.NewULIDGenerator(), 1)
-	token := auth.APIToken{ID: "token"}
+	token := auth.TokenMetadata{ID: "token"}
 	first := ingest.Command{Auth: token, Inputs: []ingest.MessageInput{{Content: "one"}}, Atomic: true, ResultCh: make(chan ingest.Result, 1)}
 	if err := writer.Submit(first); err != nil {
 		t.Fatal(err)
@@ -346,7 +346,7 @@ func submitResult(writer *ingest.Writer, token auth.APIToken, inputs []ingest.Me
 }
 func submitResultOptions(writer *ingest.Writer, token auth.APIToken, inputs []ingest.MessageInput, options ingest.Options) ingest.Result {
 	ch := make(chan ingest.Result, 1)
-	if err := writer.Submit(ingest.Command{Auth: token, Inputs: inputs, Atomic: true, Options: options, RequestID: "request", ResultCh: ch}); err != nil {
+	if err := writer.Submit(ingest.Command{Auth: token.Metadata(), Inputs: inputs, Atomic: true, Options: options, RequestID: "request", ResultCh: ch}); err != nil {
 		return ingest.Result{Err: err}
 	}
 	return <-ch
