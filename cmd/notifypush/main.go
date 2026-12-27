@@ -164,10 +164,10 @@ func run(ctx context.Context, path string, pair bool, opts options) error {
 		if selected == nil {
 			return errors.New("no matching online push agent")
 		}
-		if _, ok := decode32(selected.ServerSPKI); !ok || !selected.InnerTLS {
+		if _, ok := decode32(selected.ServerSPKI); !ok || (!selected.InnerTLS && selected.WSSURL == "") {
 			return wire.ErrIdentity
 		}
-		st.Mode, st.Address, st.WSSURL, st.ServerSPKI, st.InnerTLS = selected.Mode, selected.Address, selected.WSSURL, selected.ServerSPKI, true
+		st.Mode, st.Address, st.WSSURL, st.ServerSPKI, st.InnerTLS = selected.Mode, selected.Address, selected.WSSURL, selected.ServerSPKI, selected.InnerTLS
 		fmt.Fprintln(os.Stderr, "agent", selected.ID, selected.Name)
 	} else if opts.agentID != "" {
 		return errors.New("-agent requires V4 pairing")

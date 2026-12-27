@@ -158,6 +158,8 @@ func (h *Handler) channelError(w http.ResponseWriter, r *http.Request, err error
 	switch {
 	case errors.Is(err, channels.ErrShortIDInvalid):
 		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "通道短 ID 仅支持 1–64 位英文字母、数字、横线和下划线")
+	case errors.Is(err, channels.ErrVersionConflict):
+		apiError(w, r, http.StatusConflict, "CHANNEL_VERSION_CONFLICT", "通道配置已变更，请刷新后重试")
 	case errors.Is(err, channels.ErrShortIDTaken):
 		apiError(w, r, http.StatusConflict, "CHANNEL_SHORT_ID_TAKEN", "此 ID 已被使用或保留，请更换通道短 ID")
 	case errors.Is(err, channels.ErrUnpaired):

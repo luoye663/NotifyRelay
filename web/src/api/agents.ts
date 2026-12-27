@@ -15,8 +15,15 @@ export interface Agent extends AgentGroup {
   draining: boolean;
   address: string;
   wss_url: string;
+  agent_wss_inner_tls?: boolean | null;
+  push_wss_inner_tls?: boolean | null;
 }
 export interface AgentStatus extends Agent {
+  effective_agent_wss_inner_tls?: boolean;
+  effective_push_wss_inner_tls?: boolean;
+  transport?: "unix" | "wss";
+  tls_version?: string;
+  cached_channels?: number;
   registered: boolean;
   online: boolean;
   version: string;
@@ -29,15 +36,28 @@ export interface AgentStatus extends Agent {
   devices: number;
 }
 export interface Fleet {
+  agent_wss_inner_tls?: boolean;
+  push_wss_inner_tls?: boolean;
+  master_fingerprint?: string;
   groups: AgentGroup[];
   nodes: AgentStatus[];
 }
 export const agentAPI = {
   list: (signal?: AbortSignal) =>
     apiRequest<Fleet>("/agents", { silent: true, signal }),
-  change: (action: string, id: string, model?: AgentGroup) =>
+  change: (
+    action: string,
+    id: string,
+    model?: AgentGroup,
+    confirmed?: boolean,
+  ) =>
     apiRequest<{ id: string; code?: string; expires_at?: number }>("/agents", {
       method: "POST",
-      body: JSON.stringify({ action, id, [action]: model }),
+      body: JSON.stringify({
+        action,
+        id,
+        [action]: model,
+        confirm_wss_proxy_access: confirmed,
+      }),
     }),
 };

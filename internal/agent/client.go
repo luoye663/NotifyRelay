@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -13,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,45 +28,6 @@ type Options struct {
 	Master, Dir, Code string
 	Push              push.Options
 	Client            *http.Client
-}
-
-// 同一次接入的重试始终使用同一令牌，即使主节点已消费接入码但 WELCOME 丢失。
-// 重新发码则轮换令牌，避免已经泄露的旧凭据随节点重新上线而恢复有效。
-func longToken(path, code string) (string, error) {
-	var identity struct {
-		Token    string `json:"token"`
-		JoinHash []byte `json:"join_hash"`
-	}
-	if code != "" && len(code) != 52 {
-		return "", errors.New("invalid AGENT_JOIN_CODE")
-	}
-	raw, err := os.ReadFile(path)
-	if err == nil {
-		if json.Unmarshal(raw, &identity) != nil || len(identity.Token) != 52 {
-			return "", errors.New("invalid agent token file")
-		}
-		if code == "" || bytes.Equal(identity.JoinHash, hash(code)) {
-			return identity.Token, nil
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	} else if code == "" {
-		return "", errors.New("first registration requires AGENT_JOIN_CODE from the admin console")
-	}
-	identity.Token = rand.Text() + rand.Text()
-	identity.JoinHash = hash(code)
-	f, err := os.CreateTemp(filepath.Dir(path), "agent.token-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(f.Name())
-	if err = errors.Join(json.NewEncoder(f).Encode(identity), f.Sync(), f.Close()); err != nil {
-		return "", err
-	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return "", err
-	}
-	return identity.Token, nil
 }
 
 func (o Options) dialConfig() (string, *websocket.DialOptions, error) {
@@ -101,30 +62,22 @@ func Run(ctx context.Context, o Options, log *slog.Logger) error {
 	if err = os.MkdirAll(o.Dir, 0700); err != nil {
 		return err
 	}
-	token, err := longToken(filepath.Join(o.Dir, "agent.token"), o.Code)
+	id, err := loadIdentity(o.Dir, o.Code)
 	if err != nil {
 		return err
 	}
+	log.Info("agent identity loaded", "node", id.Node, "master_fingerprint", masterFingerprint(id.Master))
 	delay := time.Second
-	useCode := o.Code != ""
+	o.Code = ""
 	for ctx.Err() == nil {
-		credential := token
-		if useCode {
-			credential = o.Code
-		}
-		dial.HTTPHeader = http.Header{"Authorization": {"Bearer " + credential}}
 		attempt, stop := context.WithTimeout(ctx, 10*time.Second)
 		c, _, err := websocket.Dial(attempt, target, dial)
 		stop()
 		if err == nil {
-			active, runErr := o.serve(ctx, c, token, log)
+			active, runErr := o.serve(ctx, c, id, log)
 			c.CloseNow()
 			if active {
 				delay = time.Second
-				useCode = false
-				o.Code = ""
-			} else if o.Code != "" {
-				useCode = !useCode
 			}
 			err = runErr
 		}
@@ -142,7 +95,7 @@ func Run(ctx context.Context, o Options, log *slog.Logger) error {
 	return nil
 }
 
-func (o Options) serve(ctx context.Context, c *websocket.Conn, token string, log *slog.Logger) (bool, error) {
+func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity, log *slog.Logger) (bool, error) {
 	if c.Subprotocol() != protocol {
 		return false, ErrInput
 	}
@@ -164,20 +117,24 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, token string, log
 	}
 	defer edge.Close()
 	pin, _ := edge.TLSIdentity()
-	if err = l.write(&pb.Envelope{Kind: pb.Envelope_HELLO, Token: token, Spki: pin, Version: buildinfo.Version}); err != nil {
+	auth, stop := context.WithTimeout(ctx, 10*time.Second)
+	if err = l.authenticate(auth, identity, strings.HasPrefix(o.Master, "unix:"), pin, buildinfo.Version); err != nil {
+		stop()
 		return false, err
 	}
-	auth, stop := context.WithTimeout(ctx, 10*time.Second)
 	m, err := l.read(auth)
 	stop()
 	var node Node
-	if err != nil || m.Kind != pb.Envelope_WELCOME || json.Unmarshal(m.Data, &node) != nil || !node.valid() {
+	if err != nil || m.Kind != pb.Envelope_WELCOME || json.Unmarshal(m.Data, &node) != nil || !node.valid() || node.ID != identity.Node {
 		return false, errors.New("registration or authentication failed")
 	}
-	configure := func(enabled bool) *pb.Envelope {
-		ack := &pb.Envelope{Kind: pb.Envelope_CONFIG_ACK, PushEnabled: node.Push && enabled}
+	configure := func(m *pb.Envelope) *pb.Envelope {
+		enabled := m.PushEnabled
+		ack := &pb.Envelope{Kind: pb.Envelope_CONFIG_ACK, PushEnabled: node.Push && enabled, InnerTls: m.InnerTls, Generation: m.Generation}
 		if node.Push {
-			start, e := edge.PrepareRoutes(enabled, node.Routes())
+			routes := node.Routes()
+			routes.InnerTLS = m.InnerTls
+			start, e := edge.PrepareRoutes(enabled, routes)
 			if e != nil {
 				ack.Error = "listen"
 				log.Error("push listener failed", "error", e)
@@ -187,7 +144,7 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, token string, log
 		}
 		return ack
 	}
-	ack := configure(m.PushEnabled)
+	ack := configure(m)
 	if err = l.write(ack); err != nil {
 		return true, err
 	}
@@ -197,6 +154,7 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, token string, log
 	defer func() { l.cancel(); wg.Wait() }()
 	active := map[string]int64{}
 	cache := &providerCache{}
+	configs := newCache(l)
 	for {
 		m, err = l.read(l)
 		if err != nil {
@@ -204,9 +162,13 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, token string, log
 		}
 		switch m.Kind {
 		case pb.Envelope_CONFIG:
-			l.send(configure(m.PushEnabled))
+			l.send(configure(m))
+		case pb.Envelope_CHANNEL_INVALIDATE, pb.Envelope_CHANNEL_CONFIG, pb.Envelope_CHANNEL_CONFIG_REJECT:
+			if !node.Delivery || !configs.update(m) {
+				return true, ErrInput
+			}
 		case pb.Envelope_TASK:
-			if !node.Delivery || m.Task == nil || m.Id == "" || m.Task.Provider == "notifyrelay" {
+			if !node.Delivery || m.Task == nil || m.Id == "" || m.Task.ChannelId == "" || m.Task.ConfigVersion < 1 {
 				return true, ErrInput
 			}
 			if _, ok := active[m.Id]; ok {
@@ -228,7 +190,7 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, token string, log
 			wg.Add(1)
 			go func(v *pb.Envelope) {
 				defer wg.Done()
-				result := cache.execute(l, v.Task)
+				result := configs.run(cache, v)
 				l.send(&pb.Envelope{Kind: pb.Envelope_RESULT, Id: v.Id, Result: result})
 			}(m)
 		case pb.Envelope_RESULT_ACK:
@@ -249,7 +211,7 @@ type providerCache struct {
 	registry *providers.Registry
 }
 
-func (c *providerCache) provider(task *pb.Task) (providers.Provider, error) {
+func (c *providerCache) provider(task *pb.Task, name string) (providers.Provider, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	opt := builtin.RegistryOptions{AllowPrivateWebhookTargets: task.PrivateTargets, UseOutboundProxy: task.Proxy != "", OutboundProxyURL: task.Proxy}
@@ -260,10 +222,10 @@ func (c *providerCache) provider(task *pb.Task) (providers.Provider, error) {
 		}
 		c.registry, c.options = r, opt
 	}
-	return c.registry.Provider(task.Provider)
+	return c.registry.Provider(name)
 }
 
-func (c *providerCache) execute(parent context.Context, t *pb.Task) *pb.Result {
+func (c *providerCache) execute(parent context.Context, t *pb.Task, config *pb.ChannelConfig, current func() bool) *pb.Result {
 	fail := &pb.Result{Code: "CONFIG_INVALID", Error: "agent configuration invalid"}
 	if t.TimeoutMs <= 0 || t.TimeoutMs > 120000 {
 		return fail
@@ -274,17 +236,20 @@ func (c *providerCache) execute(parent context.Context, t *pb.Task) *pb.Result {
 	}
 	ctx, stop := context.WithTimeout(parent, min(remaining, time.Duration(t.TimeoutMs)*time.Millisecond))
 	defer stop()
-	p, err := c.provider(t)
+	p, err := c.provider(t, config.Provider)
 	if err != nil {
 		return fail
 	}
-	conf, err := p.DecodeConfig(t.Config, t.Secrets)
+	conf, err := p.DecodeConfig(config.Config, config.Secrets)
 	if err != nil || p.ValidateConfig(ctx, conf) != nil {
 		return fail
 	}
 	var payload any
 	if json.Unmarshal(t.Payload, &payload) != nil {
 		return &pb.Result{Code: "PAYLOAD_INVALID", Error: "invalid payload"}
+	}
+	if !current() {
+		return nil
 	}
 	now := time.Now()
 	r := p.Send(ctx, conf, providers.RenderedPayload{Value: payload})

@@ -81,13 +81,18 @@ func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configC
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE channels SET agent_groups=?,name=?,config_json=?,config_version=?,rate_per_second=?,burst=?,max_concurrency=?,timeout_ms=?,max_attempts=?,health_status=?,consecutive_failures=?,blocked_until_ms=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, groups, item.Name, string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, item.Health.ConsecutiveFailures, nullableMillis(item.Health.BlockedUntil), millis(item.UpdatedAt), item.ID)
+		// 并发保存不得把旧密文挂到同一个配置版本上。
+		expected := item.ConfigVersion
+		if configChanged {
+			expected--
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE channels SET agent_groups=?,name=?,config_json=?,config_version=?,rate_per_second=?,burst=?,max_concurrency=?,timeout_ms=?,max_attempts=?,health_status=?,consecutive_failures=?,blocked_until_ms=?,updated_at_ms=? WHERE id=? AND config_version=? AND archived_at_ms IS NULL`, groups, item.Name, string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, item.Health.ConsecutiveFailures, nullableMillis(item.Health.BlockedUntil), millis(item.UpdatedAt), item.ID, expected)
 		if err != nil {
 			return err
 		}
 		affected, _ := result.RowsAffected()
 		if affected == 0 {
-			return channels.ErrNotFound
+			return channels.ErrVersionConflict
 		}
 		if shortIDChanged {
 			if err := setChannelShortID(ctx, tx, item); err != nil {

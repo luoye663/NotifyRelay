@@ -4,7 +4,7 @@
 
 ## 主节点与执行节点
 
-`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和 SQLite。外部投递和手机接入由各地 `notifyd agent` 执行。单机通过 Unix 套接字连接，跨机使用 WSS，两者复用同一套 [Protobuf 消息](../api/agent/v1/agent.proto)。见[接入步骤](agents.md)。
+`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和 SQLite。外部投递和手机接入由各地 `notifyd agent` 执行。单机通过 Unix 套接字连接，跨机使用 WSS，两者复用同一套 [Protobuf 消息](../api/agent/v2/agent.proto)。见[接入步骤](agents.md)。
 
 ```mermaid
 flowchart LR
@@ -30,9 +30,13 @@ flowchart LR
 
 ## 主从会话
 
-Agent 主动发起 WebSocket 连接，子协议为 `notifyrelay.agent.v1`。一条二进制消息承载一个 Envelope。首次使用一次性接入码，HELLO 携带节点预先持久化的令牌、版本与推送公钥指纹。主节点原子消费接入码，返回 WELCOME，收到 CONFIG_ACK 后才开始调度。后续重连校验长期令牌和登记的指纹。WebSocket Ping 用于测量 RTT 和检测断链。
+Agent 主动连接 `/api/agent/v2/connect`，子协议为 `notifyrelay.agent.v2`。升级头不含凭据。HELLO 提交节点 ID 与随机挑战。主节点对包含双方随机数、节点 ID、传输方式、注册状态、TLS 开关及证书指纹的 POLICY 签名。Agent 使用接入码绑定的 Ed25519 公钥验证签名和挑战，按策略建立内层 TLS 1.3 并核对指纹。签名或 TLS 校验失败直接断开。
 
-外部通道先预留组内名额，再在事务中领取任务并记录执行节点。TASK 使用租约令牌关联本次尝试，包含渲染结果、配置、所需凭据、代理和截止时间。Agent 回传 TASK_ACK 和 RESULT，主节点校验租约并提交结果后发送 RESULT_ACK。连接中断时未确认的结果依靠租约恢复。主节点独立维护重试、限流和过期清理。
+AUTH 通过节点独立私钥证明身份，签名绑定协商内容、节点公钥、推送公钥指纹、软件版本及启用时的 TLS 会话。首次注册还需接入码证明。主节点原子消费接入码，登记公钥，返回 WELCOME，收到 CONFIG_ACK 后才开始调度。策略切换后重新验证当前配置，拒绝过期的确认。WebSocket Ping 用于测量 RTT 和检测断链。
+
+协商及仅外层 WSS、Unix 套接字模式使用每条二进制消息一个 Envelope。内层 TLS 字节流使用 4 字节大端长度前缀。认证前最多 4096 字节，业务帧最多 8 MiB。
+
+外部通道先预留组内名额，再在事务中领取任务并记录执行节点。首次下发 CHANNEL_CONFIG，后续 TASK 使用租约令牌关联尝试，包含通道 ID、配置版本、渲染结果、实时代理策略和截止时间。配置、CHANNEL_INVALIDATE 和任务共用有序队列，首个任务无需等待 CHANNEL_CONFIG_ACK。Agent 缺失配置时合并 CHANNEL_CONFIG_MISS，主节点按当前连接、未完成租约、组和通道版本核验后补发。授权或租约失效时，CHANNEL_CONFIG_REJECT 只拒绝对应租约，其他任务可独立申请。Agent 回传 TASK_ACK 和 RESULT，主节点校验租约并提交结果后发送 RESULT_ACK。连接中断时未确认的结果依靠租约恢复。主节点独立维护重试、限流和过期清理。
 
 原生通道在主节点入箱。Agent 终止手机 TLS，通过 OPEN、DATA 和 CLOSE 复用主从连接，每条设备流保持有序。主节点校验设备凭据和当前组授权，维护 NRP/2 的心跳、发送窗口及回执事务。每次客户端重连可通过[设备目录](push-protocol.md#更新已绑定设备)重新选点。
 

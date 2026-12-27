@@ -3,8 +3,10 @@ package agent
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,7 +20,10 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/push"
+	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type Group struct {
@@ -29,21 +34,28 @@ type Group struct {
 }
 
 type Node struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	GroupID  string `json:"group_id"`
-	Priority int    `json:"priority"`
-	Capacity int    `json:"capacity"`
-	Delivery bool   `json:"delivery"`
-	Push     bool   `json:"push"`
-	Draining bool   `json:"draining"`
-	Proxy    string `json:"proxy"`
-	Address  string `json:"address"`
-	WSSURL   string `json:"wss_url"`
+	AgentInner *bool  `json:"agent_wss_inner_tls"`
+	PushInner  *bool  `json:"push_wss_inner_tls"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	GroupID    string `json:"group_id"`
+	Priority   int    `json:"priority"`
+	Capacity   int    `json:"capacity"`
+	Delivery   bool   `json:"delivery"`
+	Push       bool   `json:"push"`
+	Draining   bool   `json:"draining"`
+	Proxy      string `json:"proxy"`
+	Address    string `json:"address"`
+	WSSURL     string `json:"wss_url"`
 }
 
 type Status struct {
-	Devices int `json:"devices"`
+	EffectiveAgent bool   `json:"effective_agent_wss_inner_tls"`
+	EffectivePush  bool   `json:"effective_push_wss_inner_tls"`
+	Transport      string `json:"transport,omitempty"`
+	TLSVersion     string `json:"tls_version,omitempty"`
+	Cached         int    `json:"cached_channels"`
+	Devices        int    `json:"devices"`
 	Node
 	Registered  bool   `json:"registered"`
 	Online      bool   `json:"online"`
@@ -57,15 +69,24 @@ type Status struct {
 }
 
 type Overview struct {
-	Groups []Group  `json:"groups"`
-	Nodes  []Status `json:"nodes"`
+	AgentInner        bool     `json:"agent_wss_inner_tls"`
+	PushInner         bool     `json:"push_wss_inner_tls"`
+	MasterFingerprint string   `json:"master_fingerprint"`
+	Groups            []Group  `json:"groups"`
+	Nodes             []Status `json:"nodes"`
 }
 
 type Hub struct {
-	waiting map[string]map[string]func()
-	db      *storage.Database
-	push    *push.Service
-	wake    func()
+	signer                ed25519.PrivateKey
+	cert                  *tls.Certificate
+	keys                  *secrets.Manager
+	channels              map[string]queue.Channel
+	metrics               *cacheMetrics
+	agentInner, pushInner bool
+	waiting               map[string]map[string]func()
+	db                    *storage.Database
+	push                  *push.Service
+	wake                  func()
 	// 管理操作与身份激活串行，吊销提交后旧凭据不能重新装入在线表。
 	change      sync.Mutex
 	mu          sync.Mutex
@@ -76,24 +97,50 @@ type Hub struct {
 	pushEnabled bool
 }
 
-func New(db *storage.Database, devices *push.Service, wake func()) *Hub {
+func New(db *storage.Database, devices *push.Service, wake func(), keys *secrets.Manager, registry *prometheus.Registry) (*Hub, error) {
 	if wake == nil {
 		wake = func() {}
 	}
-	return &Hub{waiting: map[string]map[string]func(){}, pushEnabled: devices != nil && devices.Enabled(), db: db, push: devices, wake: wake, peers: map[string]*peer{}}
+	h := &Hub{keys: keys, agentInner: true, pushInner: true, waiting: map[string]map[string]func(){}, pushEnabled: devices != nil && devices.Enabled(), db: db, push: devices, wake: wake, peers: map[string]*peer{}}
+	if err := h.initIdentity(keys); err != nil {
+		return nil, err
+	}
+	h.metrics = newCacheMetrics(registry, h)
+	return h, nil
+}
+
+func (n Node) agentTLS(global bool) bool {
+	if n.AgentInner != nil {
+		return *n.AgentInner
+	}
+	return global
+}
+
+func (n Node) phoneTLS(global bool) bool {
+	if n.WSSURL == "" {
+		return true
+	}
+	if n.PushInner != nil {
+		return *n.PushInner
+	}
+	return global
 }
 
 func (h *Hub) Policy(v management.Settings) {
-	var targets []*peer
+	h.change.Lock()
+	defer h.change.Unlock()
 	h.mu.Lock()
+	h.agentInner, h.pushInner = v.AgentWSSInnerTLS, v.PushWSSInnerTLS
 	enabled := h.push != nil && v.PushEnabled
-	if enabled != h.pushEnabled {
-		h.pushEnabled = enabled
-		for _, p := range h.peers {
-			if p.node.Push {
-				p.pushReady = false
-				targets = append(targets, p)
-			}
+	changed := enabled != h.pushEnabled
+	h.pushEnabled = enabled
+	var updates []func()
+	for id, p := range h.peers {
+		if !p.local && p.inner != p.node.agentTLS(h.agentInner) {
+			delete(h.peers, id)
+			p.cancel()
+		} else if p.node.Push && (changed || p.phoneInner != p.node.phoneTLS(h.pushInner)) {
+			updates = append(updates, h.configLocked(p))
 		}
 	}
 	h.private = v.AllowPrivateWebhook
@@ -102,9 +149,23 @@ func (h *Hub) Policy(v management.Settings) {
 		h.global = v.OutboundProxyURL
 	}
 	h.mu.Unlock()
-	// 控制帧可能遇到网络背压，发送时不能持有全体节点的调度锁。
-	for _, p := range targets {
-		p.send(&pb.Envelope{Kind: pb.Envelope_CONFIG, PushEnabled: enabled})
+	for _, apply := range updates {
+		apply()
+	}
+}
+
+// 只在节点真正应用新策略后恢复手机入口。旧 ACK 不能覆盖较新的设置。
+func (h *Hub) configLocked(p *peer) func() {
+	p.generation++
+	p.pushReady = false
+	p.phoneInner = p.node.phoneTLS(h.pushInner)
+	m := &pb.Envelope{Kind: pb.Envelope_CONFIG, PushEnabled: h.pushEnabled, InnerTls: p.phoneInner, Generation: p.generation}
+	id := p.node.ID
+	return func() {
+		if h.push != nil {
+			h.push.DropAgentWSS(id, m.InnerTls)
+		}
+		p.send(m)
 	}
 }
 
@@ -137,10 +198,11 @@ func hash(v string) []byte { d := sha256.Sum256([]byte(v)); return d[:] }
 var ErrInput = errors.New("invalid agent operation")
 
 type Change struct {
-	Action string `json:"action"`
-	ID     string `json:"id"`
-	Group  Group  `json:"group"`
-	Node   Node   `json:"node"`
+	Confirm bool   `json:"confirm_wss_proxy_access,omitempty"`
+	Action  string `json:"action"`
+	ID      string `json:"id"`
+	Group   Group  `json:"group"`
+	Node    Node   `json:"node"`
 }
 
 type Created struct {
@@ -182,6 +244,19 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 			if !n.valid() {
 				return ErrInput
 			}
+			if !c.Confirm {
+				var old Node
+				if c.ID != "" {
+					var previous string
+					if tx.QueryRowContext(ctx, "SELECT config FROM agents WHERE id=?", n.ID).Scan(&previous) != nil || json.Unmarshal([]byte(previous), &old) != nil {
+						return ErrInput
+					}
+				}
+				if (old.agentTLS(h.agentInner) && !n.agentTLS(h.agentInner)) || (old.phoneTLS(h.pushInner) && !n.phoneTLS(h.pushInner)) ||
+					(n.AgentInner != nil && !*n.AgentInner && old.AgentInner == nil) || (n.PushInner != nil && !*n.PushInner && old.PushInner == nil) {
+					return ErrInput
+				}
+			}
 			raw, _ := json.Marshal(n)
 			if c.ID != "" {
 				res, err = tx.ExecContext(ctx, "UPDATE agents SET name=?,group_id=?,config=? WHERE id=?", n.Name, n.GroupID, string(raw), n.ID)
@@ -192,11 +267,12 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 			}
 			fallthrough
 		case "register":
-			out.Code = rand.Text() + rand.Text()
+			secret := rand.Text() + rand.Text()
+			out.Code = joinCode(out.ID, h.signer.Public().(ed25519.PublicKey), secret)
 			out.Until = now.Add(10 * time.Minute).UnixMilli()
-			res, err = tx.ExecContext(ctx, "UPDATE agents SET token_hash=NULL,spki=NULL,join_hash=?,join_until=? WHERE id=?", hash(out.Code), out.Until, out.ID)
+			res, err = tx.ExecContext(ctx, "UPDATE agents SET auth_public_key=NULL,spki=NULL,join_hash=?,join_until=? WHERE id=?", hash(secret), out.Until, out.ID)
 		case "revoke":
-			res, err = tx.ExecContext(ctx, "UPDATE agents SET join_hash=NULL,join_until=NULL,token_hash=NULL,spki=NULL WHERE id=?", c.ID)
+			res, err = tx.ExecContext(ctx, "UPDATE agents SET join_hash=NULL,join_until=NULL,auth_public_key=NULL,spki=NULL WHERE id=?", c.ID)
 		case "delete":
 			res, err = tx.ExecContext(ctx, "DELETE FROM agents WHERE id=?", c.ID)
 		case "disconnect":
@@ -210,12 +286,17 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return ErrInput
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,created_at_ms) VALUES(?,'admin',?,?,'agent',?,?,?,?)`, rand.Text(), actor.ID, "agent."+c.Action, out.ID, actor.RequestID, actor.IPAddress, now.UnixMilli())
+		summary := []byte("{}")
+		if c.Action == "node" {
+			summary, _ = json.Marshal(map[string]any{"agent_wss_inner_tls": c.Node.AgentInner, "push_wss_inner_tls": c.Node.PushInner})
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,?,'agent',?,?,?,?,?)`, rand.Text(), actor.ID, "agent."+c.Action, out.ID, actor.RequestID, actor.IPAddress, string(summary), now.UnixMilli())
 		return err
 	})
 	if err != nil {
 		return Created{}, err
 	}
+	var update func()
 	h.mu.Lock()
 	for id, p := range h.peers {
 		if c.Action == "group" {
@@ -227,21 +308,29 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 		if id != c.ID {
 			continue
 		}
-		if c.Action == "node" && p.node.GroupID == c.Node.GroupID && p.node.Delivery == c.Node.Delivery && p.node.Push == c.Node.Push && p.node.Address == c.Node.Address && p.node.WSSURL == c.Node.WSSURL {
+		if c.Action == "node" && p.node.GroupID == c.Node.GroupID && p.node.Delivery == c.Node.Delivery && p.node.Push == c.Node.Push && p.node.Address == c.Node.Address && p.node.WSSURL == c.Node.WSSURL && (p.local || p.inner == c.Node.agentTLS(h.agentInner)) {
 			c.Node.ID = id
 			p.node = c.Node
+			if p.node.Push && p.phoneInner != p.node.phoneTLS(h.pushInner) {
+				update = h.configLocked(p)
+			}
 		} else {
 			delete(h.peers, id)
 			p.cancel()
 		}
 	}
 	h.mu.Unlock()
+	if update != nil {
+		update()
+	}
 	h.wake()
 	return out, nil
 }
 
 func (h *Hub) Overview(ctx context.Context) (Overview, error) {
-	o := Overview{Groups: []Group{}, Nodes: []Status{}}
+	h.mu.Lock()
+	o := Overview{AgentInner: h.agentInner, PushInner: h.pushInner, MasterFingerprint: masterFingerprint(h.signer.Public().(ed25519.PublicKey)), Groups: []Group{}, Nodes: []Status{}}
+	h.mu.Unlock()
 	rows, err := h.db.Read.QueryContext(ctx, `WITH backlog AS (
         SELECT g.value AS group_id, count(*) AS total
         FROM deliveries d JOIN channels c ON c.id=d.channel_id, json_each(c.agent_groups) g
@@ -263,7 +352,7 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	if err = rows.Err(); err != nil {
 		return o, err
 	}
-	list, err := h.db.Read.QueryContext(ctx, `SELECT config,token_hash IS NOT NULL,coalesce(spki,''),count(a.agent_id),coalesce(sum(a.outcome='success'),0) FROM agents n LEFT JOIN delivery_attempts a ON a.agent_id=n.id AND a.agent_id<>'' AND a.started_at_ms>? AND a.finished_at_ms IS NOT NULL GROUP BY n.id ORDER BY n.name`, time.Now().Add(-24*time.Hour).UnixMilli())
+	list, err := h.db.Read.QueryContext(ctx, `SELECT config,auth_public_key IS NOT NULL,coalesce(spki,''),count(a.agent_id),coalesce(sum(a.outcome='success'),0) FROM agents n LEFT JOIN delivery_attempts a ON a.agent_id=n.id AND a.agent_id<>'' AND a.started_at_ms>? AND a.finished_at_ms IS NOT NULL GROUP BY n.id ORDER BY n.name`, time.Now().Add(-24*time.Hour).UnixMilli())
 	if err != nil {
 		return o, err
 	}
@@ -282,7 +371,15 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 			return o, err
 		}
 		h.mu.Lock()
+		n.EffectiveAgent, n.EffectivePush = n.agentTLS(h.agentInner), n.phoneTLS(h.pushInner)
 		if p := h.peers[n.ID]; p != nil {
+			n.Transport = "wss"
+			if p.local {
+				n.Transport = "unix"
+			} else if p.inner {
+				n.TLSVersion = "TLS 1.3"
+			}
+			n.Cached = int(p.cached.Load())
 			n.Devices = counts[n.ID]
 			n.Online = p.ready
 			n.Inflight = p.used

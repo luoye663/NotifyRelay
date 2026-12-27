@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	agentpb "github.com/luoye663/NotifyRelay/internal/agent/pb"
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/ids"
@@ -57,7 +58,10 @@ func TestDistributedDelivery(t *testing.T) {
 	store := storage.QueueStore{DB: db}
 	id := ids.NewULIDGenerator()
 	q := queue.NewManager(store, registry, keys, clock.System{}, id, log, nil)
-	hub := New(db, devices, q.AgentsChanged)
+	hub, err := New(db, devices, q.AgentsChanged, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer hub.Close()
 	q.SetDispatcher(hub)
 	q.SetOnCompleted(func(c queue.Completion) { devices.Wake(c.ChannelID) })
@@ -86,6 +90,7 @@ func TestDistributedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.Close(context.Background())
+	cs.SetOnChange(q.Reload)
 	cs.SetOnTestEnqueued(func(ch string) { q.Wake(ch) })
 	mux := http.NewServeMux()
 	mux.Handle(Path, hub)
@@ -139,6 +144,27 @@ func TestDistributedDelivery(t *testing.T) {
 	waitFor(t, func() bool {
 		d, e := store.Get(ctx, delivery)
 		return e == nil && d.Status == "succeeded" && len(d.Attempts) == 1 && d.Attempts[0].AgentID == code.ID && d.Attempts[0].ProviderDurationMS != nil
+	})
+	// 模拟 Agent 已淘汰配置，但主节点尚未获知。下一次投递应在原租约内补发并且只执行一次。
+	hub.mu.Lock()
+	initial := hub.peers[code.ID]
+	hub.mu.Unlock()
+	generation := func() uint64 {
+		initial.dispatch.Lock()
+		defer initial.dispatch.Unlock()
+		return initial.sent[fake.ID].generation
+	}
+	old := generation()
+	if old == 0 || !initial.send(&agentpb.Envelope{Kind: agentpb.Envelope_CHANNEL_INVALIDATE, Id: fake.ID, Generation: old}) {
+		t.Fatal("missing initial configuration")
+	}
+	refill, err := cs.Test(ctx, fake.ID, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		d, e := store.Get(ctx, refill)
+		return e == nil && d.Status == "succeeded" && d.AttemptCount == 1 && len(d.Attempts) == 1 && generation() == old+1 && initial.cached.Load() == 1
 	})
 	pair, err := devices.Pair(ctx, native.ID, actor)
 	if err != nil || pair.Version != 4 {
@@ -220,6 +246,75 @@ func TestDistributedDelivery(t *testing.T) {
 		t.Fatal("wrong WSS session", e)
 	}
 
+	// 单独切换手机策略不应断开主从通道。再分别切换主从策略，覆盖四种组合。
+	n.PushInner = new(bool)
+	if _, e := hub.Change(ctx, Change{Action: "node", ID: code.ID, Node: n}, actor); e == nil {
+		t.Fatal("unconfirmed downgrade")
+	}
+	if _, e := hub.Change(ctx, Change{Action: "node", ID: code.ID, Node: n, Confirm: true}, actor); e != nil {
+		t.Fatal(e)
+	}
+	waitFor(t, func() bool { st, e := devices.Status(ctx, native.ID); return e == nil && !st.Online })
+	phone.Close()
+	checkMode := func(master, inner bool) {
+		t.Helper()
+		waitFor(t, func() bool {
+			list, e := wire.Nodes(ctx, server.Client(), server.URL, pair.DeviceID, key, nil)
+			hub.mu.Lock()
+			defer hub.mu.Unlock()
+			p := hub.peers[code.ID]
+			return e == nil && len(list) == 1 && list[0].Online && list[0].InnerTLS == inner && p != nil && p.inner == master
+		})
+		cred.InnerTLS = !inner
+		if wrong, e := wire.DialWSS(ctx, cred, nil, &pb.Auth{}, proxy.Client()); e == nil {
+			wrong.Close()
+			t.Fatal("incorrect policy accepted")
+		}
+		cred.InnerTLS = inner
+		phone, err = wire.DialWSS(ctx, cred, nil, &pb.Auth{}, proxy.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		phone.SetDeadline(time.Now().Add(4 * time.Second))
+		receive(wire.SyncEnd)
+		st, e := devices.Status(ctx, native.ID)
+		if e != nil || st.InnerTLS != inner {
+			t.Fatal("wrong negotiated mode", e)
+		}
+		msg, e := cs.Test(ctx, native.ID, actor)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var pushed pb.Push
+		if proto.Unmarshal(receive(wire.Push), &pushed) != nil || pushed.DeliveryId != msg {
+			t.Fatal("message mismatch")
+		}
+		if e = phone.Out.Write(phone, wire.Ack, &pb.Receipt{DeliveryIds: []string{msg}}); e != nil {
+			t.Fatal(e)
+		}
+		receive(wire.ReceiptOK)
+	}
+	checkMode(true, false)
+	hub.mu.Lock()
+	same := hub.peers[code.ID] == initial
+	hub.mu.Unlock()
+	if !same {
+		t.Fatal("phone policy reconnected agent")
+	}
+	hub.Policy(management.Settings{PushEnabled: true, PushWSSInnerTLS: true})
+	phone.Close()
+	checkMode(false, false)
+	n.PushInner = nil
+	if _, e := hub.Change(ctx, Change{Action: "node", ID: code.ID, Node: n}, actor); e != nil {
+		t.Fatal(e)
+	}
+	phone.Close()
+	checkMode(false, true)
+	hub.Policy(management.Settings{PushEnabled: true, PushWSSInnerTLS: true, AgentWSSInnerTLS: true})
+	phone.Close()
+	checkMode(true, true)
+	defer phone.Close()
+
 	path := filepath.Join(t.TempDir(), "local.sock")
 	closeUDS, err := hub.ListenLocal(ctx, path)
 	if err != nil {
@@ -257,9 +352,9 @@ func TestDistributedDelivery(t *testing.T) {
 	if nodes, e := wire.Nodes(ctx, server.Client(), server.URL, pair.DeviceID, key, nil); e != nil || len(nodes) != 0 {
 		t.Fatal("draining agent still in directory", e)
 	}
-	hub.Policy(management.Settings{PushEnabled: false})
+	hub.Policy(management.Settings{AgentWSSInnerTLS: true, PushWSSInnerTLS: true, PushEnabled: false})
 	waitFor(t, func() bool { st, e := devices.Status(ctx, native.ID); return e == nil && !st.Online })
-	hub.Policy(management.Settings{PushEnabled: true})
+	hub.Policy(management.Settings{AgentWSSInnerTLS: true, PushWSSInnerTLS: true, PushEnabled: true})
 	waitFor(t, func() bool { tcp, wss := hub.Listening(); return tcp && wss })
 	if _, err = hub.Change(ctx, Change{Action: "revoke", ID: code.ID}, actor); err != nil {
 		t.Fatal(err)

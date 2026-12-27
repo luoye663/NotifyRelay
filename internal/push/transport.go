@@ -299,6 +299,10 @@ func (e *endpoint) handle(raw *slot, conn net.Conn, transport string, inner bool
 		defer interrupt()
 		secure, ok := conn.(*tls.Conn)
 		if !ok {
+			if transport == "wss" && !inner {
+				raw.authenticated()
+				s.forward(e.ctx, conn, transport, "")
+			}
 			return
 		}
 		ctx, stop := context.WithTimeout(e.ctx, handshakeTimeout)

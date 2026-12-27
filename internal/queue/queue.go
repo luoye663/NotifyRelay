@@ -38,10 +38,11 @@ var (
 type Slot interface {
 	ID() string
 	Release()
-	Send(context.Context, Channel, ClaimedDelivery, map[string]string) (providers.SendResult, int64, bool)
+	Send(context.Context, Channel, ClaimedDelivery) (providers.SendResult, int64, bool)
 	Commit(string)
 }
 type Dispatcher interface {
+	SyncChannels([]Channel)
 	Reserve(group string, limit int, channel string, wake func()) []Slot
 }
 type remoteStore interface {
@@ -50,6 +51,7 @@ type remoteStore interface {
 }
 
 type Channel struct {
+	ConfigVersion                int64
 	AgentGroup                   string
 	ID, ProviderType, ConfigJSON string
 	Enabled                      bool
@@ -62,6 +64,7 @@ type Channel struct {
 }
 
 type ClaimRequest struct {
+	ConfigVersion    int64
 	AgentGroup       string
 	AgentIDs         []string
 	ChannelID, Owner string
@@ -183,6 +186,7 @@ type batchCompleter interface {
 type Jitter func(time.Duration) time.Duration
 
 type Manager struct {
+	reloadMu     sync.Mutex
 	dispatcher   Dispatcher
 	store        Store
 	providers    *providers.Registry
@@ -285,6 +289,8 @@ func (m *Manager) Start(ctx context.Context) error {
 func (m *Manager) Ready() bool { return m.running.Load() }
 
 func (m *Manager) Reload(ctx context.Context) error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	channels, err := m.store.ListChannels(ctx)
 	if err != nil {
 		return err
@@ -298,6 +304,9 @@ func (m *Manager) Reload(ctx context.Context) error {
 		old.cancel()
 	}
 	m.schedulers.Wait()
+	if m.dispatcher != nil {
+		m.dispatcher.SyncChannels(channels)
+	}
 	m.runtimes = make(map[string]*runtime, len(channels))
 	for _, channel := range channels {
 		rctx, cancel := context.WithCancel(m.ctx)
@@ -518,6 +527,7 @@ func (r *runtime) run(ctx context.Context) {
 				continue
 			}
 			req.AgentGroup = r.channel.AgentGroup
+			req.ConfigVersion = r.channel.ConfigVersion
 			req.Limit = len(slots)
 			for _, slot := range slots {
 				req.AgentIDs = append(req.AgentIDs, slot.ID())
@@ -653,12 +663,7 @@ func (r *runtime) work(item ClaimedDelivery) {
 		result = r.send(item)
 	} else {
 		known := true
-		values, err := r.decodeSecrets()
-		if err != nil {
-			result = providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: errors.New("channel secret could not be decrypted")}
-		} else {
-			result, item.durationMS, known = item.slot.Send(r.manager.workCtx, r.channel, item, values)
-		}
+		result, item.durationMS, known = item.slot.Send(r.manager.workCtx, r.channel, item)
 		item.slot.Release()
 		if !known {
 			// 已下发但回执丢失时保留 processing，只能由原租约超时恢复，不能立即重复发送。

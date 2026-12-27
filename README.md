@@ -61,6 +61,8 @@ NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一�
 
 ## 快速开始
 
+从 Agent V1 升级时需统一更新主节点、Agent 和 Android 客户端，为每个节点重新发码。已有 V4 手机保留绑定。详见 [V2 升级与通信安全](docs/agents.md#v2-升级与通信安全)。
+
 ### 1. 使用 Docker Compose 启动
 
 开发分支请先按[本地镜像说明](docs/agents.md#docker-compose)构建两个角色共用的镜像。部署已发布版本时，将 [compose.yaml](compose.yaml) 和 [.env.example](.env.example) 下载到同一个空目录，在该目录执行以下命令。请保存终端输出的初始化令牌。

@@ -14,7 +14,7 @@
 ### WSS 隧道
 
 1. 客户端使用系统信任链和 HTTPS 主机名校验建立 WSS。禁止跳过证书检查或跟随重定向。代理将 HTTP/1.1 `GET /v2/push` 和升级头传递到私有 WS 监听器。HTTP 读头超时 5 秒。
-2. 仅允许一个 `Sec-WebSocket-Protocol` 值。固定为 `nrp2.tls`，升级后首先进行上述源站 TLS 握手。服务端策略不匹配返回 HTTP 409。客户端检查 HTTP 101 及完全匹配的子协议，失败时禁止自动降低加密等级。
+2. 仅允许一个 `Sec-WebSocket-Protocol` 值。目录中 `inner_tls=true` 时使用 `nrp2.tls`，升级后先进行源站 TLS 握手。为 false 时使用 `nrp2`，直接承载 NRP 帧，此时终止外层 TLS 的代理可见并可修改消息。策略不匹配返回 HTTP 409，客户端重新获取并验证目录后再连接。客户端检查 HTTP 101 及完全匹配的子协议，失败时禁止自动降低加密等级。
 3. 关闭压缩。应用数据仅使用二进制消息，每条最多 65,536 字节。按顺序拼接成字节流，消息与 NRP 帧及 TLS 记录边界相互独立。关闭额外的定时 WebSocket Ping，保留对控制帧的响应。
 4. 自动模式手机首次优先 TCP，连续两次网络故障切换到另一条线路。按网络类型记住首轮同步成功的线路。设备认证期间仅超时或网络不可达计入切换次数，原因未明的 EOF 在原线路重试。凭证、证书、协议和策略错误禁止触发切换。一台手机同一时刻只有一个拨号或活动会话。
 
@@ -70,18 +70,21 @@ READ        #4  ---------------------->
 |---|---|
 | `X-Device-ID` | 配对时的设备 ID |
 | `X-Timestamp` | 当前 Unix 毫秒的十进制文本，容许时间偏差 60 秒 |
+| `X-Directory-Nonce` | 每次请求生成的 32 字节随机挑战，无填充 Base64URL |
 | `X-Pairing-Salt` | 首次配对时的 32 字节盐，无填充 Base64URL，正常登录省略或留空 |
 | `Authorization` | `Device ` 后接下述 MAC 的无填充 Base64URL |
 
 ```text
-message = UTF8("NRP/2 nodes\n" + device_id + "\n" + timestamp + "\n" + salt_text)
+message = UTF8("NRP/2 nodes\n" + device_id + "\n" + timestamp + "\n" + salt_text + "\n" + nonce)
 mac = HMAC-SHA256(device_key, message)
+response = UTF8("NRP/2 nodes response\n" + device_id + "\n" + nonce + "\n") || raw_json
+X-Directory-Proof = Base64URL_NoPadding(HMAC-SHA256(device_key, response))
 ```
 
-读取目录不消费配对码。响应为 `{"nodes":[...]}`，只包含已注册且在通道授权组中的推送节点，排除维护节点。每个条目包含 `id`、`name`、`group_id`、`group`、`priority`、`online`、`rtt_ms`、`server_spki_sha256` 及线路配置。设备登录时主节点再次检查组授权，旧缓存无法绕过授权变更。
+客户端对响应体原始 JSON 字节验签后才能使用地址、策略和公钥。缺少响应签名或签名错误时禁止切换至仅外层 WSS。读取目录不消费配对码。响应为 `{"nodes":[...]}`，只包含已注册且在通道授权组中的推送节点，排除维护节点。每个条目包含 `id`、`name`、`group_id`、`group`、`priority`、`online`、`rtt_ms`、`server_spki_sha256` 及线路配置。设备登录时主节点再次检查组授权，旧缓存无法绕过授权变更。
 
 - `mode` 为 `tcp`、`wss` 或 `auto`。按模式提供 `address`（主机和端口）和 / 或 `wss_url`（固定路径 `/v2/push`）。
-- `inner_tls` 固定为 true。WSS 的 `max_heartbeat` 为 60 秒，TCP 上限为 1200 秒。公钥摘要为无填充 Base64URL。
+- `inner_tls` 表示该节点生效的手机 WSS 内层 TLS 策略。仅 TCP 节点固定为 true。WSS 的 `max_heartbeat` 为 60 秒，TCP 上限为 1200 秒。公钥摘要为无填充 Base64URL。
 - 自动模式在各组优先级最高的可达节点中比较两段网络延迟。固定模式仅连接所选节点。手动刷新时保留仍获授权的正常连接。
 
 ## 3. 帧格式
@@ -135,7 +138,7 @@ s2c_key      = HKDF(device_key, session_salt, "NRP/2 s2c", 32)
 tag          = HMAC-SHA256(direction_key, header || payload)
 ```
 
-上行使用 c2s_key，下行使用 s2c_key。AUTH 的序号为 2，直接以该帧的 HMAC 证明持有密钥。AUTH 与 AUTH_OK 先以常量时间比较标签，再解析消息体。完成认证后丢弃方向密钥，后续帧由 TLS 提供完整性保护。客户端还要检查 AUTH_OK 的设备标识和配置。只有双方通过验证后，才能接受业务数据。服务端不通过未认证连接下发错误细节或注销指令。
+上行使用 c2s_key，下行使用 s2c_key。AUTH 的序号为 2，直接以该帧的 HMAC 证明持有密钥。AUTH 与 AUTH_OK 先以常量时间比较标签，再解析消息体。完成认证后丢弃方向密钥，后续帧依靠传输层保护。关闭某段内层 TLS 后，外层 TLS 终止处可以修改该段的业务帧。客户端还要检查 AUTH_OK 的设备标识和配置。只有双方通过验证后，才能接受业务数据。服务端不通过未认证连接下发错误细节或注销指令。
 
 Auth 各字符串按 UTF-8 字节数限制。设备名最多 128，系统名和客户端版本各 64，网络类型 32。网络建议使用 `wifi`、`cellular` 或 `unknown`。连接的身份来自设备密钥，设备名等字段只作展示。避免上报个人信息。
 

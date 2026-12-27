@@ -13,7 +13,7 @@ import { AgentsPage } from "./agents-page";
 
 afterEach(() => vi.restoreAllMocks());
 
-it("preserves node settings without sending runtime counters when entering maintenance", async () => {
+async function editNode() {
   const node = {
     id: "hk",
     group_id: "default",
@@ -26,6 +26,8 @@ it("preserves node settings without sending runtime counters when entering maint
     wss_url: "",
     proxy: "direct",
     draining: false,
+    agent_wss_inner_tls: true,
+    push_wss_inner_tls: null,
   };
   vi.spyOn(channelAPI, "list").mockResolvedValue([]);
   vi.spyOn(agentAPI, "list").mockResolvedValue({
@@ -56,7 +58,11 @@ it("preserves node settings without sending runtime counters when entering maint
   expect(screen.queryByText("删除组")).toBeNull();
   expect(screen.getByText("75.0%")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "管理" }));
-  const dialog = within(screen.getByRole("dialog"));
+  return { dialog: within(screen.getByRole("dialog")), change, node };
+}
+
+it("preserves node settings without sending runtime counters when entering maintenance", async () => {
+  const { dialog, change, node } = await editNode();
   fireEvent.click(dialog.getByText("维护模式"));
   fireEvent.click(dialog.getByRole("button", { name: "保存" }));
   await waitFor(() =>
@@ -64,5 +70,27 @@ it("preserves node settings without sending runtime counters when entering maint
       ...node,
       draining: true,
     }),
+  );
+});
+
+it("requires confirmation before switching the agent to outer WSS only", async () => {
+  const { dialog, change, node } = await editNode();
+  fireEvent.change(dialog.getByRole("combobox", { name: /主节点与 Agent/ }), {
+    target: { value: "false" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+  const confirm = await screen.findByRole("button", { name: "确认关闭" });
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(change).toHaveBeenCalledWith(
+      "node",
+      node.id,
+      {
+        ...node,
+        agent_wss_inner_tls: false,
+      },
+      true,
+    ),
   );
 });

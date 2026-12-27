@@ -113,7 +113,11 @@ if [ -f "$work_dir/notifyrelay-agent.service" ]; then
     install -m 0600 /dev/null "$CONFIG_DIR/agent.env"
     printf '%s\n' 'AGENT_MASTER=unix:///run/notifyrelay/agent.sock' 'AGENT_JOIN_CODE=' > "$CONFIG_DIR/agent.env"
   fi
-  printf '%s\n' "Create an agent in the console, configure $CONFIG_DIR/agent.env, then run systemctl enable --now notifyrelay-agent."
+  if [ -f /var/lib/notifyrelay-agent/agent.identity ]; then
+    printf '%s\n' "Agent V2 will reuse the saved identity in /var/lib/notifyrelay-agent."
+  else
+    printf '%s\n' "For first use or a V1 upgrade, issue a new Agent V2 code in the console, configure $CONFIG_DIR/agent.env, then run systemctl enable --now notifyrelay-agent."
+  fi
 fi
 systemctl daemon-reload
 systemctl enable notifyrelay.service >/dev/null

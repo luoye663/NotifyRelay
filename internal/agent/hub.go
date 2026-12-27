@@ -2,13 +2,12 @@ package agent
 
 import (
 	"context"
-	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -23,12 +22,21 @@ type peer struct {
 	groupProxy, version, failure string
 	ready, pushReady             bool
 	used                         int
-	results                      map[string]chan *pb.Result
+	local, inner, phoneInner     bool
+	generation                   uint64
+	results                      map[string]*pendingTask
+	dispatch                     sync.Mutex
+	sent                         map[string]sentConfig
+	serial                       uint64
+	cached                       atomic.Int64
 }
 
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || len(token) != 52 || r.Header.Get("Sec-WebSocket-Protocol") != protocol || r.Header.Get("Origin") != "" {
+	h.serve(w, r, false)
+}
+
+func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
+	if r.Header.Get("Sec-WebSocket-Protocol") != protocol || r.Header.Get("Origin") != "" {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
@@ -40,20 +48,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 升级后不使用 HTTP 请求上下文，读写由节点会话独立取消。
 	l := newLink(context.Background(), c)
 	defer l.cancel()
-	c.SetReadLimit(4096)
 	ctx, stop := context.WithTimeout(l, 10*time.Second)
-	hello, err := l.read(ctx)
-	if err != nil || hello.Kind != pb.Envelope_HELLO || len(hello.Version) > 128 {
-		stop()
-		return
-	}
-	p := &peer{link: l, version: hello.Version, results: map[string]chan *pb.Result{}}
-	err = h.activate(ctx, p, token, hello)
+	p, err := h.accept(ctx, l, local)
 	stop()
 	if err != nil {
 		return
 	}
-	c.SetReadLimit(maxFrame)
 	defer func() {
 		h.mu.Lock()
 		if h.peers[p.node.ID] == p {
@@ -66,9 +66,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	n := p.node
 	enabled := h.pushEnabled
+	p.phoneInner = n.phoneTLS(h.pushInner)
+	phoneInner, gen := p.phoneInner, p.generation
 	h.mu.Unlock()
 	raw, _ := json.Marshal(n)
-	if l.write(&pb.Envelope{Kind: pb.Envelope_WELCOME, Id: n.ID, Data: raw, PushEnabled: enabled}) != nil {
+	if l.write(&pb.Envelope{Kind: pb.Envelope_WELCOME, Id: n.ID, Data: raw, PushEnabled: enabled, InnerTls: phoneInner, Generation: gen}) != nil {
 		return
 	}
 	l.start()
@@ -80,6 +82,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch m.Kind {
 		case pb.Envelope_CONFIG_ACK:
 			h.mu.Lock()
+			if m.Generation != p.generation || m.InnerTls != p.phoneInner {
+				h.mu.Unlock()
+				continue
+			}
 			p.ready = true
 			p.pushReady = m.PushEnabled && m.Error == "" && h.pushEnabled
 			p.failure = ""
@@ -93,20 +99,28 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			h.mu.Lock()
-			ch := p.results[m.Id]
+			task := p.results[m.Id]
 			h.mu.Unlock()
+			if task == nil {
+				continue
+			}
 			select {
-			case ch <- m.Result:
+			case task.result <- m.Result:
 			default:
 			}
 		case pb.Envelope_TASK_ACK:
+		case pb.Envelope_CHANNEL_CONFIG_ACK, pb.Envelope_CHANNEL_CONFIG_MISS, pb.Envelope_CHANNEL_INVALIDATE:
+			if !h.cacheEvent(p, m) {
+				return
+			}
 		case pb.Envelope_OPEN:
 			h.mu.Lock()
 			node := p.node
+			phoneInner := p.phoneInner
 			ok := h.pushEnabled && p.pushReady && node.Push && !node.Draining && h.peers[node.ID] == p
 			h.mu.Unlock()
 			routes := node.Routes()
-			if !ok || len(m.Id) != 26 || !((m.Transport == "tcp" && routes.TCP()) || (m.Transport == "wss" && routes.WS())) {
+			if !ok || len(m.Id) != 26 || !((m.Transport == "tcp" && routes.TCP() && m.TlsVersion != "") || (m.Transport == "wss" && routes.WS() && phoneInner == (m.TlsVersion != ""))) {
 				l.send(&pb.Envelope{Kind: pb.Envelope_CLOSE, Id: m.Id})
 				continue
 			}
@@ -117,56 +131,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			go l.pipe(ctx, m.Id, s)
-			go h.push.ServeAgent(ctx, b, node.ID, node.GroupID, m.Transport, m.TlsVersion)
+			go h.push.ServeAgent(ctx, b, node.ID, node.GroupID, m.Transport, m.TlsVersion, func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.peers[node.ID] == p && h.pushEnabled && p.Err() == nil && (m.Transport == "tcp" || p.phoneInner == phoneInner)
+			})
 		case pb.Envelope_DATA, pb.Envelope_CLOSE:
 			l.route(m)
 		default:
 			return
 		}
 	}
-}
-
-func (h *Hub) activate(ctx context.Context, p *peer, token string, m *pb.Envelope) error {
-	h.change.Lock()
-	defer h.change.Unlock()
-	pin, err := base64.RawURLEncoding.Strict().DecodeString(m.Spki)
-	if err != nil || len(pin) != 32 {
-		return ErrInput
-	}
-	var raw, spki string
-	var stored []byte
-	err = h.db.Read.QueryRowContext(ctx, `SELECT n.config,g.proxy,n.token_hash,coalesce(n.spki,'') FROM agents n JOIN agent_groups g ON g.id=n.group_id WHERE n.token_hash=? OR (n.join_hash=? AND n.join_until>?)`, hash(token), hash(token), time.Now().UnixMilli()).Scan(&raw, &p.groupProxy, &stored, &spki)
-	if err != nil {
-		return err
-	}
-	if err = json.Unmarshal([]byte(raw), &p.node); err != nil {
-		return err
-	}
-	if stored == nil {
-		// 长期令牌由节点先落盘，再一次性消费接入码。握手回包丢失仍可用原令牌重连。
-		if len(m.Token) != 52 || m.Token == token {
-			return ErrInput
-		}
-		res, err := h.db.Write.ExecContext(ctx, `UPDATE agents SET token_hash=?,spki=?,join_hash=NULL,join_until=NULL WHERE id=? AND join_hash=? AND join_until>?`, hash(m.Token), m.Spki, p.node.ID, hash(token), time.Now().UnixMilli())
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return ErrInput
-		}
-	} else if subtle.ConstantTimeCompare(stored, hash(token)) != 1 || spki != m.Spki {
-		return ErrInput
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.stopped {
-		return ErrInput
-	}
-	if old := h.peers[p.node.ID]; old != nil {
-		old.cancel()
-	}
-	h.peers[p.node.ID] = p
-	return nil
 }
 
 type slot struct {
@@ -232,23 +207,22 @@ func (s *slot) Release() {
 }
 
 func (s *slot) Commit(token string) { s.p.send(&pb.Envelope{Kind: pb.Envelope_RESULT_ACK, Id: token}) }
-func (s *slot) Send(ctx context.Context, c queue.Channel, d queue.ClaimedDelivery, secrets map[string]string) (providers.SendResult, int64, bool) {
+func (s *slot) Send(ctx context.Context, c queue.Channel, d queue.ClaimedDelivery) (providers.SendResult, int64, bool) {
 	p, h := s.p, s.hub
-	ch := make(chan *pb.Result, 1)
+	pending := &pendingTask{channel: c.ID, delivery: d, result: make(chan *pb.Result, 1)}
 	h.mu.Lock()
-	if h.peers[s.id] != p || p.node.GroupID != c.AgentGroup || !p.node.Delivery || p.Err() != nil {
-		h.mu.Unlock()
-		return providers.SendResult{}, 0, false
-	}
-	p.results[d.LeaseToken] = ch
+	p.results[d.LeaseToken] = pending
 	h.mu.Unlock()
 	defer func() { h.mu.Lock(); delete(p.results, d.LeaseToken); h.mu.Unlock() }()
-	task := &pb.Task{DeliveryId: d.ID, Provider: c.ProviderType, Config: []byte(c.ConfigJSON), Secrets: secrets, Payload: []byte(d.PayloadJSON), TimeoutMs: int64(c.TimeoutMS), DeadlineMs: d.LeaseUntil.UnixMilli(), Proxy: s.proxy, PrivateTargets: s.private}
-	if !p.send(&pb.Envelope{Kind: pb.Envelope_TASK, Id: d.LeaseToken, Task: task}) {
+	task := &pb.Task{DeliveryId: d.ID, ChannelId: c.ID, Payload: []byte(d.PayloadJSON), TimeoutMs: int64(c.TimeoutMS), DeadlineMs: d.LeaseUntil.UnixMilli(), Proxy: s.proxy, PrivateTargets: s.private}
+	if err := h.dispatchTask(p, pending, task); err != nil {
+		if errors.Is(err, errSecret) {
+			return providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: err}, 0, true
+		}
 		return providers.SendResult{}, 0, false
 	}
 	select {
-	case result := <-ch:
+	case result := <-pending.result:
 		if !time.Now().Before(d.LeaseUntil) {
 			return providers.SendResult{}, 0, false
 		}

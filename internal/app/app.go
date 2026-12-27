@@ -121,7 +121,10 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	// 主节点只管理设备和收件箱，设备监听器归属 Agent。
 	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, WSBind: opts.Push.WSBind, TrustedProxies: opts.Push.TrustedProxies, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
 	application.socket = opts.AgentSocket
-	application.agents = agent.New(db, application.push, queueManager.AgentsChanged)
+	application.agents, err = agent.New(db, application.push, queueManager.AgentsChanged, secretManager, metrics.Registry)
+	if err != nil {
+		return nil, err
+	}
 	application.agents.Policy(runtimeSettings)
 	queueManager.SetDispatcher(application.agents)
 	application.push.SetOnDevices(func(at time.Time) {
@@ -185,6 +188,8 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	routeService := routing.NewService(routeStore, routeRegistry, timeSource, generator)
 	channelService.SetOnStateChange(application.push.ChannelChanged)
 	channelService.SetOnChange(func(ctx context.Context) error {
+		// 通道变更已提交，管理员关闭页面也要继续同步队列和 Agent 的凭据失效通知。
+		ctx = context.WithoutCancel(ctx)
 		return errors.Join(routeRegistry.Reload(ctx), queueManager.Reload(ctx))
 	})
 	templateService.SetOnChange(routeRegistry.Reload)

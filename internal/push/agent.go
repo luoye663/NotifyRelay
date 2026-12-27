@@ -85,9 +85,10 @@ func (s *Service) EnableMaster(enabled bool) {
 type agentConn struct {
 	net.Conn
 	id, group, version string
+	valid              func() bool
 }
 
-func (s *Service) ServeAgent(ctx context.Context, conn net.Conn, id, group, transport, version string) {
+func (s *Service) ServeAgent(ctx context.Context, conn net.Conn, id, group, transport, version string, valid func() bool) {
 	defer conn.Close()
 	s.listener.mu.Lock()
 	run := s.listener.run
@@ -109,10 +110,23 @@ func (s *Service) ServeAgent(ctx context.Context, conn net.Conn, id, group, tran
 	if transport == "wss" {
 		maximum = 60
 	}
-	c, err := s.login(sessionCtx, &agentConn{conn, id, group, version}, transport, true, maximum)
+	c, err := s.login(sessionCtx, &agentConn{conn, id, group, version, valid}, transport, version != "", maximum)
 	<-run.handshakes
 	if err == nil {
 		s.runSession(sessionCtx, c)
+	}
+}
+
+// 与登录的最终检查共用 gate，防止策略切换与激活交错时遗漏旧会话。
+func (s *Service) DropAgentWSS(id string, inner bool) {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.live {
+		if c.agentID == id && c.transport == "wss" && c.innerTLS != inner {
+			c.stop("disconnect")
+		}
 	}
 }
 
@@ -123,17 +137,21 @@ func (s *Service) allowed(ctx context.Context, channel, group string) bool {
 }
 
 // 首次查询使用与 NRP/2 配对相同的临时盐。读取目录不消费配对码，成功认证才激活设备。
-func (s *Service) DirectoryChannel(r *http.Request) (string, bool) {
+func (s *Service) DirectoryChannel(r *http.Request) (string, []byte, bool) {
 	id := r.Header.Get("X-Device-ID")
+	nonce := r.Header.Get("X-Directory-Nonce")
+	if raw, e := encoding.Strict().DecodeString(nonce); e != nil || len(raw) != 32 {
+		return "", nil, false
+	}
 	stamp := r.Header.Get("X-Timestamp")
 	ms, err := strconv.ParseInt(stamp, 10, 64)
 	now := time.Now().UnixMilli()
 	if !s.Enabled() || err != nil || ms < now-60000 || ms > now+60000 || len(id) != 26 {
-		return "", false
+		return "", nil, false
 	}
 	salt, err := encoding.Strict().DecodeString(r.Header.Get("X-Pairing-Salt"))
 	if err != nil {
-		return "", false
+		return "", nil, false
 	}
 	ch, key, err := s.credential(r.Context(), &pb.Hello{DeviceId: id, PairingSalt: salt})
 	if err != nil && len(salt) == 32 {
@@ -141,11 +159,11 @@ func (s *Service) DirectoryChannel(r *http.Request) (string, bool) {
 		ch, key, err = s.credential(r.Context(), &pb.Hello{DeviceId: id})
 	}
 	if err != nil {
-		return "", false
+		return "", nil, false
 	}
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(wire.DirectoryMessage(id, stamp, r.Header.Get("X-Pairing-Salt"))))
-	return ch, hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Device "+encoding.EncodeToString(mac.Sum(nil))))
+	mac.Write([]byte(wire.DirectoryMessage(id, stamp, r.Header.Get("X-Pairing-Salt"), nonce)))
+	return ch, key, hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Device "+encoding.EncodeToString(mac.Sum(nil))))
 }
 
 func (s *Service) AgentDevices() map[string]int {

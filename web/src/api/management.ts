@@ -133,6 +133,7 @@ export interface RetryPolicy {
 }
 
 export interface SettingsData {
+  agent_wss_inner_tls: boolean;
   push_enabled: boolean;
   push_transport_mode: "tcp" | "wss" | "auto";
   push_wss_url: string;

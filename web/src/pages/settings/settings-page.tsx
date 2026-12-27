@@ -49,6 +49,7 @@ const SECTIONS = [
   { id: "login-security-settings", label: "登录安全" },
   { id: "capacity-settings", label: "队列与存储" },
   { id: "retry-settings", label: "重试与熔断" },
+  { id: "transport-settings", label: "通信安全" },
   { id: "push-settings", label: "原生推送" },
   { id: "runtime-settings", label: "运行环境" },
   { id: "maintenance-settings", label: "维护与备份" },
@@ -77,6 +78,7 @@ export function SettingsPage() {
     React.useState<string>("retention-settings");
 
   const { dirty, markSaved } = useUnsavedChanges(model !== null, model);
+  const initialSecurity = React.useRef<SettingsData | null>(null);
   const initialRetryRef = React.useRef("");
 
   // Re-auth maintenance dialog
@@ -94,6 +96,7 @@ export function SettingsPage() {
           managementAPI.backups(controller.signal),
         ]);
         if (controller.signal.aborted) return;
+        initialSecurity.current = settings;
         setModel(settings);
         setBackups(backupRes.items);
         initialRetryRef.current = JSON.stringify(settings.retry_policy);
@@ -191,10 +194,29 @@ export function SettingsPage() {
       });
       if (!ok) return;
     }
+    const previous = initialSecurity.current;
+    const disable = !!(
+      (previous?.agent_wss_inner_tls && !model.agent_wss_inner_tls) ||
+      (previous?.push_wss_inner_tls && !model.push_wss_inner_tls)
+    );
+    if (
+      disable &&
+      !(await confirm({
+        title: "关闭 WSS 内层 TLS",
+        description:
+          "终止该段 TLS 的代理可以读取和修改消息、回执。关闭主节点与 Agent 之间的内层 TLS 还会暴露通道凭据。请确认代理可信。",
+        confirmText: "确认关闭",
+        destructive: true,
+      }))
+    )
+      return;
     setBusy(true);
     setError("");
     try {
-      const updated = await managementAPI.updateSettings(model);
+      const updated = await managementAPI.updateSettings(
+        disable ? { ...model, confirm_wss_proxy_access: true } : model,
+      );
+      initialSecurity.current = updated;
       markSaved(updated);
       setModel(updated);
       initialRetryRef.current = JSON.stringify(updated.retry_policy);
@@ -1024,6 +1046,68 @@ export function SettingsPage() {
                 </CardContent>
               </Card>
 
+              <Card
+                id="transport-settings"
+                className="scroll-mt-30 lg:scroll-mt-0"
+              >
+                <CardHeader>
+                  <CardTitle>通信安全</CardTitle>
+                  <CardDescription>
+                    通过 CDN 或反向代理时，内层 TLS 可保护消息和凭据。可在{" "}
+                    <Link className="text-primary underline" to="/agents">
+                      节点管理
+                    </Link>{" "}
+                    单独覆盖。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="divide-y">
+                  {(
+                    [
+                      [
+                        "agent_wss_inner_tls",
+                        "主节点与 Agent",
+                        "影响远程 WSS 连接。同机 Unix 套接字使用系统权限保护。",
+                      ],
+                      [
+                        "push_wss_inner_tls",
+                        "Agent 与手机",
+                        "影响手机 WSS 连接。TCP 始终使用 TLS。",
+                      ],
+                    ] as const
+                  ).map(([key, title, detail]) => (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between gap-4 py-4 first:pt-0 last:pb-0"
+                    >
+                      <div className="space-y-1">
+                        <Label htmlFor={key}>{title} · WSS 内层 TLS</Label>
+                        <p className="text-xs text-muted-foreground">
+                          {detail}
+                        </p>
+                        {model[key] === false && (
+                          <p className="text-xs text-destructive">
+                            仅外层加密，代理可以读取和修改
+                            {key === "agent_wss_inner_tls"
+                              ? "通道凭据和消息"
+                              : "消息和回执"}
+                            。
+                          </p>
+                        )}
+                      </div>
+                      <Switch
+                        id={key}
+                        checked={model[key] ?? true}
+                        onCheckedChange={(enabled) =>
+                          updateModel({ [key]: enabled })
+                        }
+                      />
+                    </div>
+                  ))}
+                  <p className="pt-3 text-xs text-muted-foreground">
+                    保存后，安全策略发生变化的连接将自动重连。
+                  </p>
+                </CardContent>
+              </Card>
               <Card id="push-settings" className="scroll-mt-30 lg:scroll-mt-0">
                 <CardHeader>
                   <CardTitle>原生推送</CardTitle>

@@ -17,7 +17,7 @@ import (
 type QueueStore struct{ DB *Database }
 
 func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,json_extract(c.agent_groups,'$[0]'),c.provider_type,c.enabled,c.config_json,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,coalesce(cs.cipher_version,0),cs.nonce,cs.ciphertext,c.consecutive_failures FROM channels c LEFT JOIN channel_secrets cs ON cs.channel_id=c.id WHERE c.archived_at_ms IS NULL ORDER BY c.id`)
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,json_extract(c.agent_groups,'$[0]'),c.provider_type,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,coalesce(cs.cipher_version,0),cs.nonce,cs.ciphertext,c.consecutive_failures FROM channels c LEFT JOIN channel_secrets cs ON cs.channel_id=c.id WHERE c.archived_at_ms IS NULL ORDER BY c.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +26,7 @@ func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	for rows.Next() {
 		var item queue.Channel
 		var enabled int
-		if err := rows.Scan(&item.ID, &item.AgentGroup, &item.ProviderType, &enabled, &item.ConfigJSON, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext, &item.ConsecutiveFailures); err != nil {
+		if err := rows.Scan(&item.ID, &item.AgentGroup, &item.ProviderType, &enabled, &item.ConfigJSON, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext, &item.ConsecutiveFailures); err != nil {
 			return nil, err
 		}
 		item.Enabled = enabled == 1
@@ -185,7 +185,7 @@ func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimReques
 	}
 	// 通道改组与旧调度器退出之间存在短暂间隔。提交领取前再次核对授权，防止旧组拿到新任务的凭据。
 	var enabled bool
-	if err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?) AND (?='' OR json_extract(agent_groups,'$[0]')=?)`, channelID, millis(now), req.AgentGroup, req.AgentGroup).Scan(&enabled); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?) AND (?='' OR (json_extract(agent_groups,'$[0]')=? AND config_version=?))`, channelID, millis(now), req.AgentGroup, req.AgentGroup, req.ConfigVersion).Scan(&enabled); errors.Is(err, sql.ErrNoRows) {
 		return nil
 	} else if err != nil {
 		return err

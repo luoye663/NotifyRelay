@@ -49,6 +49,8 @@ function editNode(n: Agent): Agent {
     group_id,
     address,
     wss_url,
+    agent_wss_inner_tls,
+    push_wss_inner_tls,
     proxy,
     draining,
   } = n;
@@ -62,6 +64,8 @@ function editNode(n: Agent): Agent {
     group_id,
     address,
     wss_url,
+    agent_wss_inner_tls,
+    push_wss_inner_tls,
     proxy,
     draining,
   };
@@ -127,10 +131,37 @@ export function AgentsPage() {
       }))
     )
       return;
+    const previous = data.nodes.find((n) => n.id === id);
+    const disable =
+      action === "node" &&
+      (["agent_wss_inner_tls", "push_wss_inner_tls"] as const).some((key) => {
+        const candidate = model as Agent;
+        const active = key === "agent_wss_inner_tls" || !!candidate.wss_url;
+        return (
+          (candidate[key] === false && previous?.[key] !== false) ||
+          (active &&
+            !(candidate[key] ?? data[key] ?? true) &&
+            ((key === "push_wss_inner_tls" && !previous?.wss_url) ||
+              (previous?.[key] ?? data[key] ?? true)))
+        );
+      });
+    if (
+      disable &&
+      !(await confirm({
+        title: "关闭节点的 WSS 内层 TLS",
+        description:
+          "终止 TLS 的代理可以读取和修改消息及回执。主节点与 Agent 之间仅使用外层加密时，代理还能读取通道凭据。",
+        confirmText: "确认关闭",
+        destructive: true,
+      }))
+    )
+      return;
     setBusy(true);
     setError("");
     try {
-      const r = await agentAPI.change(action, id, model);
+      const r = disable
+        ? await agentAPI.change(action, id, model, true)
+        : await agentAPI.change(action, id, model);
       setDraft(undefined);
       if (r.code) setJoin({ code: r.code, until: r.expires_at! });
       else toast.success("节点配置已更新");
@@ -303,6 +334,15 @@ export function AgentsPage() {
                                   ? "离线"
                                   : "待接入"}
                           </span>
+                          {n.online && n.transport && (
+                            <p className="text-xs text-muted-foreground">
+                              {n.transport === "unix"
+                                ? "Unix 套接字"
+                                : n.tls_version
+                                  ? "WSS + " + n.tls_version
+                                  : "仅 WSS"}
+                            </p>
+                          )}
                           {n.error && (
                             <p className="text-xs text-destructive">
                               {n.error}
@@ -327,6 +367,11 @@ export function AgentsPage() {
                             执行 / 容量
                           </span>
                           {n.delivery ? n.inflight + " / " + n.capacity : "—"}
+                          {n.online && n.delivery && (
+                            <p className="text-xs text-muted-foreground">
+                              缓存 {n.cached_channels ?? 0} 个通道
+                            </p>
+                          )}
                         </td>
                         <td className="px-4">
                           <span className="block text-xs text-muted-foreground md:hidden">
@@ -484,11 +529,53 @@ export function AgentsPage() {
                         />
                       </Label>
                       <p className="text-xs text-muted-foreground">
-                        至少填写一个手机可访问的地址。WSS 使用内层
-                        TLS。请同时开启系统设置中的原生推送。
+                        至少填写一个手机可访问的地址，并在系统设置中开启原生推送。
                       </p>
                     </>
                   )}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {(
+                      [
+                        ["agent_wss_inner_tls", "主节点与 Agent"],
+                        ["push_wss_inner_tls", "Agent 与手机"],
+                      ] as const
+                    ).map(([key, title]) => {
+                      if (
+                        key === "push_wss_inner_tls" &&
+                        (!node.push || !node.wss_url)
+                      )
+                        return null;
+                      const inherited = data[key] ?? true;
+                      return (
+                        <Label key={key} className="grid gap-2">
+                          {title} · WSS 内层 TLS
+                          <NativeSelect
+                            value={
+                              node[key] == null ? "inherit" : String(node[key])
+                            }
+                            onChange={(e) =>
+                              setDraft({
+                                ...node,
+                                [key]:
+                                  e.target.value === "inherit"
+                                    ? null
+                                    : e.target.value === "true",
+                              })
+                            }
+                          >
+                            <option value="inherit">
+                              继承全局（{inherited ? "开启" : "关闭"}）
+                            </option>
+                            <option value="true">强制开启</option>
+                            <option value="false">强制关闭</option>
+                          </NativeSelect>
+                        </Label>
+                      );
+                    })}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    仅影响 WSS。保存后，策略变化的连接会自动重连。
+                  </p>
                 </>
               )}
               <Label className="grid gap-2">
@@ -526,6 +613,8 @@ export function AgentsPage() {
                 <>
                   <p className="text-xs wrap-anywhere text-muted-foreground">
                     ID · {node.id}
+                    <br />
+                    主节点签名公钥指纹 · {data.master_fingerprint || "—"}
                     <br />
                     推送公钥指纹 ·{" "}
                     {data.nodes.find((n) => n.id === node.id)
@@ -574,7 +663,7 @@ export function AgentsPage() {
             <DialogTitle>接入 Agent</DialogTitle>
             <DialogDescription>
               将接入码填入 Agent
-              的环境配置。首次连接成功后移除接入码，保留节点数据目录。
+              的环境配置。接入码包含主节点公钥，请通过可信渠道传递。接入成功后移除接入码，保留节点数据目录。
             </DialogDescription>
           </DialogHeader>
           {join && (
@@ -588,7 +677,7 @@ export function AgentsPage() {
               </code>
               <p className="text-xs text-muted-foreground">异地连接</p>
               <code className="text-xs wrap-anywhere select-all">
-                AGENT_MASTER=wss://{window.location.host}/api/agent/v1/connect
+                AGENT_MASTER=wss://{window.location.host}/api/agent/v2/connect
               </code>
               <p className="text-xs text-muted-foreground">同机连接</p>
               <code className="text-xs wrap-anywhere select-all">

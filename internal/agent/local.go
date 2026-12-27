@@ -33,7 +33,7 @@ func (h *Hub) ListenLocal(ctx context.Context, path string) (func(), error) {
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET "+Path, h)
+	mux.HandleFunc("GET "+Path, func(w http.ResponseWriter, r *http.Request) { h.serve(w, r, true) })
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go srv.Serve(ln)
 	stop := context.AfterFunc(ctx, func() { srv.Close() })

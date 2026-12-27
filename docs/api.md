@@ -179,6 +179,10 @@ v1 在 JSON 和简化推送中保留路由键首尾空白，纯文本会去除�
 
 `group` 保存节点组，`node` 保存节点，`register` 重新签发接入码，`disconnect` 断开会话，`revoke` 吊销凭据，`delete` 和 `delete_group` 分别删除节点和空组。创建节点和重新发码时，响应中的 `data.code` 只返回一次，`data.expires_at` 为 Unix 毫秒。
 
+更新通道期间若其他请求已提交新版配置，接口返回 `409 CHANNEL_VERSION_CONFLICT`。重新读取配置并核对需要修改的项后再提交。
+
 通道创建和编辑支持 `agent_groups` 字符串数组。创建时默认使用 `["default"]`，编辑时省略会保留原配置。外部投递指定一个组，原生通道可授权 1 至 64 个不同的组。投递尝试中的 `agent_id`、`provider_duration_ms` 和 `duration_ms` 分别表示执行节点、平台调用耗时及整次尝试耗时。
+
+系统设置中的 `agent_wss_inner_tls` 与 `push_wss_inner_tls` 分别控制主从与手机的 WSS 内层 TLS。节点同名字段传 `null` 继承，传布尔值覆盖。关闭时在设置请求或节点变更的顶层传 `confirm_wss_proxy_access: true`。节点状态中的 `effective_agent_wss_inner_tls`、`effective_push_wss_inner_tls` 为生效策略，`transport` 和 `tls_version` 为实际主从连接与内层 TLS 版本。`cached_channels` 为当前会话已确认的缓存通道数。`data.master_fingerprint` 为主节点 Ed25519 签名公钥原始字节的 SHA-256 摘要，使用无填充 Base64URL 编码。
 
 设备通过 [HTTPS 目录](push-protocol.md#更新已绑定设备) 获取授权节点。Agent 通过 [WebSocket 会话](architecture.md#主从会话) 接收任务和回传结果。

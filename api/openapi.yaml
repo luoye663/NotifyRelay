@@ -18,6 +18,9 @@ paths:
                   data:
                     type: object
                     properties:
+                      agent_wss_inner_tls: { type: boolean }
+                      push_wss_inner_tls: { type: boolean }
+                      master_fingerprint: { type: string }
                       groups: { type: array, items: { $ref: "#/components/schemas/AgentGroup" } }
                       nodes: { type: array, items: { $ref: "#/components/schemas/AgentStatus" } }
     post:
@@ -32,6 +35,7 @@ paths:
               type: object
               required: [action]
               properties:
+                confirm_wss_proxy_access: { type: boolean, writeOnly: true }
                 action: { type: string, enum: [group, delete_group, node, register, disconnect, revoke, delete] }
                 id: { type: string, description: Omit when creating a group or node }
                 group: { $ref: "#/components/schemas/AgentGroup" }
@@ -51,13 +55,13 @@ paths:
                       code: { type: string }
                       expires_at: { type: integer, format: int64, description: Unix milliseconds }
         "422": { $ref: "#/components/responses/Error" }
-  /api/agent/v1/connect:
+  /api/agent/v2/connect:
     get:
       operationId: connectAgent
-      description: WebSocket upgrade using notifyrelay.agent.v1 and binary Protobuf envelopes
-      security: [{ agentToken: [] }]
+      description: WebSocket upgrade using notifyrelay.agent.v2 and binary Protobuf envelopes
+      security: []
       responses:
-        "101": { description: Proceed with HELLO and WELCOME }
+        "101": { description: Exchange HELLO and signed POLICY, establish negotiated TLS, then authenticate using AUTH and WELCOME }
         "401": { description: Invalid handshake headers }
   /api/device/v1/nodes:
     get:
@@ -66,10 +70,13 @@ paths:
       parameters:
         - { name: X-Device-ID, in: header, required: true, schema: { type: string } }
         - { name: X-Timestamp, in: header, required: true, schema: { type: integer, format: int64 } }
+        - { name: X-Directory-Nonce, in: header, required: true, schema: { type: string, minLength: 43, maxLength: 43 } }
         - { name: X-Pairing-Salt, in: header, schema: { type: string } }
       responses:
         "200":
           description: Authorized push nodes for this device, excluding draining nodes
+          headers:
+            X-Directory-Proof: { required: true, schema: { type: string }, description: HMAC-SHA256 over device ID and nonce and original JSON bytes }
           content:
             application/json:
               schema:
@@ -1215,7 +1222,6 @@ paths:
       responses: *pushPostResponses
 components:
   securitySchemes:
-    agentToken: { type: http, scheme: bearer, description: Agent join code or registered token }
     deviceProof: { type: apiKey, in: header, name: Authorization, description: Device followed by a space and the Base64URL HMAC defined in docs/push-protocol.md }
     adminSession:
       type: apiKey
@@ -1476,6 +1482,8 @@ components:
         capacity: { type: integer, minimum: 1, maximum: 512 }
         delivery: { type: boolean }
         push: { type: boolean }
+        agent_wss_inner_tls: { type: [boolean, "null"], description: Null inherits global agent policy }
+        push_wss_inner_tls: { type: [boolean, "null"], description: Null inherits global phone policy }
         draining: { type: boolean }
         proxy: { type: string }
         address: { type: string }
@@ -1485,6 +1493,11 @@ components:
         - $ref: "#/components/schemas/AgentNode"
         - type: object
           properties:
+            effective_agent_wss_inner_tls: { type: boolean }
+            effective_push_wss_inner_tls: { type: boolean }
+            transport: { type: string, enum: [unix, wss] }
+            tls_version: { type: string }
+            cached_channels: { type: integer }
             registered: { type: boolean }
             online: { type: boolean }
             version: { type: string }
@@ -1508,7 +1521,7 @@ components:
         mode: { type: string, enum: [tcp, wss, auto] }
         address: { type: string }
         wss_url: { type: string }
-        inner_tls: { type: boolean, const: true }
+        inner_tls: { type: boolean, description: Verified phone WSS inner TLS policy. TCP always uses TLS }
         max_heartbeat: { type: integer }
         server_spki_sha256: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
     PushPairing:
@@ -1612,6 +1625,9 @@ components:
         min_free_disk_bytes: { type: integer, format: int64, minimum: 1048576 }
         min_free_disk_percent: { type: number, minimum: 1, maximum: 100 }
         timezone: { type: string, maxLength: 128 }
+        agent_wss_inner_tls: { type: boolean, default: true }
+        push_wss_inner_tls: { type: boolean, default: true }
+        confirm_wss_proxy_access: { type: boolean, writeOnly: true }
         push_enabled: { type: boolean, default: false }
         push_tcp_listening: { type: boolean, readOnly: true }
         push_ws_listening: { type: boolean, readOnly: true }

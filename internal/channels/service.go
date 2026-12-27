@@ -21,6 +21,7 @@ import (
 )
 
 var (
+	ErrVersionConflict   = errors.New("channel configuration changed")
 	ErrShortIDTaken      = errors.New("channel short ID already in use")
 	ErrShortIDInvalid    = errors.New("invalid channel short ID")
 	ErrUnpaired          = errors.New("device not paired")

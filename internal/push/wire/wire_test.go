@@ -50,7 +50,7 @@ func TestInteroperability(t *testing.T) {
 		if err != nil || Fingerprint(cert) != v.Pairing.Pin {
 			t.Fatalf("bad certificate vector: %v", err)
 		}
-		err = clientTLS(v.Pairing.Pin).VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}})
+		err = PinnedTLS(v.Pairing.Pin).VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}})
 		if (err == nil) != (encoded == v.Leaf) {
 			t.Fatalf("certificate validity: %v", err)
 		}

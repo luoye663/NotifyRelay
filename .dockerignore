@@ -16,4 +16,5 @@ web/coverage
 
 agent-data
 **/agent.token*
+**/agent.identity*
 **/push.key

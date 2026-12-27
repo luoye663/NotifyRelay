@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -10,17 +13,21 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/luoye663/NotifyRelay/internal/agent/pb"
+	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"google.golang.org/protobuf/proto"
 )
 
-const Path = "/api/agent/v1/connect"
-const protocol = "notifyrelay.agent.v1"
+const Path = "/api/agent/v2/connect"
+const protocol = "notifyrelay.agent.v2"
 const maxFrame = 8 << 20
+const authFrame = 4096
 
 type link struct {
 	context.Context
 	cancel        context.CancelFunc
 	conn          *websocket.Conn
+	secure        *tls.Conn
+	readLimit     uint32
 	control, data chan *pb.Envelope
 	rtt           atomic.Int64
 	mu            sync.Mutex
@@ -29,23 +36,76 @@ type link struct {
 
 func newLink(parent context.Context, conn *websocket.Conn) *link {
 	ctx, cancel := context.WithCancel(parent)
-	conn.SetReadLimit(maxFrame)
-	return &link{Context: ctx, cancel: cancel, conn: conn, control: make(chan *pb.Envelope, 128), data: make(chan *pb.Envelope, 128), streams: map[string]*stream{}}
+	conn.SetReadLimit(authFrame)
+	context.AfterFunc(ctx, func() { conn.CloseNow() })
+	return &link{Context: ctx, readLimit: authFrame, cancel: cancel, conn: conn, control: make(chan *pb.Envelope, 128), data: make(chan *pb.Envelope, 128), streams: map[string]*stream{}}
+}
+
+func (l *link) enableTLS(ctx context.Context, config *tls.Config, server bool) error {
+	stream := wire.WebSocketStream(l.conn)
+	context.AfterFunc(l, func() { stream.Close() })
+	if server {
+		l.secure = tls.Server(stream, config)
+	} else {
+		l.secure = tls.Client(stream, config)
+	}
+	return l.secure.HandshakeContext(ctx)
 }
 
 func (l *link) read(ctx context.Context) (*pb.Envelope, error) {
-	typ, b, e := l.conn.Read(ctx)
-	if e != nil {
-		return nil, e
+	var b []byte
+	if l.secure == nil {
+		typ, raw, err := l.conn.Read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if typ != websocket.MessageBinary {
+			return nil, ErrInput
+		}
+		b = raw
+	} else {
+		// TLS 记录可能被拆分或合并。认证前先限制长度，再分配缓冲区。
+		deadline, _ := ctx.Deadline()
+		if err := l.secure.SetReadDeadline(deadline); err != nil {
+			return nil, err
+		}
+		var header [4]byte
+		if _, err := io.ReadFull(l.secure, header[:]); err != nil {
+			return nil, err
+		}
+		n := binary.BigEndian.Uint32(header[:])
+		if n == 0 || n > l.readLimit {
+			return nil, ErrInput
+		}
+		b = make([]byte, n)
+		if _, err := io.ReadFull(l.secure, b); err != nil {
+			return nil, err
+		}
 	}
 	v := new(pb.Envelope)
-	if typ != websocket.MessageBinary || proto.Unmarshal(b, v) != nil {
+	if proto.Unmarshal(b, v) != nil {
 		return nil, errors.New("invalid agent frame")
 	}
 	return v, nil
 }
 
 func (l *link) write(v *pb.Envelope) error {
+	size := proto.Size(v)
+	if size > maxFrame {
+		return ErrInput
+	}
+	if l.secure != nil {
+		b, err := proto.MarshalOptions{}.MarshalAppend(make([]byte, 4, 4+size), v)
+		if err != nil {
+			return err
+		}
+		binary.BigEndian.PutUint32(b, uint32(len(b)-4))
+		if err = l.secure.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return err
+		}
+		_, err = l.secure.Write(b)
+		return err
+	}
 	ctx, cancel := context.WithTimeout(l, 10*time.Second)
 	defer cancel()
 	b, err := proto.Marshal(v)
@@ -57,7 +117,7 @@ func (l *link) write(v *pb.Envelope) error {
 
 func (l *link) send(v *pb.Envelope) bool {
 	q := l.control
-	if v.Kind == pb.Envelope_DATA || v.Kind == pb.Envelope_CLOSE || v.Kind == pb.Envelope_TASK {
+	if v.Kind == pb.Envelope_DATA || v.Kind == pb.Envelope_CLOSE || v.Kind == pb.Envelope_TASK || v.Kind == pb.Envelope_CHANNEL_CONFIG || v.Kind == pb.Envelope_CHANNEL_INVALIDATE {
 		q = l.data
 	}
 	select {
@@ -82,6 +142,10 @@ func (l *link) send(v *pb.Envelope) bool {
 }
 
 func (l *link) start() {
+	l.readLimit = maxFrame
+	if l.secure == nil {
+		l.conn.SetReadLimit(maxFrame)
+	}
 	go func() {
 		defer l.cancel()
 		for {

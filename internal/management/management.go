@@ -141,6 +141,7 @@ type Dashboard struct {
 }
 
 type Settings struct {
+	AgentWSSInnerTLS    bool   `json:"agent_wss_inner_tls"`
 	PushTransportMode   string `json:"push_transport_mode"`
 	PushWSSURL          string `json:"push_wss_url"`
 	PushWSSInnerTLS     bool   `json:"push_wss_inner_tls"`

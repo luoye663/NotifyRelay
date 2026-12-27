@@ -13,12 +13,12 @@ func (h *Hub) Directory(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	id, ok := h.push.DirectoryChannel(r)
+	id, key, ok := h.push.DirectoryChannel(r)
 	if !ok {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
-	rows, err := h.db.Read.QueryContext(r.Context(), `SELECT n.config,g.name,n.spki FROM agents n JOIN agent_groups g ON n.group_id=g.id JOIN channels c ON c.id=? WHERE n.token_hash IS NOT NULL AND c.archived_at_ms IS NULL AND g.id IN (SELECT value FROM json_each(c.agent_groups)) ORDER BY n.name`, id)
+	rows, err := h.db.Read.QueryContext(r.Context(), `SELECT n.config,g.name,n.spki FROM agents n JOIN agent_groups g ON n.group_id=g.id JOIN channels c ON c.id=? WHERE n.auth_public_key IS NOT NULL AND c.archived_at_ms IS NULL AND g.id IN (SELECT value FROM json_each(c.agent_groups)) ORDER BY n.name`, id)
 	if err != nil {
 		http.Error(w, "unavailable", 503)
 		return
@@ -36,11 +36,12 @@ func (h *Hub) Directory(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		v := n.Routes()
-		item := wire.Node{ID: n.ID, Name: n.Name, Group: group, GroupID: n.GroupID, Priority: n.Priority, Mode: v.Mode, Address: v.Address, WSSURL: v.WSSURL, InnerTLS: true, MaxHeartbeat: v.MaxHeartbeat, ServerSPKI: pin}
+		item := wire.Node{ID: n.ID, Name: n.Name, Group: group, GroupID: n.GroupID, Priority: n.Priority, Mode: v.Mode, Address: v.Address, WSSURL: v.WSSURL, MaxHeartbeat: v.MaxHeartbeat, ServerSPKI: pin}
 		if !v.WS() {
 			item.MaxHeartbeat = 1200
 		}
 		h.mu.Lock()
+		item.InnerTLS = n.phoneTLS(h.pushInner)
 		if p := h.peers[n.ID]; p != nil {
 			item.Online = h.pushEnabled && p.pushReady && p.Err() == nil
 			item.RTT = p.rtt.Load()
@@ -53,5 +54,11 @@ func (h *Hub) Directory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"nodes": result})
+	body, err := json.Marshal(map[string]any{"nodes": result})
+	if err != nil {
+		http.Error(w, "unavailable", 503)
+		return
+	}
+	w.Header().Set("X-Directory-Proof", wire.DirectoryProof(key, r.Header.Get("X-Device-ID"), r.Header.Get("X-Directory-Nonce"), body))
+	w.Write(body)
 }

@@ -2,7 +2,7 @@
 // versions:
 // 	protoc-gen-go v1.36.8
 // 	protoc        v6.32.1
-// source: api/agent/v1/agent.proto
+// source: api/agent/v2/agent.proto
 
 package pb
 
@@ -24,20 +24,27 @@ const (
 type Envelope_Kind int32
 
 const (
-	Envelope_UNKNOWN    Envelope_Kind = 0
-	Envelope_HELLO      Envelope_Kind = 1
-	Envelope_WELCOME    Envelope_Kind = 2
-	Envelope_CONFIG     Envelope_Kind = 3
-	Envelope_CONFIG_ACK Envelope_Kind = 4
-	Envelope_TASK       Envelope_Kind = 5
-	Envelope_TASK_ACK   Envelope_Kind = 6
-	Envelope_RESULT     Envelope_Kind = 7
-	Envelope_RESULT_ACK Envelope_Kind = 8
-	Envelope_OPEN       Envelope_Kind = 9
-	Envelope_DATA       Envelope_Kind = 10
-	Envelope_CLOSE      Envelope_Kind = 11
-	Envelope_DRAIN      Envelope_Kind = 12
-	Envelope_DISCONNECT Envelope_Kind = 13
+	Envelope_UNKNOWN               Envelope_Kind = 0
+	Envelope_HELLO                 Envelope_Kind = 1
+	Envelope_WELCOME               Envelope_Kind = 2
+	Envelope_CONFIG                Envelope_Kind = 3
+	Envelope_CONFIG_ACK            Envelope_Kind = 4
+	Envelope_TASK                  Envelope_Kind = 5
+	Envelope_TASK_ACK              Envelope_Kind = 6
+	Envelope_RESULT                Envelope_Kind = 7
+	Envelope_RESULT_ACK            Envelope_Kind = 8
+	Envelope_OPEN                  Envelope_Kind = 9
+	Envelope_DATA                  Envelope_Kind = 10
+	Envelope_CLOSE                 Envelope_Kind = 11
+	Envelope_DRAIN                 Envelope_Kind = 12
+	Envelope_DISCONNECT            Envelope_Kind = 13
+	Envelope_POLICY                Envelope_Kind = 14
+	Envelope_AUTH                  Envelope_Kind = 15
+	Envelope_CHANNEL_CONFIG        Envelope_Kind = 16
+	Envelope_CHANNEL_CONFIG_ACK    Envelope_Kind = 17
+	Envelope_CHANNEL_INVALIDATE    Envelope_Kind = 18
+	Envelope_CHANNEL_CONFIG_MISS   Envelope_Kind = 19
+	Envelope_CHANNEL_CONFIG_REJECT Envelope_Kind = 20 // Id 为无法补发配置的租约令牌
 )
 
 // Enum value maps for Envelope_Kind.
@@ -57,22 +64,36 @@ var (
 		11: "CLOSE",
 		12: "DRAIN",
 		13: "DISCONNECT",
+		14: "POLICY",
+		15: "AUTH",
+		16: "CHANNEL_CONFIG",
+		17: "CHANNEL_CONFIG_ACK",
+		18: "CHANNEL_INVALIDATE",
+		19: "CHANNEL_CONFIG_MISS",
+		20: "CHANNEL_CONFIG_REJECT",
 	}
 	Envelope_Kind_value = map[string]int32{
-		"UNKNOWN":    0,
-		"HELLO":      1,
-		"WELCOME":    2,
-		"CONFIG":     3,
-		"CONFIG_ACK": 4,
-		"TASK":       5,
-		"TASK_ACK":   6,
-		"RESULT":     7,
-		"RESULT_ACK": 8,
-		"OPEN":       9,
-		"DATA":       10,
-		"CLOSE":      11,
-		"DRAIN":      12,
-		"DISCONNECT": 13,
+		"UNKNOWN":               0,
+		"HELLO":                 1,
+		"WELCOME":               2,
+		"CONFIG":                3,
+		"CONFIG_ACK":            4,
+		"TASK":                  5,
+		"TASK_ACK":              6,
+		"RESULT":                7,
+		"RESULT_ACK":            8,
+		"OPEN":                  9,
+		"DATA":                  10,
+		"CLOSE":                 11,
+		"DRAIN":                 12,
+		"DISCONNECT":            13,
+		"POLICY":                14,
+		"AUTH":                  15,
+		"CHANNEL_CONFIG":        16,
+		"CHANNEL_CONFIG_ACK":    17,
+		"CHANNEL_INVALIDATE":    18,
+		"CHANNEL_CONFIG_MISS":   19,
+		"CHANNEL_CONFIG_REJECT": 20,
 	}
 )
 
@@ -87,11 +108,11 @@ func (x Envelope_Kind) String() string {
 }
 
 func (Envelope_Kind) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_agent_v1_agent_proto_enumTypes[0].Descriptor()
+	return file_api_agent_v2_agent_proto_enumTypes[0].Descriptor()
 }
 
 func (Envelope_Kind) Type() protoreflect.EnumType {
-	return &file_api_agent_v1_agent_proto_enumTypes[0]
+	return &file_api_agent_v2_agent_proto_enumTypes[0]
 }
 
 func (x Envelope_Kind) Number() protoreflect.EnumNumber {
@@ -100,17 +121,185 @@ func (x Envelope_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Envelope_Kind.Descriptor instead.
 func (Envelope_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_api_agent_v1_agent_proto_rawDescGZIP(), []int{0, 0}
+	return file_api_agent_v2_agent_proto_rawDescGZIP(), []int{2, 0}
 }
 
-// 每条二进制 WebSocket 消息承载一个 Envelope。流 ID 只在当前节点连接中有效。
+// 协商帧使用独立 WebSocket 二进制消息。开启内层 TLS 后用大端 uint32 标记 Envelope 长度。
+type Policy struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClientNonce   []byte                 `protobuf:"bytes,2,opt,name=client_nonce,json=clientNonce,proto3" json:"client_nonce,omitempty"`
+	ServerNonce   []byte                 `protobuf:"bytes,3,opt,name=server_nonce,json=serverNonce,proto3" json:"server_nonce,omitempty"`
+	InnerTls      bool                   `protobuf:"varint,4,opt,name=inner_tls,json=innerTls,proto3" json:"inner_tls,omitempty"`
+	ServerSpki    string                 `protobuf:"bytes,5,opt,name=server_spki,json=serverSpki,proto3" json:"server_spki,omitempty"`
+	Local         bool                   `protobuf:"varint,6,opt,name=local,proto3" json:"local,omitempty"`
+	Enroll        bool                   `protobuf:"varint,7,opt,name=enroll,proto3" json:"enroll,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Policy) Reset() {
+	*x = Policy{}
+	mi := &file_api_agent_v2_agent_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Policy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Policy) ProtoMessage() {}
+
+func (x *Policy) ProtoReflect() protoreflect.Message {
+	mi := &file_api_agent_v2_agent_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Policy.ProtoReflect.Descriptor instead.
+func (*Policy) Descriptor() ([]byte, []int) {
+	return file_api_agent_v2_agent_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *Policy) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *Policy) GetClientNonce() []byte {
+	if x != nil {
+		return x.ClientNonce
+	}
+	return nil
+}
+
+func (x *Policy) GetServerNonce() []byte {
+	if x != nil {
+		return x.ServerNonce
+	}
+	return nil
+}
+
+func (x *Policy) GetInnerTls() bool {
+	if x != nil {
+		return x.InnerTls
+	}
+	return false
+}
+
+func (x *Policy) GetServerSpki() string {
+	if x != nil {
+		return x.ServerSpki
+	}
+	return ""
+}
+
+func (x *Policy) GetLocal() bool {
+	if x != nil {
+		return x.Local
+	}
+	return false
+}
+
+func (x *Policy) GetEnroll() bool {
+	if x != nil {
+		return x.Enroll
+	}
+	return false
+}
+
+type ChannelConfig struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ChannelId     string                 `protobuf:"bytes,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	Version       int64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	Provider      string                 `protobuf:"bytes,3,opt,name=provider,proto3" json:"provider,omitempty"`
+	Config        []byte                 `protobuf:"bytes,4,opt,name=config,proto3" json:"config,omitempty"`
+	Secrets       map[string]string      `protobuf:"bytes,5,rep,name=secrets,proto3" json:"secrets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChannelConfig) Reset() {
+	*x = ChannelConfig{}
+	mi := &file_api_agent_v2_agent_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChannelConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChannelConfig) ProtoMessage() {}
+
+func (x *ChannelConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_api_agent_v2_agent_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChannelConfig.ProtoReflect.Descriptor instead.
+func (*ChannelConfig) Descriptor() ([]byte, []int) {
+	return file_api_agent_v2_agent_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ChannelConfig) GetChannelId() string {
+	if x != nil {
+		return x.ChannelId
+	}
+	return ""
+}
+
+func (x *ChannelConfig) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *ChannelConfig) GetProvider() string {
+	if x != nil {
+		return x.Provider
+	}
+	return ""
+}
+
+func (x *ChannelConfig) GetConfig() []byte {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+func (x *ChannelConfig) GetSecrets() map[string]string {
+	if x != nil {
+		return x.Secrets
+	}
+	return nil
+}
+
 type Envelope struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          Envelope_Kind          `protobuf:"varint,1,opt,name=kind,proto3,enum=notifyrelay.agent.v1.Envelope_Kind" json:"kind,omitempty"`
+	Kind          Envelope_Kind          `protobuf:"varint,1,opt,name=kind,proto3,enum=notifyrelay.agent.v2.Envelope_Kind" json:"kind,omitempty"`
 	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	Version       string                 `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
 	Spki          string                 `protobuf:"bytes,4,opt,name=spki,proto3" json:"spki,omitempty"`
-	Token         string                 `protobuf:"bytes,5,opt,name=token,proto3" json:"token,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
 	Task          *Task                  `protobuf:"bytes,6,opt,name=task,proto3" json:"task,omitempty"`
 	Result        *Result                `protobuf:"bytes,7,opt,name=result,proto3" json:"result,omitempty"`
 	Data          []byte                 `protobuf:"bytes,8,opt,name=data,proto3" json:"data,omitempty"`
@@ -118,13 +307,17 @@ type Envelope struct {
 	TlsVersion    string                 `protobuf:"bytes,10,opt,name=tls_version,json=tlsVersion,proto3" json:"tls_version,omitempty"`
 	Error         string                 `protobuf:"bytes,11,opt,name=error,proto3" json:"error,omitempty"`
 	PushEnabled   bool                   `protobuf:"varint,12,opt,name=push_enabled,json=pushEnabled,proto3" json:"push_enabled,omitempty"`
+	InnerTls      bool                   `protobuf:"varint,13,opt,name=inner_tls,json=innerTls,proto3" json:"inner_tls,omitempty"`
+	JoinProof     []byte                 `protobuf:"bytes,14,opt,name=join_proof,json=joinProof,proto3" json:"join_proof,omitempty"`
+	Channel       *ChannelConfig         `protobuf:"bytes,15,opt,name=channel,proto3" json:"channel,omitempty"`
+	Generation    uint64                 `protobuf:"varint,16,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Envelope) Reset() {
 	*x = Envelope{}
-	mi := &file_api_agent_v1_agent_proto_msgTypes[0]
+	mi := &file_api_agent_v2_agent_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -136,7 +329,7 @@ func (x *Envelope) String() string {
 func (*Envelope) ProtoMessage() {}
 
 func (x *Envelope) ProtoReflect() protoreflect.Message {
-	mi := &file_api_agent_v1_agent_proto_msgTypes[0]
+	mi := &file_api_agent_v2_agent_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -149,7 +342,7 @@ func (x *Envelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Envelope.ProtoReflect.Descriptor instead.
 func (*Envelope) Descriptor() ([]byte, []int) {
-	return file_api_agent_v1_agent_proto_rawDescGZIP(), []int{0}
+	return file_api_agent_v2_agent_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Envelope) GetKind() Envelope_Kind {
@@ -180,11 +373,11 @@ func (x *Envelope) GetSpki() string {
 	return ""
 }
 
-func (x *Envelope) GetToken() string {
+func (x *Envelope) GetSignature() []byte {
 	if x != nil {
-		return x.Token
+		return x.Signature
 	}
-	return ""
+	return nil
 }
 
 func (x *Envelope) GetTask() *Task {
@@ -236,12 +429,39 @@ func (x *Envelope) GetPushEnabled() bool {
 	return false
 }
 
+func (x *Envelope) GetInnerTls() bool {
+	if x != nil {
+		return x.InnerTls
+	}
+	return false
+}
+
+func (x *Envelope) GetJoinProof() []byte {
+	if x != nil {
+		return x.JoinProof
+	}
+	return nil
+}
+
+func (x *Envelope) GetChannel() *ChannelConfig {
+	if x != nil {
+		return x.Channel
+	}
+	return nil
+}
+
+func (x *Envelope) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
 type Task struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	DeliveryId     string                 `protobuf:"bytes,1,opt,name=delivery_id,json=deliveryId,proto3" json:"delivery_id,omitempty"`
-	Provider       string                 `protobuf:"bytes,2,opt,name=provider,proto3" json:"provider,omitempty"`
-	Config         []byte                 `protobuf:"bytes,3,opt,name=config,proto3" json:"config,omitempty"`
-	Secrets        map[string]string      `protobuf:"bytes,4,rep,name=secrets,proto3" json:"secrets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ChannelId      string                 `protobuf:"bytes,2,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	ConfigVersion  int64                  `protobuf:"varint,3,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
 	Payload        []byte                 `protobuf:"bytes,5,opt,name=payload,proto3" json:"payload,omitempty"`
 	TimeoutMs      int64                  `protobuf:"varint,6,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
 	DeadlineMs     int64                  `protobuf:"varint,7,opt,name=deadline_ms,json=deadlineMs,proto3" json:"deadline_ms,omitempty"`
@@ -253,7 +473,7 @@ type Task struct {
 
 func (x *Task) Reset() {
 	*x = Task{}
-	mi := &file_api_agent_v1_agent_proto_msgTypes[1]
+	mi := &file_api_agent_v2_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -265,7 +485,7 @@ func (x *Task) String() string {
 func (*Task) ProtoMessage() {}
 
 func (x *Task) ProtoReflect() protoreflect.Message {
-	mi := &file_api_agent_v1_agent_proto_msgTypes[1]
+	mi := &file_api_agent_v2_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -278,7 +498,7 @@ func (x *Task) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Task.ProtoReflect.Descriptor instead.
 func (*Task) Descriptor() ([]byte, []int) {
-	return file_api_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+	return file_api_agent_v2_agent_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Task) GetDeliveryId() string {
@@ -288,25 +508,18 @@ func (x *Task) GetDeliveryId() string {
 	return ""
 }
 
-func (x *Task) GetProvider() string {
+func (x *Task) GetChannelId() string {
 	if x != nil {
-		return x.Provider
+		return x.ChannelId
 	}
 	return ""
 }
 
-func (x *Task) GetConfig() []byte {
+func (x *Task) GetConfigVersion() int64 {
 	if x != nil {
-		return x.Config
+		return x.ConfigVersion
 	}
-	return nil
-}
-
-func (x *Task) GetSecrets() map[string]string {
-	if x != nil {
-		return x.Secrets
-	}
-	return nil
+	return 0
 }
 
 func (x *Task) GetPayload() []byte {
@@ -361,7 +574,7 @@ type Result struct {
 
 func (x *Result) Reset() {
 	*x = Result{}
-	mi := &file_api_agent_v1_agent_proto_msgTypes[2]
+	mi := &file_api_agent_v2_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -373,7 +586,7 @@ func (x *Result) String() string {
 func (*Result) ProtoMessage() {}
 
 func (x *Result) ProtoReflect() protoreflect.Message {
-	mi := &file_api_agent_v1_agent_proto_msgTypes[2]
+	mi := &file_api_agent_v2_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -386,7 +599,7 @@ func (x *Result) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Result.ProtoReflect.Descriptor instead.
 func (*Result) Descriptor() ([]byte, []int) {
-	return file_api_agent_v1_agent_proto_rawDescGZIP(), []int{2}
+	return file_api_agent_v2_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Result) GetSuccess() bool {
@@ -452,26 +665,52 @@ func (x *Result) GetDurationMs() int64 {
 	return 0
 }
 
-var File_api_agent_v1_agent_proto protoreflect.FileDescriptor
+var File_api_agent_v2_agent_proto protoreflect.FileDescriptor
 
-const file_api_agent_v1_agent_proto_rawDesc = "" +
+const file_api_agent_v2_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x18api/agent/v1/agent.proto\x12\x14notifyrelay.agent.v1\"\xc1\x04\n" +
+	"\x18api/agent/v2/agent.proto\x12\x14notifyrelay.agent.v2\"\xd3\x01\n" +
+	"\x06Policy\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12!\n" +
+	"\fclient_nonce\x18\x02 \x01(\fR\vclientNonce\x12!\n" +
+	"\fserver_nonce\x18\x03 \x01(\fR\vserverNonce\x12\x1b\n" +
+	"\tinner_tls\x18\x04 \x01(\bR\binnerTls\x12\x1f\n" +
+	"\vserver_spki\x18\x05 \x01(\tR\n" +
+	"serverSpki\x12\x14\n" +
+	"\x05local\x18\x06 \x01(\bR\x05local\x12\x16\n" +
+	"\x06enroll\x18\a \x01(\bR\x06enroll\"\x84\x02\n" +
+	"\rChannelConfig\x12\x1d\n" +
+	"\n" +
+	"channel_id\x18\x01 \x01(\tR\tchannelId\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x03R\aversion\x12\x1a\n" +
+	"\bprovider\x18\x03 \x01(\tR\bprovider\x12\x16\n" +
+	"\x06config\x18\x04 \x01(\fR\x06config\x12J\n" +
+	"\asecrets\x18\x05 \x03(\v20.notifyrelay.agent.v2.ChannelConfig.SecretsEntryR\asecrets\x1a:\n" +
+	"\fSecretsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf2\x06\n" +
 	"\bEnvelope\x127\n" +
-	"\x04kind\x18\x01 \x01(\x0e2#.notifyrelay.agent.v1.Envelope.KindR\x04kind\x12\x0e\n" +
+	"\x04kind\x18\x01 \x01(\x0e2#.notifyrelay.agent.v2.Envelope.KindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x12\n" +
-	"\x04spki\x18\x04 \x01(\tR\x04spki\x12\x14\n" +
-	"\x05token\x18\x05 \x01(\tR\x05token\x12.\n" +
-	"\x04task\x18\x06 \x01(\v2\x1a.notifyrelay.agent.v1.TaskR\x04task\x124\n" +
-	"\x06result\x18\a \x01(\v2\x1c.notifyrelay.agent.v1.ResultR\x06result\x12\x12\n" +
+	"\x04spki\x18\x04 \x01(\tR\x04spki\x12\x1c\n" +
+	"\tsignature\x18\x05 \x01(\fR\tsignature\x12.\n" +
+	"\x04task\x18\x06 \x01(\v2\x1a.notifyrelay.agent.v2.TaskR\x04task\x124\n" +
+	"\x06result\x18\a \x01(\v2\x1c.notifyrelay.agent.v2.ResultR\x06result\x12\x12\n" +
 	"\x04data\x18\b \x01(\fR\x04data\x12\x1c\n" +
 	"\ttransport\x18\t \x01(\tR\ttransport\x12\x1f\n" +
 	"\vtls_version\x18\n" +
 	" \x01(\tR\n" +
 	"tlsVersion\x12\x14\n" +
 	"\x05error\x18\v \x01(\tR\x05error\x12!\n" +
-	"\fpush_enabled\x18\f \x01(\bR\vpushEnabled\"\xb5\x01\n" +
+	"\fpush_enabled\x18\f \x01(\bR\vpushEnabled\x12\x1b\n" +
+	"\tinner_tls\x18\r \x01(\bR\binnerTls\x12\x1d\n" +
+	"\n" +
+	"join_proof\x18\x0e \x01(\fR\tjoinProof\x12=\n" +
+	"\achannel\x18\x0f \x01(\v2#.notifyrelay.agent.v2.ChannelConfigR\achannel\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x10 \x01(\x04R\n" +
+	"generation\"\xc3\x02\n" +
 	"\x04Kind\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\t\n" +
 	"\x05HELLO\x10\x01\x12\v\n" +
@@ -492,23 +731,28 @@ const file_api_agent_v1_agent_proto_rawDesc = "" +
 	"\x05CLOSE\x10\v\x12\t\n" +
 	"\x05DRAIN\x10\f\x12\x0e\n" +
 	"\n" +
-	"DISCONNECT\x10\r\"\xf3\x02\n" +
+	"DISCONNECT\x10\r\x12\n" +
+	"\n" +
+	"\x06POLICY\x10\x0e\x12\b\n" +
+	"\x04AUTH\x10\x0f\x12\x12\n" +
+	"\x0eCHANNEL_CONFIG\x10\x10\x12\x16\n" +
+	"\x12CHANNEL_CONFIG_ACK\x10\x11\x12\x16\n" +
+	"\x12CHANNEL_INVALIDATE\x10\x12\x12\x17\n" +
+	"\x13CHANNEL_CONFIG_MISS\x10\x13\x12\x19\n" +
+	"\x15CHANNEL_CONFIG_REJECT\x10\x14\"\x86\x02\n" +
 	"\x04Task\x12\x1f\n" +
 	"\vdelivery_id\x18\x01 \x01(\tR\n" +
-	"deliveryId\x12\x1a\n" +
-	"\bprovider\x18\x02 \x01(\tR\bprovider\x12\x16\n" +
-	"\x06config\x18\x03 \x01(\fR\x06config\x12A\n" +
-	"\asecrets\x18\x04 \x03(\v2'.notifyrelay.agent.v1.Task.SecretsEntryR\asecrets\x12\x18\n" +
+	"deliveryId\x12\x1d\n" +
+	"\n" +
+	"channel_id\x18\x02 \x01(\tR\tchannelId\x12%\n" +
+	"\x0econfig_version\x18\x03 \x01(\x03R\rconfigVersion\x12\x18\n" +
 	"\apayload\x18\x05 \x01(\fR\apayload\x12\x1d\n" +
 	"\n" +
 	"timeout_ms\x18\x06 \x01(\x03R\ttimeoutMs\x12\x1f\n" +
 	"\vdeadline_ms\x18\a \x01(\x03R\n" +
 	"deadlineMs\x12\x14\n" +
 	"\x05proxy\x18\b \x01(\tR\x05proxy\x12'\n" +
-	"\x0fprivate_targets\x18\t \x01(\bR\x0eprivateTargets\x1a:\n" +
-	"\fSecretsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x82\x02\n" +
+	"\x0fprivate_targets\x18\t \x01(\bR\x0eprivateTargets\"\x82\x02\n" +
 	"\x06Result\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x1c\n" +
 	"\tretryable\x18\x02 \x01(\bR\tretryable\x12$\n" +
@@ -523,59 +767,62 @@ const file_api_agent_v1_agent_proto_rawDesc = "" +
 	"durationMsB3Z1github.com/luoye663/NotifyRelay/internal/agent/pbb\x06proto3"
 
 var (
-	file_api_agent_v1_agent_proto_rawDescOnce sync.Once
-	file_api_agent_v1_agent_proto_rawDescData []byte
+	file_api_agent_v2_agent_proto_rawDescOnce sync.Once
+	file_api_agent_v2_agent_proto_rawDescData []byte
 )
 
-func file_api_agent_v1_agent_proto_rawDescGZIP() []byte {
-	file_api_agent_v1_agent_proto_rawDescOnce.Do(func() {
-		file_api_agent_v1_agent_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_api_agent_v1_agent_proto_rawDesc), len(file_api_agent_v1_agent_proto_rawDesc)))
+func file_api_agent_v2_agent_proto_rawDescGZIP() []byte {
+	file_api_agent_v2_agent_proto_rawDescOnce.Do(func() {
+		file_api_agent_v2_agent_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_api_agent_v2_agent_proto_rawDesc), len(file_api_agent_v2_agent_proto_rawDesc)))
 	})
-	return file_api_agent_v1_agent_proto_rawDescData
+	return file_api_agent_v2_agent_proto_rawDescData
 }
 
-var file_api_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
-var file_api_agent_v1_agent_proto_goTypes = []any{
-	(Envelope_Kind)(0), // 0: notifyrelay.agent.v1.Envelope.Kind
-	(*Envelope)(nil),   // 1: notifyrelay.agent.v1.Envelope
-	(*Task)(nil),       // 2: notifyrelay.agent.v1.Task
-	(*Result)(nil),     // 3: notifyrelay.agent.v1.Result
-	nil,                // 4: notifyrelay.agent.v1.Task.SecretsEntry
+var file_api_agent_v2_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_api_agent_v2_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_api_agent_v2_agent_proto_goTypes = []any{
+	(Envelope_Kind)(0),    // 0: notifyrelay.agent.v2.Envelope.Kind
+	(*Policy)(nil),        // 1: notifyrelay.agent.v2.Policy
+	(*ChannelConfig)(nil), // 2: notifyrelay.agent.v2.ChannelConfig
+	(*Envelope)(nil),      // 3: notifyrelay.agent.v2.Envelope
+	(*Task)(nil),          // 4: notifyrelay.agent.v2.Task
+	(*Result)(nil),        // 5: notifyrelay.agent.v2.Result
+	nil,                   // 6: notifyrelay.agent.v2.ChannelConfig.SecretsEntry
 }
-var file_api_agent_v1_agent_proto_depIdxs = []int32{
-	0, // 0: notifyrelay.agent.v1.Envelope.kind:type_name -> notifyrelay.agent.v1.Envelope.Kind
-	2, // 1: notifyrelay.agent.v1.Envelope.task:type_name -> notifyrelay.agent.v1.Task
-	3, // 2: notifyrelay.agent.v1.Envelope.result:type_name -> notifyrelay.agent.v1.Result
-	4, // 3: notifyrelay.agent.v1.Task.secrets:type_name -> notifyrelay.agent.v1.Task.SecretsEntry
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+var file_api_agent_v2_agent_proto_depIdxs = []int32{
+	6, // 0: notifyrelay.agent.v2.ChannelConfig.secrets:type_name -> notifyrelay.agent.v2.ChannelConfig.SecretsEntry
+	0, // 1: notifyrelay.agent.v2.Envelope.kind:type_name -> notifyrelay.agent.v2.Envelope.Kind
+	4, // 2: notifyrelay.agent.v2.Envelope.task:type_name -> notifyrelay.agent.v2.Task
+	5, // 3: notifyrelay.agent.v2.Envelope.result:type_name -> notifyrelay.agent.v2.Result
+	2, // 4: notifyrelay.agent.v2.Envelope.channel:type_name -> notifyrelay.agent.v2.ChannelConfig
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
-func init() { file_api_agent_v1_agent_proto_init() }
-func file_api_agent_v1_agent_proto_init() {
-	if File_api_agent_v1_agent_proto != nil {
+func init() { file_api_agent_v2_agent_proto_init() }
+func file_api_agent_v2_agent_proto_init() {
+	if File_api_agent_v2_agent_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_agent_v1_agent_proto_rawDesc), len(file_api_agent_v1_agent_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_agent_v2_agent_proto_rawDesc), len(file_api_agent_v2_agent_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
-		GoTypes:           file_api_agent_v1_agent_proto_goTypes,
-		DependencyIndexes: file_api_agent_v1_agent_proto_depIdxs,
-		EnumInfos:         file_api_agent_v1_agent_proto_enumTypes,
-		MessageInfos:      file_api_agent_v1_agent_proto_msgTypes,
+		GoTypes:           file_api_agent_v2_agent_proto_goTypes,
+		DependencyIndexes: file_api_agent_v2_agent_proto_depIdxs,
+		EnumInfos:         file_api_agent_v2_agent_proto_enumTypes,
+		MessageInfos:      file_api_agent_v2_agent_proto_msgTypes,
 	}.Build()
-	File_api_agent_v1_agent_proto = out.File
-	file_api_agent_v1_agent_proto_goTypes = nil
-	file_api_agent_v1_agent_proto_depIdxs = nil
+	File_api_agent_v2_agent_proto = out.File
+	file_api_agent_v2_agent_proto_goTypes = nil
+	file_api_agent_v2_agent_proto_depIdxs = nil
 }
