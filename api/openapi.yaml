@@ -55,6 +55,40 @@ paths:
                       code: { type: string }
                       expires_at: { type: integer, format: int64, description: Unix milliseconds }
         "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/agents/performance:
+    get:
+      operationId: agentPerformance
+      security: [{ adminSession: [] }]
+      parameters:
+        - { name: channel_id, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Current scheduling decision and recent successful platform timings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      channel_id: { type: string }
+                      group_id: { type: string }
+                      strategy: { type: string, enum: [capacity, latency] }
+                      reason: { type: string, enum: [capacity, latency, only, cold, close, offline, busy] }
+                      selected: { type: string }
+                      nodes:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id: { type: string }
+                            name: { type: string }
+                            samples: { type: integer }
+                            provider_ms: { type: [number, "null"] }
+                            rtt_ms: { type: [integer, "null"] }
+                            estimated_ms: { type: [number, "null"] }
+        "422": { $ref: "#/components/responses/Error" }
   /api/agent/v3/connect:
     get:
       operationId: connectAgent
@@ -1470,6 +1504,7 @@ components:
         id: { type: string }
         name: { type: string }
         proxy: { type: string, description: "Empty for inheritance, direct to bypass, or an HTTP(S) proxy URL" }
+        strategy: { type: string, enum: [capacity, latency], default: capacity }
         backlog: { type: integer, readOnly: true }
     AgentNode:
       type: object

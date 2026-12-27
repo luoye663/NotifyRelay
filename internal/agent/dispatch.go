@@ -66,6 +66,7 @@ func (h *Hub) SyncChannels(channels []queue.Channel) {
 		next[ch.ID] = ch
 	}
 	h.mu.Lock()
+	h.clearChangedChannels(next)
 	h.channels = next
 	peers := make(map[*peer]string, len(h.peers))
 	for _, p := range h.peers {

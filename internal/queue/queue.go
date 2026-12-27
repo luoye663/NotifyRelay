@@ -39,7 +39,7 @@ type Slot interface {
 	ID() string
 	Release()
 	Send(context.Context, Channel, ClaimedDelivery) (providers.SendResult, int64, bool)
-	Commit(string)
+	Commit(Completion)
 }
 type Dispatcher interface {
 	SyncChannels([]Channel)
@@ -910,7 +910,7 @@ func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion
 func (r *runtime) completed(out sendOutcome, completion Completion) {
 	item, result, now := out.item, out.result, out.finished
 	if item.slot != nil {
-		item.slot.Commit(item.LeaseToken)
+		item.slot.Commit(completion)
 	}
 	faultinject.Point("complete")
 	if r.manager.metrics != nil {

@@ -132,3 +132,65 @@ it("enables a single embedded node without agent enrollment", async () => {
     ),
   );
 });
+
+it("loads performance only on request and edits group strategy", async () => {
+  vi.spyOn(channelAPI, "list").mockResolvedValue([
+    {
+      id: "tg",
+      name: "告警通道",
+      provider_type: "telegram",
+      agent_groups: ["default"],
+    },
+  ] as Awaited<ReturnType<typeof channelAPI.list>>);
+  vi.spyOn(agentAPI, "list").mockResolvedValue({
+    groups: [
+      { id: "default", name: "默认组", proxy: "", strategy: "capacity" },
+    ],
+    nodes: [],
+  });
+  const performance = vi
+    .spyOn(agentAPI, "performance")
+    .mockResolvedValue({
+      channel_id: "tg",
+      group_id: "default",
+      strategy: "capacity",
+      reason: "capacity",
+      selected: "a",
+      nodes: [
+        {
+          id: "a",
+          name: "香港",
+          provider_ms: 65,
+          rtt_ms: 30,
+          estimated_ms: 95,
+          samples: 10,
+        },
+      ],
+    });
+  const change = vi
+    .spyOn(agentAPI, "change")
+    .mockResolvedValue({ id: "default" });
+  render(
+    <ConfirmProvider>
+      <AgentsPage />
+    </ConfirmProvider>,
+  );
+  fireEvent.click(await screen.findByText("1 个关联通道"));
+  expect(performance).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("节点性能"));
+  expect(await screen.findByText("95 ms")).toBeTruthy();
+  expect(screen.getByText("当前首选")).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  fireEvent.click(screen.getByText("编辑组"));
+  fireEvent.change(screen.getByRole("combobox", { name: /调度策略/ }), {
+    target: { value: "latency" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(change).toHaveBeenCalledWith(
+      "group",
+      "default",
+      expect.objectContaining({ strategy: "latency" }),
+    ),
+  );
+});

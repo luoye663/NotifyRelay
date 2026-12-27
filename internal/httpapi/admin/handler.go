@@ -108,6 +108,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Use(h.requireSession)
 		if h.agents != nil {
 			r.Get("/agents", h.listAgents)
+			r.Get("/agents/performance", h.agentPerformance)
 		}
 		r.Get("/auth/me", h.me)
 		r.Get("/auth/sessions", h.sessions)

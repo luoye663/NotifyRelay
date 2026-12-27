@@ -5,6 +5,7 @@ export interface AgentGroup {
   name: string;
   proxy: string;
   backlog?: number;
+  strategy?: "capacity" | "latency";
 }
 export interface Agent extends AgentGroup {
   node_type?: "embedded" | "standalone";
@@ -50,6 +51,11 @@ export interface Fleet {
 export const agentAPI = {
   list: (signal?: AbortSignal) =>
     apiRequest<Fleet>("/agents", { silent: true, signal }),
+  performance: (channel: string, signal?: AbortSignal) =>
+    apiRequest<AgentPerformance>(
+      `/agents/performance?channel_id=${encodeURIComponent(channel)}`,
+      { silent: true, signal },
+    ),
   change: (
     action: string,
     id: string,
@@ -66,3 +72,20 @@ export const agentAPI = {
       }),
     }),
 };
+
+export interface AgentPerformance {
+  channel_id: string;
+  group_id: string;
+  strategy: "capacity" | "latency";
+  selected?: string;
+  reason:
+    "capacity" | "latency" | "cold" | "close" | "only" | "busy" | "offline";
+  nodes: {
+    id: string;
+    name: string;
+    provider_ms: number | null;
+    rtt_ms: number | null;
+    estimated_ms: number | null;
+    samples: number;
+  }[];
+}

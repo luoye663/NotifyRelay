@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
+import { PerformanceDialog } from "./agent-performance";
 import { useConfirm } from "@/contexts/confirm";
 
 const empty: Agent = {
@@ -79,6 +80,7 @@ export function AgentsPage() {
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [error, setError] = React.useState("");
   const [draft, setDraft] = React.useState<Agent | AgentGroup>();
+  const [performance, setPerformance] = React.useState<Channel>();
   const [busy, setBusy] = React.useState(false);
   const [join, setJoin] = React.useState<{ code: string; until: number }>();
   const confirm = useConfirm();
@@ -178,6 +180,7 @@ export function AgentsPage() {
       setBusy(false);
     }
   };
+  const group = draft && !("priority" in draft) ? draft : undefined;
   const node = draft && "priority" in draft ? draft : undefined;
   const embedded = node?.node_type === "embedded";
   const local = data.nodes.find((n) => n.node_type === "embedded");
@@ -265,6 +268,7 @@ export function AgentsPage() {
                   {g.name}
                 </CardTitle>
                 <div className="text-xs leading-relaxed text-muted-foreground">
+                  {g.strategy === "latency" ? "延迟优先" : "容量优先"} ·{" "}
                   {nodes.length} 个节点 · {g.backlog} 条积压 ·{" "}
                   {g.proxy === "direct"
                     ? "直连"
@@ -277,9 +281,26 @@ export function AgentsPage() {
                     <summary className="cursor-pointer">
                       {related.length} 个关联通道
                     </summary>
-                    <p className="mt-1 wrap-anywhere">
-                      {related.map((c) => c.name).join("、")}
-                    </p>
+                    <ul className="mt-2 space-y-1">
+                      {related.map((c) => (
+                        <li
+                          key={c.id}
+                          className="flex flex-wrap items-center gap-x-3"
+                        >
+                          <span className="wrap-anywhere">{c.name}</span>
+                          {c.provider_type !== "notifyrelay" && (
+                            <Button
+                              variant="link"
+                              size="sm"
+                              className="px-0 text-xs"
+                              onClick={() => setPerformance(c)}
+                            >
+                              节点性能
+                            </Button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
                   </details>
                 )}
               </div>
@@ -448,6 +469,12 @@ export function AgentsPage() {
           </Card>
         );
       })}
+      {performance && (
+        <PerformanceDialog
+          channel={performance}
+          close={() => setPerformance(undefined)}
+        />
+      )}
       <Dialog
         open={!!draft}
         onOpenChange={(open) => {
@@ -464,7 +491,7 @@ export function AgentsPage() {
               {embedded
                 ? "由主节点直接执行，无需接入码。停用后停止接收新任务，已开始的平台请求会继续完成。"
                 : node
-                  ? "优先级数值越小越优先，同级按剩余执行容量分配。"
+                  ? "优先级数值越小越优先，同级按节点组策略分配。"
                   : "通道通过节点组指定可用的执行节点。"}
             </DialogDescription>
           </DialogHeader>
@@ -501,6 +528,27 @@ export function AgentsPage() {
                   onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 />
               </Label>
+              {group && (
+                <Label className="grid gap-2">
+                  调度策略
+                  <NativeSelect
+                    value={group.strategy ?? "capacity"}
+                    onChange={(e) =>
+                      setDraft({
+                        ...group,
+                        strategy:
+                          e.target.value === "latency" ? "latency" : "capacity",
+                      })
+                    }
+                  >
+                    <option value="capacity">容量优先</option>
+                    <option value="latency">延迟优先</option>
+                  </NativeSelect>
+                  <span className="text-xs leading-relaxed font-normal text-muted-foreground">
+                    仅比较同优先级的外部投递节点。样本不足或耗时接近时，优先使用剩余容量较大的节点。
+                  </span>
+                </Label>
+              )}
               {node && (
                 <>
                   <div className="grid grid-cols-3 gap-3">

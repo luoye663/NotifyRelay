@@ -36,3 +36,17 @@ func (h *Handler) changeAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, 200, out)
 }
+
+func (h *Handler) agentPerformance(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	out, err := h.agents.Performance(r.Context(), r.URL.Query().Get("channel_id"))
+	if errors.Is(err, agent.ErrInput) {
+		apiError(w, r, 422, "AGENT_CHANNEL_INVALID", "请选择外部投递通道")
+		return
+	}
+	if err != nil {
+		internalError(w, r)
+		return
+	}
+	response.JSON(w, r, 200, out)
+}

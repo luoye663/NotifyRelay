@@ -152,32 +152,28 @@ type slot struct {
 	id, proxy  string
 	private    bool
 	generation uint64
+	history    *routeHistory
+	version    int64
 }
 
 func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []queue.Slot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var slots []queue.Slot
+	now := time.Now()
 	for len(slots) < limit {
-		var best *peer
-		for _, p := range h.peers {
-			n := p.node
-			if !p.ready || !n.Delivery || n.Draining || p.Err() != nil || n.GroupID != group {
-				continue
-			}
-			// 同一级按剩余名额分配，主用全忙时等待，避免误用备用出口。
-			if best == nil || n.Priority < best.node.Priority || n.Priority == best.node.Priority && (n.Capacity-p.used > best.node.Capacity-best.used) {
-				best = p
-			}
-		}
-		if best == nil || best.used >= best.node.Capacity {
-			if best != nil && len(slots) == 0 && wake != nil {
+		best, reason := h.choose(group, channel, now)
+		if best == nil {
+			if reason == "busy" && len(slots) == 0 && wake != nil {
 				if h.waiting[group] == nil {
 					h.waiting[group] = map[string]func(){}
 				}
 				h.waiting[group][channel] = wake
 			}
 			break
+		}
+		if h.choices != nil {
+			h.choices.WithLabelValues(h.strategy(group), reason).Inc()
 		}
 		best.used++
 		proxy := best.node.Proxy
@@ -190,7 +186,7 @@ func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []qu
 		if proxy == "direct" {
 			proxy = ""
 		}
-		slots = append(slots, &slot{hub: h, p: best, id: best.node.ID, proxy: proxy, private: h.private, generation: best.generation})
+		slots = append(slots, &slot{hub: h, p: best, id: best.node.ID, proxy: proxy, private: h.private, generation: best.generation, history: h.route(best), version: h.channels[channel].ConfigVersion})
 	}
 	return slots
 }
@@ -209,9 +205,10 @@ func (s *slot) Release() {
 	}
 }
 
-func (s *slot) Commit(token string) {
+func (s *slot) Commit(c queue.Completion) {
+	s.observe(c)
 	if s.p.embedded == nil {
-		s.p.send(&pb.Envelope{Kind: pb.Envelope_RESULT_ACK, Id: token})
+		s.p.send(&pb.Envelope{Kind: pb.Envelope_RESULT_ACK, Id: c.LeaseToken})
 	}
 }
 func (s *slot) Send(ctx context.Context, c queue.Channel, d queue.ClaimedDelivery) (providers.SendResult, int64, bool) {

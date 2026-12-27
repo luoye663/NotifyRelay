@@ -38,6 +38,7 @@ func (h *Hub) installEmbedded(n Node, proxy string) {
 		p = &peer{link: &link{Context: ctx, cancel: cancel}, embedded: &embeddedExecutor{}, version: buildinfo.Version, local: true}
 		h.peers[embeddedID] = p
 	}
+	h.nodeChanged(n)
 	p.generation++
 	p.embedded.configs = make(map[string]embeddedConfig)
 	p.node, p.groupProxy, p.ready = n, proxy, n.Enabled
@@ -172,7 +173,7 @@ func (s *slot) sendEmbedded(ctx context.Context, c queue.Channel, d queue.Claime
 	h, p := s.hub, s.p
 	valid := func() bool {
 		ch, ok := h.channels[c.ID]
-		return ok && p.ready && p.Err() == nil && p.generation == s.generation && !p.node.Draining && p.node.Delivery &&
+		return ok && p.ready && p.Err() == nil && p.generation == s.generation && h.history[s.id] == s.history && !p.node.Draining && p.node.Delivery &&
 			ch.AgentGroup == p.node.GroupID && ch.ConfigVersion == c.ConfigVersion && (ch.Enabled || d.Kind == "test") && time.Now().Before(d.LeaseUntil)
 	}
 	// 只有确认尚未调用平台时才允许按普通重试处理，已开始的请求由队列的工作上下文负责排空。

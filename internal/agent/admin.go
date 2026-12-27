@@ -27,10 +27,11 @@ import (
 )
 
 type Group struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Proxy   string `json:"proxy"`
-	Backlog int    `json:"backlog"`
+	Strategy string `json:"strategy"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Proxy    string `json:"proxy"`
+	Backlog  int    `json:"backlog"`
 }
 
 type Node struct {
@@ -82,6 +83,9 @@ type Overview struct {
 }
 
 type Hub struct {
+	groups                map[string]Group
+	history               map[string]*routeHistory
+	choices               *prometheus.CounterVec
 	signer                ed25519.PrivateKey
 	cert                  *tls.Certificate
 	keys                  *secrets.Manager
@@ -110,6 +114,9 @@ func New(db *storage.Database, devices *push.Service, wake func(), keys *secrets
 	}
 	h := &Hub{keys: keys, agentInner: true, pushInner: true, waiting: map[string]map[string]func(){}, pushEnabled: devices != nil && devices.Enabled(), db: db, push: devices, wake: wake, peers: map[string]*peer{}}
 	if err := h.initIdentity(keys); err != nil {
+		return nil, err
+	}
+	if err := h.initRouting(registry); err != nil {
 		return nil, err
 	}
 	h.batches = newBatchMetrics(registry)
@@ -189,10 +196,17 @@ func (h *Hub) applyPolicy(v management.Settings) {
 			updates = append(updates, h.configLocked(p))
 		}
 	}
+	oldProxy, oldPrivate := h.global, h.private
 	h.private = v.AllowPrivateWebhook
 	h.global = ""
 	if v.UseOutboundProxy {
 		h.global = v.OutboundProxyURL
+	}
+	if oldProxy != h.global {
+		h.globalChanged()
+	}
+	if oldPrivate != h.private {
+		clear(h.history)
 	}
 	h.mu.Unlock()
 	for _, apply := range updates {
@@ -278,13 +292,21 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 		case "group":
 			g := c.Group
 			g.Name = strings.TrimSpace(g.Name)
+			if g.Strategy == "" {
+				g.Strategy = h.strategy(c.ID)
+			}
+			if g.Strategy != strategyCapacity && g.Strategy != strategyLatency {
+				return ErrInput
+			}
+			g.ID = out.ID
+			c.Group = g
 			if g.Name == "" || len(g.Name) > 100 || !validProxy(g.Proxy) {
 				return ErrInput
 			}
 			if c.ID == "" {
-				res, err = tx.ExecContext(ctx, "INSERT INTO agent_groups(id,name,proxy) VALUES(?,?,?)", out.ID, g.Name, g.Proxy)
+				res, err = tx.ExecContext(ctx, "INSERT INTO agent_groups(id,name,proxy,strategy) VALUES(?,?,?,?)", out.ID, g.Name, g.Proxy, g.Strategy)
 			} else {
-				res, err = tx.ExecContext(ctx, "UPDATE agent_groups SET name=?,proxy=? WHERE id=?", g.Name, g.Proxy, c.ID)
+				res, err = tx.ExecContext(ctx, "UPDATE agent_groups SET name=?,proxy=?,strategy=? WHERE id=?", g.Name, g.Proxy, g.Strategy, c.ID)
 			}
 		case "delete_group":
 			res, err = tx.ExecContext(ctx, `DELETE FROM agent_groups WHERE id=? AND id!='default' AND NOT EXISTS(SELECT 1 FROM channels c,json_each(c.agent_groups) g WHERE c.archived_at_ms IS NULL AND g.value=agent_groups.id)`, c.ID)
@@ -346,6 +368,16 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 	}
 	var update func()
 	h.mu.Lock()
+	switch c.Action {
+	case "group":
+		h.groupChanged(c.Group)
+	case "delete_group":
+		delete(h.groups, c.ID)
+	case "node":
+		h.nodeChanged(c.Node)
+	case "delete", "register", "revoke":
+		delete(h.history, c.ID)
+	}
 	for id, p := range h.peers {
 		if c.Action == "group" {
 			if p.node.GroupID == c.ID {
@@ -384,7 +416,7 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
         FROM deliveries d JOIN channels c ON c.id=d.channel_id, json_each(c.agent_groups) g
         WHERE d.status IN ('pending','retry') AND c.archived_at_ms IS NULL GROUP BY g.value
     )
-    SELECT a.id,a.name,a.proxy,coalesce(b.total,0) FROM agent_groups a
+    SELECT a.id,a.name,a.proxy,a.strategy,coalesce(b.total,0) FROM agent_groups a
     LEFT JOIN backlog b ON b.group_id=a.id ORDER BY a.name`)
 	if err != nil {
 		return o, err
@@ -392,7 +424,7 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var g Group
-		if err = rows.Scan(&g.ID, &g.Name, &g.Proxy, &g.Backlog); err != nil {
+		if err = rows.Scan(&g.ID, &g.Name, &g.Proxy, &g.Strategy, &g.Backlog); err != nil {
 			return o, err
 		}
 		o.Groups = append(o.Groups, g)
