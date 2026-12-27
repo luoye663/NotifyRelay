@@ -211,10 +211,9 @@ type providerCache struct {
 	registry *providers.Registry
 }
 
-func (c *providerCache) provider(task *pb.Task, name string) (providers.Provider, error) {
+func (c *providerCache) provider(opt builtin.RegistryOptions, name string) (providers.Provider, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	opt := builtin.RegistryOptions{AllowPrivateWebhookTargets: task.PrivateTargets, UseOutboundProxy: task.Proxy != "", OutboundProxyURL: task.Proxy}
 	if c.registry == nil || c.options != opt {
 		r, e := builtin.NewRegistryWithOptions(opt)
 		if e != nil {
@@ -226,36 +225,57 @@ func (c *providerCache) provider(task *pb.Task, name string) (providers.Provider
 }
 
 func (c *providerCache) execute(parent context.Context, t *pb.Task, config *pb.ChannelConfig, current func() bool) *pb.Result {
-	fail := &pb.Result{Code: "CONFIG_INVALID", Error: "agent configuration invalid"}
-	if t.TimeoutMs <= 0 || t.TimeoutMs > 120000 {
-		return fail
-	}
-	remaining := time.Until(time.UnixMilli(t.DeadlineMs))
-	if remaining <= 0 {
-		return &pb.Result{Code: "TIMEOUT", Retryable: true, Error: "lease expired"}
-	}
-	ctx, stop := context.WithTimeout(parent, min(remaining, time.Duration(t.TimeoutMs)*time.Millisecond))
-	defer stop()
-	p, err := c.provider(t, config.Provider)
-	if err != nil {
-		return fail
-	}
-	conf, err := p.DecodeConfig(config.Config, config.Secrets)
-	if err != nil || p.ValidateConfig(ctx, conf) != nil {
-		return fail
-	}
-	var payload any
-	if json.Unmarshal(t.Payload, &payload) != nil {
-		return &pb.Result{Code: "PAYLOAD_INVALID", Error: "invalid payload"}
-	}
-	if !current() {
+	r, duration, ok := c.deliver(parent, invocation{
+		timeout: t.TimeoutMs, deadline: time.UnixMilli(t.DeadlineMs), proxy: t.Proxy, private: t.PrivateTargets,
+		provider: config.Provider, config: config.Config, secrets: config.Secrets, payload: t.Payload,
+	}, current)
+	if !ok {
 		return nil
 	}
-	now := time.Now()
-	r := p.Send(ctx, conf, providers.RenderedPayload{Value: payload})
-	out := &pb.Result{DurationMs: time.Since(now).Milliseconds(), Success: r.Success, Retryable: r.Retryable, RetryAfterMs: r.RetryAfter.Milliseconds(), Status: int32(r.HTTPStatus), Code: r.ProviderCode, MessageId: r.ProviderMessageID, Excerpt: r.ResponseExcerpt}
+	out := &pb.Result{DurationMs: duration, Success: r.Success, Retryable: r.Retryable, RetryAfterMs: r.RetryAfter.Milliseconds(), Status: int32(r.HTTPStatus), Code: r.ProviderCode, MessageId: r.ProviderMessageID, Excerpt: r.ResponseExcerpt}
 	if r.Err != nil {
 		out.Error = r.Err.Error()
 	}
 	return out
+}
+
+// 两种 Agent 共用执行器，进程内投递直接传递平台参数与结果。
+type invocation struct {
+	timeout         int64
+	deadline        time.Time
+	proxy, provider string
+	private         bool
+	config, payload []byte
+	secrets         map[string]string
+}
+
+func (c *providerCache) deliver(parent context.Context, t invocation, current func() bool) (providers.SendResult, int64, bool) {
+	fail := providers.SendResult{ProviderCode: "CONFIG_INVALID", Err: errors.New("agent configuration invalid")}
+	if t.timeout <= 0 || t.timeout > 120000 {
+		return fail, 0, true
+	}
+	remaining := time.Until(t.deadline)
+	if remaining <= 0 {
+		return providers.SendResult{ProviderCode: "TIMEOUT", Retryable: true, Err: errors.New("lease expired")}, 0, true
+	}
+	ctx, stop := context.WithTimeout(parent, min(remaining, time.Duration(t.timeout)*time.Millisecond))
+	defer stop()
+	p, err := c.provider(builtin.RegistryOptions{AllowPrivateWebhookTargets: t.private, UseOutboundProxy: t.proxy != "", OutboundProxyURL: t.proxy}, t.provider)
+	if err != nil {
+		return fail, 0, true
+	}
+	conf, err := p.DecodeConfig(t.config, t.secrets)
+	if err != nil || p.ValidateConfig(ctx, conf) != nil {
+		return fail, 0, true
+	}
+	var payload any
+	if json.Unmarshal(t.payload, &payload) != nil {
+		return providers.SendResult{ProviderCode: "PAYLOAD_INVALID", Err: errors.New("invalid payload")}, 0, true
+	}
+	if !current() {
+		return providers.SendResult{}, 0, false
+	}
+	now := time.Now()
+	r := p.Send(ctx, conf, providers.RenderedPayload{Value: payload})
+	return r, time.Since(now).Milliseconds(), true
 }

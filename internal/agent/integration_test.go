@@ -42,6 +42,11 @@ func waitFor(t *testing.T, f func() bool) {
 }
 
 func TestDistributedDelivery(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) { testDistributedDelivery(t, false) })
+	t.Run("embedded", func(t *testing.T) { testDistributedDelivery(t, true) })
+}
+
+func testDistributedDelivery(t *testing.T, embedded bool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	db, err := storage.Open(ctx, t.TempDir())
@@ -51,7 +56,22 @@ func TestDistributedDelivery(t *testing.T) {
 	defer db.Close()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keys, _ := secrets.NewManager(make([]byte, 32))
-	devices := push.New(db, keys, push.Options{MaxConnections: 32}, prometheus.NewRegistry(), log)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ws, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		ln.Close()
+		t.Fatal(err)
+	}
+	wsAddr := ws.Addr().String()
+	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: wsAddr}))
+	defer proxy.Close()
+	ws.Close()
+	ln.Close()
+	devices := push.New(db, keys, push.Options{Bind: addr, WSBind: wsAddr, MaxConnections: 32}, prometheus.NewRegistry(), log)
 	devices.StartMaster(true)
 	defer devices.Close()
 	registry := builtin.MustRegistry()
@@ -97,23 +117,12 @@ func TestDistributedDelivery(t *testing.T) {
 	mux.HandleFunc(wire.DirectoryPath, hub.Directory)
 	server := httptest.NewTLSServer(mux)
 	defer server.Close()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ws, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		ln.Close()
-		t.Fatal(err)
-	}
-	wsAddr := ws.Addr().String()
-	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: wsAddr}))
-	defer proxy.Close()
-	ws.Close()
-	ln.Close()
 	n := Node{Name: "HK", GroupID: "default", Capacity: 2, Priority: 10, Push: true, Delivery: true, Address: addr, WSSURL: strings.Replace(proxy.URL, "https://", "wss://", 1) + wire.WSPath}
-	code, err := hub.Change(ctx, Change{Action: "node", Node: n}, actor)
+	action := "node"
+	if embedded {
+		action = "embedded"
+	}
+	code, err := hub.Change(ctx, Change{Action: action, Node: n}, actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +149,17 @@ func TestDistributedDelivery(t *testing.T) {
 			}
 		})
 	}
-	start(Options{Dir: t.TempDir(), Code: code.Code, Master: "wss" + strings.TrimPrefix(server.URL, "https") + Path, Client: server.Client(), Push: push.Options{Bind: addr, WSBind: wsAddr, MaxConnections: 32}})
+	if embedded {
+		if code.Code != "" || code.ID != embeddedID {
+			t.Fatal("embedded enrollment")
+		}
+		n.Enabled = true
+		if _, err = hub.Change(ctx, Change{Action: action, ID: code.ID, Node: n}, actor); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		start(Options{Dir: t.TempDir(), Code: code.Code, Master: "wss" + strings.TrimPrefix(server.URL, "https") + Path, Client: server.Client(), Push: push.Options{Bind: addr, WSBind: wsAddr, MaxConnections: 32}})
+	}
 	waitFor(t, func() bool {
 		d, e := store.Get(ctx, delivery)
 		return e == nil && d.Status == "succeeded" && len(d.Attempts) == 1 && d.Attempts[0].AgentID == code.ID && d.Attempts[0].ProviderDurationMS != nil
@@ -149,23 +168,25 @@ func TestDistributedDelivery(t *testing.T) {
 	hub.mu.Lock()
 	initial := hub.peers[code.ID]
 	hub.mu.Unlock()
-	generation := func() uint64 {
-		initial.dispatch.Lock()
-		defer initial.dispatch.Unlock()
-		return initial.sent[fake.ID].generation
+	if !embedded {
+		generation := func() uint64 {
+			initial.dispatch.Lock()
+			defer initial.dispatch.Unlock()
+			return initial.sent[fake.ID].generation
+		}
+		old := generation()
+		if old == 0 || !initial.send(&agentpb.Envelope{Kind: agentpb.Envelope_CHANNEL_INVALIDATE, Id: fake.ID, Generation: old}) {
+			t.Fatal("missing initial configuration")
+		}
+		refill, err := cs.Test(ctx, fake.ID, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			d, e := store.Get(ctx, refill)
+			return e == nil && d.Status == "succeeded" && d.AttemptCount == 1 && len(d.Attempts) == 1 && generation() == old+1 && initial.cached.Load() == 1
+		})
 	}
-	old := generation()
-	if old == 0 || !initial.send(&agentpb.Envelope{Kind: agentpb.Envelope_CHANNEL_INVALIDATE, Id: fake.ID, Generation: old}) {
-		t.Fatal("missing initial configuration")
-	}
-	refill, err := cs.Test(ctx, fake.ID, actor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool {
-		d, e := store.Get(ctx, refill)
-		return e == nil && d.Status == "succeeded" && d.AttemptCount == 1 && len(d.Attempts) == 1 && generation() == old+1 && initial.cached.Load() == 1
-	})
 	pair, err := devices.Pair(ctx, native.ID, actor)
 	if err != nil || pair.Version != 4 {
 		t.Fatal(err)
@@ -248,10 +269,10 @@ func TestDistributedDelivery(t *testing.T) {
 
 	// 单独切换手机策略不应断开主从通道。再分别切换主从策略，覆盖四种组合。
 	n.PushInner = new(bool)
-	if _, e := hub.Change(ctx, Change{Action: "node", ID: code.ID, Node: n}, actor); e == nil {
+	if _, e := hub.Change(ctx, Change{Action: action, ID: code.ID, Node: n}, actor); e == nil {
 		t.Fatal("unconfirmed downgrade")
 	}
-	if _, e := hub.Change(ctx, Change{Action: "node", ID: code.ID, Node: n, Confirm: true}, actor); e != nil {
+	if _, e := hub.Change(ctx, Change{Action: action, ID: code.ID, Node: n, Confirm: true}, actor); e != nil {
 		t.Fatal(e)
 	}
 	waitFor(t, func() bool { st, e := devices.Status(ctx, native.ID); return e == nil && !st.Online })
@@ -263,7 +284,7 @@ func TestDistributedDelivery(t *testing.T) {
 			hub.mu.Lock()
 			defer hub.mu.Unlock()
 			p := hub.peers[code.ID]
-			return e == nil && len(list) == 1 && list[0].Online && list[0].InnerTLS == inner && p != nil && p.inner == master
+			return e == nil && len(list) == 1 && list[0].Online && list[0].InnerTLS == inner && p != nil && p.inner == (master && !embedded)
 		})
 		cred.InnerTLS = !inner
 		if wrong, e := wire.DialWSS(ctx, cred, nil, &pb.Auth{}, proxy.Client()); e == nil {
@@ -305,7 +326,7 @@ func TestDistributedDelivery(t *testing.T) {
 	phone.Close()
 	checkMode(false, false)
 	n.PushInner = nil
-	if _, e := hub.Change(ctx, Change{Action: "node", ID: code.ID, Node: n}, actor); e != nil {
+	if _, e := hub.Change(ctx, Change{Action: action, ID: code.ID, Node: n}, actor); e != nil {
 		t.Fatal(e)
 	}
 	phone.Close()
@@ -338,7 +359,7 @@ func TestDistributedDelivery(t *testing.T) {
 		slot.Release()
 	}
 	n.Draining = true
-	if _, err = hub.Change(ctx, Change{Action: "node", ID: code.ID, Node: n}, actor); err != nil {
+	if _, err = hub.Change(ctx, Change{Action: action, ID: code.ID, Node: n}, actor); err != nil {
 		t.Fatal(err)
 	}
 	slots = hub.Reserve("default", 1, "", nil)
@@ -356,7 +377,12 @@ func TestDistributedDelivery(t *testing.T) {
 	waitFor(t, func() bool { st, e := devices.Status(ctx, native.ID); return e == nil && !st.Online })
 	hub.Policy(management.Settings{AgentWSSInnerTLS: true, PushWSSInnerTLS: true, PushEnabled: true})
 	waitFor(t, func() bool { tcp, wss := hub.Listening(); return tcp && wss })
-	if _, err = hub.Change(ctx, Change{Action: "revoke", ID: code.ID}, actor); err != nil {
+	remove := Change{Action: "revoke", ID: code.ID}
+	if embedded {
+		n.Enabled = false
+		remove = Change{Action: action, ID: code.ID, Node: n}
+	}
+	if _, err = hub.Change(ctx, remove, actor); err != nil {
 		t.Fatal(err)
 	}
 	second, err := cs.Test(ctx, fake.ID, actor)

@@ -36,13 +36,13 @@ paths:
               required: [action]
               properties:
                 confirm_wss_proxy_access: { type: boolean, writeOnly: true }
-                action: { type: string, enum: [group, delete_group, node, register, disconnect, revoke, delete] }
+                action: { type: string, enum: [group, delete_group, node, embedded, register, disconnect, revoke, delete] }
                 id: { type: string, description: Omit when creating a group or node }
                 group: { $ref: "#/components/schemas/AgentGroup" }
                 node: { $ref: "#/components/schemas/AgentNode" }
       responses:
         "200":
-          description: Only creation of an agent or re-registration returns a one-time code valid for ten minutes
+          description: Only creation of a standalone agent or re-registration returns a one-time code valid for ten minutes
           content:
             application/json:
               schema:
@@ -1477,6 +1477,8 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+        node_type: { type: string, enum: [standalone, embedded], readOnly: true }
+        enabled: { type: boolean, description: Set with action embedded to enable the in-process node }
         group_id: { type: string }
         priority: { type: integer, minimum: 0, maximum: 65535 }
         capacity: { type: integer, minimum: 1, maximum: 512 }
@@ -1495,7 +1497,10 @@ components:
           properties:
             effective_agent_wss_inner_tls: { type: boolean }
             effective_push_wss_inner_tls: { type: boolean }
-            transport: { type: string, enum: [unix, wss] }
+            transport: { type: string, enum: [unix, wss, embedded] }
+            batching: { type: boolean }
+            batch_frames: { type: integer }
+            average_batch_size: { type: number }
             tls_version: { type: string }
             cached_channels: { type: integer }
             registered: { type: boolean }

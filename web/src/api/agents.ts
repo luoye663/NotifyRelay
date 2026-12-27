@@ -7,6 +7,8 @@ export interface AgentGroup {
   backlog?: number;
 }
 export interface Agent extends AgentGroup {
+  node_type?: "embedded" | "standalone";
+  enabled?: boolean;
   group_id: string;
   priority: number;
   capacity: number;
@@ -21,7 +23,10 @@ export interface Agent extends AgentGroup {
 export interface AgentStatus extends Agent {
   effective_agent_wss_inner_tls?: boolean;
   effective_push_wss_inner_tls?: boolean;
-  transport?: "unix" | "wss";
+  transport?: "unix" | "wss" | "embedded";
+  batching?: boolean;
+  batch_frames?: number;
+  average_batch_size?: number;
   tls_version?: string;
   cached_channels?: number;
   registered: boolean;
@@ -56,7 +61,7 @@ export const agentAPI = {
       body: JSON.stringify({
         action,
         id,
-        [action]: model,
+        [action === "embedded" ? "node" : action]: model,
         confirm_wss_proxy_access: confirmed,
       }),
     }),

@@ -94,3 +94,41 @@ it("requires confirmation before switching the agent to outer WSS only", async (
     ),
   );
 });
+
+it("enables a single embedded node without agent enrollment", async () => {
+  vi.spyOn(channelAPI, "list").mockResolvedValue([]);
+  vi.spyOn(agentAPI, "list").mockResolvedValue({
+    groups: [{ id: "default", name: "默认组", proxy: "" }],
+    nodes: [],
+  });
+  const change = vi
+    .spyOn(agentAPI, "change")
+    .mockResolvedValue({ id: "embedded" });
+  render(
+    <ConfirmProvider>
+      <AgentsPage />
+    </ConfirmProvider>,
+  );
+  await screen.findByText("默认组");
+  fireEvent.click(screen.getByRole("button", { name: "内嵌节点" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.queryByText(/主节点与 Agent/)).toBeNull();
+  expect(
+    dialog
+      .getByRole("checkbox", { name: "启用内嵌节点" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+  fireEvent.click(dialog.getByText("启用内嵌节点"));
+  fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(change).toHaveBeenCalledWith(
+      "embedded",
+      "",
+      expect.objectContaining({
+        enabled: true,
+        delivery: true,
+        group_id: "default",
+      }),
+    ),
+  );
+});

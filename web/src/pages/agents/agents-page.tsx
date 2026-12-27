@@ -55,6 +55,10 @@ function editNode(n: Agent): Agent {
     draining,
   } = n;
   return {
+    ...(n.node_type === "embedded" && {
+      node_type: n.node_type,
+      enabled: n.enabled,
+    }),
     id,
     name,
     priority,
@@ -133,8 +137,10 @@ export function AgentsPage() {
       return;
     const previous = data.nodes.find((n) => n.id === id);
     const disable =
-      action === "node" &&
+      (action === "node" || action === "embedded") &&
       (["agent_wss_inner_tls", "push_wss_inner_tls"] as const).some((key) => {
+        if (action === "embedded" && key === "agent_wss_inner_tls")
+          return false;
         const candidate = model as Agent;
         const active = key === "agent_wss_inner_tls" || !!candidate.wss_url;
         return (
@@ -173,13 +179,15 @@ export function AgentsPage() {
     }
   };
   const node = draft && "priority" in draft ? draft : undefined;
+  const embedded = node?.node_type === "embedded";
+  const local = data.nodes.find((n) => n.node_type === "embedded");
   const online = data.nodes.filter((n) => n.online);
   const proxy = draft?.proxy ?? "";
   return (
     <div className="space-y-5">
       <PageHeader
         title="节点管理"
-        description="每台 Agent 主动连接面板，接收授权的外部投递任务或手机连接。"
+        description="管理内嵌节点和独立 Agent，按组分配外部投递和手机接入。"
         actions={
           <>
             <Button
@@ -199,6 +207,24 @@ export function AgentsPage() {
               onClick={() => edit({ name: "", proxy: "", id: "" })}
             >
               新建组
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                edit(
+                  local
+                    ? editNode(local)
+                    : {
+                        ...empty,
+                        name: "内嵌节点",
+                        node_type: "embedded",
+                        enabled: false,
+                      },
+                )
+              }
+            >
+              内嵌节点
             </Button>
             <Button size="sm" onClick={() => edit(empty)}>
               <Plus />
@@ -281,7 +307,7 @@ export function AgentsPage() {
             </CardHeader>
             {nodes.length === 0 ? (
               <p className="border-t px-4 py-6 text-sm text-muted-foreground">
-                添加节点并使用一次性接入码启动 Agent。
+                可启用内嵌节点，或添加独立节点并使用接入码启动 Agent。
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -313,7 +339,12 @@ export function AgentsPage() {
                         <td className="max-w-56 px-4 md:py-3">
                           <p className="wrap-anywhere font-medium">{n.name}</p>
                           <p className="text-xs text-muted-foreground">
-                            {[n.delivery && "投递", n.push && "推送", n.version]
+                            {[
+                              n.node_type === "embedded" ? "内嵌" : "独立",
+                              n.delivery && "投递",
+                              n.push && "推送",
+                              n.version,
+                            ]
                               .filter(Boolean)
                               .join(" · ")}
                           </p>
@@ -326,21 +357,33 @@ export function AgentsPage() {
                                 : "text-muted-foreground"
                             }
                           >
-                            {n.draining
-                              ? "维护中"
-                              : n.online
-                                ? "在线"
-                                : n.registered
-                                  ? "离线"
-                                  : "待接入"}
+                            {n.node_type === "embedded" && !n.enabled
+                              ? "已停用"
+                              : n.draining
+                                ? "维护中"
+                                : n.online
+                                  ? "在线"
+                                  : n.registered
+                                    ? "离线"
+                                    : "待接入"}
                           </span>
                           {n.online && n.transport && (
                             <p className="text-xs text-muted-foreground">
-                              {n.transport === "unix"
-                                ? "Unix 套接字"
-                                : n.tls_version
-                                  ? "WSS + " + n.tls_version
-                                  : "仅 WSS"}
+                              {n.transport === "embedded"
+                                ? "进程内调用"
+                                : n.transport === "unix"
+                                  ? "Unix 套接字"
+                                  : n.tls_version
+                                    ? "WSS + " + n.tls_version
+                                    : "仅 WSS"}
+                            </p>
+                          )}
+                          {n.online && n.batching && (
+                            <p className="text-xs text-muted-foreground">
+                              V3 批量 ·{" "}
+                              {n.batch_frames
+                                ? `平均 ${n.average_batch_size?.toFixed(1)} 条`
+                                : "暂无批次"}
                             </p>
                           )}
                           {n.error && (
@@ -415,12 +458,14 @@ export function AgentsPage() {
           <DialogHeader>
             <DialogTitle>
               {draft?.id ? "编辑" : "新建"}
-              {node ? "节点" : "节点组"}
+              {embedded ? "内嵌节点" : node ? "节点" : "节点组"}
             </DialogTitle>
             <DialogDescription>
-              {node
-                ? "优先级数值越小越优先，同级按剩余执行容量分配。"
-                : "通道通过节点组指定可用的执行节点。"}
+              {embedded
+                ? "由主节点直接执行，无需接入码。停用后停止接收新任务，已开始的平台请求会继续完成。"
+                : node
+                  ? "优先级数值越小越优先，同级按剩余执行容量分配。"
+                  : "通道通过节点组指定可用的执行节点。"}
             </DialogDescription>
           </DialogHeader>
           {draft && (
@@ -428,10 +473,25 @@ export function AgentsPage() {
               className="grid gap-4"
               onSubmit={(e) => {
                 e.preventDefault();
-                void apply(node ? "node" : "group", draft.id, draft);
+                void apply(
+                  embedded ? "embedded" : node ? "node" : "group",
+                  draft.id,
+                  draft,
+                );
               }}
             >
               <ErrorAlert message={error} />
+              {embedded && node && (
+                <Label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={!!node.enabled}
+                    onCheckedChange={(v) =>
+                      setDraft({ ...node, enabled: v === true })
+                    }
+                  />
+                  启用内嵌节点
+                </Label>
+              )}
               <Label className="grid gap-2">
                 名称
                 <Input
@@ -540,6 +600,8 @@ export function AgentsPage() {
                         ["push_wss_inner_tls", "Agent 与手机"],
                       ] as const
                     ).map(([key, title]) => {
+                      if (embedded && key === "agent_wss_inner_tls")
+                        return null;
                       if (
                         key === "push_wss_inner_tls" &&
                         (!node.push || !node.wss_url)
@@ -609,7 +671,12 @@ export function AgentsPage() {
                   }
                 />
               )}
-              {node?.id && (
+              {embedded && local?.server_spki_sha256 && (
+                <p className="text-xs wrap-anywhere text-muted-foreground">
+                  推送公钥指纹 · {local.server_spki_sha256}
+                </p>
+              )}
+              {!embedded && node?.id && (
                 <>
                   <p className="text-xs wrap-anywhere text-muted-foreground">
                     ID · {node.id}

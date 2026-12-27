@@ -34,6 +34,8 @@ type Group struct {
 }
 
 type Node struct {
+	Type       string `json:"node_type"`
+	Enabled    bool   `json:"enabled"`
 	AgentInner *bool  `json:"agent_wss_inner_tls"`
 	PushInner  *bool  `json:"push_wss_inner_tls"`
 	ID         string `json:"id"`
@@ -90,6 +92,7 @@ type Hub struct {
 	waiting               map[string]map[string]func()
 	db                    *storage.Database
 	push                  *push.Service
+	edge                  *push.Service
 	wake                  func()
 	// 管理操作与身份激活串行，吊销提交后旧凭据不能重新装入在线表。
 	change      sync.Mutex
@@ -131,9 +134,38 @@ func (n Node) phoneTLS(global bool) bool {
 	return global
 }
 
-func (h *Hub) Policy(v management.Settings) {
+func (h *Hub) Policy(v management.Settings) error {
+	finish, err := h.PreparePolicy(v)
+	if err == nil {
+		finish(true)
+	}
+	return err
+}
+
+// 全局开关与节点编辑共用变更锁。数据库提交前占好新端口，回滚时保持旧监听与策略。
+func (h *Hub) PreparePolicy(v management.Settings) (func(bool), error) {
 	h.change.Lock()
-	defer h.change.Unlock()
+	h.mu.Lock()
+	var n Node
+	if p := h.peers[embeddedID]; p != nil {
+		n = p.node
+	}
+	h.mu.Unlock()
+	finish, err := h.prepareEdge(context.Background(), n, v.PushEnabled, v.PushWSSInnerTLS)
+	if err != nil {
+		h.change.Unlock()
+		return nil, err
+	}
+	return func(commit bool) {
+		defer h.change.Unlock()
+		if commit {
+			h.applyPolicy(v)
+		}
+		finish(commit)
+	}, nil
+}
+
+func (h *Hub) applyPolicy(v management.Settings) {
 	h.mu.Lock()
 	h.agentInner, h.pushInner = v.AgentWSSInnerTLS, v.PushWSSInnerTLS
 	enabled := h.push != nil && v.PushEnabled
@@ -141,6 +173,15 @@ func (h *Hub) Policy(v management.Settings) {
 	h.pushEnabled = enabled
 	var updates []func()
 	for id, p := range h.peers {
+		if p.embedded != nil {
+			p.phoneInner = p.node.phoneTLS(h.pushInner)
+			p.pushReady = p.ready && p.node.Push && enabled
+			inner := p.phoneInner
+			if h.push != nil {
+				updates = append(updates, func() { h.push.DropAgentWSS(embeddedID, inner) })
+			}
+			continue
+		}
 		if !p.local && p.inner != p.node.agentTLS(h.agentInner) {
 			delete(h.peers, id)
 			p.cancel()
@@ -219,6 +260,12 @@ type Created struct {
 func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Created, error) {
 	h.change.Lock()
 	defer h.change.Unlock()
+	if c.Action == "embedded" {
+		return h.changeEmbedded(ctx, c, actor)
+	}
+	if c.ID == embeddedID || h.stopped {
+		return Created{}, ErrInput
+	}
 	out := Created{ID: c.ID}
 	now := time.Now()
 	if c.ID == "" {
@@ -244,6 +291,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 		case "node":
 			n := c.Node
 			n.ID = out.ID
+			n.Type, n.Enabled = "standalone", true
 			n.Name = strings.TrimSpace(n.Name)
 			c.Node = n
 			if !n.valid() {
@@ -291,12 +339,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return ErrInput
 		}
-		summary := []byte("{}")
-		if c.Action == "node" {
-			summary, _ = json.Marshal(map[string]any{"agent_wss_inner_tls": c.Node.AgentInner, "push_wss_inner_tls": c.Node.PushInner})
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,?,'agent',?,?,?,?,?)`, rand.Text(), actor.ID, "agent."+c.Action, out.ID, actor.RequestID, actor.IPAddress, string(summary), now.UnixMilli())
-		return err
+		return auditChange(ctx, tx, c, actor, out.ID, now)
 	})
 	if err != nil {
 		return Created{}, err
@@ -357,7 +400,7 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	if err = rows.Err(); err != nil {
 		return o, err
 	}
-	list, err := h.db.Read.QueryContext(ctx, `SELECT config,auth_public_key IS NOT NULL,coalesce(spki,''),count(a.agent_id),coalesce(sum(a.outcome='success'),0) FROM agents n LEFT JOIN delivery_attempts a ON a.agent_id=n.id AND a.agent_id<>'' AND a.started_at_ms>? AND a.finished_at_ms IS NOT NULL GROUP BY n.id ORDER BY n.name`, time.Now().Add(-24*time.Hour).UnixMilli())
+	list, err := h.db.Read.QueryContext(ctx, `SELECT config,n.node_type,n.embedded_enabled,auth_public_key IS NOT NULL,coalesce(spki,''),count(a.agent_id),coalesce(sum(a.outcome='success'),0) FROM agents n LEFT JOIN delivery_attempts a ON a.agent_id=n.id AND a.agent_id<>'' AND a.started_at_ms>? AND a.finished_at_ms IS NOT NULL GROUP BY n.id ORDER BY n.name`, time.Now().Add(-24*time.Hour).UnixMilli())
 	if err != nil {
 		return o, err
 	}
@@ -368,28 +411,36 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	}
 	for list.Next() {
 		var n Status
-		var raw string
-		if err = list.Scan(&raw, &n.Registered, &n.Fingerprint, &n.Attempts, &n.Success); err != nil {
+		var raw, typ string
+		var enabled bool
+		if err = list.Scan(&raw, &typ, &enabled, &n.Registered, &n.Fingerprint, &n.Attempts, &n.Success); err != nil {
 			return o, err
 		}
 		if err = json.Unmarshal([]byte(raw), &n.Node); err != nil {
 			return o, err
 		}
 		h.mu.Lock()
+		n.Type, n.Enabled = typ, typ != "embedded" || enabled
 		n.EffectiveAgent, n.EffectivePush = n.agentTLS(h.agentInner), n.phoneTLS(h.pushInner)
 		if p := h.peers[n.ID]; p != nil {
-			n.Batching = true
+			n.Batching = p.embedded == nil
 			n.BatchFrames = p.batches.frames.Load()
 			if n.BatchFrames > 0 {
 				n.AverageBatchSize = float64(p.batches.items.Load()) / float64(n.BatchFrames)
 			}
 			n.Transport = "wss"
-			if p.local {
+			if p.embedded != nil {
+				n.Transport = "embedded"
+				n.EffectiveAgent = false
+			} else if p.local {
 				n.Transport = "unix"
 			} else if p.inner {
 				n.TLSVersion = "TLS 1.3"
 			}
 			n.Cached = int(p.cached.Load())
+			if p.embedded != nil {
+				n.Cached = len(p.embedded.configs)
+			}
 			n.Devices = counts[n.ID]
 			n.Online = p.ready
 			n.Inflight = p.used
@@ -412,4 +463,18 @@ func (h *Hub) Close() {
 		p.cancel()
 	}
 	h.mu.Unlock()
+	if h.edge != nil {
+		h.edge.Close()
+	}
+}
+
+func auditChange(ctx context.Context, tx *sql.Tx, c Change, actor channels.Actor, id string, now time.Time) error {
+	summary := []byte("{}")
+	if c.Action == "embedded" {
+		summary, _ = json.Marshal(map[string]any{"enabled": c.Node.Enabled, "push_wss_inner_tls": c.Node.PushInner})
+	} else if c.Action == "node" {
+		summary, _ = json.Marshal(map[string]any{"agent_wss_inner_tls": c.Node.AgentInner, "push_wss_inner_tls": c.Node.PushInner})
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,?,'agent',?,?,?,?,?)`, rand.Text(), actor.ID, "agent."+c.Action, id, actor.RequestID, actor.IPAddress, string(summary), now.UnixMilli())
+	return err
 }

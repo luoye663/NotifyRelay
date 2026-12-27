@@ -59,7 +59,7 @@ func newCacheMetrics(registry *prometheus.Registry, h *Hub) *cacheMetrics {
 	return m
 }
 
-// 只保留密文快照。配置、失效、任务在同一节点的发送锁下按序排入同一个 FIFO。
+// 调度器保留密文快照，内嵌执行器同步淘汰旧凭据。独立节点的配置、失效和任务共用发送锁及 FIFO。
 func (h *Hub) SyncChannels(channels []queue.Channel) {
 	next := make(map[string]queue.Channel, len(channels))
 	for _, ch := range channels {
@@ -69,6 +69,15 @@ func (h *Hub) SyncChannels(channels []queue.Channel) {
 	h.channels = next
 	peers := make(map[*peer]string, len(h.peers))
 	for _, p := range h.peers {
+		if p.embedded != nil {
+			for id, entry := range p.embedded.configs {
+				ch, ok := next[id]
+				if !ok || !ch.Enabled || ch.ConfigVersion != entry.version || ch.AgentGroup != p.node.GroupID {
+					delete(p.embedded.configs, id)
+				}
+			}
+			continue
+		}
 		peers[p] = p.node.GroupID
 	}
 	h.mu.Unlock()
@@ -101,7 +110,7 @@ func (h *Hub) dispatchTask(p *peer, job *pendingTask, task *pb.Task) error {
 	h.mu.Lock()
 	ch, ok := h.channels[job.channel]
 	d := job.delivery
-	valid := ok && h.peers[p.node.ID] == p && p.node.GroupID == ch.AgentGroup && p.node.Delivery && p.Err() == nil &&
+	valid := ok && h.peers[p.node.ID] == p && p.node.GroupID == ch.AgentGroup && p.node.Delivery && !p.node.Draining && p.Err() == nil &&
 		(ch.Enabled || d.Kind == "test") && time.Now().Before(d.LeaseUntil) && p.results[d.LeaseToken] == job
 	h.mu.Unlock()
 	if !valid {
@@ -134,13 +143,11 @@ func (h *Hub) dispatchTask(p *peer, job *pendingTask, task *pb.Task) error {
 	}
 	if !exists || task == nil {
 		config := &pb.ChannelConfig{ChannelId: ch.ID, Version: ch.ConfigVersion, Provider: ch.ProviderType, Config: []byte(ch.ConfigJSON)}
-		if ch.CipherVersion != 0 {
-			values, err := h.keys.Decrypt(secrets.Ciphertext{Version: ch.CipherVersion, Nonce: ch.Nonce, Ciphertext: ch.Ciphertext}, secrets.ChannelAAD(ch.ID, ch.ProviderType))
-			if err != nil {
-				return errSecret
-			}
-			config.Secrets = values
+		values, err := h.decrypt(ch)
+		if err != nil {
+			return err
 		}
+		config.Secrets = values
 		p.serial++
 		msg := &pb.Envelope{Kind: pb.Envelope_CHANNEL_CONFIG, Channel: config, Generation: p.serial}
 		if !p.send(msg) {
@@ -187,4 +194,15 @@ func (h *Hub) cacheEvent(p *peer, m *pb.Envelope) bool {
 		p.cached.Add(1)
 	}
 	return true
+}
+
+func (h *Hub) decrypt(ch queue.Channel) (map[string]string, error) {
+	if ch.CipherVersion == 0 {
+		return nil, nil
+	}
+	values, err := h.keys.Decrypt(secrets.Ciphertext{Version: ch.CipherVersion, Nonce: ch.Nonce, Ciphertext: ch.Ciphertext}, secrets.ChannelAAD(ch.ID, ch.ProviderType))
+	if err != nil {
+		return nil, errSecret
+	}
+	return values, nil
 }

@@ -1,10 +1,12 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/luoye663/NotifyRelay/internal/agent"
 	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
+	"github.com/luoye663/NotifyRelay/internal/push"
 )
 
 func (h *Handler) listAgents(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +26,10 @@ func (h *Handler) changeAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.agents.Change(r.Context(), c, h.channelActor(r))
+	if errors.Is(err, push.ErrListen) {
+		apiError(w, r, 422, "PUSH_LISTEN_FAILED", "内嵌节点监听失败，请检查 TCP 和 WSS 端口是否已占用")
+		return
+	}
 	if err != nil {
 		apiError(w, r, 422, "AGENT_INVALID", "请检查节点名称、能力、地址和分组，名称须唯一且只能删除空组")
 		return

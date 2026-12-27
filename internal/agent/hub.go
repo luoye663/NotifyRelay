@@ -18,6 +18,7 @@ import (
 
 type peer struct {
 	*link
+	embedded                     *embeddedExecutor
 	node                         Node
 	groupProxy, version, failure string
 	ready, pushReady             bool
@@ -146,10 +147,11 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 }
 
 type slot struct {
-	hub       *Hub
-	p         *peer
-	id, proxy string
-	private   bool
+	hub        *Hub
+	p          *peer
+	id, proxy  string
+	private    bool
+	generation uint64
 }
 
 func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []queue.Slot {
@@ -188,7 +190,7 @@ func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []qu
 		if proxy == "direct" {
 			proxy = ""
 		}
-		slots = append(slots, &slot{h, best, best.node.ID, proxy, h.private})
+		slots = append(slots, &slot{hub: h, p: best, id: best.node.ID, proxy: proxy, private: h.private, generation: best.generation})
 	}
 	return slots
 }
@@ -207,9 +209,16 @@ func (s *slot) Release() {
 	}
 }
 
-func (s *slot) Commit(token string) { s.p.send(&pb.Envelope{Kind: pb.Envelope_RESULT_ACK, Id: token}) }
+func (s *slot) Commit(token string) {
+	if s.p.embedded == nil {
+		s.p.send(&pb.Envelope{Kind: pb.Envelope_RESULT_ACK, Id: token})
+	}
+}
 func (s *slot) Send(ctx context.Context, c queue.Channel, d queue.ClaimedDelivery) (providers.SendResult, int64, bool) {
 	p, h := s.p, s.hub
+	if p.embedded != nil {
+		return s.sendEmbedded(ctx, c, d)
+	}
 	pending := &pendingTask{channel: c.ID, delivery: d, result: make(chan *pb.Result, 1)}
 	h.mu.Lock()
 	p.results[d.LeaseToken] = pending

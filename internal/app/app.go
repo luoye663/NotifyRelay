@@ -125,7 +125,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	if err != nil {
 		return nil, err
 	}
-	application.agents.Policy(runtimeSettings)
+	if err = application.agents.Policy(runtimeSettings); err != nil {
+		return nil, err
+	}
 	queueManager.SetDispatcher(application.agents)
 	application.push.SetOnDevices(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "device.updated", At: at})
@@ -165,6 +167,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
 	managementService.AgentPush = true
+	managementService.SetPrepareSettings(application.agents.PreparePolicy)
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
 	})
@@ -218,7 +221,6 @@ func (a *App) applyRuntimeSettings(updated management.Settings) error {
 	if err != nil {
 		return err
 	}
-	a.agents.Policy(updated)
 	a.push.EnableMaster(updated.PushEnabled)
 	a.providers.Replace(reloaded)
 	a.templateEngine.SetLocation(location)
@@ -258,6 +260,9 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	a.push.StartMaster(settings.PushEnabled)
 	defer a.push.Close()
 	defer a.agents.Close()
+	if err := a.agents.StartEmbedded(ctx); err != nil {
+		return errors.Join(err, listener.Close(), a.shutdown("embedded_agent_error"))
+	}
 	if a.socket != "" {
 		closeLocal, err := a.agents.ListenLocal(ctx, a.socket)
 		if err != nil {

@@ -177,3 +177,28 @@ func (s *Service) AgentDevices() map[string]int {
 	}
 	return counts
 }
+
+// 内嵌入口复用主库中加密的推送身份。独立的监听器只做传输握手，设备认证和回执仍由主节点统一处理。
+func (s *Service) NewEmbeddedEdge(ctx context.Context, forward func(context.Context, net.Conn, string, string)) (*Service, error) {
+	s.configMu.RLock()
+	cfg := s.cfg
+	s.configMu.RUnlock()
+	cfg.Enabled = false
+	edge := New(s.db, s.secrets, cfg, prometheus.NewRegistry(), s.log)
+	edge.forward = forward
+	edge.renew = func() error { return edge.loadIdentity(context.Background(), time.Now()) }
+	return edge, edge.loadIdentity(ctx, time.Now())
+}
+
+// 节点改组后，原组的设备必须重新验证通道授权。
+func (s *Service) DropAgentGroup(id, group string) {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.live {
+		if a, ok := c.conn.(*agentConn); ok && a.id == id && a.group != group {
+			c.stop("disconnect")
+		}
+	}
+}
