@@ -54,3 +54,17 @@ func TestBatchByteBudgetIncludesProtobufOverhead(t *testing.T) {
 		t.Fatal("oversized incoming batch")
 	}
 }
+
+func TestBatchInputRejectsNestedAndExcessiveItemsBeforeDecode(t *testing.T) {
+	leaf := &pb.Envelope{Kind: pb.Envelope_TASK}
+	batch := &pb.Envelope{Kind: pb.Envelope_TASK_BATCH, Items: []*pb.Envelope{leaf, leaf}}
+	for _, v := range []*pb.Envelope{
+		{Kind: pb.Envelope_TASK_BATCH, Items: []*pb.Envelope{batch, leaf}},
+		{Kind: pb.Envelope_TASK_BATCH, Items: make([]*pb.Envelope, 33)},
+	} {
+		raw, err := proto.Marshal(v)
+		if err != nil || boundedItems(raw, false) {
+			t.Fatal("malformed batch accepted", err)
+		}
+	}
+}

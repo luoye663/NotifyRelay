@@ -19,7 +19,7 @@ APP_AGENT_SOCKET="$PWD/data/agent.sock" make run-api  # 启动 Go 后端（默�
 make run-web     # 启动 Vite 前端开发服务器
 ```
 
-首次启动会自动在 `./data/master.key` 生成主密钥，打开 Vite 输出的地址即可初始化管理员。按[同机二进制接入](agents.md#二进制)发码，并在另一终端启动 Agent。
+首次启动会自动在 `./data/master.key` 生成主密钥，打开 Vite 输出的地址即可初始化管理员。本地开发可以在节点管理中启用内嵌节点。联调主从协议时，按[同机二进制接入](agents.md#二进制)发码，并在另一终端启动 Agent。
 
 ## 检查与构建
 

@@ -90,7 +90,7 @@ func (l *link) read(ctx context.Context) (*pb.Envelope, error) {
 		}
 	}
 	v := new(pb.Envelope)
-	if (proto.UnmarshalOptions{RecursionLimit: 8}).Unmarshal(b, v) != nil || !validFrame(v, len(b)) {
+	if !boundedItems(b, false) || (proto.UnmarshalOptions{RecursionLimit: 8}).Unmarshal(b, v) != nil || !validFrame(v, len(b)) {
 		return nil, errors.New("invalid agent frame")
 	}
 	if len(v.Items) > 0 {

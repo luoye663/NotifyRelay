@@ -54,7 +54,7 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 
 设备管理 API 的 `agent_id` 和 `tls_version` 描述在线设备实际接入的 Agent 和 TLS 版本。主节点的指标只反映逻辑会话。TLS 握手或 WSS 升级失败时查看对应 Agent 和代理日志，核对 `Sec-WebSocket-Protocol`、系统时间和公钥指纹。WSS 周期性掉线时检查 CDN 和代理的空闲超时。代理汇聚大量设备时应[配置真实来源地址](deployment.md#真实来源地址)。
 
-主节点数据库备份包含设备凭证密文、节点认证公钥和加密的主节点签名身份，恢复时一并恢复匹配的 `master.key`。每个 Agent 需要单独保管自己的 `agent.identity` 与 `push.key`。恢复旧备份可能恢复旧的绑定和未确认状态，重新开放端口前复核解绑记录。客户端须按投递 ID 去重。保留期清理会跳过仍有效且未确认的收件箱消息。
+主节点数据库备份包含设备凭证密文、节点认证公钥和加密的主节点签名身份，恢复时一并恢复匹配的 `master.key`。内嵌推送身份同样由主密钥加密保存在数据库中。每个独立 Agent 需要单独保管自己的 `agent.identity` 与 `push.key`。恢复旧备份可能恢复旧的绑定和未确认状态，重新开放端口前复核解绑记录。客户端须按投递 ID 去重。保留期清理会跳过仍有效且未确认的收件箱消息。
 
 ## 在线备份
 
@@ -96,11 +96,23 @@ notifyd backup verify /secure/notifyrelay-20260801T120000.db
 3. 执行 PASSIVE 检查点，持续忙时查找长时间占用的读事务。空间恢复后检查数据保留策略和数据库完整性。
 4. 确认 `/readyz` 返回 200，观察接入恢复及 WAL 增长趋势。
 
+## 调度与批量传输指标
+
+| 主节点指标 | 含义 |
+|---|---|
+| `notifyrelay_queue_combined_cycles_total` | 成功提交的写回与补领事务次数，含未领到新任务的尾批 |
+| `notifyrelay_queue_refill_claims_total` | 在写回事务中领取的任务数 |
+| `notifyrelay_agent_batch_frames_total` | 按 `kind` 区分的双向批量帧数 |
+| `notifyrelay_agent_batch_size` | 每个批量帧的条目数直方图，单帧不计入 |
+| `notifyrelay_agent_routing_total` | 按组策略 `strategy` 和实际依据 `reason` 统计预留名额，含后续归还的空位 |
+
+延迟优先的 `cold` 和 `close` 分别统计样本不足和差距过小时回退到容量优先的次数。以上指标使用固定标签集合。单个通道的样本数、耗时和当前首选节点见[性能查询接口](api.md#agent-和节点目录)。
+
 ## Agent 缓存指标
 
 在主节点的 `/metrics` 查看 `notifyrelay_agent_cache_` 前缀指标。每个节点的已确认缓存数量也显示在「节点管理」。
 
-- `entries` 为当前所有在线会话已确认的缓存数量。
+- `entries` 为独立节点已确认的缓存与内嵌节点本地缓存的总数。
 - `hits_total` 与 `misses_total` 分别统计主节点复用配置和首次或更新配置的任务数。可用同一时间窗口内的命中增量除以两者增量之和估算复用率。
 - `configs_total`、`bytes_total` 统计下发次数和配置帧的 Protobuf 字节数，包含补发，不包含任务正文、WebSocket 与 TLS 开销。
 - `invalidations_total`、`refills_total` 统计失效和租约核验通过的补发。持续补发时优先排查通道频繁变更、缓存容量和平台鉴权错误。

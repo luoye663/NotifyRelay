@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [配置参考](configuration.md) · [首次推送](getting-started.md) · [升级与恢复](operations.md)
 
-本项目使用一个面板和至少一个执行节点。先启动面板，初始化管理员，再在「节点管理」手动发码[接入 Agent](agents.md)。开发分支请使用当前仓库的配置和[本地构建的镜像](agents.md#docker-compose)。同一数据目录只运行一个实例，使用支持文件锁的本地磁盘。对外服务时通过 HTTPS 反向代理访问控制台和 API。
+本项目使用一个面板和至少一个执行节点。先启动面板，初始化管理员，再在「节点管理」启用内嵌节点或发码[接入独立 Agent](agents.md)。开发分支请使用当前仓库的配置和[本地构建的镜像](agents.md#docker-compose)。同一数据目录只运行一个实例，使用支持文件锁的本地磁盘。对外服务时通过 HTTPS 反向代理访问控制台和 API。
 
 ## Docker Compose
 
@@ -10,7 +10,9 @@
 
 首次部署会创建新的 `.env`。已有实例请按[升级流程](operations.md)操作。
 
-1. 在空目录中下载 Compose 配置和环境变量示例。
+1. 在空目录中选择与镜像版本配套的 Compose 配置并下载环境变量示例。
+
+单进程部署将 [compose.single.yaml](../compose.single.yaml) 保存为 `compose.yaml`，下载下面的 `.env.example`。双进程部署使用下面两条命令。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/luoye663/NotifyRelay/main/compose.yaml -o compose.yaml
@@ -36,7 +38,9 @@ docker compose up -d notifyrelay
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 ```
 
-4. 按[同机接入说明](agents.md#docker-compose)完成节点注册。
+4. 用初始化令牌创建管理员，删除 `.env` 中的 `APP_SETUP_TOKEN`，再执行 `docker compose up -d notifyrelay`。单进程部署在[内嵌节点](agents.md#内嵌节点)中启用所需能力。双进程部署按[同机接入说明](agents.md#docker-compose)完成节点注册。
+
+已有双进程部署切换到单进程时，先备份数据库、主密钥和 Agent 数据卷。停止原来的 Compose 服务，保留卷和项目名，再切换配置，避免两个容器同时占用推送端口。使用原文件名时，每条命令都要指定 `docker compose -f compose.single.yaml`。
 
 Compose 默认将 HTTP 映射到宿主机 `127.0.0.1:8080`，并发布 `26549/tcp`，应用默认关闭[原生推送](#原生推送端口)。镜像标签默认为 `latest`。生产环境建议在 `.env` 中将 `NOTIFYRELAY_VERSION` 固定为具体版本（如 `1.2.3`）。
 
@@ -44,12 +48,12 @@ Compose 默认将 HTTP 映射到宿主机 `127.0.0.1:8080`，并发布 `26549/tc
 
 ```bash
 # 查看日志
-docker compose logs -f --tail=200 notifyrelay agent
+docker compose logs -f --tail=200
 
 # 更新版本（修改 .env 中的 NOTIFYRELAY_VERSION 后执行）
 docker compose pull && docker compose up -d
 
-# 停止服务（保留两个角色的数据卷）
+# 停止服务（保留数据卷）
 docker compose down
 ```
 
@@ -156,7 +160,7 @@ sudo systemctl status notifyrelay
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 ```
 
-5. 创建 `notifyrelay-agent` 系统用户及同名组，安装 `notifyrelay-agent.service`。按 [systemd 接入步骤](agents.md#systemd)设置环境文件并启动 Agent。
+5. 单进程部署可直接在控制台启用内嵌节点。使用独立节点时，创建 `notifyrelay-agent` 系统用户及同名组，安装 `notifyrelay-agent.service`。按 [systemd 接入步骤](agents.md#systemd)设置环境文件并启动 Agent。
 
 ## 原生推送端口
 
@@ -170,7 +174,7 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 
 使用 CDN 时，自动模式的直连域名应单独解析到 TCP 服务。若需要隐藏源站地址，请使用仅 WSS 模式并收紧防火墙。切换模式不能收回早先已经分发的直连地址。
 
-地址、节点组或能力变更会使该 Agent 重新连接。若监听失败，在节点管理中查看提示，排除端口冲突后断开节点触发重连。手机可在「设置 → 推送节点」刷新目录。旧单进程部署迁移时，需要为原生通道重新配对支持 V4 的客户端。解除旧绑定会取消尚未接收的消息，移除本机绑定会清空本机收件箱。
+内嵌节点使用面板进程的 `APP_PUSH_BIND` 和 `APP_PUSH_WS_BIND`。端口被占用时，保存操作失败并保留旧配置。独立节点的地址、节点组或能力变更会使该 Agent 重新连接。若监听失败，在节点管理中查看提示，排除端口冲突后断开节点触发重连。手机可在「设置 → 推送节点」刷新目录。已使用 V4 的手机可以刷新目录并切换到内嵌节点，无需重新配对。旧版非 V4 客户端需升级并重新配对。解除旧绑定会取消尚未接收的消息，移除本机绑定会清空本机收件箱。
 
 关闭开关并保存后，服务释放两个监听端口，断开现有连接并停止签发二维码。设备绑定仍保留，启用的通道会继续入箱，恢复连接后补发有效期内的消息。需要暂停接收新任务时请另行停用通道。
 
@@ -224,7 +228,7 @@ push.example.org {
 
 ### 证书与备份
 
-Agent 使用数据目录中的 `push.key` 为 TCP 和 WSS 内层 TLS 签发有效期 365 天的证书，保持公钥不变并每日续签。出现身份异常时核对设备时间及「节点管理」中的公钥指纹。每个 Agent 的数据目录单独保存，主节点备份不包含这些私钥。
+内嵌节点使用主库中的加密推送身份，备份数据库时须保存匹配的 `master.key`。独立 Agent 使用数据目录中的 `push.key` 为 TCP 和 WSS 内层 TLS 签发有效期 365 天的证书，保持公钥不变并每日续签。出现身份异常时核对设备时间及「节点管理」中的公钥指纹。每个 Agent 的数据目录单独保存，主节点备份不包含这些私钥。
 
 ### 检查监听状态
 

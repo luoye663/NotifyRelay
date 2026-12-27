@@ -37,7 +37,7 @@ NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一�
 
 ## 核心功能
 
-- **分布式执行** — 一个主节点管理面板和队列，在不同地区部署 [Agent](docs/agents.md)，按通道选择执行组和备用节点。
+- **分布式执行** — 主节点可以启用内嵌节点，也可连接不同地区的 [Agent](docs/agents.md)。每组按容量或平台投递延迟分配任务，支持主备优先级。
 - **多通道推送** — 支持 [NotifyRelay 原生客户端](docs/providers.md#notifyrelay-客户端)、Telegram、SMTP 邮件、钉钉、飞书、企业微信和通用 Webhook，内置 Fake 通道供本地测试。
 - **路由与模板** — 按来源、级别、标签等条件分发消息，在控制台预览模板、测试规则。
 - **摘要聚合** — 将同一时间窗口内的同类告警合并发送，减少重复通知。
@@ -65,7 +65,9 @@ NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一�
 
 ### 1. 使用 Docker Compose 启动
 
-开发分支请先按[本地镜像说明](docs/agents.md#docker-compose)构建两个角色共用的镜像。部署已发布版本时，将 [compose.yaml](compose.yaml) 和 [.env.example](.env.example) 下载到同一个空目录，在该目录执行以下命令。请保存终端输出的初始化令牌。
+单进程部署可将 [compose.single.yaml](compose.single.yaml) 保存为 `compose.yaml`，使用下方相同的初始化命令。新装和升级均默认关闭内嵌节点。
+
+开发分支请先按[本地镜像说明](docs/agents.md#docker-compose)构建两个角色共用的镜像。双进程部署使用已发布版本时，将 [compose.yaml](compose.yaml) 和 [.env.example](.env.example) 下载到同一个空目录，在该目录执行以下命令。请保存终端输出的初始化令牌。
 
 ```bash
 umask 077
@@ -86,7 +88,7 @@ Compose 默认将 HTTP 管理端口映射到本机，发布 `26549/tcp` 供客�
 ### 2. 配置第一条路由
 
 1. 打开 [管理控制台](http://127.0.0.1:8080)，用初始化令牌创建管理员。随后删除 `.env` 中的 `APP_SETUP_TOKEN`，执行 `docker compose up -d notifyrelay`。
-2. 在 **节点管理 → 默认组** 添加具备外部投递能力的节点。将接入码写入 `.env` 的 `AGENT_JOIN_CODE`，执行 `docker compose up -d agent`。节点在线后删除接入码并再次执行该命令。详见[同机和异地接入](docs/agents.md)。
+2. 单进程部署在 **节点管理 → 内嵌节点** 勾选 **启用内嵌节点** 和 **外部投递**，保存即可。双进程部署在 **节点管理 → 默认组** 添加具备外部投递能力的节点。将接入码写入 `.env` 的 `AGENT_JOIN_CODE`，执行 `docker compose up -d agent`。节点在线后删除接入码并再次执行该命令。详见[同机和异地接入](docs/agents.md)。
 3. 新建 Fake 通道，结果选择“成功”，测试并启用通道。
 4. 新建并启用路由，匹配 `route_key` 等于 `operations`，选择该通道和内置文本模板，使用即时投递。
 5. 创建具有 `messages:send` 权限的 API 令牌，替换下方的 `YOUR_TOKEN`。

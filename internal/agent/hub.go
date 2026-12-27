@@ -218,6 +218,11 @@ func (s *slot) Send(ctx context.Context, c queue.Channel, d queue.ClaimedDeliver
 	}
 	pending := &pendingTask{channel: c.ID, delivery: d, result: make(chan *pb.Result, 1)}
 	h.mu.Lock()
+	// 领取事务期间可能改组、切换代理或进入维护。旧策略不能再下发到 Agent。
+	if h.history[s.id] != s.history || h.channels[c.ID].ConfigVersion != s.version || p.node.Draining {
+		h.mu.Unlock()
+		return providers.SendResult{ProviderCode: "CONFIG_UNAVAILABLE", Retryable: true, Err: ErrInput}, 0, true
+	}
 	p.results[d.LeaseToken] = pending
 	h.mu.Unlock()
 	defer func() { h.mu.Lock(); delete(p.results, d.LeaseToken); h.mu.Unlock() }()

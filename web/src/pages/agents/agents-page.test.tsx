@@ -148,25 +148,23 @@ it("loads performance only on request and edits group strategy", async () => {
     ],
     nodes: [],
   });
-  const performance = vi
-    .spyOn(agentAPI, "performance")
-    .mockResolvedValue({
-      channel_id: "tg",
-      group_id: "default",
-      strategy: "capacity",
-      reason: "capacity",
-      selected: "a",
-      nodes: [
-        {
-          id: "a",
-          name: "香港",
-          provider_ms: 65,
-          rtt_ms: 30,
-          estimated_ms: 95,
-          samples: 10,
-        },
-      ],
-    });
+  const performance = vi.spyOn(agentAPI, "performance").mockResolvedValue({
+    channel_id: "tg",
+    group_id: "default",
+    strategy: "capacity",
+    reason: "capacity",
+    selected: "a",
+    nodes: [
+      {
+        id: "a",
+        name: "香港",
+        provider_ms: 65,
+        rtt_ms: 30,
+        estimated_ms: 95,
+        samples: 10,
+      },
+    ],
+  });
   const change = vi
     .spyOn(agentAPI, "change")
     .mockResolvedValue({ id: "default" });

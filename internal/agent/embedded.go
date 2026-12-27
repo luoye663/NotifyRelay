@@ -21,10 +21,11 @@ const embeddedID = "EMBEDDED000000000000000000"
 
 type embeddedExecutor struct {
 	providers providerCache
-	configs   map[string]embeddedConfig
+	configs   map[string]*embeddedConfig
 }
 type embeddedConfig struct {
 	version int64
+	last    time.Time
 	secrets map[string]string
 }
 
@@ -37,13 +38,34 @@ func (h *Hub) installEmbedded(n Node, proxy string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		p = &peer{link: &link{Context: ctx, cancel: cancel}, embedded: &embeddedExecutor{}, version: buildinfo.Version, local: true}
 		h.peers[embeddedID] = p
+		go h.expireEmbedded(p)
 	}
 	h.nodeChanged(n)
 	p.generation++
-	p.embedded.configs = make(map[string]embeddedConfig)
+	p.embedded.configs = make(map[string]*embeddedConfig)
 	p.node, p.groupProxy, p.ready = n, proxy, n.Enabled
 	p.phoneInner = n.phoneTLS(h.pushInner)
 	p.pushReady = n.Enabled && n.Push && h.pushEnabled
+}
+
+// 没有新任务时也按独立 Agent 的空闲期限释放明文凭据。
+func (h *Hub) expireEmbedded(p *peer) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.Done():
+			return
+		case now := <-ticker.C:
+			h.mu.Lock()
+			for id, entry := range p.embedded.configs {
+				if now.Sub(entry.last) >= cacheTTL {
+					delete(p.embedded.configs, id)
+				}
+			}
+			h.mu.Unlock()
+		}
+	}
 }
 
 func (h *Hub) StartEmbedded(ctx context.Context) error {
@@ -183,26 +205,45 @@ func (s *slot) sendEmbedded(ctx context.Context, c queue.Channel, d queue.Claime
 		h.mu.Unlock()
 		return changed, 0, true
 	}
-	entry, ok := p.embedded.configs[c.ID]
-	if !ok || entry.version != c.ConfigVersion {
+	cache := p.embedded.configs
+	now := time.Now()
+	entry := cache[c.ID]
+	if entry == nil || entry.version != c.ConfigVersion || now.Sub(entry.last) >= cacheTTL {
 		values, err := h.decrypt(c)
 		if err != nil {
 			h.mu.Unlock()
 			return providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: err}, 0, true
 		}
-		entry = embeddedConfig{c.ConfigVersion, values}
-		p.embedded.configs[c.ID] = entry
+		if entry == nil && len(cache) >= cacheLimit {
+			var oldest string
+			for id, e := range cache {
+				if oldest == "" || e.last.Before(cache[oldest].last) {
+					oldest = id
+				}
+			}
+			delete(cache, oldest)
+		}
+		entry = &embeddedConfig{version: c.ConfigVersion, secrets: values}
+		cache[c.ID] = entry
 	}
+	entry.last = now
 	h.mu.Unlock()
 	result, duration, ok := p.embedded.providers.deliver(ctx, invocation{
 		timeout: int64(c.TimeoutMS), deadline: d.LeaseUntil, proxy: s.proxy, private: s.private,
 		provider: c.ProviderType, config: []byte(c.ConfigJSON), secrets: entry.secrets, payload: []byte(d.PayloadJSON),
-	}, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return valid() })
+	}, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return valid() && p.embedded.configs[c.ID] == entry })
 	if !ok {
 		return changed, 0, true
 	}
 	if !time.Now().Before(d.LeaseUntil) {
 		return providers.SendResult{}, 0, false
+	}
+	if !result.Success && authFailure(result.HTTPStatus, result.ProviderCode) {
+		h.mu.Lock()
+		if p.embedded.configs[c.ID] == entry {
+			delete(p.embedded.configs, c.ID)
+		}
+		h.mu.Unlock()
 	}
 	return result, duration, true
 }

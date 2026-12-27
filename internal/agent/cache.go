@@ -171,7 +171,7 @@ func (c *channelCache) run(providers *providerCache, m *pb.Envelope) *pb.Result 
 		if r == nil {
 			continue
 		}
-		if !r.Success && (r.Status == 401 || r.Code == "UNAUTHORIZED" || r.Code == "AUTH_FAILED") {
+		if !r.Success && authFailure(int(r.Status), r.Code) {
 			c.mu.Lock()
 			if c.items[e.config.ChannelId] == e {
 				c.remove(e, true)
@@ -180,4 +180,8 @@ func (c *channelCache) run(providers *providerCache, m *pb.Envelope) *pb.Result 
 		}
 		return r
 	}
+}
+
+func authFailure(status int, code string) bool {
+	return status == 401 || code == "UNAUTHORIZED" || code == "AUTH_FAILED"
 }

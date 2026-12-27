@@ -61,6 +61,36 @@ loop:
 	return frame, pending
 }
 
+// 在 Protobuf 分配重复子消息之前检查数量和字节上限，避免大单帧额度被嵌套批次占用。
+func boundedItems(raw []byte, child bool) bool {
+	size, count := len(raw), 0
+	for len(raw) > 0 {
+		number, kind, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return false
+		}
+		raw = raw[n:]
+		if number == 17 {
+			count++
+			if child || size > maxBatchBytes || count > maxBatchItems || kind != protowire.BytesType {
+				return false
+			}
+			item, n := protowire.ConsumeBytes(raw)
+			if n < 0 || !boundedItems(item, true) {
+				return false
+			}
+			raw = raw[n:]
+			continue
+		}
+		n = protowire.ConsumeFieldValue(number, kind, raw)
+		if n < 0 {
+			return false
+		}
+		raw = raw[n:]
+	}
+	return true
+}
+
 func validFrame(v *pb.Envelope, size int) bool {
 	switch v.Kind {
 	case pb.Envelope_TASK_BATCH, pb.Envelope_TASK_ACK_BATCH, pb.Envelope_RESULT_BATCH, pb.Envelope_RESULT_ACK_BATCH:

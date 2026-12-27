@@ -51,7 +51,11 @@ func newCacheMetrics(registry *prometheus.Registry, h *Hub) *cacheMetrics {
 			defer h.mu.Unlock()
 			var count int64
 			for _, p := range h.peers {
-				count += p.cached.Load()
+				if p.embedded != nil {
+					count += int64(len(p.embedded.configs))
+				} else {
+					count += p.cached.Load()
+				}
 			}
 			return float64(count)
 		}))

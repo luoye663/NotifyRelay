@@ -376,7 +376,7 @@ func (s QueueStore) prepareCompletions(ctx context.Context, items []queue.Comple
                 completed_at_ms=CASE WHEN b.state!='retry' THEN b.finished END,
                 provider_message_id=nullif(b.provider_id,''),last_error_code=nullif(b.code,''),
                 last_error_message=nullif(b.message,''),last_http_status=nullif(b.http,0),updated_at_ms=b.finished
-            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token`)
+            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished`)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +448,11 @@ func persistChannelHealth(ctx context.Context, tx *sql.Tx, item queue.Completion
 	var err error
 	if item.Outcome == "success" {
 		if item.PersistHealth {
-			_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status='healthy',consecutive_failures=0,blocked_until_ms=NULL,last_success_at_ms=?,last_error_code=NULL,last_error_message=NULL,updated_at_ms=? WHERE id=?`, millis(item.FinishedAt), millis(item.FinishedAt), item.ChannelID)
+			// 已在途的成功请求不能提前解除同批或前一批触发的熔断与 Retry-After。
+			_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status='healthy',consecutive_failures=0,
+                blocked_until_ms=CASE WHEN blocked_until_ms>? THEN blocked_until_ms END,
+                last_success_at_ms=?,last_error_code=NULL,last_error_message=NULL,updated_at_ms=? WHERE id=?`,
+				millis(item.FinishedAt), millis(item.FinishedAt), millis(item.FinishedAt), item.ChannelID)
 		}
 	} else {
 		var blocked any

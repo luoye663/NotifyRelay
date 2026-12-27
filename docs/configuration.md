@@ -9,12 +9,12 @@
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
 | `APP_AGENT_SOCKET` | — | 空 | 面板提供给同机 Agent 的 Unix 套接字路径，父目录须已存在 |
-| `AGENT_MASTER` | — | 必填 | Agent 的主节点地址，使用 `unix:///绝对路径` 或 `wss://域名/api/agent/v3/connect` |
-| `AGENT_JOIN_CODE` | — | 空 | Agent 首次注册或重新发码时使用，成功后移除 |
+| `AGENT_MASTER` | — | 独立节点必填 | 独立 Agent 的主节点地址，使用 `unix:///绝对路径` 或 `wss://域名/api/agent/v3/connect` |
+| `AGENT_JOIN_CODE` | — | 空 | 独立 Agent 首次注册或重新发码时使用，成功后移除 |
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
 | `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 推送开关的初始值，保存系统设置后以数据库为准 |
-| `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | Agent 本机 TCP 监听地址，与 HTTP 分开 |
-| `APP_PUSH_WS_BIND` | `--push-ws-bind` | `127.0.0.1:26550` | Agent 私有 WS 回源监听地址。Compose 在容器内使用 `0.0.0.0:26550` |
+| `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 独立或内嵌 Agent 本机 TCP 监听地址，与 HTTP 分开 |
+| `APP_PUSH_WS_BIND` | `--push-ws-bind` | `127.0.0.1:26550` | 独立或内嵌 Agent 的私有 WS 回源监听地址。Compose 在容器内使用 `0.0.0.0:26550` |
 | `APP_PUSH_WS_TRUSTED_PROXIES` | `--push-ws-trusted-proxies` | `127.0.0.1/32,::1/128` | 以逗号分隔的直接代理 CIDR，详见[真实来源地址](deployment.md#真实来源地址) |
 | `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 主节点限制所有设备会话，Agent 限制本站两端口连接，包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
 | `APP_DATA_DIR` | `--data-dir` | `./data` | 面板存储数据库和主密钥。Agent 默认使用独立的 `./agent-data`，容器各自挂载独立的 `/data` |
