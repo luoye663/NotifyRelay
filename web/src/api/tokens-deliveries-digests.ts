@@ -141,6 +141,8 @@ export const tokenAPI = {
 
 export interface Attempt {
   id: string;
+  agent_id?: string;
+  provider_duration_ms?: number;
   attempt_no: number;
   started_at: string;
   finished_at?: string;

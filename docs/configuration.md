@@ -4,18 +4,20 @@
 
 ## 进程配置
 
-`notifyd serve` 启动时读取环境变量，命令行参数优先。修改进程配置后重启服务。Compose 使用[环境变量示例](../.env.example)，只有 [compose.yaml](../compose.yaml) 中引用的变量会影响容器。
+`notifyd serve` 和 `notifyd agent` 启动时读取环境变量，命令行参数优先。修改进程配置后重启服务。Compose 使用[环境变量示例](../.env.example)，只有 [compose.yaml](../compose.yaml) 中引用的变量会影响容器。
 
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
+| `APP_AGENT_SOCKET` | — | 空 | 面板提供给同机 Agent 的 Unix 套接字路径，父目录须已存在 |
+| `AGENT_MASTER` | — | 必填 | Agent 的主节点地址，使用 `unix:///绝对路径` 或 `wss://域名/api/agent/v1/connect` |
+| `AGENT_JOIN_CODE` | — | 空 | Agent 首次注册或重新发码时使用，成功后移除 |
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
 | `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 推送开关的初始值，保存系统设置后以数据库为准 |
-| `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 本机 TCP 监听地址，与 HTTP 分开 |
-| `APP_PUSH_WS_BIND` | `--push-ws-bind` | `127.0.0.1:26550` | 私有 WS 回源监听地址。Compose 在容器内使用 `0.0.0.0:26550` |
+| `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | Agent 本机 TCP 监听地址，与 HTTP 分开 |
+| `APP_PUSH_WS_BIND` | `--push-ws-bind` | `127.0.0.1:26550` | Agent 私有 WS 回源监听地址。Compose 在容器内使用 `0.0.0.0:26550` |
 | `APP_PUSH_WS_TRUSTED_PROXIES` | `--push-ws-trusted-proxies` | `127.0.0.1/32,::1/128` | 以逗号分隔的直接代理 CIDR，详见[真实来源地址](deployment.md#真实来源地址) |
-| `APP_PUSH_PUBLIC_ADDR` | `--push-public-addr` | 空 | 客户端连接地址的初始值，初始启用时必填，如 `push.example.org:26549` |
-| `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 两端口共享，包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
-| `APP_DATA_DIR` | `--data-dir` | `./data` | 数据库、备份和生成的主密钥所在目录，容器内为 `/data` |
+| `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 主节点限制所有设备会话，Agent 限制本站两端口连接，包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
+| `APP_DATA_DIR` | `--data-dir` | `./data` | 面板存储数据库和主密钥。Agent 默认使用独立的 `./agent-data`，容器各自挂载独立的 `/data` |
 | `APP_LOG_LEVEL` | `--log-level` | `info` | 可选 `debug`、`info`、`warn`、`error` |
 | `APP_LOG_FORMAT` | `--log-format` | `json` | 结构化 JSON 日志 |
 | `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机密钥的 Base64 编码 |
@@ -28,20 +30,12 @@ Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFY
 
 ## 运行时设置
 
-在控制台 **系统设置** 修改，保存后生效。已有的推送开关、客户端连接地址、时区和私网访问设置优先于进程提供的初始值。下表列出常用字段，容量按字节传入。
+在控制台 **系统设置** 修改，保存后生效。推送公网地址和节点代理在[节点管理](agents.md)中设置。已有的推送开关、时区和私网访问设置优先于进程提供的初始值。下表列出常用字段，容量按字节传入。
 
 | 字段 | 默认值 | 说明 |
 |---|---:|---|
 | `push_enabled` | `false` | 启停所选的推送线路。关闭会断开当前设备，保留绑定和离线收件箱 |
-| `push_transport_mode` | `tcp` | `tcp` 仅直连，`wss` 仅 WebSocket 回源，`auto` 同时开启，手机择一连接 |
-| `push_wss_url` | 空 | WSS 和自动模式启用时必填，如 `wss://push.example.org/v2/push`。路径固定，不带用户信息、查询串或片段 |
-| `push_wss_inner_tls` | `true` | 在 WSS 隧道内验证源站指纹并加密业务。改为关闭时 PUT 必须附带 `confirm_wss_proxy_access: true`，该确认字段不会保存 |
-| `push_wss_max_heartbeat` | `60` | WSS 心跳上限，30 至 1200 秒，应低于代理链最短空闲超时 |
-| `push_ws_bind` | `127.0.0.1:26550` | 只读，进程的 WS 监听地址 |
-| `push_tcp_listening`、`push_ws_listening` | `false` | 只读，两个端口各自的实际状态 |
-| `push_public_addr` | 空 | 手机可达的主机和端口，例如 `push.example.org:26549` 或 `[2001:db8::1]:26549`。TCP 和自动模式启用时必填，用于配对码及更新码 |
-| `push_bind` | `0.0.0.0:26549` | 只读，进程配置指定的监听地址 |
-| `push_listening` | `false` | 只读，当前进程是否正在监听推送端口 |
+| `push_tcp_listening`、`push_ws_listening` | `false` | 只读，是否存在已启动对应监听器的在线 Agent |
 | `completed_days` | 7 | 成功或取消记录保留天数 |
 | `dead_days` | 30 | 死信记录保留天数 |
 | `audit_days` | 90 | 审计记录保留天数 |
@@ -56,7 +50,7 @@ Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFY
 
 ## 出站代理与私网目标
 
-启用 `use_outbound_proxy`，将 `outbound_proxy_url` 设为带主机名的 HTTP 或 HTTPS 代理地址，例如 `http://proxy.example.com:3128`。地址中不能包含用户名或密码。保存后 HTTP 通道和 Turnstile 验证请求使用该代理。
+启用 `use_outbound_proxy`，将 `outbound_proxy_url` 设为带主机名的 HTTP 或 HTTPS 代理地址，例如 `http://proxy.example.com:3128`。地址中不能包含用户名或密码。Turnstile 验证使用全局代理。HTTP 投递优先使用节点代理，其次为组代理，最后继承全局设置。节点或组选择直连会停止继承。
 
 `allow_private_webhook_targets` 单独控制通用 Webhook 和机器人通道的私网访问。Telegram 保留独立的地址校验，SMTP 使用邮件协议。代理端也需要限制目标地址，详见[网络部署](../SECURITY.md)。
 

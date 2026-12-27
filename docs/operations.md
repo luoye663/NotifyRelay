@@ -6,8 +6,10 @@
 
 ## 日常检查
 
+`/readyz` 反映主节点的接入能力。另在「节点管理」检查各执行组的在线节点、积压、RTT 和投递成功率。整组离线时主节点仍可接收消息，待节点恢复后继续投递。
+
 ```bash
-docker compose logs -f --tail=200 notifyrelay
+docker compose logs -f --tail=200 notifyrelay agent
 docker compose exec notifyrelay /app/notifyd version
 docker compose exec notifyrelay /app/notifyd doctor --full --data-dir /data
 docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
@@ -37,13 +39,12 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 
 | Prometheus 指标 | 含义 |
 |---|---|
-| `notifyrelay_push_tls_handshake_seconds` | 源站 TLS 握手耗时，包含失败的握手。外层 WSS 握手耗时在代理上查看 |
 | `notifyrelay_push_online` | 当前认证成功的连接数 |
 | `notifyrelay_push_pending` | 未确认且仍有效的收件箱条数，查询失败返回 -1 |
 | `notifyrelay_push_ack_seconds` | 入箱至首次回执提交的耗时直方图，包括离线等待时间 |
-| `notifyrelay_push_events_total{event="…"}` | 按事件计数，包括 connected_tcp、connected_wss、transport_switch、wss_policy_mismatch、tls_created、tls_renewed、tls_identity_failed、tls_success、tls_failed、paired、reconnected、auth_failed、limited、accept_retry、heartbeat_timeout、connection_error、sync_push、keepalive_error |
+| `notifyrelay_push_events_total{event="…"}` | 按事件计数，包括 connected_tcp、connected_wss、transport_switch、paired、reconnected、heartbeat_timeout、connection_error、sync_push |
 
-普通队列已清空但收件箱仍积压时，在「客户端 → 有积压」检查通道是否启用、设备绑定和在线状态。点击设备可查看最近通信和投递记录。集中重连导致 `limited` 增长时检查同一 NAT 出口的设备数、客户端退避和总连接上限。检查进程文件描述符限额，为 HTTP、数据库和日志留出余量。按服务端每个在线设备至少一个 TCP 文件描述符计算。
+普通队列已清空但收件箱仍积压时，在「客户端 → 有积压」检查通道是否启用、设备绑定和在线状态。点击设备可查看最近通信和投递记录。集中重连时检查各 Agent 的 NAT 出口、连接上限和文件描述符限额。每个在线设备至少占用 Agent 一个 TCP 文件描述符。主节点和 Agent 各自执行连接上限检查。
 
 管理端通过 `GET /api/admin/v1/devices` 一次读取全部原生通道和监听状态，收到 SSE 事件 `device.updated` 后刷新。在线状态取自当前会话。连接和断开时异步合并写入最近活动信息，心跳不写库。若 `activity_dropped` 或 `activity_failed` 增长，检查写队列和数据库，离线设备的历史时间可能滞后。
 
@@ -51,11 +52,9 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 
 `GET /api/admin/v1/channels/{id}/device` 的 `events` 按已验证和未验证分别最多返回最近 20 条。两类事件在进程内各保留最多 2048 条，重启后清空。认证期可结合 `login_auth_timeout`、`login_auth_closed`、`login_auth_ok_timeout` 等事件区分等待设备证明与发送确认时的中断。
 
-`tls_failed` 统计握手失败，`auth_failed` 统计设备认证失败。若 `tls_identity_failed` 增长，检查密钥、磁盘和系统时间。设备管理 API 的 `tls_version` 仅对在线的源站 TLS 会话返回。设备列表的切换次数按同一设备成功登录的线路变化累计，进程重启后清零。手机日志另记录连接失败导致的切换尝试。
+设备管理 API 的 `agent_id` 和 `tls_version` 描述在线设备实际接入的 Agent 和 TLS 版本。主节点的指标只反映逻辑会话。TLS 握手或 WSS 升级失败时查看对应 Agent 和代理日志，核对 `Sec-WebSocket-Protocol`、系统时间和公钥指纹。WSS 周期性掉线时检查 CDN 和代理的空闲超时。代理汇聚大量设备时应[配置真实来源地址](deployment.md#真实来源地址)。
 
-`wss_policy_mismatch` 增长时检查代理是否原样透传 `Sec-WebSocket-Protocol`，手机是否已扫描当前策略的更新码。WSS 周期性掉线时检查 CDN 和代理的空闲超时，降低心跳上限或调大代理超时。代理汇聚大量设备时应[配置真实来源地址](deployment.md#真实来源地址)。
-
-数据库备份包含加密的推送 TLS 身份和设备凭证，恢复时一并恢复匹配的 `master.key`。恢复旧备份可能恢复旧的绑定和未确认状态，重新开放端口前复核解绑记录。客户端须按投递 ID 去重。保留期清理会跳过仍有效且未确认的收件箱消息。
+主节点数据库备份包含设备凭证密文和节点令牌摘要，恢复时一并恢复匹配的 `master.key`。每个 Agent 需要单独保管自己的 `agent.token` 与 `push.key`。恢复旧备份可能恢复旧的绑定和未确认状态，重新开放端口前复核解绑记录。客户端须按投递 ID 去重。保留期清理会跳过仍有效且未确认的收件箱消息。
 
 ## 在线备份
 

@@ -1,0 +1,603 @@
+import * as React from "react";
+import { Plus, RefreshCw, Server } from "lucide-react";
+import { toast } from "sonner";
+import {
+  agentAPI,
+  type AgentGroup,
+  type Agent,
+  type Fleet,
+} from "@/api/agents";
+import { channelAPI, type Channel } from "@/api/channels";
+import { PageHeader, ErrorAlert } from "@/components/shared/page-header";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useConfirm } from "@/contexts/confirm";
+
+const empty: Agent = {
+  id: "",
+  name: "",
+  priority: 10,
+  capacity: 16,
+  delivery: true,
+  push: false,
+  group_id: "default",
+  address: "",
+  wss_url: "",
+  proxy: "",
+  draining: false,
+};
+function editNode(n: Agent): Agent {
+  const {
+    id,
+    name,
+    priority,
+    capacity,
+    delivery,
+    push,
+    group_id,
+    address,
+    wss_url,
+    proxy,
+    draining,
+  } = n;
+  return {
+    id,
+    name,
+    priority,
+    capacity,
+    delivery,
+    push,
+    group_id,
+    address,
+    wss_url,
+    proxy,
+    draining,
+  };
+}
+export function AgentsPage() {
+  const [data, setData] = React.useState<Fleet>({ groups: [], nodes: [] });
+  const [channels, setChannels] = React.useState<Channel[]>([]);
+  const [error, setError] = React.useState("");
+  const [draft, setDraft] = React.useState<Agent | AgentGroup>();
+  const [busy, setBusy] = React.useState(false);
+  const [join, setJoin] = React.useState<{ code: string; until: number }>();
+  const confirm = useConfirm();
+  const load = React.useCallback(async (signal?: AbortSignal) => {
+    try {
+      const v = await agentAPI.list(signal);
+      if (!signal?.aborted) setData(v);
+    } catch (err) {
+      if (!signal?.aborted) setError((err as Error).message);
+    }
+  }, []);
+  React.useEffect(() => {
+    const c = new AbortController();
+    void load(c.signal);
+    channelAPI
+      .list(c.signal)
+      .then(setChannels)
+      .catch((e) => {
+        if (!c.signal.aborted) setError(e.message);
+      });
+    const id = setInterval(() => {
+      if (!document.hidden) void load(c.signal);
+    }, 10000);
+    return () => {
+      clearInterval(id);
+      c.abort();
+    };
+  }, [load]);
+  const edit = (v?: AgentGroup | Agent) => {
+    setError("");
+    setDraft(v);
+  };
+  const apply = async (action: string, id: string, model?: AgentGroup) => {
+    if (busy) return;
+    if (
+      !model &&
+      !(await confirm({
+        title: (
+          {
+            register: "重新签发接入码",
+            revoke: "吊销节点凭据",
+            delete: "删除节点",
+            delete_group: "删除节点组",
+            disconnect: "断开连接",
+          } as Record<string, string>
+        )[action],
+        description:
+          action === "delete_group"
+            ? "仅可删除没有成员和通道的自建组。"
+            : action === "disconnect"
+              ? "运行中的 Agent 将自动尝试重连。"
+              : "已有凭据将失效，节点上的设备会断开，在途任务可能等待租约恢复。",
+        destructive: true,
+      }))
+    )
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      const r = await agentAPI.change(action, id, model);
+      setDraft(undefined);
+      if (r.code) setJoin({ code: r.code, until: r.expires_at! });
+      else toast.success("节点配置已更新");
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const node = draft && "priority" in draft ? draft : undefined;
+  const online = data.nodes.filter((n) => n.online);
+  const proxy = draft?.proxy ?? "";
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="节点管理"
+        description="每台 Agent 主动连接面板，接收授权的外部投递任务或手机连接。"
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setError("");
+                void load();
+              }}
+            >
+              <RefreshCw />
+              刷新
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => edit({ name: "", proxy: "", id: "" })}
+            >
+              新建组
+            </Button>
+            <Button size="sm" onClick={() => edit(empty)}>
+              <Plus />
+              添加节点
+            </Button>
+          </>
+        }
+      />
+      {!draft && <ErrorAlert message={error} />}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          ["在线节点", online.length + " / " + data.nodes.length],
+          ["节点组", data.groups.length],
+          ["执行中", online.reduce((s, n) => s + n.inflight, 0)],
+          ["在线设备", online.reduce((s, n) => s + n.devices, 0)],
+        ].map(([k, v]) => (
+          <Card key={k}>
+            <CardContent className="px-4 py-3">
+              <p className="text-sm text-muted-foreground">{k}</p>
+              <p className="mt-1 text-2xl font-semibold tabular-nums">{v}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+      {data.groups.map((g) => {
+        const nodes = data.nodes
+          .filter((n) => n.group_id === g.id)
+          .sort((a, b) => a.priority - b.priority);
+        const related = channels.filter(
+          (c) => !c.archived_at && c.agent_groups?.includes(g.id),
+        );
+        return (
+          <Card key={g.id} className="gap-0 overflow-hidden py-0">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-4 py-4">
+              <div className="min-w-0 space-y-1">
+                <CardTitle className="flex items-center gap-2 wrap-anywhere">
+                  <Server className="size-4 text-muted-foreground" />
+                  {g.name}
+                </CardTitle>
+                <div className="text-xs leading-relaxed text-muted-foreground">
+                  {nodes.length} 个节点 · {g.backlog} 条积压 ·{" "}
+                  {g.proxy === "direct"
+                    ? "直连"
+                    : g.proxy
+                      ? "组代理"
+                      : "继承全局代理"}
+                </div>
+                {related.length > 0 && (
+                  <details className="text-xs text-muted-foreground">
+                    <summary className="cursor-pointer">
+                      {related.length} 个关联通道
+                    </summary>
+                    <p className="mt-1 wrap-anywhere">
+                      {related.map((c) => c.name).join("、")}
+                    </p>
+                  </details>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <Button size="sm" variant="ghost" onClick={() => edit(g)}>
+                  编辑组
+                </Button>
+                {g.id !== "default" && !nodes.length && !related.length && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void apply("delete_group", g.id)}
+                  >
+                    删除组
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => edit({ ...empty, group_id: g.id })}
+                >
+                  添加节点
+                </Button>
+              </div>
+            </CardHeader>
+            {nodes.length === 0 ? (
+              <p className="border-t px-4 py-6 text-sm text-muted-foreground">
+                添加节点并使用一次性接入码启动 Agent。
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm tabular-nums md:min-w-[790px]">
+                  <thead className="hidden bg-muted/40 text-xs text-muted-foreground md:table-header-group">
+                    <tr>
+                      {[
+                        "节点 / 版本",
+                        "状态",
+                        "优先级",
+                        "往返延迟",
+                        "执行 / 容量",
+                        "24 h 成功率",
+                        "设备",
+                        "操作",
+                      ].map((k) => (
+                        <th key={k} className="px-4 py-3 font-medium">
+                          {k}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {nodes.map((n) => (
+                      <tr
+                        key={n.id}
+                        className="grid grid-cols-2 gap-y-2 py-3 hover:bg-muted/25 md:table-row md:py-0"
+                      >
+                        <td className="max-w-56 px-4 md:py-3">
+                          <p className="wrap-anywhere font-medium">{n.name}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {[n.delivery && "投递", n.push && "推送", n.version]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                        </td>
+                        <td className="px-4 text-right md:py-3 md:text-left">
+                          <span
+                            className={
+                              n.online
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-muted-foreground"
+                            }
+                          >
+                            {n.draining
+                              ? "维护中"
+                              : n.online
+                                ? "在线"
+                                : n.registered
+                                  ? "离线"
+                                  : "待接入"}
+                          </span>
+                          {n.error && (
+                            <p className="text-xs text-destructive">
+                              {n.error}
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-4">
+                          <span className="block text-xs text-muted-foreground md:hidden">
+                            优先级
+                          </span>
+
+                          {n.priority}
+                        </td>
+                        <td className="px-4">
+                          <span className="block text-xs text-muted-foreground md:hidden">
+                            往返延迟
+                          </span>
+                          {n.online ? n.rtt_ms + " ms" : "—"}
+                        </td>
+                        <td className="px-4">
+                          <span className="block text-xs text-muted-foreground md:hidden">
+                            执行 / 容量
+                          </span>
+                          {n.delivery ? n.inflight + " / " + n.capacity : "—"}
+                        </td>
+                        <td className="px-4">
+                          <span className="block text-xs text-muted-foreground md:hidden">
+                            24 h 成功率
+                          </span>
+                          {n.attempts
+                            ? ((n.success * 100) / n.attempts).toFixed(1) + "%"
+                            : "—"}
+                        </td>
+                        <td className="px-4">
+                          <span className="block text-xs text-muted-foreground md:hidden">
+                            设备
+                          </span>
+                          {n.push ? n.devices : "—"}
+                        </td>
+                        <td className="px-4 text-right md:py-2 md:text-left">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => edit(editNode(n))}
+                          >
+                            管理
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        );
+      })}
+      <Dialog
+        open={!!draft}
+        onOpenChange={(open) => {
+          if (!open && !busy) edit();
+        }}
+      >
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              {draft?.id ? "编辑" : "新建"}
+              {node ? "节点" : "节点组"}
+            </DialogTitle>
+            <DialogDescription>
+              {node
+                ? "优先级数值越小越优先，同级按剩余执行容量分配。"
+                : "通道通过节点组指定可用的执行节点。"}
+            </DialogDescription>
+          </DialogHeader>
+          {draft && (
+            <form
+              className="grid gap-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void apply(node ? "node" : "group", draft.id, draft);
+              }}
+            >
+              <ErrorAlert message={error} />
+              <Label className="grid gap-2">
+                名称
+                <Input
+                  required
+                  maxLength={100}
+                  value={draft.name}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                />
+              </Label>
+              {node && (
+                <>
+                  <div className="grid grid-cols-3 gap-3">
+                    <Label className="grid gap-2">
+                      节点组
+                      <NativeSelect
+                        value={node.group_id}
+                        onChange={(e) =>
+                          setDraft({ ...node, group_id: e.target.value })
+                        }
+                      >
+                        {data.groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </NativeSelect>
+                    </Label>
+                    <Label className="grid gap-2">
+                      优先级
+                      <Input
+                        required
+                        type="number"
+                        min={0}
+                        max={65535}
+                        value={node.priority}
+                        onChange={(e) =>
+                          setDraft({ ...node, priority: +e.target.value })
+                        }
+                      />
+                    </Label>
+                    <Label className="grid gap-2">
+                      并发容量
+                      <Input
+                        required
+                        type="number"
+                        min={1}
+                        max={512}
+                        value={node.capacity}
+                        onChange={(e) =>
+                          setDraft({ ...node, capacity: +e.target.value })
+                        }
+                      />
+                    </Label>
+                  </div>
+                  <div className="flex flex-wrap gap-5">
+                    {(
+                      [
+                        ["delivery", "外部投递"],
+                        ["push", "原生推送"],
+                        ["draining", "维护模式"],
+                      ] as const
+                    ).map(([key, title]) => (
+                      <Label key={key} className="flex items-center gap-2">
+                        <Checkbox
+                          checked={node[key]}
+                          onCheckedChange={(v) =>
+                            setDraft({ ...node, [key]: v === true })
+                          }
+                        />
+                        {title}
+                      </Label>
+                    ))}
+                  </div>
+                  {node.push && (
+                    <>
+                      <Label className="grid gap-2">
+                        TCP 公网地址
+                        <Input
+                          placeholder="hk.example.com:26549"
+                          value={node.address}
+                          required={!node.wss_url}
+                          onChange={(e) =>
+                            setDraft({ ...node, address: e.target.value })
+                          }
+                        />
+                      </Label>
+                      <Label className="grid gap-2">
+                        WSS 公网地址
+                        <Input
+                          placeholder="wss://hk.example.com/v2/push"
+                          value={node.wss_url}
+                          onChange={(e) =>
+                            setDraft({ ...node, wss_url: e.target.value })
+                          }
+                        />
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        至少填写一个手机可访问的地址。WSS 使用内层
+                        TLS。请同时开启系统设置中的原生推送。
+                      </p>
+                    </>
+                  )}
+                </>
+              )}
+              <Label className="grid gap-2">
+                HTTP 出站代理
+                <NativeSelect
+                  value={proxy && proxy !== "direct" ? "custom" : proxy}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      proxy:
+                        e.target.value === "custom"
+                          ? "http://"
+                          : e.target.value,
+                    })
+                  }
+                >
+                  <option value="">继承{node ? "组配置" : "全局配置"}</option>
+                  <option value="direct">直连</option>
+                  <option value="custom">指定代理</option>
+                </NativeSelect>
+              </Label>
+              {proxy && proxy !== "direct" && (
+                <Input
+                  aria-label="代理地址"
+                  type="url"
+                  required
+                  value={proxy}
+                  placeholder="http://proxy.example.com:3128"
+                  onChange={(e) =>
+                    setDraft({ ...draft, proxy: e.target.value })
+                  }
+                />
+              )}
+              {node?.id && (
+                <>
+                  <p className="text-xs wrap-anywhere text-muted-foreground">
+                    ID · {node.id}
+                    <br />
+                    推送公钥指纹 ·{" "}
+                    {data.nodes.find((n) => n.id === node.id)
+                      ?.server_spki_sha256 || "待接入"}
+                  </p>
+                  <div className="flex flex-wrap gap-2 border-t pt-3">
+                    {(
+                      [
+                        ["disconnect", "断开"],
+                        ["register", "重新发码"],
+                        ["revoke", "吊销"],
+                        ["delete", "删除"],
+                      ] as const
+                    ).map(([a, b]) => (
+                      <Button
+                        type="button"
+                        key={a}
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void apply(a, draft.id)}
+                      >
+                        {b}
+                      </Button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => edit()}>
+                  取消
+                </Button>
+                <Button
+                  disabled={busy || !!(node && !node.delivery && !node.push)}
+                >
+                  保存
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!join} onOpenChange={() => setJoin(undefined)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>接入 Agent</DialogTitle>
+            <DialogDescription>
+              将接入码填入 Agent
+              的环境配置。首次连接成功后移除接入码，保留节点数据目录。
+            </DialogDescription>
+          </DialogHeader>
+          {join && (
+            <>
+              <p className="text-sm">
+                接入码仅显示一次，{new Date(join.until).toLocaleTimeString()}{" "}
+                失效。
+              </p>
+              <code className="rounded-md bg-muted p-3 text-sm wrap-anywhere select-all">
+                AGENT_JOIN_CODE={join.code}
+              </code>
+              <p className="text-xs text-muted-foreground">异地连接</p>
+              <code className="text-xs wrap-anywhere select-all">
+                AGENT_MASTER=wss://{window.location.host}/api/agent/v1/connect
+              </code>
+              <p className="text-xs text-muted-foreground">同机连接</p>
+              <code className="text-xs wrap-anywhere select-all">
+                AGENT_MASTER=unix:///run/notifyrelay/agent.sock
+              </code>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

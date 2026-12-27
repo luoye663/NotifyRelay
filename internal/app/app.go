@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/agent"
 	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/clock"
@@ -38,6 +39,8 @@ import (
 const ShutdownTimeout = 30 * time.Second
 
 type App struct {
+	agents         *agent.Hub
+	socket         string
 	push           *push.Service
 	logger         *slog.Logger
 	server         *http.Server
@@ -59,8 +62,9 @@ type App struct {
 }
 
 type Options struct {
-	Push      push.Options
-	DiskProbe operations.DiskProbe
+	AgentSocket string
+	Push        push.Options
+	DiskProbe   operations.DiskProbe
 }
 
 func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config, options ...Options) (*App, error) {
@@ -114,8 +118,12 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	eventBus := events.NewBus()
 	metrics := observability.NewMetrics()
 	application.metrics = metrics
-	// 环境变量只提供未保存时的初始值。实际启用状态由 TCP 监听器维护。
+	// 主节点只管理设备和收件箱，设备监听器归属 Agent。
 	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, WSBind: opts.Push.WSBind, TrustedProxies: opts.Push.TrustedProxies, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
+	application.socket = opts.AgentSocket
+	application.agents = agent.New(db, application.push, queueManager.AgentsChanged)
+	application.agents.Policy(runtimeSettings)
+	queueManager.SetDispatcher(application.agents)
 	application.push.SetOnDevices(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "device.updated", At: at})
 	})
@@ -153,9 +161,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestService := digest.NewService(digestStore, timeSource)
 	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
-	managementService.SetPrepareSettings(func(updated management.Settings) (func(bool), error) {
-		return application.push.PrepareRoutes(updated.PushEnabled, pushRoutes(updated))
-	})
+	managementService.AgentPush = true
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
 	})
@@ -191,7 +197,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		}
 	})
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Push: application.push, Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Agents: application.agents, Push: application.push, Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -207,6 +213,8 @@ func (a *App) applyRuntimeSettings(updated management.Settings) error {
 	if err != nil {
 		return err
 	}
+	a.agents.Policy(updated)
+	a.push.EnableMaster(updated.PushEnabled)
 	a.providers.Replace(reloaded)
 	a.templateEngine.SetLocation(location)
 	return nil
@@ -229,10 +237,6 @@ func (a *App) Ready(ctx context.Context) bool {
 	return a.disk != nil && !operations.EvaluateStorage(a.disk.Snapshot(), settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent).Critical
 }
 
-func pushRoutes(v management.Settings) push.Routes {
-	return push.Routes{Mode: v.PushTransportMode, Address: v.PushPublicAddr, WSSURL: v.PushWSSURL, InnerTLS: v.PushWSSInnerTLS, MaxHeartbeat: v.PushWSSMaxHeartbeat}
-}
-
 func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	startedAt := time.Now()
 	a.logger.Info("service startup started", "component", "lifecycle", "phase", "startup")
@@ -246,14 +250,15 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	if err != nil {
 		return errors.Join(err, listener.Close(), a.shutdown("settings_error"))
 	}
-	if settings.PushEnabled {
-		// 配置来自持久化设置。端口冲突时保留管理端，管理员可关闭推送或排除冲突后重新保存。
-		start, err := a.push.PrepareRoutes(true, pushRoutes(settings))
+	a.push.StartMaster(settings.PushEnabled)
+	defer a.push.Close()
+	defer a.agents.Close()
+	if a.socket != "" {
+		closeLocal, err := a.agents.ListenLocal(ctx, a.socket)
 		if err != nil {
-			a.logger.Error("push listener unavailable", "error", err)
-		} else {
-			start(true)
+			return errors.Join(err, listener.Close(), a.shutdown("agent_socket_error"))
 		}
+		defer closeLocal()
 	}
 	a.maintenance.Start(ctx)
 	a.runtime.Start(ctx)

@@ -22,19 +22,23 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 if [ "$purge" = false ] && [ -t 0 ]; then
-  printf '%s' "Permanently delete /etc/notifyrelay and /var/lib/notifyrelay? [y/N] "
+  printf '%s' "Permanently delete /etc/notifyrelay, /var/lib/notifyrelay and /var/lib/notifyrelay-agent? [y/N] "
   read -r answer
   case "$answer" in
     y|Y|yes|YES) purge=true ;;
   esac
 fi
 
+systemctl disable --now notifyrelay-agent.service >/dev/null 2>&1 || true
 systemctl disable --now notifyrelay.service >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/notifyrelay.service /usr/local/bin/notifyd
+rm -f /etc/systemd/system/notifyrelay-agent.service /etc/systemd/system/notifyrelay.service /usr/local/bin/notifyd
 systemctl daemon-reload
 
 if [ "$purge" = true ]; then
-  rm -rf /etc/notifyrelay /var/lib/notifyrelay
+  rm -rf /etc/notifyrelay /var/lib/notifyrelay /var/lib/notifyrelay-agent
+  if getent passwd notifyrelay-agent >/dev/null 2>&1; then
+    userdel notifyrelay-agent
+  fi
   if getent passwd notifyrelay >/dev/null 2>&1; then
     userdel notifyrelay
   fi

@@ -3,6 +3,81 @@ info:
   title: NotifyRelay API
   version: 0.13.0
 paths:
+  /api/admin/v1/agents:
+    get:
+      operationId: listAgents
+      security: [{ adminSession: [] }]
+      responses:
+        "200":
+          description: Node groups, backlog, connected agents and attempt counts for the last 24 hours
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      groups: { type: array, items: { $ref: "#/components/schemas/AgentGroup" } }
+                      nodes: { type: array, items: { $ref: "#/components/schemas/AgentStatus" } }
+    post:
+      operationId: changeAgent
+      security: [{ adminSession: [] }]
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [group, delete_group, node, register, disconnect, revoke, delete] }
+                id: { type: string, description: Omit when creating a group or node }
+                group: { $ref: "#/components/schemas/AgentGroup" }
+                node: { $ref: "#/components/schemas/AgentNode" }
+      responses:
+        "200":
+          description: Only creation of an agent or re-registration returns a one-time code valid for ten minutes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      code: { type: string }
+                      expires_at: { type: integer, format: int64, description: Unix milliseconds }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/agent/v1/connect:
+    get:
+      operationId: connectAgent
+      description: WebSocket upgrade using notifyrelay.agent.v1 and binary Protobuf envelopes
+      security: [{ agentToken: [] }]
+      responses:
+        "101": { description: Proceed with HELLO and WELCOME }
+        "401": { description: Invalid handshake headers }
+  /api/device/v1/nodes:
+    get:
+      operationId: listDeviceNodes
+      security: [{ deviceProof: [] }]
+      parameters:
+        - { name: X-Device-ID, in: header, required: true, schema: { type: string } }
+        - { name: X-Timestamp, in: header, required: true, schema: { type: integer, format: int64 } }
+        - { name: X-Pairing-Salt, in: header, schema: { type: string } }
+      responses:
+        "200":
+          description: Authorized push nodes for this device, excluding draining nodes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes: { type: array, items: { $ref: "#/components/schemas/PushNode" } }
+        "401": { description: Invalid device proof, clock skew, or push disabled }
   /api/admin/v1/setup/status:
     get:
       operationId: setupStatus
@@ -332,31 +407,6 @@ paths:
                 required: [data, request_id]
                 properties:
                   data: { $ref: "#/components/schemas/PushPairing" }
-                  request_id: { type: string }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-  /api/admin/v1/channels/{id}/device/routes:
-    post:
-      operationId: signPushRouteUpdate
-      description: Issue a signed five-minute connection update for the paired device.
-      security: [{ adminSession: [] }]
-      parameters:
-        - $ref: "#/components/parameters/ID"
-        - $ref: "#/components/parameters/CSRF"
-        - $ref: "#/components/parameters/Reauth"
-      responses:
-        "200":
-          description: Issue a signed five-minute connection update for the paired device.
-          headers:
-            Cache-Control: { schema: { type: string, const: no-store } }
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data, request_id]
-                properties:
-                  data: { $ref: "#/components/schemas/PushRouteUpdate" }
                   request_id: { type: string }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -1165,6 +1215,8 @@ paths:
       responses: *pushPostResponses
 components:
   securitySchemes:
+    agentToken: { type: http, scheme: bearer, description: Agent join code or registered token }
+    deviceProof: { type: apiKey, in: header, name: Authorization, description: Device followed by a space and the Base64URL HMAC defined in docs/push-protocol.md }
     adminSession:
       type: apiKey
       in: cookie
@@ -1277,6 +1329,7 @@ components:
             type: object
             required: [name, provider_type, config]
             properties:
+              agent_groups: { $ref: "#/components/schemas/AgentGroups" }
               short_id: { $ref: "#/components/schemas/ChannelShortID" }
               name: { type: string, minLength: 1, maxLength: 128 }
               provider_type: { type: string }
@@ -1293,6 +1346,7 @@ components:
           schema:
             type: object
             properties:
+              agent_groups: { $ref: "#/components/schemas/AgentGroups" }
               short_id: { $ref: "#/components/schemas/ChannelShortID" }
               name: { type: string, minLength: 1, maxLength: 128 }
               provider_type:
@@ -1395,26 +1449,74 @@ components:
                 maxItems: 500
                 items: { $ref: "#/components/schemas/MessageInputV2" }
   schemas:
-    PushRouteUpdate:
+    AgentGroups:
+      type: array
+      description: One group for external delivery or up to 64 authorized groups for a native channel
+      items: { type: string }
+      minItems: 1
+      maxItems: 64
+      uniqueItems: true
+      default: ["default"]
+    AgentGroup:
       type: object
-      required: [version, kind, payload, mac, expires_at]
+      required: [name]
       properties:
-        version: { type: integer, const: 3 }
-        kind: { type: string, const: routes }
-        payload: { type: string, description: Unpadded Base64URL of the signed UTF-8 JSON bytes }
-        mac: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
-        expires_at: { type: integer, format: int64, description: Unix milliseconds }
+        id: { type: string }
+        name: { type: string }
+        proxy: { type: string, description: "Empty for inheritance, direct to bypass, or an HTTP(S) proxy URL" }
+        backlog: { type: integer, readOnly: true }
+    AgentNode:
+      type: object
+      required: [name, group_id, capacity]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        group_id: { type: string }
+        priority: { type: integer, minimum: 0, maximum: 65535 }
+        capacity: { type: integer, minimum: 1, maximum: 512 }
+        delivery: { type: boolean }
+        push: { type: boolean }
+        draining: { type: boolean }
+        proxy: { type: string }
+        address: { type: string }
+        wss_url: { type: string }
+    AgentStatus:
+      allOf:
+        - $ref: "#/components/schemas/AgentNode"
+        - type: object
+          properties:
+            registered: { type: boolean }
+            online: { type: boolean }
+            version: { type: string }
+            devices: { type: integer }
+            inflight: { type: integer }
+            rtt_ms: { type: integer }
+            attempts: { type: integer }
+            success: { type: integer }
+            server_spki_sha256: { type: string }
+            error: { type: string }
+    PushNode:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        group: { type: string }
+        group_id: { type: string }
+        priority: { type: integer }
+        online: { type: boolean }
+        rtt_ms: { type: integer }
+        mode: { type: string, enum: [tcp, wss, auto] }
+        address: { type: string }
+        wss_url: { type: string }
+        inner_tls: { type: boolean, const: true }
+        max_heartbeat: { type: integer }
+        server_spki_sha256: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
     PushPairing:
       type: object
-      required: [version, mode, inner_tls, max_heartbeat, device_id, secret, expires_at, server_spki_sha256]
+      required: [version, master_url, device_id, secret, expires_at]
       properties:
-        version: { type: integer, const: 3 }
-        mode: { type: string, enum: [tcp, wss, auto] }
-        wss_url: { type: string, example: "wss://push.example.org/v2/push" }
-        inner_tls: { type: boolean, description: Require pinned origin TLS inside WSS }
-        max_heartbeat: { type: integer, minimum: 30, maximum: 1200 }
-        server_spki_sha256: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: SHA-256 of DER SubjectPublicKeyInfo in unpadded Base64URL }
-        address: { type: string, example: "push.example.org:26549" }
+        version: { type: integer, const: 4 }
+        master_url: { type: string, example: "https://panel.example.org" }
         device_id: { type: string, minLength: 26, maxLength: 26 }
         secret: { type: string, pattern: "^[A-Za-z0-9_-]{43}$", description: Unpadded Base64URL seed }
         expires_at: { type: integer, format: int64, description: Unix milliseconds }
@@ -1423,6 +1525,8 @@ components:
       required: [enabled, paired, online, name, os, version, network, heartbeat_seconds, last_activity, pending, pair_until]
       properties:
         channel_id: { type: string }
+        agent_id: { type: string }
+        distributed: { type: boolean }
         channel_name: { type: string }
         channel_enabled: { type: boolean }
         last_connected: { type: integer, format: int64 }
@@ -1459,6 +1563,14 @@ components:
     Delivery:
       type: object
       properties:
+        attempts:
+          type: array
+          items:
+            type: object
+            properties:
+              agent_id: { type: string }
+              provider_duration_ms: { type: integer, format: int64 }
+              duration_ms: { type: integer, format: int64 }
         device_status:
           type: string
           description: Native push inbox state after queue completion
@@ -1501,22 +1613,9 @@ components:
         min_free_disk_percent: { type: number, minimum: 1, maximum: 100 }
         timezone: { type: string, maxLength: 128 }
         push_enabled: { type: boolean, default: false }
-        push_transport_mode: { type: string, enum: [tcp, wss, auto], default: tcp }
-        push_wss_url: { type: string, description: Required for WSS or automatic push when enabled, example: "wss://push.example.org/v2/push" }
-        push_wss_inner_tls: { type: boolean, default: true }
-        confirm_wss_proxy_access: { type: boolean, writeOnly: true, description: Required to disable origin TLS inside WSS }
-        push_wss_max_heartbeat: { type: integer, minimum: 30, maximum: 1200, default: 60 }
-        push_ws_bind: { type: string, readOnly: true }
         push_tcp_listening: { type: boolean, readOnly: true }
         push_ws_listening: { type: boolean, readOnly: true }
-        push_public_addr:
-          type: string
-          maxLength: 261
-          description: Phone-reachable host:port for new pairing codes. Required for TCP or automatic push when enabled.
-        push_bind: { type: string, readOnly: true }
         push_listening: { type: boolean, readOnly: true }
-        push_server_spki_sha256: { type: string, readOnly: true, description: Push server public key fingerprint in unpadded Base64URL }
-        push_certificate_expires_at: { type: integer, format: int64, readOnly: true, description: Unix milliseconds }
         allow_private_webhook_targets: { type: boolean }
         use_outbound_proxy: { type: boolean }
         outbound_proxy_url:
@@ -1834,6 +1933,7 @@ components:
         ]
       properties:
         id: { type: string, description: Stable system ID for management paths and channel references }
+        agent_groups: { $ref: "#/components/schemas/AgentGroups" }
         short_id: { $ref: "#/components/schemas/ChannelShortID" }
         name: { type: string }
         provider_type: { type: string }

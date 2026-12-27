@@ -27,6 +27,7 @@ const (
 )
 
 type session struct {
+	agentID                    string
 	connected                  atomic.Int64
 	event                      ConnectionEvent
 	ended                      string
@@ -183,6 +184,12 @@ func (s *Service) login(ctx context.Context, conn net.Conn, transport string, in
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
+	}
+	if remote, ok := conn.(*agentConn); ok {
+		if !s.allowed(ctx, channel, remote.group) {
+			return nil, ErrState
+		}
+		c.agentID, c.tlsVersion = remote.id, remote.version
 	}
 	if err = s.activate(ctx, c, key, pair); err != nil {
 		return nil, err

@@ -96,7 +96,7 @@ func (s *Service) PrepareRoutes(enabled bool, routes Routes) (func(bool), error)
 		rollback()
 		return nil, fmt.Errorf("%w: %v", ErrListen, err)
 	}
-	if enabled && state.run == nil {
+	if enabled && state.run == nil && s.forward == nil {
 		if err := s.loadIdentity(context.Background(), time.Now()); err != nil {
 			rollback()
 			s.log.Error("cannot load push TLS identity", "error", err)

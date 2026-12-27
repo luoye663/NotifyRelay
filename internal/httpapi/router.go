@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/luoye663/NotifyRelay/internal/agent"
 	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/clock"
@@ -26,6 +27,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/push"
+	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/templates"
@@ -43,6 +45,7 @@ type Config struct {
 }
 
 type Dependencies struct {
+	Agents      *agent.Hub
 	Push        *push.Service
 	Routes      *routing.Service
 	Ingest      *ingest.Writer
@@ -70,6 +73,19 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	}
 	router.Use(appmiddleware.APIBodyLimit)
 
+	if deps.Agents != nil {
+		secure := func(next http.HandlerFunc) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if !appmiddleware.IsHTTPS(r) {
+					http.Error(w, "HTTPS required", http.StatusBadRequest)
+					return
+				}
+				next(w, r)
+			}
+		}
+		router.Get(agent.Path, secure(deps.Agents.ServeHTTP))
+		router.Get(wire.DirectoryPath, secure(deps.Agents.Directory))
+	}
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusOK, "ok")
 	})
@@ -83,7 +99,7 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	if deps.Metrics != nil {
 		router.Handle("/metrics", protectMetrics(config.MetricsToken, deps.Metrics.Handler()))
 	}
-	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Push: deps.Push, Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics, Runtime: deps.Runtime}).Routes())
+	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Agents: deps.Agents, Push: deps.Push, Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics, Runtime: deps.Runtime}).Routes())
 	if deps.Ingest != nil {
 		public := publicapi.New(authService, deps.Ingest, timeSource)
 		router.Mount("/api/v1", public.Routes())

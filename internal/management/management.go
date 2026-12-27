@@ -197,6 +197,7 @@ type Store interface {
 }
 
 type Service struct {
+	AgentPush         bool
 	store             Store
 	clock             clock.Clock
 	settingsWriteMu   sync.Mutex
@@ -355,10 +356,10 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 	}
 	mode := value.PushTransportMode
 	if mode != "tcp" && mode != "auto" && mode != "wss" || value.PushWSSMaxHeartbeat < 30 || value.PushWSSMaxHeartbeat > 1200 ||
-		((value.PushEnabled && mode != "tcp" || value.PushWSSURL != "") && !config.ValidWSSURL(value.PushWSSURL)) {
+		((value.PushEnabled && !s.AgentPush && mode != "tcp" || value.PushWSSURL != "") && !config.ValidWSSURL(value.PushWSSURL)) {
 		return Settings{}, ErrPushWSS
 	}
-	if (value.PushEnabled && mode != "wss" || value.PushPublicAddr != "") && !config.ValidPushAddress(value.PushPublicAddr, true) {
+	if (value.PushEnabled && !s.AgentPush && mode != "wss" || value.PushPublicAddr != "") && !config.ValidPushAddress(value.PushPublicAddr, true) {
 		return Settings{}, ErrPushAddress
 	}
 	if value.RetryPolicy.IsZero() {

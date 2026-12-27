@@ -25,7 +25,13 @@ func (h *Handler) device(w http.ResponseWriter, r *http.Request) {
 		if action == "routes" {
 			data, err = h.push.UpdateCode(ctx, id, actor)
 		} else {
-			data, err = h.push.Pair(ctx, id, actor)
+			var pair push.Pairing
+			pair, err = h.push.Pair(ctx, id, actor)
+			data = pair
+			if pair.Version == 4 {
+				// 线路和指纹由授权目录提供，配对码只携带发现节点所需的字段。
+				data = map[string]any{"version": pair.Version, "master_url": "https://" + r.Host, "device_id": pair.DeviceID, "secret": pair.Secret, "expires_at": pair.Expires}
+			}
 		}
 	case "revoke", "cancel", "disconnect":
 		if action == "revoke" {
@@ -63,5 +69,8 @@ func (h *Handler) devices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tcp, ws := h.push.Listening()
+	if h.agents != nil {
+		tcp, ws = h.agents.Listening()
+	}
 	response.JSON(w, r, http.StatusOK, map[string]any{"items": items, "tcp_listening": tcp, "ws_listening": ws})
 }

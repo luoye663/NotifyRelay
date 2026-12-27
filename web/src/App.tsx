@@ -12,6 +12,7 @@ import { ThemeProvider } from "@/contexts/theme";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { AdminLayout } from "@/layouts/admin-layout";
+import { AgentsPage } from "@/pages/agents/agents-page";
 import { AuditPage } from "@/pages/audit/audit-page";
 import { AccountPage } from "@/pages/auth/account-page";
 import { AuthShell } from "@/pages/auth/auth-shell";
@@ -95,6 +96,7 @@ const router = createBrowserRouter(
     <Route element={<AdminLayout />}>
       <Route index element={<DashboardPage />} />
       <Route path="account" element={<AccountPage />} />
+      <Route path="agents" element={<AgentsPage />} />
       <Route path="devices" element={<DevicesPage />} />
       <Route path="channels" element={<ChannelsPage />} />
       <Route path="templates" element={<TemplatesPage />} />

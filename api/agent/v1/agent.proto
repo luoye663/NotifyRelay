@@ -1,0 +1,57 @@
+syntax = "proto3";
+package notifyrelay.agent.v1;
+option go_package="github.com/luoye663/NotifyRelay/internal/agent/pb";
+
+// 每条二进制 WebSocket 消息承载一个 Envelope。流 ID 只在当前节点连接中有效。
+message Envelope {
+  enum Kind {
+    UNKNOWN = 0;
+    HELLO = 1;
+    WELCOME = 2;
+    CONFIG = 3;
+    CONFIG_ACK = 4;
+    TASK = 5;
+    TASK_ACK = 6;
+    RESULT = 7;
+    RESULT_ACK = 8;
+    OPEN = 9;
+    DATA = 10;
+    CLOSE = 11;
+    DRAIN = 12;
+    DISCONNECT = 13;
+  }
+  Kind kind = 1;
+  string id = 2;
+  string version = 3;
+  string spki = 4;
+  string token = 5;
+  Task task = 6;
+  Result result = 7;
+  bytes data = 8;
+  string transport = 9;
+  string tls_version = 10;
+  string error = 11;
+  bool push_enabled = 12;
+}
+message Task {
+  string delivery_id = 1;
+  string provider = 2;
+  bytes config = 3;
+  map<string,string> secrets = 4;
+  bytes payload = 5;
+  int64 timeout_ms = 6;
+  int64 deadline_ms = 7;
+  string proxy = 8;
+  bool private_targets = 9;
+}
+message Result {
+  bool success = 1;
+  bool retryable = 2;
+  int64 retry_after_ms = 3;
+  int32 status = 4;
+  string code = 5;
+  string message_id = 6;
+  string excerpt = 7;
+  string error = 8;
+  int64 duration_ms = 9;
+}

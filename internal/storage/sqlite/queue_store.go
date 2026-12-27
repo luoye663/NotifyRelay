@@ -17,7 +17,7 @@ import (
 type QueueStore struct{ DB *Database }
 
 func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,c.provider_type,c.enabled,c.config_json,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,coalesce(cs.cipher_version,0),cs.nonce,cs.ciphertext,c.consecutive_failures FROM channels c LEFT JOIN channel_secrets cs ON cs.channel_id=c.id WHERE c.archived_at_ms IS NULL ORDER BY c.id`)
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,json_extract(c.agent_groups,'$[0]'),c.provider_type,c.enabled,c.config_json,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,coalesce(cs.cipher_version,0),cs.nonce,cs.ciphertext,c.consecutive_failures FROM channels c LEFT JOIN channel_secrets cs ON cs.channel_id=c.id WHERE c.archived_at_ms IS NULL ORDER BY c.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +26,7 @@ func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	for rows.Next() {
 		var item queue.Channel
 		var enabled int
-		if err := rows.Scan(&item.ID, &item.ProviderType, &enabled, &item.ConfigJSON, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext, &item.ConsecutiveFailures); err != nil {
+		if err := rows.Scan(&item.ID, &item.AgentGroup, &item.ProviderType, &enabled, &item.ConfigJSON, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext, &item.ConsecutiveFailures); err != nil {
 			return nil, err
 		}
 		item.Enabled = enabled == 1
@@ -183,8 +183,9 @@ func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimReques
 	if err := cancelExpired(ctx, tx, channelID, millis(now)); err != nil {
 		return err
 	}
+	// 通道改组与旧调度器退出之间存在短暂间隔。提交领取前再次核对授权，防止旧组拿到新任务的凭据。
 	var enabled bool
-	if err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?)`, channelID, millis(now)).Scan(&enabled); errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?) AND (?='' OR json_extract(agent_groups,'$[0]')=?)`, channelID, millis(now), req.AgentGroup, req.AgentGroup).Scan(&enabled); errors.Is(err, sql.ErrNoRows) {
 		return nil
 	} else if err != nil {
 		return err
@@ -241,12 +242,16 @@ func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimReques
 	if len(items) == 0 {
 		return nil
 	}
-	args := make([]any, 0, len(items)*6)
-	for _, item := range items {
-		args = append(args, fmt.Sprintf("%s:%d", item.ID, item.AttemptNo), item.ID, item.AttemptNo, item.LeaseToken, millis(now), millis(now))
+	args := make([]any, 0, len(items)*7)
+	for i, item := range items {
+		agent := ""
+		if i < len(req.AgentIDs) {
+			agent = req.AgentIDs[i]
+		}
+		args = append(args, agent, fmt.Sprintf("%s:%d", item.ID, item.AttemptNo), item.ID, item.AttemptNo, item.LeaseToken, millis(now), millis(now))
 	}
 	// 重试的计时从本次领取开始，first_attempt_at_ms 仍记录首次尝试。
-	_, err = tx.ExecContext(ctx, `INSERT INTO delivery_attempts(id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms) VALUES `+valueRows("(?,?,?,?,?,'running',?)", len(items)), args...)
+	_, err = tx.ExecContext(ctx, `INSERT INTO delivery_attempts(agent_id,id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms) VALUES `+valueRows("(?,?,?,?,?,?,'running',?)", len(items)), args...)
 	return err
 }
 
@@ -344,7 +349,7 @@ func (s QueueStore) prepareCompletions(ctx context.Context, items []queue.Comple
 		return nil, nil
 	}
 	deliveries := make([]any, 0, 9*len(items))
-	attempts := make([]any, 0, 11*len(items))
+	attempts := make([]any, 0, 12*len(items))
 	ids := make([]any, 1, len(items)+1)
 	var latest int64
 	for _, item := range items {
@@ -363,7 +368,7 @@ func (s QueueStore) prepareCompletions(ctx context.Context, items []queue.Comple
 		latest = max(latest, finished)
 		ids = append(ids, item.DeliveryID)
 		deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, status, available, finished, item.ProviderMessageID, code, message, item.HTTPStatus)
-		attempts = append(attempts, item.DeliveryID, item.LeaseToken, finished, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, item.ErrorCode, item.ProviderMessageID, safeError(item.ErrorMessage), safeExcerpt(item.ResponseExcerpt))
+		attempts = append(attempts, item.ProviderDurationMS, item.DeliveryID, item.LeaseToken, finished, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, item.ErrorCode, item.ProviderMessageID, safeError(item.ErrorMessage), safeExcerpt(item.ResponseExcerpt))
 	}
 	deliveryUpdate, err := s.queueUpdate(ctx, len(items), `WITH b(did,token,state,available,finished,provider_id,code,message,http) AS (VALUES `+valueRows("(?,?,?,?,?,?,?,?,?)", len(items))+`)
             UPDATE deliveries SET status=b.state,available_at_ms=coalesce(b.available,available_at_ms),
@@ -375,8 +380,8 @@ func (s QueueStore) prepareCompletions(ctx context.Context, items []queue.Comple
 	if err != nil {
 		return nil, err
 	}
-	attemptUpdate, err := s.queueUpdate(ctx, len(items), `WITH b(did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES `+valueRows("(?,?,?,?,?,?,?,?,?,?,?)", len(items))+`)
-            UPDATE delivery_attempts SET finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
+	attemptUpdate, err := s.queueUpdate(ctx, len(items), `WITH b(provider_ms,did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES `+valueRows("(?,?,?,?,?,?,?,?,?,?,?,?)", len(items))+`)
+            UPDATE delivery_attempts SET provider_duration_ms=b.provider_ms,finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
                 outcome=b.state,retryable=b.can_retry,retry_after_ms=b.after_ms,http_status=nullif(b.http,0),
                 provider_code=nullif(b.code,''),provider_message_id=nullif(b.provider_id,''),
                 error_message=nullif(b.message,''),response_excerpt=nullif(b.excerpt,'')
@@ -586,7 +591,7 @@ func (s QueueStore) Get(ctx context.Context, id string) (queue.Delivery, error) 
 	if err != nil {
 		return item, err
 	}
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT id,attempt_no,started_at_ms,finished_at_ms,duration_ms,outcome,retryable,retry_after_ms,http_status,coalesce(provider_code,''),coalesce(provider_message_id,''),coalesce(error_message,''),coalesce(response_excerpt,'') FROM delivery_attempts WHERE delivery_id=? ORDER BY attempt_no`, id)
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT agent_id,provider_duration_ms,id,attempt_no,started_at_ms,finished_at_ms,duration_ms,outcome,retryable,retry_after_ms,http_status,coalesce(provider_code,''),coalesce(provider_message_id,''),coalesce(error_message,''),coalesce(response_excerpt,'') FROM delivery_attempts WHERE delivery_id=? ORDER BY attempt_no`, id)
 	if err != nil {
 		return item, err
 	}
@@ -597,7 +602,7 @@ func (s QueueStore) Get(ctx context.Context, id string) (queue.Delivery, error) 
 		var started int64
 		var finished, duration, retryAfter, httpStatus sql.NullInt64
 		var retryable sql.NullBool
-		if err := rows.Scan(&a.ID, &a.AttemptNo, &started, &finished, &duration, &a.Outcome, &retryable, &retryAfter, &httpStatus, &a.ProviderCode, &a.ProviderMessageID, &a.ErrorMessage, &a.ResponseExcerpt); err != nil {
+		if err := rows.Scan(&a.AgentID, &a.ProviderDurationMS, &a.ID, &a.AttemptNo, &started, &finished, &duration, &a.Outcome, &retryable, &retryAfter, &httpStatus, &a.ProviderCode, &a.ProviderMessageID, &a.ErrorMessage, &a.ResponseExcerpt); err != nil {
 			return item, err
 		}
 		a.StartedAt = fromMillis(started)
@@ -835,4 +840,16 @@ func safeExcerpt(value string) string {
 		return value[:2000]
 	}
 	return value
+}
+
+func (s QueueStore) ExpirePending(ctx context.Context, channel string, now time.Time) (time.Time, error) {
+	var expiry sql.NullInt64
+	err := s.DB.Read.QueryRowContext(ctx, `SELECT min(m.expires_at_ms) FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id WHERE m.expires_at_ms IS NOT NULL AND d.channel_id=? AND d.status IN ('pending','retry')`, channel).Scan(&expiry)
+	if err != nil || !expiry.Valid {
+		return time.Time{}, err
+	}
+	if expiry.Int64 > millis(now) {
+		return fromMillis(expiry.Int64), nil
+	}
+	return now, WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error { return cancelExpired(ctx, tx, channel, millis(now)) })
 }

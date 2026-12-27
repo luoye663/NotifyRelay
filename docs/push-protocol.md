@@ -2,19 +2,19 @@
 
 [TLS 选型与验收目标](history/nrp2-tls/README.md) · [Protobuf 定义](../api/push/v1/push.proto) · [互操作向量](../testdata/push/v2.json) · [Android 实现指南](android-client.md) · [部署](deployment.md#原生推送端口)
 
-**安全边界**　TCP 与启用内层 TLS 的 WSS 在手机和源站之间加密。仅外层 WSS 将信任范围扩大到代理和回源链路，代理能读取、修改业务帧。服务端仍可处理消息正文。IP、流量长度和时序等元数据可能被观察。请通过可信控制台分发二维码，控制台和发送 API 对外使用 HTTPS。配对码和设备状态文件按密钥保管。
+**安全边界**　TCP 和 WSS 内层 TLS 在手机和 Agent 之间加密。Agent 通过 Unix 套接字或 WSS 将 NRP/2 字节流转发给主节点，二者都能处理正文。设备认证和回执提交由主节点完成。请通过可信 HTTPS 控制台分发二维码，将配对码和设备状态文件按密钥保管。
 
 ### 源站 TLS 连接
 
 1. 直连 TCP 端口后立即进行 TLS 握手，禁止明文探测、降级或发送早期业务数据。Android 10 及以上与 Go 工具使用 TLS 1.3。Android 8、9 使用 TLS 1.2，仅允许 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`、`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`。
-2. 服务端出示一张 ECDSA P-256 自签名证书。客户端验证有效期和自签名，计算证书中 DER 编码的 SubjectPublicKeyInfo 的 SHA-256 摘要，必须与可信二维码中的指纹匹配。此处以公钥识别服务端，连接地址只用于拨号。禁止信任任意自签证书或在首次收到网络证书时自动绑定。
-3. 身份验证通过后再发送 HELLO。证书或指纹异常时断开并暂停重试，提示核对时间及服务器身份。正常续签沿用同一公钥。确需更换身份时，通过可信控制台重新配对。
+2. 服务端出示一张 ECDSA P-256 自签名证书。客户端验证有效期和自签名，计算证书中 DER 编码的 SubjectPublicKeyInfo 的 SHA-256 摘要，必须与 HTTPS 节点目录内该节点的指纹匹配。此处以公钥识别服务端，连接地址只用于拨号。禁止信任任意自签证书或在首次收到网络证书时自动绑定。
+3. 身份验证通过后再发送 HELLO。证书或指纹异常时断开并暂停重试，提示核对时间及服务器身份。正常续签沿用同一公钥。确需更换身份时，在可信控制台核对后刷新节点目录。
 4. TLS 提供有序字节流。下文帧长度、标签和向量都描述加密前的 NRP 数据，单个帧可以跨越多条 TLS 记录。Protobuf 载荷继续使用原有 v1 消息定义。
 
 ### WSS 隧道
 
 1. 客户端使用系统信任链和 HTTPS 主机名校验建立 WSS。禁止跳过证书检查或跟随重定向。代理将 HTTP/1.1 `GET /v2/push` 和升级头传递到私有 WS 监听器。HTTP 读头超时 5 秒。
-2. 仅允许一个 `Sec-WebSocket-Protocol` 值。启用内层 TLS 时为 `nrp2.tls`，升级后首先进行上述源站 TLS 握手。仅外层 WSS 时为 `nrp2`，升级后发送 HELLO。服务端策略不匹配返回 HTTP 409。客户端检查 HTTP 101 及完全匹配的子协议，失败时禁止自动降低加密等级。
+2. 仅允许一个 `Sec-WebSocket-Protocol` 值。固定为 `nrp2.tls`，升级后首先进行上述源站 TLS 握手。服务端策略不匹配返回 HTTP 409。客户端检查 HTTP 101 及完全匹配的子协议，失败时禁止自动降低加密等级。
 3. 关闭压缩。应用数据仅使用二进制消息，每条最多 65,536 字节。按顺序拼接成字节流，消息与 NRP 帧及 TLS 记录边界相互独立。关闭额外的定时 WebSocket Ping，保留对控制帧的响应。
 4. 自动模式手机首次优先 TCP，连续两次网络故障切换到另一条线路。按网络类型记住首轮同步成功的线路。设备认证期间仅超时或网络不可达计入切换次数，原因未明的 EOF 在原线路重试。凭证、证书、协议和策略错误禁止触发切换。一台手机同一时刻只有一个拨号或活动会话。
 
@@ -47,24 +47,16 @@ READ        #4  ---------------------->
 
 ```json
 {
-  "version": 3,
-  "mode": "auto",
-  "wss_url": "wss://push.example.org/v2/push",
-  "inner_tls": true,
-  "max_heartbeat": 60,
-  "server_spki_sha256": "5SeGLuRbrdax3BycniRY42h5Cni5O9bhsUXxpbDSUc0",
-  "address": "push.example.org:26549",
+  "version": 4,
+  "master_url": "https://panel.example.org",
   "device_id": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
   "secret": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
   "expires_at": 1798157100000
 }
 ```
 
-- `version` 为整数 3，描述二维码格式。帧版本仍为 NRP/2。旧 V2 二维码和已保存的 V2 凭证按仅 TCP 处理。
-- `mode` 为 `tcp`、`wss` 或 `auto`。仅 TCP 包含 `address` 并省略 `wss_url`，仅 WSS 包含 `wss_url` 并省略 `address`，自动模式两者都有。WSS 地址固定为 `wss://主机[:端口]/v2/push`，禁止带凭据、查询参数和片段。
-- `inner_tls` 为必填布尔值，控制 WSS 的源站 TLS。TCP 始终启用源站 TLS。`max_heartbeat` 为 WSS 心跳上限秒数，取值 30 至 1200。仅 TCP 模式固定下发 1200。
-- `address` 为主机和十进制端口，IPv6 使用 `[地址]:端口`。`device_id` 为 26 字节不透明 ASCII 标识，区分大小写。
-- `server_spki_sha256` 为 32 字节公钥摘要的 Base64URL 无填充编码。与设备凭证一起持久化，重连时再次验证。
+- `version` 为整数 4。手机线路仍使用 NRP/2。`master_url` 是面板的 HTTPS 源，包含主机及可选端口，不包含路径、查询参数、凭据或片段。
+- `device_id` 为 26 字节不透明 ASCII 标识，区分大小写。
 - `secret` 是 32 字节随机种子的 Base64URL 无填充编码。二维码有效期为 5 分钟，以服务端判定为准。所有时间戳均为 Unix 毫秒。
 - 首次配对时客户端生成随机 32 字节 `pairing_salt`，通过 RFC 5869 HKDF-SHA256 从原始种子派生 32 字节设备密钥。密钥和盐应在发送 AUTH 前一起安全落盘。二维码种子不参与后续重连，不经 TCP 传输。
 - 认证成功后服务端原子消费二维码，以主密钥加密保存设备密钥。客户端验证 AUTH_OK 后清除临时盐。若 AUTH_OK 丢失，先用设备密钥正常重连。若未成功且仍在配对期，可用保存的原盐和密钥重试首次配对。每次使用新连接和新随机数。
@@ -72,11 +64,25 @@ READ        #4  ---------------------->
 
 ### 更新已绑定设备
 
-`POST /api/admin/v1/channels/{id}/device/routes` 与配对操作一样需要管理员会话、CSRF 和一次性二次验证令牌。仅对已绑定设备签发，响应使用 `Cache-Control: no-store`。扫描响应的 `data` 对象。示例见[跨语言测试向量](../testdata/push/routes-v3.json)。
+首次配对、重连选点或手动刷新时，向 `master_url` 发起 HTTPS `GET /api/device/v1/nodes`。禁止重定向。使用以下请求头。
 
-- 外层字段为 `version=3`、`kind="routes"`、`payload`、`mac`、`expires_at`。载荷为 UTF-8 JSON 原始字节的无填充 Base64URL。包含上述线路字段、原 `device_id`、原 `server_spki_sha256`、`issued_at` 和 `expires_at`，不包含密钥或配对种子。
-- `mac` 为 `HMAC-SHA256(device_key, ASCII("NRP/2 routes") || 0x00 || payload_bytes)` 的无填充 Base64URL。对解码后的原始字节计算，禁止重新序列化。常量时间比较通过后才解析载荷。
-- 验证设备和指纹匹配、内外到期时间一致、有效期恰好 300000 毫秒、尚未过期、签发时间不超过本地时间 30 秒且严格晚于上一次应用的更新。用户确认后复验、停止原会话并保存。仅外层加密必须提示代理可以读取和篡改消息。设备密钥、绑定和消息保持不变。
+| 字段 | 取值 |
+|---|---|
+| `X-Device-ID` | 配对时的设备 ID |
+| `X-Timestamp` | 当前 Unix 毫秒的十进制文本，容许时间偏差 60 秒 |
+| `X-Pairing-Salt` | 首次配对时的 32 字节盐，无填充 Base64URL，正常登录省略或留空 |
+| `Authorization` | `Device ` 后接下述 MAC 的无填充 Base64URL |
+
+```text
+message = UTF8("NRP/2 nodes\n" + device_id + "\n" + timestamp + "\n" + salt_text)
+mac = HMAC-SHA256(device_key, message)
+```
+
+读取目录不消费配对码。响应为 `{"nodes":[...]}`，只包含已注册且在通道授权组中的推送节点，排除维护节点。每个条目包含 `id`、`name`、`group_id`、`group`、`priority`、`online`、`rtt_ms`、`server_spki_sha256` 及线路配置。设备登录时主节点再次检查组授权，旧缓存无法绕过授权变更。
+
+- `mode` 为 `tcp`、`wss` 或 `auto`。按模式提供 `address`（主机和端口）和 / 或 `wss_url`（固定路径 `/v2/push`）。
+- `inner_tls` 固定为 true。WSS 的 `max_heartbeat` 为 60 秒，TCP 上限为 1200 秒。公钥摘要为无填充 Base64URL。
+- 自动模式在各组优先级最高的可达节点中比较两段网络延迟。固定模式仅连接所选节点。手动刷新时保留仍获授权的正常连接。
 
 ## 3. 帧格式
 
@@ -117,7 +123,7 @@ READ        #4  ---------------------->
 
 双方使用安全随机数发生器。每次连接各自生成新 nonce。正常重连的 Hello 省略 pairing_salt。新连接只有通过认证才能替换原连接。
 
-服务端为源站 TLS 握手和设备认证各保留 10 秒。源站 TLS 握手成功后开始计算认证时间，仅外层 WSS 则从 WebSocket 升级成功后开始计算。认证期限覆盖接收 HELLO、发送 CHALLENGE、验证 AUTH、激活设备和写出 AUTH_OK，不随单帧重置。Android 的 TCP 建连上限为 5 秒，WSS 外层 TLS 和 WebSocket 升级合计 10 秒，后续源站 TLS 和设备认证分别限时 10 秒。
+服务端为源站 TLS 握手和设备认证各保留 10 秒。源站 TLS 握手成功后开始计算认证时间。认证期限覆盖接收 HELLO、发送 CHALLENGE、验证 AUTH、激活设备和写出 AUTH_OK，不随单帧重置。Android 的 TCP 建连上限为 5 秒，WSS 外层 TLS 和 WebSocket 升级合计 10 秒，后续源站 TLS 和设备认证分别限时 10 秒。
 
 以下 `HKDF(ikm, salt, info, n)` 包含 Extract 和 Expand，哈希函数均为 SHA-256。引号内为 ASCII，无尾部零字节。`H` 和 `C` 分别是线上 HELLO 和 CHALLENGE 的**原始消息体**，不包含帧头。保留原始字节，禁止反序列化后重新编码计算签名。`BE32` 产生四字节大端长度，`||` 表示拼接。
 
@@ -174,4 +180,4 @@ umask 077
 ./dist/notifypush -count 1 ./phone.json
 ```
 
-自动模式下，诊断工具默认直连，使用 `-transport wss` 或 `-transport tcp` 选定本次测试的线路。单线路二维码固定使用该线路。首次运行后在控制台发送测试消息。第二条命令收到下一条消息即退出，不确认。第三条会重新收到同一投递并确认。省略 `-count` 可持续监听，也可传入多个已配对状态文件。凭证文件只允许新建，权限为 0600。联调工具以成功输出作为接收完成条件，正式客户端需先提交本地数据库。
+可用 `-agent 节点ID` 指定本次连接的授权节点。自动模式下，诊断工具默认直连，使用 `-transport wss` 或 `-transport tcp` 选定本次测试的线路。单线路节点固定使用该线路。首次运行后在控制台发送测试消息。第二条命令收到下一条消息即退出，不确认。第三条会重新收到同一投递并确认。省略 `-count` 可持续监听，也可传入多个已配对状态文件。凭证文件只允许新建，权限为 0600。联调工具以成功输出作为接收完成条件，正式客户端需先提交本地数据库。

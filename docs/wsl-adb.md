@@ -78,10 +78,10 @@ ss -ltn | grep -E ':(26548|26549)\b' || true
 make build
 umask 077
 test_dir=$(mktemp -d /root/dev-tool/notifyrelay-test.XXXXXX)
-APP_PUSH_BIND=127.0.0.1:26549 ./dist/notifyd serve --bind 127.0.0.1:26548 --data-dir "$test_dir"
+APP_AGENT_SOCKET="$test_dir/agent.sock" ./dist/notifyd serve --bind 127.0.0.1:26548 --data-dir "$test_dir"
 ```
 
-Windows 浏览器访问 `http://127.0.0.1:26548`，初始化独立实例。在「系统设置 → 服务端推送端口」填入 `127.0.0.1:26549`，启用并保存。在第二个 WSL 终端执行以下命令。
+为 26548 的面板配置[手机信任的 HTTPS 入口](deployment.md#反向代理nginx)，通过该域名打开控制台并初始化。在系统设置中启用原生推送。为同机 Agent 开启推送能力，TCP 公网地址填入 `127.0.0.1:26549`，按[同机接入](agents.md#二进制)使用本次临时套接字和独立数据目录启动 Agent，设置 `APP_PUSH_BIND=127.0.0.1:26549`。在第二个 WSL 终端执行以下命令。
 
 ```bash
 source /root/dev-tool/env.sh
@@ -89,7 +89,7 @@ phone reverse --no-rebind tcp:26549 tcp:26549
 phone reverse --list
 ```
 
-第一个端口是手机端口，第二个是 Windows 宿主机端口。手机二维码使用第一个端口。只需转发推送 TCP 端口，手机不调用管理 HTTP API。创建「NotifyRelay 客户端」通道，生成配对码并扫描，控制台显示在线后测试发送，点击通知并核对已读状态。NRP/2 通过 ADB 透传 TLS。设备在线后检查协商版本，配对码不要写入共享日志。
+第一个端口是手机端口，第二个是 Windows 宿主机端口。手机通过 HTTPS 获取节点目录，再通过 ADB 转发访问节点的 TCP 端口。创建「NotifyRelay 客户端」通道，生成配对码并扫描，控制台显示在线后测试发送，点击通知并核对已读状态。NRP/2 通过 ADB 透传 TLS。设备在线后检查协商版本，配对码不要写入共享日志。
 
 ## 4. 调试与故障排查
 
@@ -110,7 +110,7 @@ phone shell run-as "$pkg" ls databases
 | `Exec format error` | 用 `cmd.exe /c ver` 检查 WSL Windows 互操作，确认 Windows 分区已挂载 |
 | Windows 可见设备，WSL 看不到 | 比较 `phone version` 与 `type -a adb`，确认正在调用 Windows 版本 |
 | 能安装，手机连不上推送 | 在 WSL 用 `ss -ltn` 检查监听，再在 Windows PowerShell 用 `Test-NetConnection 127.0.0.1 -Port 26549` 检查回环转发，最后检查 `phone reverse --list`。USB 重连后可能需要重新转发 |
-| 端口已转发但配对失败 | 核对手机地址、端口、配对码有效期及服务端开关。已绑定设备保存的是配对时的地址 |
+| 端口已转发但配对失败 | 核对手机地址、端口、配对码有效期及服务端开关。已绑定设备可从设置刷新节点目录 |
 | 设备拒绝 ADB 授权命令 | 使用应用内正常权限申请流程，在手机上确认相应权限。无需关闭系统安全功能 |
 
 ## 5. 收尾

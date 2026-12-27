@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [配置参考](configuration.md) · [首次推送](getting-started.md) · [升级与恢复](operations.md)
 
-选择一种方式部署。同一数据目录只运行一个实例，使用支持文件锁的本地磁盘。对外服务时通过 HTTPS 反向代理访问控制台和 API。
+本项目使用一个面板和至少一个执行节点。先启动面板，初始化管理员，再在「节点管理」手动发码[接入 Agent](agents.md)。开发分支请使用当前仓库的配置和[本地构建的镜像](agents.md#docker-compose)。同一数据目录只运行一个实例，使用支持文件锁的本地磁盘。对外服务时通过 HTTPS 反向代理访问控制台和 API。
 
 ## Docker Compose
 
@@ -32,9 +32,11 @@ printf '初始化令牌：%s\n' "$setup_token"
 
 ```bash
 docker compose pull
-docker compose up -d
+docker compose up -d notifyrelay
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 ```
+
+4. 按[同机接入说明](agents.md#docker-compose)完成节点注册。
 
 Compose 默认将 HTTP 映射到宿主机 `127.0.0.1:8080`，并发布 `26549/tcp`，应用默认关闭[原生推送](#原生推送端口)。镜像标签默认为 `latest`。生产环境建议在 `.env` 中将 `NOTIFYRELAY_VERSION` 固定为具体版本（如 `1.2.3`）。
 
@@ -42,12 +44,12 @@ Compose 默认将 HTTP 映射到宿主机 `127.0.0.1:8080`，并发布 `26549/tc
 
 ```bash
 # 查看日志
-docker compose logs -f --tail=200 notifyrelay
+docker compose logs -f --tail=200 notifyrelay agent
 
 # 更新版本（修改 .env 中的 NOTIFYRELAY_VERSION 后执行）
 docker compose pull && docker compose up -d
 
-# 停止服务（保留 notifyrelay-data 数据卷）
+# 停止服务（保留两个角色的数据卷）
 docker compose down
 ```
 
@@ -66,7 +68,7 @@ curl --fail --proto '=https' --tlsv1.2 \
 sudo sh install-notifyrelay.sh
 ```
 
-使用 `--version` 指定已发布的版本。原地升级会保留现有配置、数据库与主密钥。
+安装后按 [systemd 接入步骤](agents.md#systemd)配置节点。使用 `--version` 指定已发布的版本。原地升级会保留现有配置、数据库与主密钥。
 
 ```bash
 sudo sh install-notifyrelay.sh --version v1.2.3
@@ -97,12 +99,23 @@ docker run -d \
   --cap-drop ALL \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8080:8080 \
-  -p 26549:26549/tcp \
+  -v notifyrelay-socket:/run/notifyrelay \
+  -e APP_AGENT_SOCKET=/run/notifyrelay/agent.sock \
   -e APP_BIND=0.0.0.0:8080 \
   -e APP_DATA_DIR=/data \
   -e APP_SETUP_TOKEN \
   -v notifyrelay-data:/data \
   ghcr.io/luoye663/notifyrelay:latest
+```
+
+初始化管理员并发码后，使用权限为 0600 的文件 `agent.env` 配置 `AGENT_JOIN_CODE`。本例只启用外部投递。接入后清除文件中的接入码，保留卷重新创建 Agent 容器。
+
+```bash
+docker run -d --name notifyrelay-agent --restart unless-stopped --read-only \
+  --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges:true \
+  -v notifyrelay-socket:/run/notifyrelay:ro -v notifyrelay-agent-data:/data \
+  -e AGENT_MASTER=unix:///run/notifyrelay/agent.sock --env-file agent.env \
+  ghcr.io/luoye663/notifyrelay:latest agent --data-dir /data
 ```
 
 ## 手动安装二进制（Linux amd64）
@@ -143,9 +156,11 @@ sudo systemctl status notifyrelay
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 ```
 
+5. 创建 `notifyrelay-agent` 系统用户及同名组，安装 `notifyrelay-agent.service`。按 [systemd 接入步骤](agents.md#systemd)设置环境文件并启动 Agent。
+
 ## 原生推送端口
 
-在 **系统设置 → 服务端推送端口** 打开启用开关，选择连接模式。默认关闭推送，初始模式仅 TCP。手机和服务器沿用 [NRP/2](push-protocol.md) 的配对、设备认证、离线队列和回执。控制台与发送 API 对外使用 HTTPS。
+在「系统设置 → 原生推送」开启全局开关。在「节点管理」编辑对应 Agent，勾选「原生推送」，填写至少一个手机可访问的公网地址。控制台须通过手机可访问的 HTTPS 域名打开，V4 配对码从请求 Host 生成目录地址。手机通过该地址获取授权节点，并向其中一个节点建立 [NRP/2](push-protocol.md) 会话。
 
 | 模式 | 应用监听端口 | 填入控制台的手机访问地址 |
 |---|---|---|
@@ -155,11 +170,7 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 
 使用 CDN 时，自动模式的直连域名应单独解析到 TCP 服务。若需要隐藏源站地址，请使用仅 WSS 模式并收紧防火墙。切换模式不能收回早先已经分发的直连地址。
 
-从开发版 NRP/1 升级时，请同步更新服务端和客户端，旧配对码、联调工具状态文件及明文连接均不兼容。已绑定的测试设备需在控制台解绑，移除本机旧绑定后重新扫码。解绑会取消原设备未收消息，移除本机绑定会清空本地收件箱。
-
-保存后检查每个端口旁的监听状态。应用预留全部新增端口后才保存配置，端口冲突会保留旧设置。修改公开地址不会打断已有会话。关闭某条线路会断开其会话，修改 WSS 内层策略或心跳上限会让 WSS 设备重新协商。
-
-**更新已绑定手机**　在通道「管理设备 → 更新连接配置」输入管理员密码，使用手机「设置 → 更新连接配置」扫描更新码。更新码使用现有设备密钥签名，有效期 5 分钟。可保留绑定和收件箱。已暂停接收的设备确认新配置后需重新开启实时接收。旧 V2 配对码与已绑定的 NRP/2 设备默认继续走 TCP，请先升级手机以识别新 V3 二维码。
+地址、节点组或能力变更会使该 Agent 重新连接。若监听失败，在节点管理中查看提示，排除端口冲突后断开节点触发重连。手机可在「设置 → 推送节点」刷新目录。旧单进程部署迁移时，需要为原生通道重新配对支持 V4 的客户端。解除旧绑定会取消尚未接收的消息，移除本机绑定会清空本机收件箱。
 
 关闭开关并保存后，服务释放两个监听端口，断开现有连接并停止签发二维码。设备绑定仍保留，启用的通道会继续入箱，恢复连接后补发有效期内的消息。需要暂停接收新任务时请另行停用通道。
 
@@ -168,14 +179,14 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 - Docker Compose 默认发布 `26549:26549/tcp` 和 `127.0.0.1:26550:26550/tcp`，使用 `compose.yaml` 即可。旧的 `compose.push.yaml` 保留为空的兼容配置。升级时更新 Compose 文件并执行 `docker compose up -d`，使已存在的容器获得端口映射。
 - 如宿主机端口已占用，在 `.env` 中设置 `NOTIFYRELAY_PUSH_PORT=36549` 并重建容器。对应的客户端地址可填 `push.example.org:36549`。容器内监听地址保持为 `0.0.0.0:26549`。Docker 即使在应用关闭推送时也会预留映射端口。
 - Linux 直接部署通过 `APP_PUSH_BIND` 和 `APP_PUSH_WS_BIND` 指定本机地址。`APP_PUSH_MAX_CONNECTIONS` 控制两个端口共享的连接上限。修改进程参数需重启。
-- `APP_PUSH_ENABLED` 和 `APP_PUSH_PUBLIC_ADDR` 提供初始值。后台保存后，数据库中的开关和地址优先，重启保留。配置示例见[配置参考](configuration.md#运行时设置)。
+- `APP_PUSH_ENABLED` 提供主节点初始开关。后台保存后以数据库为准。公网地址按节点配置。配置示例见[配置参考](configuration.md#运行时设置)。
 - 按需配置防火墙和 NAT。使用四层 TCP 转发时应原样透传 TLS，由 NotifyRelay 终止加密。代理空闲超时建议大于 1290 秒。控制台和 API 的 HTTP 反向代理保持原配置。HTTP 出站代理不参与设备连接。
 
 ### WSS 代理与 CDN
 
-应用提供的 26550 是明文 WS 回源口，只允许受控的反向代理访问。默认 Docker 映射仅限宿主机回环地址，`.env` 中用 `NOTIFYRELAY_WS_PORT` 改宿主机端口。代理容器可通过同一私有网络连接 `notifyrelay:26550`。避免把不受信任的容器接入该网络。
+应用提供的 26550 是明文 WS 回源口，只允许受控的反向代理访问。默认 Docker 映射仅限宿主机回环地址，`.env` 中用 `NOTIFYRELAY_WS_PORT` 改宿主机端口。代理容器可通过同一私有网络连接 `agent:26550`。避免把不受信任的容器接入该网络。
 
-手机与公网入口之间必须使用 WSS，证书链和主机名由手机系统验证。推荐开启默认的 **WSS 内层 TLS**，让手机在隧道内再验证源站公钥。关闭后仍执行设备认证，CDN 与反向代理可以读取及篡改业务消息、回执和跳转地址，明文回源网络也必须可信。管理端和手机均需明确确认。
+手机与公网入口之间必须使用 WSS，证书链和主机名由手机系统验证。Agent 强制使用 WSS 内层 TLS，手机在隧道内验证节点公钥指纹。
 
 Nginx 在提供有效 HTTPS 证书的 `server` 块内增加以下精确路径。外部地址使用 `wss://push.example.org/v2/push`。示例按 60 秒心跳设置读写超时，调高心跳上限时需同步检查所有代理。
 
@@ -213,18 +224,16 @@ push.example.org {
 
 ### 证书与备份
 
-推送证书有效期 365 天，服务启动时和运行期间每小时检查一次，剩余 30 天内自动用同一私钥续签。已连接设备保持在线，新连接使用更新后的证书。容器重建时保留数据卷，迁移主机时[恢复数据库及配套主密钥](operations.md#在线备份)。
-
-出现证书异常时先核对两端时间，比较手机设置中保存的公钥指纹和可信控制台的指纹。服务身份损坏或主密钥不匹配时，检查服务端日志并恢复原备份。只在明确确认更换服务器身份后重新配对。
+Agent 使用数据目录中的 `push.key` 为 TCP 和 WSS 内层 TLS 签发有效期 365 天的证书，保持公钥不变并每日续签。出现身份异常时核对设备时间及「节点管理」中的公钥指纹。每个 Agent 的数据目录单独保存，主节点备份不包含这些私钥。
 
 ### 检查监听状态
 
-系统设置显示进程实际监听状态。管理 API `GET /api/admin/v1/settings` 中，`push_enabled` 是已保存的开关，`push_listening` 是总体监听状态，`push_tcp_listening`、`push_ws_listening` 分别表示 TCP 和 WS 端口。加载身份后，`push_server_spki_sha256` 和 `push_certificate_expires_at` 分别返回公钥指纹和到期时间（Unix 毫秒）。启用时遇到端口冲突会拒绝本次保存并保留原设置。若进程重启时端口被占用，管理服务仍可访问，排除冲突后重新保存即可恢复。
+「节点管理」显示各节点的接入状态和推送监听错误。`GET /api/admin/v1/devices` 的 `tcp_listening`、`ws_listening` 表示是否有在线节点已启动相应端口。
 
 Docker 发布端口与应用监听相互独立。关闭推送时，容器内没有推送监听，客户端无法建立 NRP/2 会话。使用 `docker-proxy` 的主机可能先完成 TCP 握手再关闭连接，单看端口探测结果无法判断服务是否可用。可在 Linux 宿主机检查容器网络命名空间中的实际监听情况。
 
 ```bash
-pid=$(docker inspect -f '{{.State.Pid}}' "$(docker compose ps -q notifyrelay)")
+pid=$(docker inspect -f '{{.State.Pid}}' "$(docker compose ps -q agent)")
 sudo nsenter --target "$pid" --net ss -ltn 'sport = :26549 or sport = :26550'
 ```
 
@@ -272,7 +281,20 @@ server {
         deny all;
     }
 
-    # 4. 页面与 API
+    # 异地 Agent 使用独立的 WebSocket 长连接
+    location = /api/agent/v1/connect {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 120s;
+        proxy_buffering off;
+    }
+
+    # 4. 页面、设备目录与 API
     location / {
         client_max_body_size 10m;
         proxy_cache off;

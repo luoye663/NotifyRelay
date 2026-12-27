@@ -36,6 +36,8 @@ type lineStats struct {
 }
 
 type Status struct {
+	Distributed    bool              `json:"distributed,omitempty"`
+	AgentID        string            `json:"agent_id,omitempty"`
 	ChannelID      string            `json:"channel_id"`
 	ChannelName    string            `json:"channel_name"`
 	ChannelEnabled bool              `json:"channel_enabled"`
@@ -98,7 +100,7 @@ func (s *Service) devices(ctx context.Context, channel string) ([]Status, error)
 	defer rows.Close()
 	result := []Status{}
 	for rows.Next() {
-		st := Status{Enabled: enabled}
+		st := Status{Enabled: enabled, Distributed: s.master}
 		var id string
 		if err := rows.Scan(&st.ChannelID, &st.ChannelName, &st.ChannelEnabled, &id, &st.Paired, &st.Name, &st.OS, &st.Version, &st.PairUntil, &st.Connected, &st.Last, &st.Offline, &st.LastTransport, &st.Network, &st.Pending); err != nil {
 			return nil, err
@@ -126,6 +128,7 @@ func (s *Service) overlay(st *Status, id string) {
 		st.LastTransport = c.transport
 		st.Transport, st.InnerTLS = c.transport, c.innerTLS
 		st.Online = true
+		st.AgentID = c.agentID
 		st.TLSVersion = c.tlsVersion
 		st.Last = c.last.Load()
 		st.Network = c.auth.Network
@@ -154,10 +157,14 @@ func (s *Service) Pair(ctx context.Context, channel string, actor channels.Actor
 	rand.Read(seed)
 	id := rand.Text()
 	pin, expiry := s.TLSIdentity()
-	if pin == "" || expiry <= time.Now().UnixMilli() {
+	if !s.master && (pin == "" || expiry <= time.Now().UnixMilli()) {
 		return Pairing{}, ErrState
 	}
 	p := Pairing{Version: 3, Routes: s.routes.public(), DeviceID: id, Secret: encoding.EncodeToString(seed), Expires: time.Now().Add(5 * time.Minute).UnixMilli(), ServerSPKI: pin}
+	if s.master {
+		p.Version = 4
+		p.Routes = Routes{}
+	}
 	sealed, err := s.seal(id, seed)
 	if err != nil {
 		return Pairing{}, err

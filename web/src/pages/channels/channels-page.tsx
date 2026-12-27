@@ -1,3 +1,4 @@
+import { GroupPicker } from "@/pages/agents/group-picker";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
 import { useSearchParams } from "react-router";
@@ -104,6 +105,7 @@ export function ChannelsPage() {
   const [mode, setMode] = React.useState<"list" | "form">("list");
   const [editing, setEditing] = React.useState<Channel | null>(null);
   const [name, setName] = React.useState("");
+  const [groups, setGroups] = React.useState(["default"]);
   const [shortID, setShortID] = React.useState("");
   const invalidShortID =
     shortID !== "" && !/^[A-Za-z0-9_-]{1,64}$/.test(shortID);
@@ -139,6 +141,7 @@ export function ChannelsPage() {
   const { canDiscard } = useUnsavedChanges(mode === "form", {
     name,
     shortID,
+    groups,
     selectedType,
     config,
     clearSecretKeys,
@@ -256,6 +259,7 @@ export function ChannelsPage() {
 
   const openCreate = () => {
     setEditing(null);
+    setGroups(["default"]);
     setSelectedType("");
     setName("");
     setShortID("");
@@ -267,6 +271,7 @@ export function ChannelsPage() {
 
   const openEdit = (item: Channel) => {
     setEditing(item);
+    setGroups(item.agent_groups ?? ["default"]);
     setSelectedType(item.provider_type);
     setName(item.name);
     setShortID(item.short_id ?? "");
@@ -324,6 +329,8 @@ export function ChannelsPage() {
       const payload = {
         name: name.trim(),
         short_id: shortID,
+        agent_groups:
+          selectedType === "notifyrelay" ? groups : groups.slice(0, 1),
         provider_type: selectedType,
         config,
         clear_secret_keys: clearSecretKeys,
@@ -850,6 +857,11 @@ export function ChannelsPage() {
                   </p>
                 )}
               </div>
+              <GroupPicker
+                multiple={selectedType === "notifyrelay"}
+                value={groups}
+                change={setGroups}
+              />
               <div className="space-y-1.5 md:col-span-2">
                 <Label htmlFor="channel-short-id">通道短 ID（可选）</Label>
                 <Input

@@ -1,0 +1,29 @@
+[Unit]
+Description=NotifyRelay delivery agent
+After=network-online.target notifyrelay.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=notifyrelay-agent
+Group=notifyrelay-agent
+SupplementaryGroups=notifyrelay
+StateDirectory=notifyrelay-agent
+StateDirectoryMode=0700
+EnvironmentFile=/etc/notifyrelay/agent.env
+ExecStart=/usr/local/bin/notifyd agent --data-dir /var/lib/notifyrelay-agent
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+InaccessiblePaths=-/var/lib/notifyrelay -/etc/notifyrelay/notifyrelay.env
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

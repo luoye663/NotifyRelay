@@ -157,3 +157,28 @@ v1 在 JSON 和简化推送中保留路由键首尾空白，纯文本会去除�
 ### 查看令牌
 
 查看可恢复的令牌时，向 `POST /api/admin/v1/api-tokens/unlock` 提交管理员密码，再将短期授权放入 `X-Token-Vault-Grant` 请求头，调用 `POST /api/admin/v1/api-tokens/{id}/reveal`。授权绑定当前会话，默认有效 120 秒，可通过 `POST /api/admin/v1/api-tokens/lock` 提前锁定。
+
+## Agent 和节点目录
+
+`GET /api/admin/v1/agents` 返回 `data.groups` 和 `data.nodes`。使用管理员会话及 CSRF 令牌调用 `POST /api/admin/v1/agents`。操作参数为 `action`，创建时省略顶层 `id`，更新时传入已有 ID 和完整配置。
+
+```json
+{
+  "action": "node",
+  "node": {
+    "name": "香港 01",
+    "group_id": "default",
+    "delivery": true,
+    "push": false,
+    "priority": 10,
+    "capacity": 16,
+    "proxy": ""
+  }
+}
+```
+
+`group` 保存节点组，`node` 保存节点，`register` 重新签发接入码，`disconnect` 断开会话，`revoke` 吊销凭据，`delete` 和 `delete_group` 分别删除节点和空组。创建节点和重新发码时，响应中的 `data.code` 只返回一次，`data.expires_at` 为 Unix 毫秒。
+
+通道创建和编辑支持 `agent_groups` 字符串数组。创建时默认使用 `["default"]`，编辑时省略会保留原配置。外部投递指定一个组，原生通道可授权 1 至 64 个不同的组。投递尝试中的 `agent_id`、`provider_duration_ms` 和 `duration_ms` 分别表示执行节点、平台调用耗时及整次尝试耗时。
+
+设备通过 [HTTPS 目录](push-protocol.md#更新已绑定设备) 获取授权节点。Agent 通过 [WebSocket 会话](architecture.md#主从会话) 接收任务和回传结果。

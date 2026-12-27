@@ -170,6 +170,9 @@ func (h *Handler) settingsView(item management.Settings) settingsView {
 	if h.push != nil {
 		view.PushBind, view.PushWSBind = h.push.Bind(), h.push.WSBind()
 		view.PushTCPListening, view.PushWSListening = h.push.Listening()
+		if h.agents != nil {
+			view.PushTCPListening, view.PushWSListening = h.agents.Listening()
+		}
 		view.PushListening = view.PushTCPListening || view.PushWSListening
 		view.PushSPKI, view.PushCertUntil = h.push.TLSIdentity()
 	}

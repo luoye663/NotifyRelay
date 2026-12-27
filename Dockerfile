@@ -26,7 +26,7 @@ RUN --mount=type=cache,id=notifyrelay-go-mod,target=/go/pkg/mod \
     --mount=type=cache,id=notifyrelay-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
     make build-server SERVER_OUTPUT=/out/notifyd \
     && cd /out && sha256sum notifyd > notifyd.sha256
-RUN mkdir -p /out/data
+RUN mkdir -p /out/data /out/socket
 
 FROM gcr.io/distroless/static-debian12:nonroot
 ARG VERSION=dev
@@ -42,6 +42,7 @@ WORKDIR /app
 COPY --from=go-build /out/notifyd /app/notifyd
 COPY --from=go-build /out/notifyd.sha256 /app/notifyd.sha256
 COPY --from=go-build --chown=65532:65532 /out/data /data
+COPY --from=go-build --chown=65532:65532 /out/socket /run/notifyrelay
 VOLUME ["/data"]
 EXPOSE 8080 26549/tcp 26550/tcp
 USER nonroot:nonroot
