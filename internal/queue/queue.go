@@ -508,7 +508,7 @@ func (r *runtime) run(ctx context.Context) {
 		var items []ClaimedDelivery
 		var err error
 		if r.remote() {
-			slots := r.manager.dispatcher.Reserve(r.channel.AgentGroup, allowed, r.channel.ID, r.notify)
+			slots := r.reserve(&req, r.notify)
 			store := r.manager.store.(remoteStore)
 			if len(slots) == 0 {
 				r.mu.Lock()
@@ -526,23 +526,7 @@ func (r *runtime) run(ctx context.Context) {
 
 				continue
 			}
-			req.AgentGroup = r.channel.AgentGroup
-			req.ConfigVersion = r.channel.ConfigVersion
-			req.Limit = len(slots)
-			for _, slot := range slots {
-				req.AgentIDs = append(req.AgentIDs, slot.ID())
-			}
-			items, err = store.CompleteAndClaim(ctx, nil, req)
-			if err != nil {
-				items = nil
-			}
-			for i, slot := range slots {
-				if i < len(items) {
-					items[i].slot = slot
-				} else {
-					slot.Release()
-				}
-			}
+			items, err = claimReserved(ctx, store, nil, req, slots)
 		} else if grouped, ok := r.manager.store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
 			items, err = grouped.GroupedCycle(ctx, nil, req)
 		} else {
@@ -730,7 +714,7 @@ func (r *runtime) work(item ClaimedDelivery) {
 func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if store, ok := r.manager.store.(batchCompleter); ok && (len(batch) > 1 || r.channel.MaxConcurrency > 1) {
+	if store, ok := r.manager.store.(batchCompleter); ok && (r.remote() || len(batch) > 1 || r.channel.MaxConcurrency > 1) {
 		candidate := r.health
 		items := make([]Completion, len(batch))
 		for i, out := range batch {
@@ -778,11 +762,38 @@ func (r *runtime) batchCompleted(at time.Time) {
 	}
 }
 
+// 普通领取和写回补领共用同一组节点容量。按预留顺序写入尝试记录并绑定执行器。
+func (r *runtime) reserve(req *ClaimRequest, wake func()) []Slot {
+	req.AgentGroup, req.ConfigVersion = r.channel.AgentGroup, r.channel.ConfigVersion
+	slots := r.manager.dispatcher.Reserve(req.AgentGroup, req.Limit, req.ChannelID, wake)
+	req.Limit = len(slots)
+	req.AgentIDs = make([]string, len(slots))
+	for i, slot := range slots {
+		req.AgentIDs[i] = slot.ID()
+	}
+	return slots
+}
+
+func claimReserved(ctx context.Context, store cycleStore, batch []Completion, req ClaimRequest, slots []Slot) ([]ClaimedDelivery, error) {
+	items, err := store.CompleteAndClaim(ctx, batch, req)
+	if err != nil {
+		items = nil
+	}
+	for i, slot := range slots {
+		if i < len(items) {
+			items[i].slot = slot
+		} else {
+			slot.Release()
+		}
+	}
+	return items, err
+}
+
 func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch []Completion) ([]ClaimedDelivery, error) {
 	// 只复用本批仍在 inflight 中的名额。调度器只能领取剩余空位，
 	// 即使部分请求先完成，两条路径预留的并发名额也不会重叠。
 	cycle, ok := store.(cycleStore)
-	if !ok || r.remote() || r.ctx.Err() != nil {
+	if !ok || r.ctx.Err() != nil {
 		return nil, store.CompleteBatch(ctx, batch)
 	}
 	r.mu.Lock()
@@ -795,14 +806,33 @@ func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch [
 	// 热更新或停机时取消补领，已发送的结果仍由独立的写回上下文提交。
 	cycleCtx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 	defer cancel()
-	commit := cycle.CompleteAndClaim
-	if grouped, ok := store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
-		commit = grouped.GroupedCycle
+	req := ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(r.leaseDuration())}
+	var next []ClaimedDelivery
+	var err error
+	if r.remote() {
+		// 无容量时只写回。释放本批通道名额后由调度器负责登记等待，避免空队列长期占用等待表。
+		slots := r.reserve(&req, nil)
+		if len(slots) > 0 {
+			next, err = claimReserved(cycleCtx, cycle, batch, req, slots)
+		}
+	} else if grouped, ok := store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
+		next, err = grouped.GroupedCycle(cycleCtx, batch, req)
+	} else {
+		next, err = cycle.CompleteAndClaim(cycleCtx, batch, req)
 	}
-	next, err := commit(cycleCtx, batch, ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(r.leaseDuration())})
+	if err != nil {
+		next = nil
+	}
 	r.mu.Lock()
 	r.limiter.refund(allowed - len(next))
 	r.mu.Unlock()
+	if req.Limit == 0 {
+		return nil, store.CompleteBatch(ctx, batch)
+	}
+	if err == nil && r.manager.metrics != nil {
+		r.manager.metrics.CombinedCycles.Inc()
+		r.manager.metrics.RefillClaims.Add(float64(len(next)))
+	}
 	if err != nil && !errors.Is(err, ErrStaleLease) {
 		if r.ctx.Err() == nil {
 			r.manager.logger.Warn("claim during completion failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
