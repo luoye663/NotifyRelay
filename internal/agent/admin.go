@@ -50,12 +50,15 @@ type Node struct {
 }
 
 type Status struct {
-	EffectiveAgent bool   `json:"effective_agent_wss_inner_tls"`
-	EffectivePush  bool   `json:"effective_push_wss_inner_tls"`
-	Transport      string `json:"transport,omitempty"`
-	TLSVersion     string `json:"tls_version,omitempty"`
-	Cached         int    `json:"cached_channels"`
-	Devices        int    `json:"devices"`
+	Batching         bool    `json:"batching"`
+	BatchFrames      uint64  `json:"batch_frames"`
+	AverageBatchSize float64 `json:"average_batch_size"`
+	EffectiveAgent   bool    `json:"effective_agent_wss_inner_tls"`
+	EffectivePush    bool    `json:"effective_push_wss_inner_tls"`
+	Transport        string  `json:"transport,omitempty"`
+	TLSVersion       string  `json:"tls_version,omitempty"`
+	Cached           int     `json:"cached_channels"`
+	Devices          int     `json:"devices"`
 	Node
 	Registered  bool   `json:"registered"`
 	Online      bool   `json:"online"`
@@ -82,6 +85,7 @@ type Hub struct {
 	keys                  *secrets.Manager
 	channels              map[string]queue.Channel
 	metrics               *cacheMetrics
+	batches               *batchMetrics
 	agentInner, pushInner bool
 	waiting               map[string]map[string]func()
 	db                    *storage.Database
@@ -105,6 +109,7 @@ func New(db *storage.Database, devices *push.Service, wake func(), keys *secrets
 	if err := h.initIdentity(keys); err != nil {
 		return nil, err
 	}
+	h.batches = newBatchMetrics(registry)
 	h.metrics = newCacheMetrics(registry, h)
 	return h, nil
 }
@@ -373,6 +378,11 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 		h.mu.Lock()
 		n.EffectiveAgent, n.EffectivePush = n.agentTLS(h.agentInner), n.phoneTLS(h.pushInner)
 		if p := h.peers[n.ID]; p != nil {
+			n.Batching = true
+			n.BatchFrames = p.batches.frames.Load()
+			if n.BatchFrames > 0 {
+				n.AverageBatchSize = float64(p.batches.items.Load()) / float64(n.BatchFrames)
+			}
 			n.Transport = "wss"
 			if p.local {
 				n.Transport = "unix"

@@ -677,7 +677,7 @@ export function AgentsPage() {
               </code>
               <p className="text-xs text-muted-foreground">异地连接</p>
               <code className="text-xs wrap-anywhere select-all">
-                AGENT_MASTER=wss://{window.location.host}/api/agent/v2/connect
+                AGENT_MASTER=wss://{window.location.host}/api/agent/v3/connect
               </code>
               <p className="text-xs text-muted-foreground">同机连接</p>
               <code className="text-xs wrap-anywhere select-all">

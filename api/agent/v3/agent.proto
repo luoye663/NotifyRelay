@@ -1,5 +1,5 @@
 syntax = "proto3";
-package notifyrelay.agent.v2;
+package notifyrelay.agent.v3;
 option go_package="github.com/luoye663/NotifyRelay/internal/agent/pb";
 
 // 协商帧使用独立 WebSocket 二进制消息。开启内层 TLS 后用大端 uint32 标记 Envelope 长度。
@@ -43,6 +43,10 @@ message Envelope {
     CHANNEL_INVALIDATE = 18;
     CHANNEL_CONFIG_MISS = 19;
     CHANNEL_CONFIG_REJECT = 20; // Id 为无法补发配置的租约令牌
+    TASK_BATCH = 21;
+    TASK_ACK_BATCH = 22;
+    RESULT_BATCH = 23;
+    RESULT_ACK_BATCH = 24;
   }
   Kind kind = 1;
   string id = 2;
@@ -60,6 +64,7 @@ message Envelope {
   bytes join_proof = 14;
   ChannelConfig channel = 15;
   uint64 generation = 16;
+  repeated Envelope items = 17; // 仅批量帧使用，成员必须是对应的单条帧
 }
 message Task {
   string delivery_id = 1;

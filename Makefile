@@ -22,7 +22,7 @@ $(error SQLITE_DRIVER must be cgo or purego)
 endif
 
 generate-push: ## Regenerate Go types from the push Protobuf schema
-	protoc --go_out=. --go_opt=module=github.com/luoye663/NotifyRelay api/push/v1/push.proto api/agent/v2/agent.proto
+	protoc --go_out=. --go_opt=module=github.com/luoye663/NotifyRelay api/push/v1/push.proto api/agent/v3/agent.proto
 
 bootstrap: ## Check toolchain and install frontend dependencies
 	./scripts/check-toolchain.sh

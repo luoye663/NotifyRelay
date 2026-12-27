@@ -149,7 +149,7 @@ func (h *Hub) renewTLS() error {
 	if err != nil {
 		return err
 	}
-	tmpl := &x509.Certificate{Subject: pkix.Name{CommonName: "NotifyRelay Agent V2"}, NotBefore: now.Add(-time.Minute * 5), NotAfter: now.Add(30 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	tmpl := &x509.Certificate{Subject: pkix.Name{CommonName: "NotifyRelay Agent V3"}, NotBefore: now.Add(-time.Minute * 5), NotAfter: now.Add(30 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
 	if err != nil {
 		return err

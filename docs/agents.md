@@ -2,10 +2,10 @@
 
 同一份 `notifyd` 二进制包含两个命令。主节点运行 `notifyd serve`，负责控制台、业务 API、路由、模板、SQLite 和队列。每个出口运行 `notifyd agent`，主动连到主节点，按授权执行外部投递或接入手机。单机也运行这两个进程。Agent 使用独立的数据目录，不需要主数据库和 `master.key`。
 
-## V2 升级与通信安全
+## V3 升级与通信安全
 
-1. 备份主节点数据库与配套的 `master.key`，保留每个 Agent 的数据目录。先让在途投递完成，停止旧 Agent，升级面板、Agent 和 Android 客户端。迁移会保留节点、分组、通道、历史记录和手机绑定，同时废止 V1 接入码和令牌。
-2. 异地部署将反代路径和 `AGENT_MASTER` 改为 `/api/agent/v2/connect`。在「节点管理」给每台 Agent 重新发码，使用下文方法接入。V4 手机无需重新配对。旧客户端无法验证新版目录，需同步升级。
+1. 备份主节点数据库与配套的 `master.key`，保留每个 Agent 的数据目录。先让在途投递完成，停止旧 Agent，同步升级面板和独立 Agent。迁移会保留节点、分组、通道、历史记录和手机绑定，同时废止 V1 接入码和令牌。
+2. 异地部署将反代路径和 `AGENT_MASTER` 改为 `/api/agent/v3/connect`。保留 V2 的 `agent.identity` 和 `push.key`，无需重新发码，V4 手机无需重新配对。仅从 V1 升级时需要重新发码并同步升级旧客户端。
 3. 通过受信任的管理入口传递接入码。接入码包含主节点签名公钥。在「节点管理 → 管理」查看其 SHA-256 指纹，通过独立可信渠道与 Agent 启动日志里的 `master_fingerprint` 核对。主节点签名身份由主密钥加密保存在数据库中。更换签名身份后需重新发码。
 4. 在「系统设置 → 通信安全」分别配置主节点与 Agent、Agent 与手机的 WSS 内层 TLS。两项默认开启。节点可继承全局设置或单独强制开启、关闭。仅策略变化的连接需要重连。主从重连会同时中断该节点的手机会话，未确认投递按租约恢复。
 
@@ -68,13 +68,13 @@ sudo journalctl -u notifyrelay-agent -n 30
 
 ## 异地接入
 
-主节点先配置 [HTTPS 反向代理](deployment.md#反向代理nginx)，为 `/api/agent/v2/connect` 透传 WebSocket 升级头和子协议。不同主机保持系统时钟同步。在「节点管理」创建区域组和节点，每台机器使用自己的接入码和数据目录。
+主节点先配置 [HTTPS 反向代理](deployment.md#反向代理nginx)，为 `/api/agent/v3/connect` 透传 WebSocket 升级头和子协议。不同主机保持系统时钟同步。在「节点管理」创建区域组和节点，每台机器使用自己的接入码和数据目录。
 
 将 [compose.agent.yaml](../compose.agent.yaml) 放到异地机器的独立目录，准备权限为 0600 的 `.env`。替换示例域名、版本和接入码。
 
 ```dotenv
 NOTIFYRELAY_VERSION=distributed-dev
-AGENT_MASTER=wss://panel.example.com/api/agent/v2/connect
+AGENT_MASTER=wss://panel.example.com/api/agent/v3/connect
 AGENT_JOIN_CODE=替换为接入码
 ```
 

@@ -17,8 +17,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const Path = "/api/agent/v2/connect"
-const protocol = "notifyrelay.agent.v2"
+const Path = "/api/agent/v3/connect"
+const protocol = "notifyrelay.agent.v3"
 const maxFrame = 8 << 20
 const authFrame = 4096
 
@@ -29,6 +29,8 @@ type link struct {
 	secure        *tls.Conn
 	readLimit     uint32
 	control, data chan *pb.Envelope
+	incoming      []*pb.Envelope
+	batches       batchStats
 	rtt           atomic.Int64
 	mu            sync.Mutex
 	streams       map[string]*stream
@@ -53,6 +55,11 @@ func (l *link) enableTLS(ctx context.Context, config *tls.Config, server bool) e
 }
 
 func (l *link) read(ctx context.Context) (*pb.Envelope, error) {
+	if len(l.incoming) > 0 {
+		v := l.incoming[0]
+		l.incoming = l.incoming[1:]
+		return v, nil
+	}
 	var b []byte
 	if l.secure == nil {
 		typ, raw, err := l.conn.Read(ctx)
@@ -83,8 +90,16 @@ func (l *link) read(ctx context.Context) (*pb.Envelope, error) {
 		}
 	}
 	v := new(pb.Envelope)
-	if proto.Unmarshal(b, v) != nil {
+	if (proto.UnmarshalOptions{RecursionLimit: 8}).Unmarshal(b, v) != nil || !validFrame(v, len(b)) {
 		return nil, errors.New("invalid agent frame")
+	}
+	if len(v.Items) > 0 {
+		if l.readLimit != maxFrame {
+			return nil, ErrInput
+		}
+		l.batches.observe(v)
+		l.incoming = v.Items[1:]
+		return v.Items[0], nil
 	}
 	return v, nil
 }
@@ -117,7 +132,7 @@ func (l *link) write(v *pb.Envelope) error {
 
 func (l *link) send(v *pb.Envelope) bool {
 	q := l.control
-	if v.Kind == pb.Envelope_DATA || v.Kind == pb.Envelope_CLOSE || v.Kind == pb.Envelope_TASK || v.Kind == pb.Envelope_CHANNEL_CONFIG || v.Kind == pb.Envelope_CHANNEL_INVALIDATE {
+	if batchKind(v.Kind) != pb.Envelope_UNKNOWN || v.Kind == pb.Envelope_CHANNEL_CONFIG || v.Kind == pb.Envelope_CHANNEL_INVALIDATE {
 		q = l.data
 	}
 	select {
@@ -148,23 +163,37 @@ func (l *link) start() {
 	}
 	go func() {
 		defer l.cancel()
+		var pending *pb.Envelope
 		for {
-			var v *pb.Envelope
+			// 手机流量和安全策略独立优先发送，心跳继续由 WebSocket Ping 维护。
 			select {
 			case <-l.Done():
 				return
-			case v = <-l.control:
+			case v := <-l.control:
+				if l.write(v) != nil {
+					return
+				}
+				continue
 			default:
+			}
+			if pending == nil {
 				select {
 				case <-l.Done():
 					return
-				case v = <-l.control:
-				case v = <-l.data:
+				case v := <-l.control:
+					if l.write(v) != nil {
+						return
+					}
+					continue
+				case pending = <-l.data:
 				}
 			}
-			if l.write(v) != nil {
+			frame, next := collectBatch(pending, l.data)
+			pending = next
+			if l.write(frame) != nil {
 				return
 			}
+			l.batches.observe(frame)
 		}
 	}()
 	go func() {

@@ -186,7 +186,7 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 
 应用提供的 26550 是明文 WS 回源口，只允许受控的反向代理访问。默认 Docker 映射仅限宿主机回环地址，`.env` 中用 `NOTIFYRELAY_WS_PORT` 改宿主机端口。代理容器可通过同一私有网络连接 `agent:26550`。避免把不受信任的容器接入该网络。
 
-手机与公网入口之间必须使用 WSS，证书链和主机名由手机系统验证。默认开启 WSS 内层 TLS，手机在隧道内验证节点公钥指纹。见 [V2 升级与通信安全](agents.md#v2-升级与通信安全)。
+手机与公网入口之间必须使用 WSS，证书链和主机名由手机系统验证。默认开启 WSS 内层 TLS，手机在隧道内验证节点公钥指纹。见 [V3 升级与通信安全](agents.md#v3-升级与通信安全)。
 
 Nginx 在提供有效 HTTPS 证书的 `server` 块内增加以下精确路径。外部地址使用 `wss://push.example.org/v2/push`。示例按 60 秒心跳设置读写超时，调高心跳上限时需同步检查所有代理。
 
@@ -281,8 +281,8 @@ server {
         deny all;
     }
 
-    # Agent V2 使用独立的 WebSocket 长连接，后端端口只允许可信代理访问
-    location = /api/agent/v2/connect {
+    # Agent V3 使用独立的 WebSocket 长连接，后端端口只允许可信代理访问
+    location = /api/agent/v3/connect {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;

@@ -9,7 +9,7 @@
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
 | `APP_AGENT_SOCKET` | — | 空 | 面板提供给同机 Agent 的 Unix 套接字路径，父目录须已存在 |
-| `AGENT_MASTER` | — | 必填 | Agent 的主节点地址，使用 `unix:///绝对路径` 或 `wss://域名/api/agent/v2/connect` |
+| `AGENT_MASTER` | — | 必填 | Agent 的主节点地址，使用 `unix:///绝对路径` 或 `wss://域名/api/agent/v3/connect` |
 | `AGENT_JOIN_CODE` | — | 空 | Agent 首次注册或重新发码时使用，成功后移除 |
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
 | `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 推送开关的初始值，保存系统设置后以数据库为准 |

@@ -4,7 +4,7 @@
 
 ## 主节点与执行节点
 
-`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和 SQLite。外部投递和手机接入由各地 `notifyd agent` 执行。单机通过 Unix 套接字连接，跨机使用 WSS，两者复用同一套 [Protobuf 消息](../api/agent/v2/agent.proto)。见[接入步骤](agents.md)。
+`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和 SQLite。外部投递和手机接入由各地 `notifyd agent` 执行。单机通过 Unix 套接字连接，跨机使用 WSS，两者复用同一套 [Protobuf 消息](../api/agent/v3/agent.proto)。见[接入步骤](agents.md)。
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,9 @@ flowchart LR
 
 ## 主从会话
 
-Agent 主动连接 `/api/agent/v2/connect`，子协议为 `notifyrelay.agent.v2`。升级头不含凭据。HELLO 提交节点 ID 与随机挑战。主节点对包含双方随机数、节点 ID、传输方式、注册状态、TLS 开关及证书指纹的 POLICY 签名。Agent 使用接入码绑定的 Ed25519 公钥验证签名和挑战，按策略建立内层 TLS 1.3 并核对指纹。签名或 TLS 校验失败直接断开。
+V3 在发送时合并同一队列中已就绪的连续同类帧。任务、任务确认、结果、结果确认分别使用 `TASK_BATCH`、`TASK_ACK_BATCH`、`RESULT_BATCH`、`RESULT_ACK_BATCH`，每帧包含 2 至 32 个同类单帧，编码后最多 256 KiB。单条立即发送，大消息独立发送，帧上限 8 MiB。接收方逐条按租约处理，任务独立并发，结果持久化后才确认。配置与失效事件保留队列顺序，手机流量和安全设置单独排队，心跳使用 WebSocket Ping。
+
+Agent 主动连接 `/api/agent/v3/connect`，子协议为 `notifyrelay.agent.v3`。升级头不含凭据。HELLO 提交节点 ID 与随机挑战。主节点对包含双方随机数、节点 ID、传输方式、注册状态、TLS 开关及证书指纹的 POLICY 签名。Agent 使用接入码绑定的 Ed25519 公钥验证签名和挑战，按策略建立内层 TLS 1.3 并核对指纹。签名或 TLS 校验失败直接断开。
 
 AUTH 通过节点独立私钥证明身份，签名绑定协商内容、节点公钥、推送公钥指纹、软件版本及启用时的 TLS 会话。首次注册还需接入码证明。主节点原子消费接入码，登记公钥，返回 WELCOME，收到 CONFIG_ACK 后才开始调度。策略切换后重新验证当前配置，拒绝过期的确认。WebSocket Ping 用于测量 RTT 和检测断链。
 

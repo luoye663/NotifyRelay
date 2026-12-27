@@ -55,10 +55,10 @@ paths:
                       code: { type: string }
                       expires_at: { type: integer, format: int64, description: Unix milliseconds }
         "422": { $ref: "#/components/responses/Error" }
-  /api/agent/v2/connect:
+  /api/agent/v3/connect:
     get:
       operationId: connectAgent
-      description: WebSocket upgrade using notifyrelay.agent.v2 and binary Protobuf envelopes
+      description: WebSocket upgrade using notifyrelay.agent.v3 and binary Protobuf envelopes
       security: []
       responses:
         "101": { description: Exchange HELLO and signed POLICY, establish negotiated TLS, then authenticate using AUTH and WELCOME }

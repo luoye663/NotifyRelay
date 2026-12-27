@@ -47,6 +47,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 	defer c.CloseNow()
 	// 升级后不使用 HTTP 请求上下文，读写由节点会话独立取消。
 	l := newLink(context.Background(), c)
+	l.batches.metrics = h.batches
 	defer l.cancel()
 	ctx, stop := context.WithTimeout(l, 10*time.Second)
 	p, err := h.accept(ctx, l, local)
