@@ -67,3 +67,73 @@ func TestRobotProvidersTimeoutAndRedactCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationDestinationAndProxyPolicy(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "127.0.0.1:1" {
+			t.Errorf("unexpected proxy request host %q", r.URL.Host)
+		}
+		switch r.URL.Path {
+		case "/push":
+			_, _ = w.Write([]byte(`{"code":200}`))
+		case "/message/push":
+			_, _ = w.Write([]byte(`{"code":0}`))
+		case "/":
+			_, _ = w.Write([]byte(`{"event":"message","id":"post"}`))
+		case "/message":
+			_, _ = w.Write([]byte(`{"id":17}`))
+		default:
+			t.Errorf("unexpected proxy request path %q", r.URL.Path)
+		}
+	}))
+	defer proxy.Close()
+	options := builtin.RegistryOptions{OutboundProxyURL: proxy.URL, UseOutboundProxy: true}
+	registry := builtin.MustRegistryWithOptions(options)
+	for _, allow := range []bool{false, true} {
+		options.AllowPrivateWebhookTargets = allow
+		registry.Replace(builtin.MustRegistryWithOptions(options))
+		for _, key := range []string{"ntfy", "gotify", "pushdeer", "bark", "slack_webhook", "teams_workflow", "discord_webhook", "google_chat_webhook"} {
+			p, err := registry.Provider(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := map[string]any{"server_url": "http://127.0.0.1:1", "webhook_url": "https://127.0.0.1:1/private?key=a&token=b"}
+			payload, err := p.Render(t.Context(), providers.RenderInput{}, providers.CompiledTemplate{Value: providers.TemplateOutput{Format: "text", Body: "ready"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := p.Send(t.Context(), c, payload)
+			if allow && p.Definition().Category == providers.CategoryPush {
+				if !result.Success {
+					t.Errorf("%s missed configured proxy: %+v", key, result)
+				}
+			} else if result.ProviderCode != "TARGET_NOT_ALLOWED" || result.Retryable {
+				t.Errorf("%s unexpected target result: %+v", key, result)
+			}
+		}
+	}
+}
+
+func TestNotificationTimeoutAndEchoedCredential(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow/" {
+			time.Sleep(80 * time.Millisecond)
+		}
+		_, _ = w.Write([]byte(`{"event":"message","id":"private-token","message":"private-token"}`))
+	}))
+	defer server.Close()
+	p, _ := builtin.MustRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: true}).Provider("ntfy")
+	c := map[string]any{"server_url": server.URL, "topic": "test", "access_token": "private-token"}
+	payload := providers.RenderedPayload{Value: map[string]any{"message": "ready"}}
+	result := p.Send(t.Context(), c, payload)
+	if !result.Success || result.ProviderMessageID != "" || strings.Contains(result.ResponseExcerpt, "private-token") {
+		t.Fatalf("unsafe response: %+v", result)
+	}
+	c["server_url"] = server.URL + "/slow"
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	result = p.Send(ctx, c, payload)
+	if result.ProviderCode != "TIMEOUT" || !result.Retryable || strings.Contains(result.Err.Error(), server.URL) {
+		t.Fatalf("timeout result: %+v", result)
+	}
+}

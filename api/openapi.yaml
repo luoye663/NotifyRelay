@@ -318,8 +318,31 @@ paths:
   /api/admin/v1/channels:
     get:
       operationId: listChannels
+      parameters:
+        - name: view
+          in: query
+          description: Omit for full channels. The summary view returns only identity and status, including archived channels for existing references.
+          schema: { type: string, enum: [summary] }
       responses:
-        "200": { $ref: "#/components/responses/Success" }
+        "200":
+          description: Channels in descending creation order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, request_id]
+                properties:
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          oneOf:
+                            - { $ref: "#/components/schemas/Channel" }
+                            - { $ref: "#/components/schemas/ChannelSummary" }
         "401": { $ref: "#/components/responses/Error" }
     post:
       operationId: createChannel
@@ -793,6 +816,7 @@ paths:
   /api/admin/v1/routes:
     get:
       operationId: listRoutes
+      description: Returns data.items in matching order, optional data.layout (RouteCanvasLayout) and an opaque data.version covering both rules and layout for whole-set preview and apply. Target enabled stores the configured switch. An optional unavailable_reason explains blocked channels and templates.
       responses:
         "200": { $ref: "#/components/responses/Success" }
     post:
@@ -856,6 +880,63 @@ paths:
                 message: { $ref: "#/components/schemas/MessageInput" }
       responses:
         "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/routes/preview-set:
+    post:
+      operationId: previewRouteSet
+      security: [{ adminSession: [] }]
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      description: >
+        Evaluate the saved and proposed route sets against one message without
+        changing configuration or scheduling deliveries. Both data.current and
+        data.draft contain ordered rules and deduplicated targets. Each rule has
+        status matched, missed, skipped or disabled. stopped_by and first_rule use
+        one-based positions within their respective set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/RouteSet" }
+                - type: object
+                  required: [message]
+                  properties:
+                    message:
+                      type: object
+                      description: Routing fields only. No direct channel selection or token defaults.
+                      properties:
+                        title: { type: string }
+                        content: { type: string }
+                        content_format: { type: string }
+                        level: { type: string }
+                        source: { type: string }
+                        route_key: { type: string }
+                        url: { type: string }
+                        tags: { type: array, items: { type: string } }
+                        metadata: { type: object }
+                      additionalProperties: false
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/routes/apply:
+    post:
+      operationId: applyRouteSet
+      security: [{ adminSession: [] }]
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      description: >
+        Apply rules and canvas layout atomically and return data.items, optional data.layout and data.version.
+        A stale version or deletion of a rule with digest history returns 409.
+        A validation error may include the zero-based error.details.rule_index.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteSet" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/dashboard:
     get:
@@ -1930,6 +2011,71 @@ components:
         digest_target_count: { type: integer, minimum: 0 }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    RouteCanvasPoint:
+      type: object
+      required: [x, y]
+      properties:
+        x: { type: number, minimum: -10000000, maximum: 10000000 }
+        y: { type: number, minimum: -10000000, maximum: 10000000 }
+      additionalProperties: false
+    RouteCanvasLayout:
+      type: object
+      required: [rules, channel_nodes, target_nodes]
+      properties:
+        rules:
+          type: array
+          description: One point per item in matching order, including new rules. Null means no saved position. Coordinates never affect matching order.
+          items:
+            oneOf:
+              - { $ref: "#/components/schemas/RouteCanvasPoint" }
+              - { type: "null" }
+        channel_nodes:
+          type: object
+          description: >
+            Nodes keyed by a nonblank client-assigned node ID of at most 256 UTF-8 bytes.
+            Multiple nodes may reference one channel. Nodes without incoming edges are allowed.
+          propertyNames: { type: string, pattern: '\S', maxLength: 256 }
+          additionalProperties:
+            type: object
+            required: [channel_id, x, y]
+            properties:
+              channel_id: { type: string, description: ID of an existing channel. }
+              x: { type: number, minimum: -10000000, maximum: 10000000 }
+              y: { type: number, minimum: -10000000, maximum: 10000000 }
+            additionalProperties: false
+        target_nodes:
+          type: array
+          description: >
+            One row per rule with one node ID per target in request order.
+            The node at target_nodes[i][j] must reference the channel of items[i].targets[j].
+            An empty string leaves the target unplaced for automatic layout.
+            Use an empty row for a rule without targets.
+          items:
+            type: array
+            items: { type: string, maxLength: 256 }
+      additionalProperties: false
+    RouteSet:
+      type: object
+      required: [version, items]
+      properties:
+        version:
+          type: string
+          description: Opaque version from listRoutes or applyRouteSet. Layout changes invalidate this version.
+        layout:
+          $ref: "#/components/schemas/RouteCanvasLayout"
+          description: Replace the complete layout on apply. Omitting layout preserves saved positions and bindings for surviving nodes and targets.
+        items:
+          type: array
+          description: >
+            Complete draft in ascending priority order, including disabled rules.
+            Keep existing rule and target IDs. Omit IDs for new entries.
+            Up to 200 rules can be enabled.
+          items: { $ref: "#/components/schemas/Route" }
+        deleted_ids:
+          type: array
+          uniqueItems: true
+          description: Every stored rule missing from items must be explicitly listed here.
+          items: { type: string }
     Route:
       type: object
       required: [name, priority, enabled, stop_on_match, match, targets]
@@ -1965,6 +2111,17 @@ components:
       description: Optional case-sensitive direct delivery ID. Empty clears it, omission on update preserves it. Retired IDs remain reserved for their original channel. The system ID always works.
       pattern: "^[A-Za-z0-9_-]{0,64}$"
       example: ops-wecom
+    ChannelSummary:
+      type: object
+      additionalProperties: false
+      required: [id, short_id, name, provider_type, enabled, archived_at]
+      properties:
+        id: { type: string }
+        short_id: { $ref: "#/components/schemas/ChannelShortID" }
+        name: { type: string }
+        provider_type: { type: string }
+        enabled: { type: boolean }
+        archived_at: { type: [string, "null"], format: date-time }
     Channel:
       type: object
       required:
@@ -2083,6 +2240,9 @@ components:
       properties:
         type: { type: string }
         display_name: { type: string }
+        category:
+          type: string
+          description: Optional UI grouping (push, chat, general). Unknown values use the other group.
         description: { type: string }
         schema_version: { type: integer, minimum: 1 }
         capabilities: { $ref: "#/components/schemas/Capabilities" }

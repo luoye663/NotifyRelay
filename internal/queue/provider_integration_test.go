@@ -31,6 +31,9 @@ func TestRealProvidersMovePendingThroughQueueOutcomes(t *testing.T) {
 	tests := []struct {
 		providerType, outcome, want string
 	}{
+		{"bark", "success", "succeeded"},
+		{"bark", "retry", "retry"},
+		{"bark", "dead", "dead"},
 		{"generic_webhook", "success", "succeeded"},
 		{"generic_webhook", "retry", "retry"},
 		{"generic_webhook", "dead", "dead"},
@@ -61,8 +64,10 @@ func TestRealProvidersMovePendingThroughQueueOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			registry := providers.NewRegistry()
-			registered, _ := builtin.MustRegistry().Provider(test.providerType)
+			registered, _ := builtin.MustRegistryWithOptions(builtin.RegistryOptions{AllowPrivateWebhookTargets: true}).Provider(test.providerType)
 			switch test.providerType {
+			case "bark":
+				err = registry.Register(registered)
 			case "generic_webhook":
 				err = registry.Register(genericwebhook.New(registered.Definition(), genericwebhook.Options{Policy: outbound.Policy{AllowPrivate: true}}))
 			case "telegram":
@@ -102,6 +107,18 @@ func TestRealProvidersMovePendingThroughQueueOutcomes(t *testing.T) {
 func queueProviderHandler(providerType, outcome string) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, _ = io.Copy(io.Discard, request.Body)
+		if providerType == "bark" {
+			switch outcome {
+			case "retry":
+				writer.Header().Set("Retry-After", "10")
+				_, _ = writer.Write([]byte(`{"code":429}`))
+			case "dead":
+				_, _ = writer.Write([]byte(`{"code":400,"message":"stage9a-secret-bark-dead"}`))
+			default:
+				_, _ = writer.Write([]byte(`{"code":200}`))
+			}
+			return
+		}
 		if providerType == "generic_webhook" {
 			switch outcome {
 			case "retry":
@@ -165,7 +182,11 @@ func seedProviderQueue(t *testing.T, db *sqlite.Database, manager *secrets.Manag
 	var public map[string]any
 	var secretValues map[string]string
 	var payload string
-	if providerType == "generic_webhook" {
+	if providerType == "bark" {
+		public = map[string]any{"server_url": serverURL, "level": "active", "oversize_policy": "truncate"}
+		secretValues = map[string]string{"device_key": secret}
+		payload = `{"body":"ready"}`
+	} else if providerType == "generic_webhook" {
 		public = map[string]any{"method": "POST", "content_type": "application/json", "auth_type": "bearer", "body_template": "{{ .Body }}", "signature_type": "none", "signature_header": "X-Signature", "timestamp_header": "X-Timestamp", "success_statuses": "200-299", "follow_redirects": false, "timeout_ms": 1000}
 		secretValues = map[string]string{"url": serverURL, "headers": `{}`, "bearer_token": secret}
 		payload = `{"body":"{}"}`

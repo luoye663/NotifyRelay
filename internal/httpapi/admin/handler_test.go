@@ -365,6 +365,25 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"short_id":"ops-1"`) || strings.Contains(listed.Body.String(), "api-secret-value") {
 		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
 	}
+	checkSummary := func(shortID string, archived bool) {
+		t.Helper()
+		got := request(handler, http.MethodGet, "/channels?view=summary", "", "127.0.0.1:1234", headers)
+		var body struct {
+			Data struct {
+				Items []map[string]any `json:"items"`
+			} `json:"data"`
+		}
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &body) != nil || len(body.Data.Items) != 1 {
+			t.Fatalf("summary status=%d body=%s", got.Code, got.Body.String())
+		}
+		item := body.Data.Items[0]
+		_, hasArchive := item["archived_at"]
+		if len(item) != 6 || item["id"] != id || item["short_id"] != shortID || item["name"] != "telegram one" ||
+			item["provider_type"] != "telegram" || item["enabled"] != false || !hasArchive || (item["archived_at"] != nil) != archived {
+			t.Fatalf("unexpected channel summary: %v", item)
+		}
+	}
+	checkSummary("ops-1", false)
 	invalid := request(handler, http.MethodPut, "/channels/"+id, `{"short_id":"bad id"}`, "127.0.0.1:1234", headers)
 	if invalid.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid short ID: %s", invalid.Body.String())
@@ -373,6 +392,7 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"short_id":"ops_2"`) {
 		t.Fatalf("update short ID: %s", updated.Body.String())
 	}
+	checkSummary("ops_2", false)
 	conflict := request(handler, http.MethodPost, "/channels", `{"name":"new","short_id":"ops-1","provider_type":"fake","config":{"mode":"success"}}`, "127.0.0.1:1234", headers)
 	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "CHANNEL_SHORT_ID_TAKEN") {
 		t.Fatalf("retired ID conflict: %s", conflict.Body.String())
@@ -396,6 +416,7 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	if archived.Code != http.StatusOK {
 		t.Fatalf("archive status=%d body=%s", archived.Code, archived.Body.String())
 	}
+	checkSummary("ops_2", true)
 	enable := request(handler, http.MethodPost, "/channels/"+id+"/enable", `{}`, "127.0.0.1:1234", headers)
 	if enable.Code != http.StatusConflict {
 		t.Fatalf("archived enable status=%d body=%s", enable.Code, enable.Body.String())
@@ -820,4 +841,41 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 	}
 	saved["push_transport_mode"] = "auto"
 	settings(saved, 422)
+}
+
+func TestRouteSetAdminRoundTrip(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	const remote = "127.0.0.1:1234"
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, remote, nil)
+	var body struct {
+		Data struct {
+			CSRF    string `json:"csrf_token"`
+			Version string `json:"version"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": body.Data.CSRF}
+	list := request(handler, http.MethodGet, "/routes", "", remote, headers)
+	if err := json.Unmarshal(list.Body.Bytes(), &body); err != nil || body.Data.Version == "" {
+		t.Fatalf("no version: %s", list.Body)
+	}
+	old := fmt.Sprintf(`{"version":%q,"items":[],"layout":{"rules":[],"channels":{}}}`, body.Data.Version)
+	if res := request(handler, http.MethodPost, "/routes/apply", old, remote, headers); res.Code != 400 {
+		t.Fatalf("old canvas format: %s", res.Body)
+	}
+	set := fmt.Sprintf(`{"version":%q,"items":[{"name":"draft","priority":10,"enabled":true,"match":{},"targets":[]}],"layout":{"rules":[{"x":10,"y":20}],"channel_nodes":{},"target_nodes":[[]]}}`, body.Data.Version)
+	preview := request(handler, http.MethodPost, "/routes/preview-set", strings.TrimSuffix(set, "}")+`,"message":{"level":"info"}}`, remote, headers)
+	if preview.Code != 200 || !strings.Contains(preview.Body.String(), `"status":"matched"`) {
+		t.Fatalf("preview: %s", preview.Body)
+	}
+	apply := request(handler, http.MethodPost, "/routes/apply", set, remote, headers)
+	if apply.Code != 200 || !strings.Contains(apply.Body.String(), `"name":"draft"`) || !strings.Contains(apply.Body.String(), `"target_nodes":[[]]`) {
+		t.Fatalf("apply: %s", apply.Body)
+	}
+	stale := request(handler, http.MethodPost, "/routes/apply", set, remote, headers)
+	if stale.Code != 409 || !strings.Contains(stale.Body.String(), "ROUTE_VERSION_CONFLICT") {
+		t.Fatalf("conflict: %s", stale.Body)
+	}
 }

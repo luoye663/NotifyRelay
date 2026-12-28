@@ -20,7 +20,7 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | `APP_LOG_FORMAT` | `--log-format` | `json` | 结构化 JSON 日志 |
 | `APP_METRICS_TOKEN` | `--metrics-token` | 空 | 设置后抓取 `/metrics` 需携带 Bearer 令牌 |
 | `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机主密钥的 Base64 编码 |
-| `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | 机器人与通用 Webhook 访问私网目标的初始开关 |
+| `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | Webhook、群机器人和自建推送服务访问私网的初始开关 |
 
 ### Docker Compose 变量
 
@@ -79,7 +79,7 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 ## 出站代理与私网目标
 
 - **出站代理**：开启 `use_outbound_proxy` 并填写 `outbound_proxy_url`（带主机名的 HTTP/HTTPS 代理，如 `http://proxy.example.com:3128`，不支持内嵌用户名密码）。优先级为 **节点代理 > 组代理 > 全局代理**（选「直连」停止继承）。Turnstile 验证使用全局代理。
-- **私网目标**：`allow_private_webhook_targets` 仅控制通用 Webhook 和机器人通道的私网访问；Telegram 保留独立校验，SMTP 走邮件协议。代理侧同样应限制目标网段，详见[安全策略](../SECURITY.md)。
+- **私网目标**开关 `allow_private_webhook_targets` 适用于通用 Webhook、钉钉、飞书、企业微信群机器人，以及 Bark、PushDeer、ntfy、Gotify 的自建服务地址。其他 HTTP 通道仅允许公网目标。代理侧同样应限制目标网段，详见[安全策略](../SECURITY.md)。
 
 ## Cloudflare Turnstile
 

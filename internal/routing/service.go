@@ -17,6 +17,8 @@ type Audit struct {
 }
 type Store interface {
 	Loader
+	LoadSet(context.Context) (Set, error)
+	RouteSet(context.Context, Set, *Audit, PrepareSet) (SetResult, error)
 	List(context.Context) ([]Rule, error)
 	Get(context.Context, string) (Rule, error)
 	Create(context.Context, Rule, Audit) error
@@ -92,8 +94,12 @@ func resetChangedTargetIDs(current, candidates []Target) {
 		existing[target.ID] = target
 	}
 	for index := range candidates {
+		candidates[index].PreviousID = ""
 		before, ok := existing[candidates[index].ID]
 		if ok && !sameTargetConfiguration(before, candidates[index]) {
+			if before.ChannelID == candidates[index].ChannelID {
+				candidates[index].PreviousID = before.ID
+			}
 			candidates[index].ID = ""
 		}
 	}

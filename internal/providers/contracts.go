@@ -30,7 +30,14 @@ type SendResult struct {
 	Err               error
 }
 
+const (
+	CategoryPush    = "push"
+	CategoryChat    = "chat"
+	CategoryGeneral = "general"
+)
+
 type ProviderDefinition struct {
+	Category           string          `json:"category,omitempty"`
 	Type               string          `json:"type"`
 	DisplayName        string          `json:"display_name"`
 	Description        string          `json:"description"`

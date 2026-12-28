@@ -2,7 +2,9 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
@@ -10,12 +12,15 @@ import (
 )
 
 func (h *Handler) listRoutes(w http.ResponseWriter, r *http.Request) {
-	items, err := h.routes.List(r.Context())
+	set, err := h.routes.LoadSet(r.Context())
 	if err != nil {
 		internalError(w, r)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, map[string]any{"items": items, "revision": h.routes.Revision()})
+	response.JSON(w, r, http.StatusOK, struct {
+		routing.Set
+		Revision int64 `json:"revision"`
+	}{set, h.routes.Revision()})
 }
 func (h *Handler) getRoute(w http.ResponseWriter, r *http.Request) {
 	item, err := h.routes.Get(r.Context(), chi.URLParam(r, "id"))
@@ -103,17 +108,57 @@ func (h *Handler) previewRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, http.StatusOK, result)
 }
+func (h *Handler) previewRouteSet(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		routing.Set
+		Message *routing.Message `json:"message"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	if request.Message == nil {
+		routeError(w, r, routing.ErrInvalid)
+		return
+	}
+	result, err := h.routes.PreviewSet(r.Context(), request.Set, *request.Message)
+	if err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+func (h *Handler) applyRouteSet(w http.ResponseWriter, r *http.Request) {
+	var set routing.Set
+	if !decode(w, r, &set) {
+		return
+	}
+	saved, err := h.routes.ApplySet(r.Context(), set, h.routeActor(r))
+	if err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, saved)
+}
 func (h *Handler) routeActor(r *http.Request) routing.Actor {
 	session := currentSession(r)
 	client := h.client(r)
 	return routing.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress}
 }
 func routeError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, routing.ErrSetConflict) {
+		apiError(w, r, http.StatusConflict, "ROUTE_VERSION_CONFLICT", "路由配置已有变更，请重新加载后再编辑")
+		return
+	}
 	if errors.Is(err, routing.ErrNotFound) {
 		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "路由不存在")
 		return
 	}
 	if errors.Is(err, routing.ErrInvalid) {
+		var issue *routing.RuleError
+		if errors.As(err, &issue) {
+			response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", fmt.Sprintf("第 %d 条规则无效，请检查条件及通道和模板配置，启用规则最多 %d 条", issue.Index+1, routing.MaxEnabledRules), map[string]string{"rule_index": strconv.Itoa(issue.Index)})
+			return
+		}
 		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "路由规则不合法")
 		return
 	}

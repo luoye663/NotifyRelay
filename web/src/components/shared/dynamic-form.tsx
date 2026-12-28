@@ -320,7 +320,8 @@ export const DynamicForm = React.forwardRef<DynamicFormHandle, DynamicFormProps>
                         <Input
                           id={id}
                           type="text"
-                          value={stringValues(field.key).join(", ")}
+                          // 保留正在输入的分隔符，避免规范化数组后逗号立即消失。
+                          defaultValue={stringValues(field.key).join(", ")}
                           placeholder={field.placeholder ?? "使用逗号分隔"}
                           aria-invalid={Boolean(err)}
                           onChange={(e) =>

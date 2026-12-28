@@ -193,6 +193,8 @@ func (h *Handler) Routes() http.Handler {
 				r.Post("/routes/reorder", h.reorderRoutes)
 				r.Post("/routes/test-match", h.testRouteMatch)
 				r.Post("/routes/preview", h.previewRoute)
+				r.Post("/routes/preview-set", h.previewRouteSet)
+				r.Post("/routes/apply", h.applyRouteSet)
 			}
 			if h.queue != nil {
 				r.Post("/deliveries/{id}/retry-now", h.retryDelivery)

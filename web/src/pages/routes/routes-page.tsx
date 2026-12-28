@@ -1,3 +1,20 @@
+import { ConditionInput, TargetFields } from "./route-fields";
+import {
+  GROUPS,
+  type ConditionDraft,
+  type MatchGroup,
+  conditionValue,
+  conditionFromAPI,
+  conditionPayload,
+  fieldLabel,
+  operationLabel,
+} from "./route-conditions";
+import { useRouteSet } from "./use-route-set";
+import {
+  RouteWorkspaceActions,
+  RouteWorkspaceHistory,
+  RouteWorkspacePanel,
+} from "./route-workspace";
 import { RouteTestDialog } from "./route-test-dialog";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
@@ -5,7 +22,9 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
+  List,
   Loader2,
+  Workflow,
   Pencil,
   Plus,
   Route as RouteIcon,
@@ -13,17 +32,28 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { channelAPI, type Channel } from "@/api/channels";
+import { channelAPI, type ChannelSummary } from "@/api/channels";
 import {
   routeAPI,
   type Route,
-  type RouteCondition,
   type RoutePreview,
+  type RouteSet,
   type RouteTarget,
 } from "@/api/routes";
 import { templateAPI, type MessageTemplate } from "@/api/templates";
 import { useConfirm } from "@/contexts/confirm";
 import { cn } from "@/lib/utils";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,14 +75,6 @@ import {
   PageHeader,
 } from "@/components/shared/page-header";
 import { LifecycleBadge } from "@/components/shared/status-badge";
-
-type MatchGroup = "all" | "any" | "none";
-
-interface ConditionDraft {
-  field: string;
-  op: string;
-  value: string;
-}
 
 interface MetadataRow {
   id: number;
@@ -79,35 +101,6 @@ interface RouteDraft {
   targets: RouteTarget[];
 }
 
-const CONDITION_FIELDS = [
-  ["route_key", "路由键"],
-  ["level", "级别"],
-  ["source", "来源"],
-  ["title", "标题"],
-  ["content", "内容"],
-  ["tags", "标签"],
-  ["metadata", "元数据字段"],
-] as const;
-
-const OPERATIONS = [
-  ["eq", "等于"],
-  ["neq", "不等于"],
-  ["in", "属于任一值"],
-  ["not_in", "不属于任一值"],
-  ["contains", "包含"],
-  ["prefix", "开头是"],
-  ["suffix", "结尾是"],
-  ["glob", "通配匹配"],
-  ["regex", "正则匹配"],
-  ["exists", "字段存在"],
-] as const;
-
-const GROUPS: Array<[MatchGroup, string, string]> = [
-  ["all", "全部满足", "这一组里的每个条件都必须匹配。"],
-  ["any", "任一满足", "存在条件时，其中至少一个条件需要匹配。"],
-  ["none", "均不满足", "这一组里的所有条件都不能匹配，可用于排除消息。"],
-];
-
 const LEVELS = ["debug", "info", "success", "warning", "error", "critical"];
 const COLLAPSED_TARGET_LIMIT = 3;
 
@@ -133,30 +126,6 @@ function blankMessage(): MessageDraft {
   };
 }
 
-function conditionValue(value: RouteCondition["value"]) {
-  return Array.isArray(value) ? value.join(", ") : (value ?? "");
-}
-
-function conditionFromAPI(c: RouteCondition): ConditionDraft {
-  return {
-    field: c.field,
-    op: c.op,
-    value: conditionValue(c.value),
-  };
-}
-
-function conditionPayload(c: ConditionDraft): RouteCondition {
-  const res: RouteCondition = { field: c.field.trim(), op: c.op };
-  if (c.op === "exists") return res;
-  res.value = ["in", "not_in"].includes(c.op)
-    ? c.value
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : c.value;
-  return res;
-}
-
 function nestedMetadata(rows: MetadataRow[]) {
   const result: Record<string, unknown> = {};
   for (const row of rows) {
@@ -180,15 +149,6 @@ function nestedMetadata(rows: MetadataRow[]) {
     }
   }
   return result;
-}
-
-function fieldLabel(field: string) {
-  if (field.startsWith("metadata.")) return `元数据 ${field}`;
-  return CONDITION_FIELDS.find(([val]) => val === field)?.[1] ?? field;
-}
-
-function operationLabel(op: string) {
-  return OPERATIONS.find(([val]) => val === op)?.[1] ?? op;
 }
 
 function ConditionSummary({ match }: { match: Route["match"] }) {
@@ -255,7 +215,9 @@ function TargetSummary({
               <li key={target.id ?? index} className="text-muted-foreground">
                 <span
                   className={cn(
-                    target.enabled && "font-semibold text-foreground",
+                    target.enabled &&
+                      !target.unavailable_reason &&
+                      "font-semibold text-foreground",
                   )}
                 >
                   {channelName(target.channel_id)}
@@ -266,6 +228,9 @@ function TargetSummary({
                   {" · "}
                   {target.delivery_mode === "digest" ? "摘要" : "即时"}
                 </span>
+                {target.enabled && target.unavailable_reason && (
+                  <span>（不可用）</span>
+                )}
                 {!target.enabled && (
                   <span className="whitespace-nowrap">（已停用）</span>
                 )}
@@ -292,13 +257,33 @@ function TargetSummary({
   );
 }
 
+type RouteTab = "graph" | "list";
+const tabKey = "notifyrelay.routes.tab";
+const emptySet: RouteSet = { items: [], version: "" };
+
+function initialTab(): RouteTab {
+  try {
+    const saved = window.localStorage.getItem(tabKey);
+    if (saved === "graph" || saved === "list") return saved;
+  } catch {
+    // 禁用本地存储时按首次访问处理。
+  }
+  return window.matchMedia("(max-width: 767px)").matches ? "list" : "graph";
+}
+
 export function RoutesPage() {
   const confirm = useConfirm();
+  const workspaceScope = React.useRef<HTMLElement>(null);
 
-  const [items, setItems] = React.useState<Route[]>([]);
-  const [channels, setChannels] = React.useState<Channel[]>([]);
+  const [tab, setTab] = React.useState(initialTab);
+  const [confirmSwitch, setConfirmSwitch] = React.useState(false);
+  const graph = tab === "graph";
+  const [base, setBase] = React.useState<RouteSet>(emptySet);
+  const workspace = useRouteSet(graph ? base : emptySet, setBase);
+  const items = graph ? workspace.items : base.items;
+  const [channels, setChannels] = React.useState<ChannelSummary[]>([]);
   const [templates, setTemplates] = React.useState<MessageTemplate[]>([]);
-  const [mode, setMode] = React.useState<"list" | "edit">("list");
+  const [editing, setEditing] = React.useState(false);
   const [mobilePane, setMobilePane] = React.useState<"rules" | "test">("rules");
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
@@ -332,16 +317,18 @@ export function RoutesPage() {
     try {
       const [routeRes, channelItems, templateItems] = await Promise.all([
         routeAPI.list(controller.signal),
-        channelAPI.list(controller.signal),
+        channelAPI.listSummaries(controller.signal),
         templateAPI.list(controller.signal),
       ]);
-      if (controller.signal.aborted) return;
-      setItems(routeRes.items);
+      if (controller.signal.aborted) return false;
+      setBase(routeRes);
       setChannels(channelItems);
       setTemplates(templateItems);
+      return true;
     } catch (reason) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       setError(reason instanceof Error ? reason.message : "无法加载路由规则");
+      return false;
     } finally {
       if (loadControllerRef.current === controller) {
         loadControllerRef.current = undefined;
@@ -350,9 +337,26 @@ export function RoutesPage() {
     }
   }, []);
 
+  async function refreshLibrary() {
+    // 从新标签页配置通道或模板后，只更新组件库，保留当前草稿与读取时的版本。
+    try {
+      const [freshChannels, freshTemplates] = await Promise.all([
+        channelAPI.listSummaries(),
+        templateAPI.list(),
+      ]);
+      setChannels(freshChannels);
+      setTemplates(freshTemplates);
+      workspace.simulation.clear();
+      toast.success("通道和模板已刷新");
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "组件库刷新失败");
+    }
+  }
+
   const reloadRoutes = React.useCallback(async () => {
     try {
-      setItems((await routeAPI.list()).items);
+      const res = await routeAPI.list();
+      setBase(res);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法加载路由规则");
     }
@@ -423,7 +427,7 @@ export function RoutesPage() {
   }, [draft]);
 
   React.useEffect(() => {
-    if (mode !== "edit") return;
+    if (!editing) return;
     const timer = window.setTimeout(async () => {
       previewControllerRef.current?.abort();
       const validationError = validateDraft();
@@ -462,28 +466,70 @@ export function RoutesPage() {
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [mode, validateDraft, routePayload, messagePayload]);
+  }, [editing, validateDraft, routePayload, messagePayload]);
 
-  const { canDiscard } = useUnsavedChanges(mode === "edit", draft);
+  const { canDiscard } = useUnsavedChanges(
+    graph || editing,
+    graph ? workspace.dirty : draft,
+  );
+  const closeEditor = async () => {
+    if (!(await canDiscard())) return;
+    setEditing(false);
+    setError("");
+  };
+
+  const switchingDisabled = loading || busy || workspace.saving;
+
+  function selectTab(next: RouteTab) {
+    setError("");
+    setTab(next);
+    try {
+      window.localStorage.setItem(tabKey, next);
+    } catch {
+      // 只记住成功切换的模式，无法写入偏好时仍可正常编辑。
+    }
+  }
+
+  // 列表直接操作已生效的规则。保存或放弃画布草稿后，才能切换并清空撤销历史。
+  async function showList() {
+    if ((!base.version || workspace.conflict) && !(await load())) return;
+    workspace.reset();
+    selectTab("list");
+  }
+
+  async function changeTab(next: string) {
+    if (next === tab || switchingDisabled) return;
+    if (next === "graph") {
+      if (await load()) selectTab("graph");
+    } else if (workspace.dirty) {
+      setConfirmSwitch(true);
+    } else {
+      await showList();
+    }
+  }
+
+  async function reloadCanvas() {
+    if ((await canDiscard()) && (await load())) workspace.reset();
+  }
 
   const openEditor = (item?: Route) => {
-    setDraft(
-      item
-        ? {
-            id: item.id,
-            name: item.name,
-            priority: item.priority,
-            enabled: item.enabled,
-            stop_on_match: item.stop_on_match,
-            match: {
-              all: (item.match.all ?? []).map(conditionFromAPI),
-              any: (item.match.any ?? []).map(conditionFromAPI),
-              none: (item.match.none ?? []).map(conditionFromAPI),
-            },
-            targets: (item.targets ?? []).map((t) => ({ ...t })),
-          }
-        : blankRoute(),
-    );
+    const next = item
+      ? {
+          id: item.id,
+          name: item.name,
+          priority: item.priority,
+          enabled: item.enabled,
+          stop_on_match: item.stop_on_match,
+          match: {
+            all: (item.match.all ?? []).map(conditionFromAPI),
+            any: (item.match.any ?? []).map(conditionFromAPI),
+            none: (item.match.none ?? []).map(conditionFromAPI),
+          },
+          targets: (item.targets ?? []).map((t) => ({ ...t })),
+        }
+      : blankRoute();
+
+    setDraft(next);
     setMessage(blankMessage());
     setMetadataRows([{ id: 1, key: "service", value: "api" }]);
     nextMetaId.current = 2;
@@ -491,7 +537,7 @@ export function RoutesPage() {
     setPreviewError("");
     setError("");
     setMobilePane("rules");
-    setMode("edit");
+    setEditing(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -501,14 +547,14 @@ export function RoutesPage() {
       setError(validationError);
       return;
     }
+    const payload = routePayload();
     setBusy(true);
     setError("");
     try {
-      const payload = routePayload();
       if (payload.id) await routeAPI.update(payload.id, payload);
       else await routeAPI.create(payload);
       toast.success(payload.id ? "路由规则已更新" : "路由规则已创建");
-      setMode("list");
+      setEditing(false);
       await reloadRoutes();
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : "保存失败";
@@ -552,7 +598,7 @@ export function RoutesPage() {
       nextItems[nextIdx]!,
       nextItems[index]!,
     ];
-    setItems(nextItems);
+    setBase({ ...base, items: nextItems });
     setBusy(true);
     setError("");
     try {
@@ -560,7 +606,7 @@ export function RoutesPage() {
       toast.success("路由顺序已更新");
       await reloadRoutes();
     } catch (reason) {
-      setItems(prevItems);
+      setBase({ ...base, items: prevItems });
       const msg = reason instanceof Error ? reason.message : "排序失败";
       setError(msg);
       toast.error(msg);
@@ -578,164 +624,262 @@ export function RoutesPage() {
     [templates],
   );
 
-  const templatesFor = (target: RouteTarget) => {
-    const ch = channelsById.get(target.channel_id);
-    return templates.filter(
-      (t) =>
-        (!ch || t.provider_type === ch.provider_type) &&
-        (!t.archived_at || t.id === target.template_id) &&
-        (t.enabled || t.id === target.template_id),
-    );
-  };
-
   const channelName = (id: string) => channelsById.get(id)?.name ?? "未知通道";
   const templateName = (id: string) => templateNames.get(id) ?? "未知模板";
 
   const previewRule = preview?.rules[0] ?? null;
 
-  return (
-    <section className="space-y-6">
-      <PageHeader
-        title={
-          mode === "list" ? "路由规则" : draft.id ? "编辑路由" : "新建路由"
+  function renderList() {
+    return items.length === 0 ? (
+      <EmptyState
+        icon={<RouteIcon className="size-4" />}
+        title="暂无路由规则"
+        description="创建路由规则以决定消息应投递到哪些通知通道与模板。"
+        action={
+          <Button size="sm" onClick={() => openEditor()}>
+            <Plus />
+            新建路由
+          </Button>
         }
+      />
+    ) : (
+      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+        {items.map((item, index) => (
+          <article
+            key={item.id ?? index}
+            className={cn(
+              "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
+              item.enabled
+                ? "dark:border-l-emerald-500/80"
+                : "dark:border-l-amber-500/75",
+            )}
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="flex min-w-0 items-baseline gap-2">
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  #{item.priority}
+                </span>
+                <h3 className="text-sm font-semibold wrap-anywhere text-foreground">
+                  {item.name}
+                </h3>
+              </div>
+              <LifecycleBadge
+                state={item.enabled ? "enabled" : "disabled"}
+                label={item.enabled ? "已启用" : "已停用"}
+              />
+              {item.stop_on_match && (
+                <Badge variant="outline" className="font-mono">
+                  命中后停止
+                </Badge>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-label leading-5 wrap-anywhere sm:col-span-2 md:grid-cols-2">
+              <ConditionSummary match={item.match} />
+              <TargetSummary
+                targets={item.targets ?? []}
+                channelName={channelName}
+                templateName={templateName}
+              />
+            </div>
+
+            <div className="flex items-center justify-self-end gap-1.5 sm:col-start-2 sm:row-start-1">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                title="上移"
+                aria-label="上移"
+                disabled={busy || index === 0}
+                onClick={() => void handleMove(index, -1)}
+              >
+                <ChevronUp />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                title="下移"
+                aria-label="下移"
+                disabled={busy || index === items.length - 1}
+                onClick={() => void handleMove(index, 1)}
+              >
+                <ChevronDown />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => openEditor(item)}
+              >
+                <Pencil className="size-3.5" />
+                编辑
+              </Button>
+              <Button
+                variant="destructive-outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void handleRemove(item)}
+              >
+                删除
+              </Button>
+            </div>
+          </article>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <section
+      ref={workspaceScope}
+      className="space-y-4"
+      aria-busy={loading || busy || workspace.saving}
+    >
+      <PageHeader
+        title={!editing ? "路由规则" : draft.id ? "编辑路由" : "新建路由"}
         description={
-          mode === "list"
-            ? "按优先级匹配消息，为每个目标选择通道、模板和投递方式。指定通道直发时默认跳过路由。"
-            : "配置匹配条件与投递目标，在右侧草稿测试台实时验证命中结果。"
+          editing
+            ? "配置匹配条件与投递目标，在右侧草稿测试台实时验证命中结果。"
+            : graph
+              ? "通知编排支持多次拖入同一通道。从规则右侧连到通道，点击连线设置投递方式。左侧列表决定匹配顺序。"
+              : "按优先级匹配消息，为每个目标选择通道、模板和投递方式。指定通道直发时默认跳过路由。"
         }
         actions={
-          mode === "list" ? (
+          editing ? (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => void closeEditor()}
+            >
+              <ArrowLeft />
+              返回列表
+            </Button>
+          ) : loading ? (
+            <Loader2
+              className="size-4 animate-spin text-muted-foreground"
+              aria-label="正在加载路由规则"
+            />
+          ) : !base.version ? null : graph ? (
+            <RouteWorkspaceActions workspace={workspace} />
+          ) : (
             <>
               <RouteTestDialog
                 rules={items}
                 channelName={channelName}
                 templateName={templateName}
               />
-              <Button onClick={() => openEditor()}>
+              <Button disabled={busy} onClick={() => openEditor()}>
                 <Plus />
                 新建路由
               </Button>
             </>
-          ) : (
-            <Button
-              variant="outline"
-              onClick={async () => {
-                if (await canDiscard()) setMode("list");
-              }}
-            >
-              <ArrowLeft />
-              返回列表
+          )
+        }
+      />
+      <ErrorAlert
+        message={error}
+        action={
+          !base.version && (
+            <Button size="sm" variant="outline" onClick={() => void load()}>
+              重试
             </Button>
           )
         }
       />
-
-      <ErrorAlert message={error} />
-
-      {mode === "list" ? (
-        loading ? (
-          <div className="space-y-2.5">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-24 w-full rounded-lg" />
-            ))}
-          </div>
-        ) : items.length === 0 ? (
-          <EmptyState
-            icon={<RouteIcon className="size-4" />}
-            title="暂无路由规则"
-            description="创建路由规则以决定消息应投递到哪些通知通道与模板。"
-            action={
-              <Button size="sm" onClick={() => openEditor()}>
-                <Plus />
-                新建路由
-              </Button>
-            }
-          />
-        ) : (
-          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
-            {items.map((item, index) => (
-              <article
-                key={item.id}
-                className={cn(
-                  "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
-                  item.enabled
-                    ? "dark:border-l-emerald-500/80"
-                    : "dark:border-l-amber-500/75",
-                )}
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <div className="flex min-w-0 items-baseline gap-2">
-                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                      #{item.priority}
-                    </span>
-                    <h3 className="text-sm font-semibold wrap-anywhere text-foreground">
-                      {item.name}
-                    </h3>
-                  </div>
-                  <LifecycleBadge
-                    state={item.enabled ? "enabled" : "disabled"}
-                    label={item.enabled ? "已启用" : "已停用"}
-                  />
-                  {item.stop_on_match && (
-                    <Badge variant="outline" className="font-mono">
-                      命中后停止
-                    </Badge>
+      {!editing ? (
+        <Tabs
+          value={tab}
+          activationMode="manual"
+          onValueChange={(value) => void changeTab(value)}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <TabsList aria-label="路由展示模式">
+                <TabsTrigger
+                  value="graph"
+                  title="通知编排"
+                  disabled={switchingDisabled}
+                >
+                  <Workflow />
+                  可视化模式
+                </TabsTrigger>
+                <TabsTrigger value="list" disabled={switchingDisabled}>
+                  <List />
+                  列表模式
+                </TabsTrigger>
+              </TabsList>
+              {base.version && (
+                <span
+                  className={cn(
+                    "text-label text-muted-foreground tabular-nums",
+                    graph && "max-[26rem]:sr-only",
+                    workspace.dirty && "max-sm:sr-only",
                   )}
-                </div>
-
-                <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-label leading-5 wrap-anywhere sm:col-span-2 md:grid-cols-2">
-                  <ConditionSummary match={item.match} />
-                  <TargetSummary
-                    targets={item.targets ?? []}
-                    channelName={channelName}
-                    templateName={templateName}
-                  />
-                </div>
-
-                <div className="flex items-center justify-self-end gap-1.5 sm:col-start-2 sm:row-start-1">
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    title="上移"
-                    aria-label="上移"
-                    disabled={busy || index === 0}
-                    onClick={() => void handleMove(index, -1)}
-                  >
-                    <ChevronUp />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    title="下移"
-                    aria-label="下移"
-                    disabled={busy || index === items.length - 1}
-                    onClick={() => void handleMove(index, 1)}
-                  >
-                    <ChevronDown />
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => openEditor(item)}
-                  >
-                    <Pencil className="size-3.5" />
-                    编辑
-                  </Button>
-                  <Button
-                    variant="destructive-outline"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void handleRemove(item)}
-                  >
-                    删除
-                  </Button>
-                </div>
-              </article>
-            ))}
+                >
+                  {items.length} 条规则
+                </span>
+              )}
+              {graph && workspace.dirty && (
+                <Badge variant="warning">未保存</Badge>
+              )}
+            </div>
+            {graph && base.version && !loading && (
+              <RouteWorkspaceHistory workspace={workspace} />
+            )}
           </div>
-        )
+          {!base.version ? (
+            loading && (
+              <div className="mt-4 space-y-2.5">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={i} className="h-24 w-full rounded-lg" />
+                ))}
+              </div>
+            )
+          ) : (
+            <>
+              <TabsContent value="graph" inert={loading}>
+                <RouteWorkspacePanel
+                  workspace={workspace}
+                  channelsById={channelsById}
+                  templates={templates}
+                  onRefresh={refreshLibrary}
+                  scope={workspaceScope}
+                  onReload={reloadCanvas}
+                />
+              </TabsContent>
+              <TabsContent value="list" inert={loading}>
+                {!graph && renderList()}
+              </TabsContent>
+            </>
+          )}
+          <AlertDialog open={confirmSwitch} onOpenChange={setConfirmSwitch}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>切换到列表模式？</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {workspace.conflict
+                    ? "路由配置已变更。放弃修改后将加载最新配置。"
+                    : workspace.pending >= 0
+                      ? "画布中有待配置的连线，请选择模板后再保存。"
+                      : "画布有未保存的修改。保存后，整组路由将立即生效。"}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>继续编辑</AlertDialogCancel>
+                <AlertDialogAction destructive onClick={() => void showList()}>
+                  放弃修改
+                </AlertDialogAction>
+                <AlertDialogAction
+                  disabled={!workspace.canSave}
+                  onClick={async () => {
+                    if (await workspace.save()) selectTab("list");
+                  }}
+                >
+                  保存并切换
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </Tabs>
       ) : (
         <div className="space-y-4">
           <div className="flex rounded-md border border-border bg-muted/60 p-0.5 text-xs lg:hidden">
@@ -829,7 +973,10 @@ export function RoutesPage() {
                       <Checkbox
                         checked={draft.stop_on_match}
                         onCheckedChange={(c) =>
-                          setDraft((p) => ({ ...p, stop_on_match: c === true }))
+                          setDraft((p) => ({
+                            ...p,
+                            stop_on_match: c === true,
+                          }))
                         }
                       />
                       命中后停止后续规则
@@ -896,153 +1043,32 @@ export function RoutesPage() {
                       ) : (
                         <div className="space-y-2">
                           {draft.match[group].map((cond, idx) => (
-                            <div
-                              key={`${group}-${idx}`}
-                              className="flex flex-wrap items-center gap-2"
-                            >
-                              <div className="w-32">
-                                <NativeSelect
-                                  aria-label="条件字段"
-                                  className="h-8 text-xs"
-                                  value={
-                                    cond.field.startsWith("metadata.")
-                                      ? "metadata"
-                                      : cond.field
-                                  }
-                                  onChange={(e) => {
-                                    const nextField =
-                                      e.target.value === "metadata"
-                                        ? "metadata."
-                                        : e.target.value;
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? { ...item, field: nextField }
-                                              : item,
-                                        ),
-                                      },
-                                    }));
-                                  }}
-                                >
-                                  {CONDITION_FIELDS.map(([val, label]) => (
-                                    <option key={val} value={val}>
-                                      {label}
-                                    </option>
-                                  ))}
-                                </NativeSelect>
-                              </div>
-
-                              {cond.field.startsWith("metadata.") && (
-                                <Input
-                                  aria-label="元数据字段路径"
-                                  placeholder="metadata.service.name"
-                                  className="h-8 w-40 font-mono text-xs"
-                                  value={cond.field}
-                                  onChange={(e) =>
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? {
-                                                  ...item,
-                                                  field: e.target.value,
-                                                }
-                                              : item,
-                                        ),
-                                      },
-                                    }))
-                                  }
-                                />
-                              )}
-
-                              <div className="w-32">
-                                <NativeSelect
-                                  aria-label="条件运算符"
-                                  className="h-8 text-xs"
-                                  value={cond.op}
-                                  onChange={(e) =>
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? { ...item, op: e.target.value }
-                                              : item,
-                                        ),
-                                      },
-                                    }))
-                                  }
-                                >
-                                  {OPERATIONS.map(([val, label]) => (
-                                    <option key={val} value={val}>
-                                      {label}
-                                    </option>
-                                  ))}
-                                </NativeSelect>
-                              </div>
-
-                              {cond.op !== "exists" ? (
-                                <Input
-                                  className="h-8 min-w-[130px] flex-1 font-mono text-xs"
-                                  placeholder={
-                                    cond.op === "in" || cond.op === "not_in"
-                                      ? "使用逗号分隔"
-                                      : "匹配值"
-                                  }
-                                  value={cond.value}
-                                  onChange={(e) =>
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? {
-                                                  ...item,
-                                                  value: e.target.value,
-                                                }
-                                              : item,
-                                        ),
-                                      },
-                                    }))
-                                  }
-                                />
-                              ) : (
-                                <span className="flex-1 text-xs text-muted-foreground">
-                                  无需匹配值
-                                </span>
-                              )}
-
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label="删除条件"
-                                onClick={() =>
-                                  setDraft((p) => ({
-                                    ...p,
-                                    match: {
-                                      ...p.match,
-                                      [group]: p.match[group].filter(
-                                        (_, i) => i !== idx,
-                                      ),
-                                    },
-                                  }))
-                                }
-                              >
-                                <Trash2 />
-                              </Button>
-                            </div>
+                            <ConditionInput
+                              key={idx}
+                              condition={cond}
+                              onChange={(value) =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  match: {
+                                    ...p.match,
+                                    [group]: p.match[group].map((c, i) =>
+                                      i === idx ? value : c,
+                                    ),
+                                  },
+                                }))
+                              }
+                              onRemove={() =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  match: {
+                                    ...p.match,
+                                    [group]: p.match[group].filter(
+                                      (_, i) => i !== idx,
+                                    ),
+                                  },
+                                }))
+                              }
+                            />
                           ))}
                         </div>
                       )}
@@ -1132,189 +1158,13 @@ export function RoutesPage() {
                             </Button>
                           </div>
 
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div className="min-w-0 space-y-1">
-                              <Label htmlFor={`route-channel-${idx}`}>
-                                通知通道 *
-                              </Label>
-                              <NativeSelect
-                                id={`route-channel-${idx}`}
-                                className="min-w-0"
-                                value={target.channel_id}
-                                onChange={(e) =>
-                                  updateTarget({ channel_id: e.target.value })
-                                }
-                              >
-                                <option value="">选择通道</option>
-                                {channels.map((ch) => (
-                                  <option key={ch.id} value={ch.id}>
-                                    {ch.name}
-                                    {ch.short_id ? ` · ${ch.short_id}` : ""}
-                                    {ch.archived_at ? "（已归档）" : ""}
-                                  </option>
-                                ))}
-                              </NativeSelect>
-                            </div>
-
-                            <div className="space-y-1">
-                              <Label>消息模板 *</Label>
-                              <NativeSelect
-                                value={target.template_id}
-                                onChange={(e) =>
-                                  updateTarget({ template_id: e.target.value })
-                                }
-                              >
-                                <option value="">选择模板</option>
-                                {templatesFor(target).map((tpl) => (
-                                  <option key={tpl.id} value={tpl.id}>
-                                    {tpl.name}
-                                  </option>
-                                ))}
-                              </NativeSelect>
-                            </div>
-
-                            <div className="space-y-1">
-                              <Label>投递方式</Label>
-                              <NativeSelect
-                                value={target.delivery_mode}
-                                onChange={(e) => {
-                                  const modeVal = e.target.value as
-                                    "immediate" | "digest";
-                                  updateTarget(
-                                    modeVal === "digest"
-                                      ? {
-                                          delivery_mode: modeVal,
-                                          aggregate_window_ms:
-                                            target.aggregate_window_ms ?? 60000,
-                                          aggregate_max_items:
-                                            target.aggregate_max_items ?? 100,
-                                          aggregate_overflow:
-                                            target.aggregate_overflow ??
-                                            "count_only",
-                                        }
-                                      : { delivery_mode: modeVal },
-                                  );
-                                }}
-                              >
-                                <option value="immediate">即时投递</option>
-                                <option value="digest">摘要投递</option>
-                              </NativeSelect>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2">
-                              <div className="space-y-1">
-                                <Label>投递优先级</Label>
-                                <Input
-                                  type="number"
-                                  className="tabular-nums"
-                                  value={target.delivery_priority}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      delivery_priority: Number(e.target.value),
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>最大重试</Label>
-                                <Input
-                                  type="number"
-                                  min={1}
-                                  placeholder="默认"
-                                  className="tabular-nums"
-                                  value={target.max_attempts_override ?? ""}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      max_attempts_override: e.target.value
-                                        ? Number(e.target.value)
-                                        : undefined,
-                                    })
-                                  }
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
-                            <Checkbox
-                              checked={target.enabled}
-                              onCheckedChange={(c) =>
-                                updateTarget({ enabled: c === true })
-                              }
-                            />
-                            启用此目标
-                          </label>
-
-                          {target.delivery_mode === "digest" && (
-                            <div className="grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2">
-                              <div className="space-y-1">
-                                <Label>聚合窗口（毫秒）</Label>
-                                <Input
-                                  type="number"
-                                  min={1000}
-                                  max={3600000}
-                                  className="tabular-nums"
-                                  value={target.aggregate_window_ms ?? 60000}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_window_ms: Number(
-                                        e.target.value,
-                                      ),
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>最大条数</Label>
-                                <Input
-                                  type="number"
-                                  min={1}
-                                  max={1000}
-                                  className="tabular-nums"
-                                  value={target.aggregate_max_items ?? 100}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_max_items: Number(
-                                        e.target.value,
-                                      ),
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>聚合键模板</Label>
-                                <Input
-                                  className="font-mono text-xs"
-                                  placeholder="{{ .RouteKey }}"
-                                  value={target.aggregate_key_template ?? ""}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_key_template: e.target.value,
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>溢出策略</Label>
-                                <NativeSelect
-                                  value={
-                                    target.aggregate_overflow ?? "count_only"
-                                  }
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_overflow: e.target.value as
-                                        "count_only" | "drop_oldest_sample",
-                                    })
-                                  }
-                                >
-                                  <option value="count_only">仅计数</option>
-                                  <option value="drop_oldest_sample">
-                                    丢弃最早样本
-                                  </option>
-                                </NativeSelect>
-                              </div>
-                            </div>
-                          )}
+                          <TargetFields
+                            target={target}
+                            idx={idx}
+                            channelsById={channelsById}
+                            templates={templates}
+                            updateTarget={updateTarget}
+                          />
                         </div>
                       );
                     })
@@ -1326,9 +1176,8 @@ export function RoutesPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={async () => {
-                    if (await canDiscard()) setMode("list");
-                  }}
+                  disabled={busy}
+                  onClick={() => void closeEditor()}
                 >
                   取消
                 </Button>
@@ -1398,7 +1247,10 @@ export function RoutesPage() {
                         className="h-8 text-xs"
                         value={message.source}
                         onChange={(e) =>
-                          setMessage((m) => ({ ...m, source: e.target.value }))
+                          setMessage((m) => ({
+                            ...m,
+                            source: e.target.value,
+                          }))
                         }
                       />
                     </div>
@@ -1421,7 +1273,10 @@ export function RoutesPage() {
                         className="min-h-[60px] text-xs"
                         value={message.content}
                         onChange={(e) =>
-                          setMessage((m) => ({ ...m, content: e.target.value }))
+                          setMessage((m) => ({
+                            ...m,
+                            content: e.target.value,
+                          }))
                         }
                       />
                     </div>

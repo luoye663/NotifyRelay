@@ -31,7 +31,7 @@ func DecodeConfig(publicJSON []byte, secrets map[string]string, allowedSecrets .
 	config := map[string]any{}
 	decoder := json.NewDecoder(bytes.NewReader(publicJSON))
 	decoder.UseNumber()
-	if err := decoder.Decode(&config); err != nil {
+	if err := decoder.Decode(&config); err != nil || config == nil {
 		return nil, errors.New("robot configuration is invalid")
 	}
 	allowed := map[string]bool{}

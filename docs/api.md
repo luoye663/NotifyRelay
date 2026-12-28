@@ -144,7 +144,11 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages/batch \
 > **面向自动化运维与二次开发**：`/api/admin/v1` 使用同源会话 Cookie 鉴权，写操作需携带 `X-CSRF-Token`，敏感维护与备份操作还需一次性 `X-Reauth-Token`；分页直接使用响应返回的游标。完整定义见 [OpenAPI](../api/openapi.yaml)。
 
 <details>
-<summary>设置通道短 ID 与解锁查看令牌</summary>
+<summary>查询通道摘要、设置短 ID 与解锁查看令牌</summary>
+
+### 查询通道摘要
+
+`GET /api/admin/v1/channels?view=summary` 按创建时间倒序返回 `data.items`。每项只包含 `id`、`short_id`、`name`、`provider_type`、`enabled` 和 `archived_at`。结果包含归档通道，便于解析已有路由。选择新通道时只展示 `archived_at` 为 `null` 的项。省略 `view` 可获取完整通道列表。
 
 ### 设置通道短 ID
 

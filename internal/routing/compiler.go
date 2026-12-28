@@ -66,6 +66,8 @@ type TemplateSnapshot struct {
 }
 
 type Target struct {
+	// 同一通道的投递配置变更时，仅用于把原画布连线转移到新目标。
+	PreviousID           string           `json:"-"`
 	ID                   string           `json:"id,omitempty"`
 	RuleID               string           `json:"-"`
 	ChannelID            string           `json:"channel_id"`
@@ -74,6 +76,7 @@ type Target struct {
 	AggregateKeyTemplate string           `json:"aggregate_key_template,omitempty"`
 	AggregateOverflow    string           `json:"aggregate_overflow,omitempty"`
 	Enabled              bool             `json:"enabled"`
+	UnavailableReason    string           `json:"unavailable_reason,omitempty"`
 	Direct               bool             `json:"-"`
 	DeliveryPriority     int              `json:"delivery_priority"`
 	AggregateWindowMS    int              `json:"aggregate_window_ms,omitempty"`
