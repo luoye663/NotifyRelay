@@ -37,7 +37,7 @@
 
 每个主节点最多配置一个内嵌节点。新安装和从旧版升级时均默认关闭，启用后重启自动恢复。
 
-1. 只启动 `notifyd serve` 或使用 [compose.single.yaml](../compose.single.yaml)。按[部署指南](deployment.md#docker-compose)完成管理员初始化。
+1. 只启动 `notifyd serve` 或使用 [compose.single.yaml](../compose.single.yaml)。按[部署指南](deployment.md#快速部署docker-compose)完成管理员初始化。
 2. 进入「节点管理 → 内嵌节点」，勾选「启用内嵌节点」，选择组、优先级、并发容量和代理。勾选「外部投递」即可执行普通通道的投递，无需接入码。
 3. 接入手机时，在系统设置开启原生推送，再勾选节点的「原生推送」，填写手机可访问的 TCP 地址或 WSS 地址。公网地址用于设备目录，实际监听地址由主进程的环境变量决定。新增端口冲突时保留原配置。
 4. 保存后，节点状态显示「进程内调用」。在同组创建 Fake 通道并测试，在投递详情核对节点和平台耗时。已有 V4 手机可刷新目录，手动固定旧节点的手机需切换到可用节点。
@@ -48,7 +48,7 @@
 
 ### Docker Compose
 
-按[部署指南](deployment.md#docker-compose)选择双进程配置，先启动面板，再[为同机 Agent 发码并启动](deployment.md#启用执行节点)。开发分支请使用[本地构建的镜像](deployment.md#本地构建镜像)。
+按[部署指南的同机双进程步骤](deployment.md#同机双进程docker-compose)启动面板并为同机 Agent 发码。开发分支请使用[本地构建的镜像](deployment.md#本地构建镜像)。
 
 ### 二进制
 
