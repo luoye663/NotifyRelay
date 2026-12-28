@@ -66,6 +66,8 @@ type TemplateSnapshot struct {
 }
 
 type Target struct {
+	// 同一通道的投递配置变更时，仅用于把原画布连线转移到新目标。
+	PreviousID           string           `json:"-"`
 	ID                   string           `json:"id,omitempty"`
 	RuleID               string           `json:"-"`
 	ChannelID            string           `json:"channel_id"`

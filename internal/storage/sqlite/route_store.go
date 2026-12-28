@@ -261,10 +261,18 @@ func updateRoute(ctx context.Context, tx *sql.Tx, rule routing.Rule) error {
 			}
 		} else if err = insertTarget(ctx, tx, target); err != nil {
 			return err
+		} else if target.PreviousID != "" {
+			// 单条规则编辑和不带布局的整组保存也需要保留手动改接的终点。
+			if _, err = tx.ExecContext(ctx, `UPDATE route_canvas_target_nodes SET target_id=? WHERE target_id=?`, target.ID, target.PreviousID); err != nil {
+				return err
+			}
 		}
 	}
 	// 摘要桶仍引用移除的目标。保留当时的投递配置，并与用户主动停用的目标区分。
 	if _, err = tx.ExecContext(ctx, `UPDATE routing_rule_targets SET retired=1,enabled=0,updated_at_ms=? WHERE rule_id=? AND retired=0 AND id NOT IN (`+targetPlaceholders(rule.Targets)+`)`, targetArgs(rule)...); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM route_canvas_target_nodes WHERE target_id IN (SELECT id FROM routing_rule_targets WHERE rule_id=? AND retired=1)`, rule.ID); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM routing_rule_targets WHERE rule_id=? AND retired=1 AND NOT EXISTS (SELECT 1 FROM digest_buckets b WHERE b.route_target_id=routing_rule_targets.id)`, rule.ID); err != nil {

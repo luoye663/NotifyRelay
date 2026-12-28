@@ -94,8 +94,12 @@ func resetChangedTargetIDs(current, candidates []Target) {
 		existing[target.ID] = target
 	}
 	for index := range candidates {
+		candidates[index].PreviousID = ""
 		before, ok := existing[candidates[index].ID]
 		if ok && !sameTargetConfiguration(before, candidates[index]) {
+			if before.ChannelID == candidates[index].ChannelID {
+				candidates[index].PreviousID = before.ID
+			}
 			candidates[index].ID = ""
 		}
 	}

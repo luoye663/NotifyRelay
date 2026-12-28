@@ -840,13 +840,17 @@ func TestRouteSetAdminRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(list.Body.Bytes(), &body); err != nil || body.Data.Version == "" {
 		t.Fatalf("no version: %s", list.Body)
 	}
-	set := fmt.Sprintf(`{"version":%q,"items":[{"name":"draft","priority":10,"enabled":true,"match":{},"targets":[]}]}`, body.Data.Version)
+	old := fmt.Sprintf(`{"version":%q,"items":[],"layout":{"rules":[],"channels":{}}}`, body.Data.Version)
+	if res := request(handler, http.MethodPost, "/routes/apply", old, remote, headers); res.Code != 400 {
+		t.Fatalf("old canvas format: %s", res.Body)
+	}
+	set := fmt.Sprintf(`{"version":%q,"items":[{"name":"draft","priority":10,"enabled":true,"match":{},"targets":[]}],"layout":{"rules":[{"x":10,"y":20}],"channel_nodes":{},"target_nodes":[[]]}}`, body.Data.Version)
 	preview := request(handler, http.MethodPost, "/routes/preview-set", strings.TrimSuffix(set, "}")+`,"message":{"level":"info"}}`, remote, headers)
 	if preview.Code != 200 || !strings.Contains(preview.Body.String(), `"status":"matched"`) {
 		t.Fatalf("preview: %s", preview.Body)
 	}
 	apply := request(handler, http.MethodPost, "/routes/apply", set, remote, headers)
-	if apply.Code != 200 || !strings.Contains(apply.Body.String(), `"name":"draft"`) {
+	if apply.Code != 200 || !strings.Contains(apply.Body.String(), `"name":"draft"`) || !strings.Contains(apply.Body.String(), `"target_nodes":[[]]`) {
 		t.Fatalf("apply: %s", apply.Body)
 	}
 	stale := request(handler, http.MethodPost, "/routes/apply", set, remote, headers)

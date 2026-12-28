@@ -28,10 +28,17 @@ type Point struct {
 	Y float64 `json:"y"`
 }
 
+type ChannelNode struct {
+	Point
+	ChannelID string `json:"channel_id"`
+}
+
 type CanvasLayout struct {
 	// 与 items 逐项对应，草稿中新规则的 ID 由服务端在保存时分配。
-	Rules    []*Point         `json:"rules"`
-	Channels map[string]Point `json:"channels"`
+	Rules []*Point `json:"rules"`
+	// 连线按请求中的规则和目标顺序记录，新建或变更目标会在保存时分配新 ID。
+	ChannelNodes map[string]ChannelNode `json:"channel_nodes"`
+	TargetNodes  [][]string             `json:"target_nodes"`
 }
 
 type Set struct {
@@ -81,7 +88,7 @@ func (s *Service) prepareSet(current []Rule, set Set) error {
 	if set.Items == nil {
 		return invalid("missing items")
 	}
-	if layout := set.Layout; layout != nil && (layout.Rules == nil || len(layout.Rules) != len(set.Items) || layout.Channels == nil) {
+	if layout := set.Layout; layout != nil && (layout.Rules == nil || len(layout.Rules) != len(set.Items)) {
 		return invalid("canvas layout")
 	}
 	remaining := make(map[string]Rule, len(current))

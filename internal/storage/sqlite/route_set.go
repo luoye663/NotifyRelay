@@ -47,7 +47,7 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 			return err
 		}
 		if set.Layout != nil {
-			if err = validateLayout(ctx, tx, set.Layout); err != nil {
+			if err = validateLayout(ctx, tx, set); err != nil {
 				return err
 			}
 		}

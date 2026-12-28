@@ -201,16 +201,20 @@ func TestRouteSetCanvasLayout(t *testing.T) {
 	draft := routing.Set{
 		Version: routing.NewSet([]routing.Rule{}, nil).Version,
 		Items:   []routing.Rule{{Name: "one", Priority: 10}, {Name: "two", Priority: 20}},
-		Layout:  &routing.CanvasLayout{Rules: []*routing.Point{&first, &second}, Channels: map[string]routing.Point{"off": {X: 500, Y: 5}}},
+		Layout: &routing.CanvasLayout{
+			Rules:        []*routing.Point{&first, &second},
+			ChannelNodes: map[string]routing.ChannelNode{"idle": {ChannelID: "off", Point: routing.Point{X: 500, Y: 5}}},
+			TargetNodes:  [][]string{{}, {}},
+		},
 	}
 	saved, err := svc.ApplySet(ctx, draft, routing.Actor{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Items[0].ID == "" || saved.Layout == nil || *saved.Layout.Rules[0] != first || saved.Layout.Channels["off"].X != 500 {
+	if saved.Items[0].ID == "" || saved.Layout == nil || *saved.Layout.Rules[0] != first || saved.Layout.ChannelNodes["idle"].X != 500 {
 		t.Fatalf("new rules and disconnected channel: %+v", saved)
 	}
-	saved.Layout.Channels["off"] = routing.Point{X: 510, Y: 5}
+	saved.Layout.ChannelNodes["idle"] = routing.ChannelNode{ChannelID: "off", Point: routing.Point{X: 510, Y: 5}}
 	moved, err := svc.ApplySet(ctx, saved, routing.Actor{})
 	if err != nil || moved.Version == saved.Version || !saved.Items[0].UpdatedAt.Equal(moved.Items[0].UpdatedAt) {
 		t.Fatalf("move: %+v %v", moved, err)
@@ -218,7 +222,7 @@ func TestRouteSetCanvasLayout(t *testing.T) {
 	if _, err := svc.ApplySet(ctx, saved, routing.Actor{}); !errors.Is(err, routing.ErrSetConflict) {
 		t.Fatalf("stale layout: %v", err)
 	}
-	// 不支持布局的客户端只调整优先级，位置仍应跟随对应的规则。
+	// 只调整优先级时省略布局，位置仍应跟随对应的规则。
 	moved.Items[0], moved.Items[1] = moved.Items[1], moved.Items[0]
 	moved.Items[0].Priority = 5
 	moved.Layout = nil
@@ -226,11 +230,11 @@ func TestRouteSetCanvasLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded, err := svc.LoadSet(ctx)
-	if err != nil || loaded.Layout == nil || loaded.Items[0].ID != saved.Items[1].ID || *loaded.Layout.Rules[0] != second || loaded.Layout.Channels["off"].X != 510 {
+	if err != nil || loaded.Layout == nil || loaded.Items[0].ID != saved.Items[1].ID || *loaded.Layout.Rules[0] != second || loaded.Layout.ChannelNodes["idle"].X != 510 {
 		t.Fatalf("layout after reorder: %+v %v", loaded, err)
 	}
 	loaded.Items[0].Name = "changed"
-	loaded.Layout.Channels["missing"] = first
+	loaded.Layout.ChannelNodes["missing"] = routing.ChannelNode{ChannelID: "missing", Point: first}
 	if _, err := svc.PreviewSet(ctx, loaded, routing.Message{}); !errors.Is(err, routing.ErrInvalid) {
 		t.Fatalf("preview unknown channel: %v", err)
 	}
@@ -262,7 +266,17 @@ func TestRouteSetDisconnectDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	draft.Layout = &routing.CanvasLayout{
+		Rules:        []*routing.Point{nil},
+		ChannelNodes: map[string]routing.ChannelNode{"summary": {ChannelID: "on"}},
+		TargetNodes:  [][]string{{"summary", ""}},
+	}
+	draft, err = svc.ApplySet(ctx, draft, routing.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	draft.Items[0].Targets = rule.Targets[1:]
+	draft.Layout = nil
 	saved, err := svc.ApplySet(ctx, draft, routing.Actor{})
 	if err != nil {
 		t.Fatal(err)
@@ -273,8 +287,122 @@ func TestRouteSetDisconnectDigest(t *testing.T) {
 	if _, err := svc.Update(ctx, rule.ID, rule, routing.Actor{}); !errors.Is(err, routing.ErrInvalid) {
 		t.Fatalf("retired target rebound: %v", err)
 	}
+	var count int
+	if err := db.Read.QueryRow("SELECT count(*) FROM route_canvas_target_nodes").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("retired target still attached: %d %v", count, err)
+	}
 	var window int
 	if err := db.Read.QueryRow(`SELECT t.aggregate_window_ms FROM digest_buckets b JOIN routing_rule_targets t ON t.id=b.route_target_id WHERE b.id='bucket' AND t.retired=1`).Scan(&window); err != nil || window != 60000 {
 		t.Fatalf("lost digest history: %d %v", window, err)
+	}
+}
+
+func TestRouteSetChannelInstances(t *testing.T) {
+	_, svc := newRouteSet(t)
+	ctx := t.Context()
+	target := routing.Target{ChannelID: "on", TemplateID: "tpl", DeliveryMode: "immediate", Enabled: true}
+	draft := routing.Set{Version: routing.NewSet([]routing.Rule{}, nil).Version,
+		Items: []routing.Rule{{Name: "first", Enabled: true, Priority: 1, Targets: []routing.Target{target, target}}, {Name: "second", Enabled: true, Priority: 2, Targets: []routing.Target{target}}},
+		Layout: &routing.CanvasLayout{
+			Rules: []*routing.Point{nil, nil},
+			ChannelNodes: map[string]routing.ChannelNode{
+				"a":     {ChannelID: "on", Point: routing.Point{X: 10, Y: 50}},
+				"b":     {ChannelID: "on", Point: routing.Point{X: 10, Y: 150}},
+				"free":  {ChannelID: "on", Point: routing.Point{X: 10, Y: 250}},
+				"other": {ChannelID: "off"},
+			},
+			TargetNodes: [][]string{{"a", "b"}, {"a"}},
+		}}
+	saved, err := svc.ApplySet(ctx, draft, routing.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Layout.ChannelNodes) != 4 || saved.Layout.TargetNodes[0][1] != "b" || len(svc.Test(routing.Message{}).Targets) != 1 {
+		t.Fatalf("saved layout or dedup: %+v", saved.Layout)
+	}
+	id := saved.Items[1].Targets[0].ID
+	saved.Layout.TargetNodes[1][0] = "b"
+	preview, err := svc.PreviewSet(ctx, saved, routing.Message{})
+	if err != nil || len(preview.Draft.Targets) != 1 || preview.Draft.Rules[1].Targets[0].Status != "duplicate" {
+		t.Fatalf("trace: %+v %v", preview, err)
+	}
+	rewired, err := svc.ApplySet(ctx, saved, routing.Actor{})
+	if err != nil || rewired.Version == saved.Version || rewired.Items[1].Targets[0].ID != id || rewired.Layout.TargetNodes[1][0] != "b" {
+		t.Fatalf("rewire: %+v %v", rewired, err)
+	}
+	if _, err = svc.ApplySet(ctx, saved, routing.Actor{}); !errors.Is(err, routing.ErrSetConflict) {
+		t.Fatalf("stale binding: %v", err)
+	}
+
+	// 整组保存时，按请求中的目标顺序将绑定转到新 ID。
+	rewired.Items[1].Targets[0].DeliveryPriority = 50
+	updated, err := svc.ApplySet(ctx, rewired, routing.Actor{})
+	if err != nil || updated.Layout.ChannelNodes["free"].Y != 250 || updated.Layout.TargetNodes[1][0] != "b" || updated.Items[1].Targets[0].ID == id {
+		t.Fatalf("changed target: %+v %v", updated, err)
+	}
+	// 单条编辑触发目标 ID 替换和重排，终点仍随投递目标走。
+	r := updated.Items[0]
+	r.Targets[0].DeliveryPriority = 88
+	if _, err := svc.Update(ctx, r.ID, r, routing.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := svc.LoadSet(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for j, tgt := range again.Items[0].Targets {
+		if (tgt.DeliveryPriority == 88) != (again.Layout.TargetNodes[0][j] == "a") {
+			t.Fatalf("binding lost: %+v", again.Layout)
+		}
+	}
+	again.Items[0].Name = "invalid"
+	for _, row := range [][]string{{"other"}, {"unknown"}, {}} {
+		again.Layout.TargetNodes[1] = row
+		if _, err := svc.PreviewSet(ctx, again, routing.Message{}); !errors.Is(err, routing.ErrInvalid) {
+			t.Fatalf("bad preview %v: %v", row, err)
+		}
+		if _, err := svc.ApplySet(ctx, again, routing.Actor{}); !errors.Is(err, routing.ErrInvalid) {
+			t.Fatalf("bad binding %v: %v", row, err)
+		}
+	}
+	current, err := svc.LoadSet(ctx)
+	if err != nil || current.Version != again.Version {
+		t.Fatalf("failed edits changed layout: %v", err)
+	}
+}
+
+func TestRouteCanvasMigrationResetsOnlyLayout(t *testing.T) {
+	db, svc := newRouteSet(t)
+	ctx := t.Context()
+	for i := range 2 {
+		if _, err := svc.Create(ctx, routing.Rule{Name: "r", Priority: i, Targets: []routing.Target{
+			{ChannelID: "on", TemplateID: "tpl", DeliveryMode: "immediate", Enabled: true},
+		}}, routing.Actor{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Write.Exec(`
+	DROP TABLE route_canvas_target_nodes;
+	DROP TABLE route_canvas_nodes;
+	DELETE FROM schema_migrations WHERE version=21;
+	CREATE TABLE route_canvas_nodes (rule_id TEXT UNIQUE,channel_id TEXT UNIQUE,x REAL,y REAL);
+	INSERT INTO route_canvas_nodes VALUES(NULL,'on',100,120),(NULL,'off',200,400);
+	INSERT INTO route_canvas_nodes SELECT id,NULL,-20,30 FROM routing_rules WHERE priority=0;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db.Write); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.LoadSet(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Layout != nil || len(saved.Items) != 2 {
+		t.Fatalf("expected rules without layout: %+v", saved)
+	}
+	for _, rule := range saved.Items {
+		if len(rule.Targets) != 1 || rule.Targets[0].ChannelID != "on" {
+			t.Fatalf("lost target after reset: %+v", rule)
+		}
 	}
 }
