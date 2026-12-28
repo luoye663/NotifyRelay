@@ -46,6 +46,7 @@ export function graph({
 }: WorkspaceProps) {
   const nodes: Card[] = [];
   const edges: Delivery[] = [];
+  const { result } = w.simulation;
   const templateNames = new Map(templates.map((t) => [t.id, t.name]));
   const counts = new Map<string, number>();
   const selected = new Set<string>();
@@ -62,7 +63,7 @@ export function graph({
       ariaLabel: w.nodeTitle(id, data.title),
     });
   w.items.forEach((r, index) => {
-    const trace = w.result?.draft.rules[index];
+    const trace = result?.draft.rules[index];
     const targets = r.targets ?? [];
     const conditions = GROUPS.flatMap(([key]) => r.match[key] ?? []);
     const first = conditions[0];
@@ -188,7 +189,7 @@ export function graph({
       info: (counts.get(key) ?? 0) + " 条规则",
       archived: !!ch.archived_at,
       active,
-      muted: !ch.enabled || !!ch.archived_at || (!!w.result && !active),
+      muted: !ch.enabled || !!ch.archived_at || (!!result && !active),
     });
   }
   // 同一端口可能有多条投递线，把当前连线的改接圆点置于其他线的命中区域之上。

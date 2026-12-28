@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Eraser, FlaskConical, Redo2, Save, Undo2, X } from "lucide-react";
+import { FlaskConical, Redo2, Save, Undo2, X } from "lucide-react";
 import type { Route, RouteTarget, RouteComparison } from "@/api/routes";
 import type { ChannelSummary } from "@/api/channels";
 import type { MessageTemplate } from "@/api/templates";
@@ -57,19 +57,7 @@ export function RouteWorkspaceHistory({
   workspace: RouteWorkspace;
 }) {
   return (
-    <div className="flex items-center justify-end gap-1 max-sm:min-w-[6.5rem]">
-      {w.result && (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="max-sm:w-8 max-sm:px-0"
-          title="清除结果"
-          onClick={w.clearTest}
-        >
-          <Eraser className="sm:hidden" />
-          <span className="max-sm:sr-only">清除结果</span>
-        </Button>
-      )}
+    <div className="flex items-center justify-end gap-1">
       <Button
         variant="ghost"
         size="sm"
@@ -189,11 +177,10 @@ function WorkspaceSimulation({
     toForm(sample),
   );
   if (w.focus !== "trial") return null;
-  const { result } = w;
   return (
     <aside
       aria-label="模拟路由"
-      className="flex h-[max(22rem,55dvh)] min-w-0 flex-col gap-3 overflow-hidden border-b bg-card p-4 xl:order-2 xl:h-[max(32rem,calc(100dvh-16rem))] xl:border-b-0 xl:border-l"
+      className="flex h-[max(28rem,66dvh)] min-w-0 flex-col gap-3 overflow-hidden border-b bg-card p-4 xl:order-2 xl:h-[max(32rem,calc(100dvh-16rem))] xl:border-b-0 xl:border-l"
     >
       <div className="shrink-0 space-y-1">
         <div className="flex items-center justify-between">
@@ -215,21 +202,16 @@ function WorkspaceSimulation({
         rules={w.items}
         draft={draft}
         setDraft={setDraft}
-        clear={w.clearTest}
-        busy={w.testing}
+        simulation={w.simulation}
         disabled={w.saving || w.conflict || w.pending >= 0}
-        submit={w.test}
-        results={
-          result &&
-          ((message) => (
-            <Results
-              message={message}
-              result={result}
-              items={w.items}
-              names={names}
-            />
-          ))
-        }
+        results={(result, message) => (
+          <Results
+            message={message}
+            result={result}
+            items={w.items}
+            names={names}
+          />
+        )}
       />
     </aside>
   );

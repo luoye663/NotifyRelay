@@ -226,12 +226,20 @@ it("列表模拟路由仅在提交有效消息时执行，修改输入后清除�
   expect(test.mock.calls[0][0]).toEqual({ source: "ci" });
   expect(dialog.getByText(/来源 等于 ci/)).toBeVisible();
   expect(dialog.getByText(/实际值 ci · 符合/)).toBeVisible();
-  fireEvent.click(dialog.getByRole("button", { name: "编辑模拟消息" }));
-  fireEvent.change(dialog.getByLabelText("模拟消息 JSON"), {
-    target: { value: "{}" },
-  });
-  expect(dialog.queryByText("返回结果")).toBeNull();
+  expect(dialog.getByLabelText("模拟消息 JSON")).toBe(input);
+  fireEvent.change(input, { target: { value: '{"source":"web"}' } });
+  expect(dialog.getByText("消息已修改，请重新模拟")).toBeVisible();
   expect(dialog.queryByText("命中后停止匹配")).toBeNull();
+  test.mockResolvedValueOnce({ rules: [], matched_ids: [], targets: [] });
+  fireEvent.click(submit);
+  expect(await dialog.findByText(/命中 0 条规则/)).toBeVisible();
+  expect(test.mock.calls[1][0]).toEqual({ source: "web" });
+  fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+  fireEvent.click(screen.getByRole("button", { name: "模拟路由" }));
+  expect(screen.getByLabelText("模拟消息 JSON")).toHaveValue(
+    '{"source":"web"}',
+  );
+  expect(screen.queryByLabelText("模拟结果")).toBeNull();
 });
 
 it("返回列表时允许继续编辑未保存的路由", async () => {
@@ -497,6 +505,21 @@ it("模拟消息只统计启用的草稿规则，保留不同条件组并展示�
     tags: ["ops", "数据库"],
     metadata: { region: "cn", service: { name: "api" } },
   });
+  expect(editor.getByLabelText("元数据值 2")).toBeVisible();
+  fireEvent.change(editor.getByLabelText("元数据值 2"), {
+    target: { value: "worker" },
+  });
+  expect(results.getByText("消息已修改，请重新模拟")).toBeVisible();
+  expect(screen.queryByText("清除结果")).toBeNull();
+  fireEvent.click(editor.getByRole("button", { name: "开始模拟" }));
+  expect(await results.findByText(/草稿命中 0 条规则/)).toBeVisible();
+  expect(test.mock.calls[1][1]).toMatchObject({
+    metadata: { service: { name: "worker" } },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "清除结果" }));
+  expect(screen.queryByLabelText("模拟结果")).toBeNull();
+  expect(editor.getByLabelText("元数据值 2")).toHaveValue("worker");
+  expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
 });
 
 it("模拟消息可往返切换表单和 JSON，收起后保留无效原文，恢复示例需确认", async () => {
@@ -540,26 +563,39 @@ it("模拟消息可往返切换表单和 JSON，收起后保留无效原文，�
   expect(screen.getByLabelText("消息级别")).toHaveValue("warning");
 });
 
-it("消息发生变化时取消在途模拟，忽略迟到的结果", async () => {
-  let finish!: (result: RouteComparison) => void;
-  const test = vi.spyOn(routeAPI, "previewSet").mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  await openWorkspace([rule]);
-  fireEvent.click(screen.getByRole("button", { name: "模拟路由" }));
-  fireEvent.click(screen.getByRole("button", { name: "开始模拟" }));
-  fireEvent.change(screen.getByLabelText("消息来源"), {
-    target: { value: "ci" },
-  });
-  expect(test.mock.calls[0][2].aborted).toBe(true);
-  const trace = { rules: [], targets: [] };
-  await act(async () => finish({ current: trace, draft: trace }));
-  expect(screen.queryByLabelText("模拟结果")).toBeNull();
-  expect(screen.getByRole("button", { name: "开始模拟" })).toBeEnabled();
-});
+it.each(["修改消息", "关闭面板", "编辑规则"])(
+  "%s时取消在途模拟，忽略迟到的结果",
+  async (action) => {
+    let finish!: (result: RouteComparison) => void;
+    const test = vi.spyOn(routeAPI, "previewSet").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await openWorkspace([rule]);
+    fireEvent.click(screen.getByRole("button", { name: "模拟路由" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始模拟" }));
+    if (action === "修改消息") {
+      fireEvent.change(screen.getByLabelText("消息来源"), {
+        target: { value: "ci" },
+      });
+    } else {
+      if (action === "关闭面板")
+        fireEvent.click(screen.getByRole("button", { name: "收起模拟路由" }));
+      else
+        fireEvent.click(
+          within(screen.getByLabelText("组件库")).getByTitle(rule.name),
+        );
+      fireEvent.click(screen.getByRole("button", { name: "模拟路由" }));
+    }
+    expect(test.mock.calls[0][2].aborted).toBe(true);
+    const trace = { rules: [], targets: [] };
+    await act(async () => finish({ current: trace, draft: trace }));
+    expect(screen.queryByLabelText("模拟结果")).toBeNull();
+    expect(screen.getByRole("button", { name: "开始模拟" })).toBeEnabled();
+  },
+);
 
 it("模拟路由展示去重和跳过原因，修改输入后失效，不发送通知", async () => {
   const apply = vi.spyOn(routeAPI, "apply");
@@ -598,15 +634,53 @@ it("模拟路由展示去重和跳过原因，修改输入后失效，不发送�
     { level: "critical" },
     expect.any(AbortSignal),
   );
-  fireEvent.click(screen.getByRole("button", { name: "编辑模拟消息" }));
+  expect(screen.getByLabelText("模拟消息 JSON")).toBe(input);
+  fireEvent.focus(input);
+  fireEvent.click(screen.getByRole("button", { name: "表单" }));
+  expect(screen.getByLabelText("消息级别")).toHaveValue("critical");
+  expect(results.getByText("投递目标对比")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+  expect(screen.getByRole("button", { name: "清除结果" })).toBeVisible();
   fireEvent.change(screen.getByLabelText("模拟消息 JSON"), {
     target: { value: "[]" },
   });
   expect(screen.queryByText("清除结果")).toBeNull();
   expect(screen.queryByText("投递目标对比")).toBeNull();
+  expect(results.getByRole("alert")).toHaveTextContent("单条 JSON 消息对象");
+  fireEvent.click(results.getByRole("button", { name: "收起结果" }));
+  expect(screen.queryByLabelText("模拟结果")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("单条 JSON 消息对象");
   fireEvent.click(screen.getByRole("button", { name: "开始模拟" }));
   expect(test).toHaveBeenCalledTimes(1);
   expect(apply).not.toHaveBeenCalled();
+});
+
+it("模拟完成后收起面板或选择规则会恢复画布，重开只保留上次的模拟消息", async () => {
+  vi.spyOn(routeAPI, "previewSet").mockResolvedValue({
+    current: { rules: [], targets: [] },
+    draft: { rules: [{ status: "missed" }], targets: [] },
+  });
+  await openWorkspace([rule]);
+  const toggle = screen.getByRole("button", { name: "模拟路由" });
+  fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText("消息来源"), {
+    target: { value: "ci" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "开始模拟" }));
+  await screen.findByText("投递目标对比");
+  fireEvent.keyDown(toggle, { key: "Escape" });
+  expect(screen.queryByText("清除结果")).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.queryByLabelText("模拟结果")).toBeNull();
+  expect(screen.getByLabelText("消息来源")).toHaveValue("ci");
+  fireEvent.click(screen.getByRole("button", { name: "开始模拟" }));
+  await screen.findByText("投递目标对比");
+  fireEvent.click(
+    within(screen.getByLabelText("组件库")).getByTitle(rule.name),
+  );
+  expect(screen.getByLabelText("规则名称")).toHaveValue(rule.name);
+  expect(screen.queryByText("清除结果")).toBeNull();
+  expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
 });
 
 it("Del 只删除画布选择，跳过文本编辑、输入法和长按，取消确认后保留选择", async () => {

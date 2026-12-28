@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ChevronDown, Pencil, Plus, RotateCcw, X } from "lucide-react";
+import { ChevronDown, Plus, RotateCcw, X } from "lucide-react";
 import type { Route, RouteCondition, RoutePreview } from "@/api/routes";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,6 +7,7 @@ import { NativeSelect } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/contexts/confirm";
 import { conditionValue, fieldLabel, operationLabel } from "./route-conditions";
+import type { useRouteSimulation } from "./use-route-simulation";
 import {
   fieldReferences,
   messageValue,
@@ -307,36 +308,40 @@ function Fields({ draft, change, rules }: FieldsProps & { rules: Route[] }) {
   );
 }
 
-export function SimulationEditor({
+export function SimulationEditor<T>({
   rules,
   draft,
   setDraft,
-  clear,
-  busy,
+  simulation,
   disabled,
-  submit,
   results,
 }: {
   rules: Route[];
   draft: SimulationDraft;
   setDraft: (draft: SimulationDraft) => void;
-  clear: () => void;
-  busy: boolean;
+  simulation: ReturnType<typeof useRouteSimulation<T>>;
   disabled?: boolean;
-  submit: (message: SimulationMessage) => void;
-  results?: (message: SimulationMessage) => React.ReactNode;
+  results: (result: T, message: SimulationMessage) => React.ReactNode;
 }) {
   const confirm = useConfirm();
-  const [editing, setEditing] = React.useState(false);
+  const { busy, result, split } = simulation;
   const { message, error } = React.useMemo(() => readMessage(draft), [draft]);
   const json =
     draft.mode === "json" ? draft.text : JSON.stringify(message, null, 2);
   const modified =
     json !== sampleJSON ||
     (draft.mode === "form" && draft.rows?.some((row) => !row.path));
+  const validation = error && (
+    <p
+      role="alert"
+      className="max-h-16 overflow-y-auto text-xs wrap-anywhere text-destructive"
+    >
+      {error}
+    </p>
+  );
   function change(value: SimulationDraft) {
     setDraft(value);
-    clear();
+    simulation.invalidate();
   }
   async function restore() {
     if (
@@ -353,30 +358,10 @@ export function SimulationEditor({
       );
     }
   }
-  if (results && message && !editing) {
-    return (
-      <section
-        key="results"
-        aria-label="模拟结果"
-        aria-live="polite"
-        className="min-h-0 space-y-3 overflow-y-auto"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-1">
-          <h3 className="text-sm font-semibold">模拟结果</h3>
-          <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
-            <Pencil />
-            编辑模拟消息
-          </Button>
-        </div>
-        {results(message)}
-      </section>
-    );
-  }
   return (
     <section
-      key="input"
       aria-label="模拟消息"
-      className="@container/simulation flex min-h-0 grow flex-col gap-3"
+      className="@container/simulation flex min-h-0 flex-1 flex-col gap-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-1">
         <div
@@ -415,7 +400,7 @@ export function SimulationEditor({
         </Button>
       </div>
       <div
-        className="-m-1 min-h-0 grow overflow-y-auto overscroll-contain p-1"
+        className="-m-1 min-h-0 flex-1 overflow-y-auto overscroll-contain p-1"
         key={draft.mode}
       >
         {draft.mode === "form" ? (
@@ -424,39 +409,53 @@ export function SimulationEditor({
           <Textarea
             aria-label="模拟消息 JSON"
             aria-invalid={!!error}
-            className="h-full min-h-44 font-mono text-xs"
+            className="h-full min-h-0 resize-none overscroll-contain font-mono text-xs"
             spellCheck={false}
             value={draft.text}
             onChange={(e) => change({ mode: "json", text: e.target.value })}
           />
         )}
       </div>
-      <div className="shrink-0 space-y-2 border-t pt-3">
-        {error && (
-          <p
-            role="alert"
-            className="max-h-16 overflow-y-auto text-xs wrap-anywhere text-destructive"
-          >
-            {error}
-          </p>
-        )}
-        <div className="flex flex-wrap items-center justify-between gap-1">
-          {results ? (
-            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-              返回结果
+      {split && (
+        <section
+          aria-label="模拟结果"
+          aria-live="polite"
+          className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain border-t pt-3"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold">模拟结果</h3>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="-my-1 -mr-2 h-7 px-2"
+              disabled={busy}
+              onClick={simulation.clear}
+            >
+              {result ? "清除结果" : "收起结果"}
             </Button>
+          </div>
+          {result && message ? (
+            results(result, message)
           ) : (
-            <span className="text-caption text-muted-foreground">
-              不会发送真实通知
-            </span>
+            <p className="text-label text-muted-foreground">
+              {busy ? "正在模拟…" : "消息已修改，请重新模拟"}
+            </p>
           )}
+          {validation}
+        </section>
+      )}
+      <div className="shrink-0 space-y-2 border-t pt-3">
+        {!split && validation}
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span className="text-caption text-muted-foreground">
+            不会发送真实通知
+          </span>
           <Button
             size="sm"
             disabled={!message || busy || disabled}
             onClick={() => {
               if (!message) return;
-              setEditing(false);
-              submit(message);
+              void simulation.run(message);
             }}
           >
             {busy ? "模拟中…" : "开始模拟"}

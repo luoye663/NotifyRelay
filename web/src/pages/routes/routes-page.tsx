@@ -346,7 +346,7 @@ export function RoutesPage() {
       ]);
       setChannels(freshChannels);
       setTemplates(freshTemplates);
-      workspace.clearTest();
+      workspace.simulation.clear();
       toast.success("通道和模板已刷新");
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "组件库刷新失败");

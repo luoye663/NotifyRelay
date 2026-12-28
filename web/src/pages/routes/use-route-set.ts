@@ -3,11 +3,11 @@ import { toast } from "sonner";
 import {
   routeAPI,
   type Route,
-  type RouteComparison,
   type CanvasPoint,
   type RouteSet,
 } from "@/api/routes";
 import { APIError } from "@/api/client";
+import { useRouteSimulation } from "./use-route-simulation";
 
 import {
   edgeID,
@@ -42,13 +42,17 @@ export function useRouteSet(
   const [changes, setHistory] = React.useState<History | null>(null);
   const history = changes ?? original;
   const [saving, setSaving] = React.useState(false);
-  const [testing, setTesting] = React.useState(false);
-  const [invalidIndex, setInvalidIndex] = React.useState<number>();
-  const [error, setError] = React.useState("");
+  const [saveError, setSaveError] = React.useState<Error>();
   const [conflict, setConflict] = React.useState(false);
-  const [result, setResult] = React.useState<RouteComparison>();
-  const controller = React.useRef<AbortController | null>(null);
-  React.useEffect(() => () => controller.current?.abort(), []);
+  const simulation = useRouteSimulation(
+    (message, signal) => routeAPI.previewSet(payload(), message, signal),
+    () => setConflict(true),
+  );
+  const error = simulation.error ?? saveError;
+  const invalidIndex =
+    error instanceof APIError && error.details?.rule_index !== undefined
+      ? Number(error.details.rule_index)
+      : undefined;
   // 节点可多选，单条连线和模拟面板独占选择。属性面板只跟随唯一的选中项。
   const [selection, setSelection] = React.useState(new Set<string>());
   const focus =
@@ -66,9 +70,11 @@ export function useRouteSet(
   );
   const canSave = dirty && !saving && !conflict && pending < 0;
   function select(id?: string) {
+    if (focus === "trial" && id !== "trial") simulation.clear();
     setSelection(new Set(id ? [id] : []));
   }
   function selectNodes(changes: { id: string; selected: boolean }[]) {
+    if (focus === "trial") simulation.clear();
     setSelection((old) => {
       const ids = new Set([...old].filter((id) => positions[id]));
       for (const { id, selected } of changes) {
@@ -92,17 +98,15 @@ export function useRouteSet(
   function payload(): RouteSet {
     return toSet(base, draft);
   }
-  function clearTest() {
-    controller.current?.abort();
-    setTesting(false);
-    setResult(undefined);
-    setError("");
-    setInvalidIndex(undefined);
+  function draftChanged(present: Snapshot) {
+    // 仅改接通道实例时规则数组不变，但原来的高亮终点已不再适用。
+    simulation.clear();
+    if (items !== present.items) setSaveError(undefined);
   }
   function reset() {
     select(undefined);
     setHistory(null);
-    clearTest();
+    setSaveError(undefined);
     setConflict(false);
   }
   function change(next: Route[], layout: Positions = positions) {
@@ -114,7 +118,7 @@ export function useRouteSet(
   }
   function commit(present: Snapshot) {
     if (saving || present === draft) return;
-    if (items !== present.items) clearTest();
+    draftChanged(present);
     setHistory({
       past: [...history.past, history.present],
       present,
@@ -141,7 +145,7 @@ export function useRouteSet(
     if (!history.past.length || saving) return;
     const present = history.past.at(-1)!;
     keepSelection(present);
-    if (present.items !== items) clearTest();
+    draftChanged(present);
     setHistory({
       past: history.past.slice(0, -1),
       present,
@@ -152,7 +156,7 @@ export function useRouteSet(
     if (!history.future.length || saving) return;
     const present = history.future[0]!;
     keepSelection(present);
-    if (present.items !== items) clearTest();
+    draftChanged(present);
     setHistory({
       past: [...history.past, history.present],
       present,
@@ -184,35 +188,10 @@ export function useRouteSet(
     next[index] = rule;
     change(next);
   }
-  function fail(reason: unknown) {
-    if (reason instanceof APIError && reason.details?.rule_index !== undefined)
-      setInvalidIndex(Number(reason.details.rule_index));
-    if (reason instanceof APIError && reason.code === "ROUTE_VERSION_CONFLICT")
-      setConflict(true);
-    else setError(reason instanceof Error ? reason.message : "操作失败");
-  }
-  async function test(message: Record<string, unknown>) {
-    if (pending >= 0) return;
-    clearTest();
-    const request = new AbortController();
-    controller.current = request;
-    setTesting(true);
-    try {
-      const data = await routeAPI.previewSet(
-        payload(),
-        message,
-        request.signal,
-      );
-      if (!request.signal.aborted) setResult(data);
-    } catch (reason) {
-      if (!request.signal.aborted) fail(reason);
-    } finally {
-      if (controller.current === request) setTesting(false);
-    }
-  }
   async function save() {
     if (!canSave) return false;
-    clearTest();
+    simulation.clear();
+    setSaveError(undefined);
     setSaving(true);
     try {
       const res = await routeAPI.apply(payload());
@@ -221,7 +200,13 @@ export function useRouteSet(
       toast.success("整组路由已生效");
       return true;
     } catch (reason) {
-      fail(reason);
+      if (
+        reason instanceof APIError &&
+        reason.code === "ROUTE_VERSION_CONFLICT"
+      )
+        setConflict(true);
+      else
+        setSaveError(reason instanceof Error ? reason : new Error("操作失败"));
       return false;
     } finally {
       setSaving(false);
@@ -249,12 +234,9 @@ export function useRouteSet(
     canUndo: dirty,
     canRedo: !!history.future.length,
     saving,
-    testing,
     save,
-    test,
-    clearTest,
-    result,
-    error,
+    simulation,
+    error: error?.message ?? "",
     invalidIndex,
     conflict,
   };

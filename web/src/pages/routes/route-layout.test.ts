@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { Channel } from "@/api/channels";
 import { routeAPI, type RouteSet } from "@/api/routes";
 import type { MessageTemplate } from "@/api/templates";
+import { graph } from "./route-graph";
 import {
   channelNode,
   connect,
@@ -131,6 +132,73 @@ const routes: RouteSet = {
         : [{ ...target, id }],
   })),
 };
+
+it("框选和布局变更清除模拟样式，保留真实的停用与归档状态", async () => {
+  const base = {
+    ...routes,
+    items: routes.items.map((rule) => ({
+      ...rule,
+      enabled: rule.id !== "three",
+    })),
+  };
+  const preview = vi.spyOn(routeAPI, "previewSet").mockResolvedValue({
+    current: { rules: [], targets: [] },
+    draft: {
+      rules: [
+        { status: "matched", targets: [{ status: "selected" }] },
+        { status: "missed" },
+        { status: "disabled" },
+      ],
+      targets: [target],
+    },
+  });
+  const { result } = renderHook(() => useRouteSet(base, vi.fn()));
+  const renderGraph = () =>
+    graph({
+      workspace: result.current,
+      channelsById: new Map([
+        ["ops", { ...ch, enabled: true }],
+        ["mail", { ...ch, id: "mail", archived_at: "2026-12-01" }],
+      ]),
+      templates: [custom],
+      scope: { current: null },
+      onRefresh: vi.fn(),
+    });
+  const initial = renderGraph();
+  const simulate = async () => {
+    act(() => result.current.select("trial"));
+    await act(() => result.current.simulation.run({}));
+  };
+  await simulate();
+  expect(renderGraph().nodes.find((n) => n.id === "two")?.data.muted).toBe(
+    true,
+  );
+  expect(renderGraph().edges[0].data?.active).toBe(true);
+  act(() => result.current.selectNodes([{ id: "two", selected: true }]));
+  const restored = renderGraph();
+  expect(restored.nodes.map((n) => n.data)).toEqual(
+    initial.nodes.map((n) => n.data),
+  );
+  expect(
+    restored.nodes.filter((n) => n.data.muted).map((n) => n.data.status),
+  ).toEqual(["已停用", "已归档"]);
+  expect(restored.edges[0].data?.active).toBe(false);
+  expect(result.current.canUndo).toBe(false);
+
+  await simulate();
+  act(() =>
+    result.current.change(result.current.items, {
+      ...result.current.positions,
+      one: { x: 150, y: 50 },
+    }),
+  );
+  expect(result.current.simulation.result).toBeUndefined();
+  await simulate();
+  act(() => result.current.undo());
+  expect(result.current.simulation.result).toBeUndefined();
+  expect(result.current.canRedo).toBe(true);
+  preview.mockRestore();
+});
 
 it("默认按规则分配通道节点，同一规则的多个模板共用一个节点，组间留足空间", () => {
   const draft = fromSet(routes);

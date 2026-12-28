@@ -20,6 +20,7 @@ import {
   type SimulationMessage,
 } from "./route-sample";
 import { SimulationEditor, SimulationConditions } from "./simulation-editor";
+import { useRouteSimulation } from "./use-route-simulation";
 
 type DialogProps = {
   rules: Route[];
@@ -32,40 +33,13 @@ export function RouteTestDialog(props: DialogProps) {
   const [draft, setDraft] = React.useState<SimulationDraft>(() =>
     toForm(sample),
   );
-  const [result, setResult] = React.useState<RoutePreview>();
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const request = React.useRef<AbortController | null>(null);
-  React.useEffect(() => {
-    setResult(undefined);
-    setError("");
-    return () => request.current?.abort();
-  }, [rules]);
-  function clear() {
-    request.current?.abort();
-    setBusy(false);
-    setResult(undefined);
-    setError("");
-  }
-  async function run(message: SimulationMessage) {
-    clear();
-    const controller = new AbortController();
-    request.current = controller;
-    setBusy(true);
-    try {
-      const data = await routeAPI.testMatch(message, controller.signal);
-      if (!controller.signal.aborted) setResult(data);
-    } catch (reason) {
-      if (!controller.signal.aborted)
-        setError(reason instanceof Error ? reason.message : "模拟失败");
-    } finally {
-      if (request.current === controller) setBusy(false);
-    }
-  }
+  const simulation = useRouteSimulation(routeAPI.testMatch);
+  const { clear } = simulation;
+  React.useEffect(clear, [rules, clear]);
   return (
     <Dialog
       onOpenChange={(open) => {
-        if (!open) request.current?.abort();
+        if (!open) clear();
       }}
     >
       <DialogTrigger asChild>
@@ -74,27 +48,22 @@ export function RouteTestDialog(props: DialogProps) {
           模拟路由
         </Button>
       </DialogTrigger>
-      <DialogContent className="flex max-w-2xl flex-col gap-4 overflow-hidden">
+      <DialogContent className="flex h-[min(90dvh,48rem)] max-w-2xl flex-col gap-4 overflow-hidden">
         <DialogHeader>
           <DialogTitle>模拟路由</DialogTitle>
           <DialogDescription>
             用模拟消息按优先级检查已生效的规则。
           </DialogDescription>
         </DialogHeader>
-        <ErrorAlert message={error} />
+        <ErrorAlert message={simulation.error?.message} />
         <SimulationEditor
           rules={rules}
           draft={draft}
           setDraft={setDraft}
-          clear={clear}
-          busy={busy}
-          submit={run}
-          results={
-            result &&
-            ((message) => (
-              <ListResults {...props} message={message} result={result} />
-            ))
-          }
+          simulation={simulation}
+          results={(result, message) => (
+            <ListResults {...props} message={message} result={result} />
+          )}
         />
       </DialogContent>
     </Dialog>
