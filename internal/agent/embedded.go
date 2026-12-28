@@ -118,7 +118,7 @@ func (h *Hub) prepareEdge(ctx context.Context, n Node, enabled, inner bool) (fun
 func (h *Hub) serveEmbedded(ctx context.Context, conn net.Conn, transport, version string) {
 	h.mu.Lock()
 	p := h.peers[embeddedID]
-	if p == nil {
+	if p == nil || h.paused {
 		h.mu.Unlock()
 		conn.Close()
 		return

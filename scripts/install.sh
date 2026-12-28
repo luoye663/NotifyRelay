@@ -2,7 +2,12 @@
 set -eu
 
 REPOSITORY="luoye663/NotifyRelay"
-ARCHIVE="notifyrelay_linux_amd64.tar.gz"
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) printf '%s\n' "error: supported architectures are amd64 and arm64" >&2; exit 1 ;;
+esac
+ARCHIVE="notifyrelay_linux_$arch.tar.gz"
 INSTALL_DIR="/usr/local/bin"
 CONFIG_DIR="/etc/notifyrelay"
 DATA_DIR="/var/lib/notifyrelay"
@@ -35,8 +40,8 @@ if [ "$(id -u)" -ne 0 ]; then
   printf '%s\n' "error: run this installer as root" >&2
   exit 1
 fi
-if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
-  printf '%s\n' "error: the binary installer supports Linux amd64 only" >&2
+if [ "$(uname -s)" != "Linux" ]; then
+  printf '%s\n' "error: the binary installer supports Linux only" >&2
   exit 1
 fi
 if [ "$VERSION" != "latest" ] && ! printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -114,9 +119,9 @@ if [ -f "$work_dir/notifyrelay-agent.service" ]; then
     printf '%s\n' 'AGENT_MASTER=unix:///run/notifyrelay/agent.sock' 'AGENT_JOIN_CODE=' > "$CONFIG_DIR/agent.env"
   fi
   if [ -f /var/lib/notifyrelay-agent/agent.identity ]; then
-    printf '%s\n' "Agent V2 will reuse the saved identity in /var/lib/notifyrelay-agent."
+    printf '%s\n' "Agent V4 reuses V4 identities. For older agents, issue a new code in the console and update $CONFIG_DIR/agent.env. Keep push.key."
   else
-    printf '%s\n' "For first use or a V1 upgrade, issue a new Agent V2 code in the console, configure $CONFIG_DIR/agent.env, then run systemctl enable --now notifyrelay-agent."
+    printf '%s\n' "For first use or an upgrade from an earlier protocol, issue a new Agent V4 code in the console, configure $CONFIG_DIR/agent.env, then run systemctl enable --now notifyrelay-agent."
   fi
 fi
 systemctl daemon-reload

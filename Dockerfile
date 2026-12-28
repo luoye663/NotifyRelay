@@ -17,6 +17,7 @@ RUN --mount=type=cache,id=notifyrelay-go-mod,target=/go/pkg/mod \
     go mod download
 COPY . .
 COPY --from=web-build /src/web/dist ./web/dist
+ARG UPDATE_PUBLIC_KEYS
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev

@@ -27,6 +27,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/update"
 )
 
 type sequenceGenerator struct {
@@ -90,7 +91,7 @@ func testHandlerWithPush(t *testing.T, config Config, enabled bool) http.Handler
 		start(true)
 		t.Cleanup(devices.Close)
 	}
-	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Routes: routeService, Management: managementService, Push: devices}).Routes()))
+	return appmiddleware.Security()(appmiddleware.RequestID(generator, logger)(New(service, channelService, registry, templateService, config, Dependencies{Updates: update.New(t.TempDir()), Routes: routeService, Management: managementService, Push: devices}).Routes()))
 }
 func request(handler http.Handler, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
@@ -877,5 +878,45 @@ func TestRouteSetAdminRoundTrip(t *testing.T) {
 	stale := request(handler, http.MethodPost, "/routes/apply", set, remote, headers)
 	if stale.Code != 409 || !strings.Contains(stale.Body.String(), "ROUTE_VERSION_CONFLICT") {
 		t.Fatalf("conflict: %s", stale.Body)
+	}
+}
+
+func TestUpdateAuthorizationAndTaskBinding(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	const remote = "127.0.0.1:1234"
+	if r := request(handler, "GET", "/updates", "", remote, nil); r.Code != 401 {
+		t.Fatal("anonymous status", r.Code)
+	}
+	setup := request(handler, "POST", "/setup", `{"username":"admin","password":"correct horse battery"}`, remote, nil)
+	var body struct {
+		Data struct {
+			CSRF  string `json:"csrf_token"`
+			Token string
+		}
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String()}
+	const input = `{"target_version":"v1.2.3","task_id":"stale"}`
+	restart := func(want int) {
+		t.Helper()
+		r := request(handler, "POST", "/updates/restart", input, remote, headers)
+		if r.Code != want {
+			t.Fatalf("got %d want %d: %s", r.Code, want, r.Body.String())
+		}
+	}
+	restart(403)
+	headers["X-CSRF-Token"] = body.Data.CSRF
+	restart(403)
+	grant := request(handler, "POST", "/auth/re-auth", `{"password":"correct horse battery"}`, remote, headers)
+	if err := json.Unmarshal(grant.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	headers["X-Reauth-Token"] = body.Data.Token
+	restart(409)
+	restart(403)
+	if r := request(handler, "POST", "/updates/download", input, remote, headers); r.Code != 409 {
+		t.Fatal("accepted unchecked version", r.Code)
 	}
 }

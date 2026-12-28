@@ -1,4 +1,5 @@
 import * as React from "react";
+import { UpdateDialog } from "@/components/shared/update-dialog";
 import { Plus, RefreshCw, Server } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -76,6 +77,10 @@ function editNode(n: Agent): Agent {
   };
 }
 export function AgentsPage() {
+  const [updating, setUpdating] = React.useState<{
+    id: string;
+    name: string;
+  }>();
   const [data, setData] = React.useState<Fleet>({ groups: [], nodes: [] });
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [error, setError] = React.useState("");
@@ -188,6 +193,15 @@ export function AgentsPage() {
   const proxy = draft?.proxy ?? "";
   return (
     <div className="space-y-5">
+      {updating && (
+        <UpdateDialog
+          {...updating}
+          close={() => {
+            setUpdating(undefined);
+            void load();
+          }}
+        />
+      )}
       <PageHeader
         title="节点管理"
         description="管理内嵌节点和独立 Agent，按组分配外部投递和手机接入。"
@@ -369,6 +383,36 @@ export function AgentsPage() {
                               .filter(Boolean)
                               .join(" · ")}
                           </p>
+                          {n.online && n.update?.available && (
+                            <button
+                              type="button"
+                              className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded text-xs font-medium text-foreground hover:underline"
+                              onClick={() =>
+                                setUpdating({ id: n.id, name: n.name })
+                              }
+                            >
+                              <span
+                                className="size-1.5 rounded-full bg-red-500"
+                                aria-hidden="true"
+                              />
+                              {n.update.disabled
+                                ? "需手动更新"
+                                : n.update.stage === "ready"
+                                  ? "等待重启"
+                                  : n.update.stage === "downloading"
+                                    ? "下载中 " +
+                                      Math.floor(
+                                        (n.update.downloaded_bytes * 100) /
+                                          Math.max(n.update.total_bytes, 1),
+                                      ) +
+                                      "%"
+                                    : n.update.stage === "draining"
+                                      ? "正在等待投递完成"
+                                      : n.update.error
+                                        ? "更新失败"
+                                        : "有更新 " + n.update.latest_version}
+                            </button>
+                          )}
                         </td>
                         <td className="px-4 text-right md:py-3 md:text-left">
                           <span
@@ -388,6 +432,11 @@ export function AgentsPage() {
                                     ? "离线"
                                     : "待接入"}
                           </span>
+                          {n.node_type !== "embedded" && !n.registered && (
+                            <p className="text-xs text-muted-foreground">
+                              旧版节点请升级并重新发码
+                            </p>
+                          )}
                           {n.online && n.transport && (
                             <p className="text-xs text-muted-foreground">
                               {n.transport === "embedded"
@@ -401,7 +450,7 @@ export function AgentsPage() {
                           )}
                           {n.online && n.batching && (
                             <p className="text-xs text-muted-foreground">
-                              V3 批量 ·{" "}
+                              V4 批量 ·{" "}
                               {n.batch_frames
                                 ? `平均 ${n.average_batch_size?.toFixed(1)} 条`
                                 : "暂无批次"}
@@ -729,7 +778,7 @@ export function AgentsPage() {
                   <p className="text-xs wrap-anywhere text-muted-foreground">
                     ID · {node.id}
                     <br />
-                    主节点签名公钥指纹 · {data.master_fingerprint || "—"}
+                    主节点 ML-DSA-65 公钥指纹 · {data.master_fingerprint || "—"}
                     <br />
                     推送公钥指纹 ·{" "}
                     {data.nodes.find((n) => n.id === node.id)
@@ -778,7 +827,7 @@ export function AgentsPage() {
             <DialogTitle>接入 Agent</DialogTitle>
             <DialogDescription>
               将接入码填入 Agent
-              的环境配置。接入码包含主节点公钥，请通过可信渠道传递。接入成功后移除接入码，保留节点数据目录。
+              的环境配置。接入码包含主节点公钥指纹，请通过可信渠道传递。接入成功后移除接入码，保留节点数据目录。
             </DialogDescription>
           </DialogHeader>
           {join && (
@@ -792,7 +841,7 @@ export function AgentsPage() {
               </code>
               <p className="text-xs text-muted-foreground">异地连接</p>
               <code className="text-xs wrap-anywhere select-all">
-                AGENT_MASTER=wss://{window.location.host}/api/agent/v3/connect
+                AGENT_MASTER=wss://{window.location.host}/api/agent/v4/connect
               </code>
               <p className="text-xs text-muted-foreground">同机连接</p>
               <code className="text-xs wrap-anywhere select-all">

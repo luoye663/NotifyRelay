@@ -1,5 +1,5 @@
 syntax = "proto3";
-package notifyrelay.agent.v3;
+package notifyrelay.agent.v4;
 option go_package="github.com/luoye663/NotifyRelay/internal/agent/pb";
 
 // 协商帧使用独立 WebSocket 二进制消息。开启内层 TLS 后用大端 uint32 标记 Envelope 长度。
@@ -11,6 +11,9 @@ message Policy {
   string server_spki = 5;
   bool local = 6;
   bool enroll = 7;
+  bytes master_key = 8; // 接入码仅保存公钥指纹，完整公钥随签名策略发送
+  string master_version = 9;
+  bool self_update = 10;
 }
 message ChannelConfig {
   string channel_id = 1;
@@ -47,7 +50,10 @@ message Envelope {
     TASK_ACK_BATCH = 22;
     RESULT_BATCH = 23;
     RESULT_ACK_BATCH = 24;
+    UPDATE_COMMAND = 25;
+    UPDATE_STATUS = 26;
   }
+  bool self_update = 18; // 在 CONFIG_ACK 中声明，指令目标版本以签名 Policy 为准
   Kind kind = 1;
   string id = 2;
   string version = 3;

@@ -195,7 +195,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := settingsView{Settings: management.Settings{
-		AgentWSSInnerTLS: current.AgentWSSInnerTLS, PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
+		UpdateInterval: current.UpdateInterval, AgentWSSInnerTLS: current.AgentWSSInnerTLS, PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
 		PushTransportMode: current.PushTransportMode, PushWSSURL: current.PushWSSURL,
 		PushWSSInnerTLS: current.PushWSSInnerTLS, PushWSSMaxHeartbeat: current.PushWSSMaxHeartbeat,
 	}}
@@ -274,11 +274,17 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 	stream, unsubscribe := h.events.Subscribe()
 	defer unsubscribe()
+	var restarting <-chan struct{}
+	if h.updates != nil {
+		restarting = h.updates.Restarting()
+	}
 	heartbeat := time.NewTicker(h.sseHeartbeat)
 	defer heartbeat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-restarting:
 			return
 		case <-heartbeat.C:
 			fmt.Fprint(w, ": heartbeat\n\n")

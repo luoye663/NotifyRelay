@@ -3,11 +3,13 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,7 +66,7 @@ func TestRegistrationRotationAndLostWelcome(t *testing.T) {
 	connect := func(id identity, enroll bool, spki string) bool {
 		child, cancel := context.WithCancel(ctx)
 		t.Cleanup(cancel)
-		m := &pb.Envelope{Data: id.Key.Public().(ed25519.PublicKey), Spki: spki}
+		m := &pb.Envelope{Data: id.Key.PublicKey().Bytes(), Spki: spki}
 		proof := nonce()
 		if enroll {
 			m.JoinProof = joinProof(id.JoinHash, proof)
@@ -106,24 +108,41 @@ func TestRegistrationRotationAndLostWelcome(t *testing.T) {
 }
 
 func TestPolicyRejectsDowngradeAndReplay(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	id := identity{Node: "a", Master: pub}
-	hello := nonce()
-	p := &pb.Policy{NodeId: "a", InnerTls: true, ClientNonce: hello, ServerNonce: nonce()}
-	raw, _ := proto.Marshal(p)
-	m := &pb.Envelope{Kind: pb.Envelope_POLICY, Data: raw, Signature: ed25519.Sign(priv, append([]byte(protocol+"/policy\x00"), raw...))}
-	if _, err := verifyPolicy(id, hello, false, m); err != nil {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyPolicy(id, nonce(), false, m); err == nil {
+	pub := priv.PublicKey().Bytes()
+	id := identity{Node: "a", Master: masterFingerprint(pub)}
+	l := new(link)
+	hello := nonce()
+	p := &pb.Policy{NodeId: "a", MasterKey: pub, SelfUpdate: true, MasterVersion: "v1.2.3", InnerTls: true, ClientNonce: hello, ServerNonce: nonce()}
+	raw, _ := proto.Marshal(p)
+	sig, err := priv.Sign(nil, raw, &mldsa.Options{Context: protocol + "/policy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &pb.Envelope{Kind: pb.Envelope_POLICY, Data: raw, Signature: sig}
+	if proto.Size(m) > authFrame || proto.Size(m) <= 4096 {
+		t.Fatal("policy frame limit", proto.Size(m))
+	}
+	wrong := id
+	wrong.Master = masterFingerprint(nonce())
+	if _, err := l.verifyPolicy(wrong, hello, false, m); err == nil {
+		t.Fatal("untrusted master")
+	}
+	if _, err := l.verifyPolicy(id, hello, false, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.verifyPolicy(id, nonce(), false, m); err == nil {
 		t.Fatal("replay")
 	}
-	if _, err := verifyPolicy(id, hello, true, m); err == nil {
+	if _, err := l.verifyPolicy(id, hello, true, m); err == nil {
 		t.Fatal("wrong transport")
 	}
 	p.InnerTls = false
 	m.Data, _ = proto.Marshal(p)
-	if _, err := verifyPolicy(id, hello, false, m); err == nil {
+	if _, err := l.verifyPolicy(id, hello, false, m); err == nil {
 		t.Fatal("accepted downgrade")
 	}
 }
@@ -259,5 +278,75 @@ func TestGotifyProxyOnRemoteAndEmbeddedAgents(t *testing.T) {
 	result, _, known := slots[0].Send(ctx, ch, queue.ClaimedDelivery{PayloadJSON: payload, LeaseUntil: time.Now().Add(time.Minute)})
 	if !known || !result.Success || result.ProviderMessageID != "125" {
 		t.Fatalf("embedded result: %+v", result)
+	}
+}
+
+func TestLegacyIdentityRequiresNewCode(t *testing.T) {
+	dir := t.TempDir()
+	node := rand.Text()
+	path := filepath.Join(dir, "agent.identity")
+	old, _ := json.Marshal(map[string]any{"Node": node, "Key": make([]byte, 64), "Master": nonce(), "JoinHash": nonce()})
+	if err := os.WriteFile(path, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	push := filepath.Join(dir, "push.key")
+	original := nonce()
+	if err := os.WriteFile(push, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{"", "v2." + node + "." + b64.EncodeToString(nonce()) + "." + rand.Text() + rand.Text(), "v4.invalid"} {
+		if _, err := loadIdentity(dir, input); err == nil {
+			t.Fatal("old identity accepted")
+		}
+		if raw, _ := os.ReadFile(path); !bytes.Equal(raw, old) {
+			t.Fatal("changed old identity on invalid code")
+		}
+	}
+	k, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := joinCode(node, k.PublicKey().Bytes(), rand.Text()+rand.Text())
+	fresh, err := loadIdentity(dir, code)
+	if err != nil || fresh.Node != node || fresh.Master != masterFingerprint(k.PublicKey().Bytes()) || len(code) != 126 {
+		t.Fatalf("join code size %d: %v", len(code), err)
+	}
+	if raw, _ := os.ReadFile(push); !bytes.Equal(raw, original) {
+		t.Fatal("replaced push identity")
+	}
+}
+
+func TestV4InnerTLSAndCertificateRotation(t *testing.T) {
+	h, o := agentPair(t)
+	connect := agentHandshake(t, o)
+	l := connect()
+	if l.secure == nil {
+		t.Fatal("missing inner TLS")
+	}
+	state := l.secure.ConnectionState()
+	if state.Version != tls.VersionTLS13 || state.CurveID != tls.X25519MLKEM768 {
+		t.Fatalf("unexpected TLS %d / %s", state.Version, state.CurveID)
+	}
+	pub, ok := state.PeerCertificates[0].PublicKey.(*mldsa.PublicKey)
+	if !ok || pub.Parameters() != mldsa.MLDSA65() || pub.Equal(h.signer.PublicKey()) {
+		t.Fatal("unexpected TLS identity")
+	}
+	l.cancel()
+	// 模拟短期证书即将到期。重连应校验新证书且继续信任原主节点身份。
+	h.mu.Lock()
+	h.cert.Leaf.NotAfter = time.Now().Add(time.Hour)
+	h.mu.Unlock()
+	next := connect()
+	if pub.Equal(next.secure.ConnectionState().PeerCertificates[0].PublicKey) {
+		t.Fatal("certificate not rotated")
+	}
+	next.cancel()
+	if err := h.Policy(management.Settings{AgentWSSInnerTLS: false}); err != nil {
+		t.Fatal(err)
+	}
+	plain := connect()
+	defer plain.cancel()
+	if plain.secure != nil || plain.remoteKey == nil || !plain.remoteKey.Equal(h.signer.PublicKey()) {
+		t.Fatal("disabled inner TLS must still authenticate master")
 	}
 }

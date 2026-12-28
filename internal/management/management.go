@@ -141,6 +141,7 @@ type Dashboard struct {
 }
 
 type Settings struct {
+	UpdateInterval      int    `json:"update_check_interval_minutes"`
 	AgentWSSInnerTLS    bool   `json:"agent_wss_inner_tls"`
 	PushTransportMode   string `json:"push_transport_mode"`
 	PushWSSURL          string `json:"push_wss_url"`
@@ -400,7 +401,7 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 		value.TokenRevealTTLSeconds = 120
 	}
 	maxRuntimeSamples := value.RuntimeHistoryRetentionHours * 3600 / value.RuntimeSampleIntervalSeconds
-	if value.CompletedDays < 1 || value.CompletedDays > 3650 || value.DeadDays < 1 || value.DeadDays > 3650 || value.AuditDays < 1 || value.AuditDays > 3650 || value.RuntimeSampleIntervalSeconds < 5 || value.RuntimeSampleIntervalSeconds > 300 || value.RuntimeHistoryRetentionHours < 1 || value.RuntimeHistoryRetentionHours > 720 || maxRuntimeSamples > 500000 || value.MaxPendingDeliveries < 100 || value.MaxPendingDeliveries > 10000000 || value.MaxOpenDigestBuckets < 1 || value.MaxOpenDigestBuckets > 1000000 || value.MaxDatabaseBytes < 1<<20 || value.MinFreeDiskBytes < 1<<20 || value.MinFreeDiskPercent <= 0 || value.MinFreeDiskPercent > 100 || value.TokenRevealTTLSeconds < 30 || value.TokenRevealTTLSeconds > 900 || value.RetryPolicy.Validate() != nil {
+	if value.UpdateInterval < 0 || value.UpdateInterval > 10080 || value.CompletedDays < 1 || value.CompletedDays > 3650 || value.DeadDays < 1 || value.DeadDays > 3650 || value.AuditDays < 1 || value.AuditDays > 3650 || value.RuntimeSampleIntervalSeconds < 5 || value.RuntimeSampleIntervalSeconds > 300 || value.RuntimeHistoryRetentionHours < 1 || value.RuntimeHistoryRetentionHours > 720 || maxRuntimeSamples > 500000 || value.MaxPendingDeliveries < 100 || value.MaxPendingDeliveries > 10000000 || value.MaxOpenDigestBuckets < 1 || value.MaxOpenDigestBuckets > 1000000 || value.MaxDatabaseBytes < 1<<20 || value.MinFreeDiskBytes < 1<<20 || value.MinFreeDiskPercent <= 0 || value.MinFreeDiskPercent > 100 || value.TokenRevealTTLSeconds < 30 || value.TokenRevealTTLSeconds > 900 || value.RetryPolicy.Validate() != nil {
 		return Settings{}, ErrInvalid
 	}
 	if _, err := time.LoadLocation(value.Timezone); err != nil {

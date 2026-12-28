@@ -141,6 +141,8 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages/batch \
 
 ## 管理接口
 
+[在线更新 API 与 SSE 事件](web-update.md#管理-api-与进度事件)涵盖主服务和独立节点的版本检查、下载、取消与重启。
+
 > **面向自动化运维与二次开发**：`/api/admin/v1` 使用同源会话 Cookie 鉴权，写操作需携带 `X-CSRF-Token`，敏感维护与备份操作还需一次性 `X-Reauth-Token`；分页直接使用响应返回的游标。完整定义见 [OpenAPI](../api/openapi.yaml)。
 
 <details>
@@ -206,7 +208,8 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages/batch \
 ```
 
 - `node_type` 为 `standalone` 或 `embedded`；独立节点含 `batching`、`batch_frames`、`average_batch_size` 与 `cached_channels`。
-- 系统设置 `agent_wss_inner_tls` / `push_wss_inner_tls` 控制内层 TLS（节点同名字段传 `null` 继承，布尔覆盖；关闭时须顶层传 `confirm_wss_proxy_access: true`）。`data.master_fingerprint` 为主节点 Ed25519 公钥原始字节的 SHA-256（无填充 Base64URL）。
+- 系统设置 `agent_wss_inner_tls` / `push_wss_inner_tls` 控制内层 TLS（节点同名字段传 `null` 继承，布尔覆盖；关闭时须顶层传 `confirm_wss_proxy_access: true`）。`data.master_fingerprint` 为主节点 ML-DSA-65 公钥原始字节的 SHA-256（无填充 Base64URL）。
+- 创建独立节点或重新发码时，接入码格式为 `v4.<节点 ID>.<主节点公钥指纹>.<一次性随机口令>`，有效期 10 分钟。远程连接使用 `/api/agent/v4/connect` 和子协议 `notifyrelay.agent.v4`。旧版独立 Agent 须[升级并重新发码](post-quantum-security.md#从旧版迁移)。
 - 设备通过 [HTTPS 目录](push-protocol.md#更新已绑定设备) 获取授权节点；Agent 通过 [WebSocket 会话](architecture.md#主从会话) 通信。
 
 </details>

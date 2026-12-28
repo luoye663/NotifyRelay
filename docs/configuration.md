@@ -40,7 +40,7 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
 | `APP_AGENT_SOCKET` | — | 空 | 面板提供给同机 Agent 的 Unix 套接字路径（父目录须已存在） |
-| `AGENT_MASTER` | — | 独立节点必填 | 独立 Agent 的主节点地址：`unix:///绝对路径` 或 `wss://域名/api/agent/v3/connect` |
+| `AGENT_MASTER` | — | 独立节点必填 | 独立 Agent 的主节点地址：`unix:///绝对路径` 或 `wss://域名/api/agent/v4/connect` |
 | `AGENT_JOIN_CODE` | — | 空 | 独立 Agent 首次注册或重新发码时的一次性接入码，上线后移除 |
 | `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 原生推送初始开关（后台保存系统设置后以数据库为准） |
 | `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 内嵌或独立 Agent 的 TCP 推送监听地址 |

@@ -162,7 +162,7 @@ func (h *Hub) choose(group, channel string, now time.Time) (*peer, string) {
 	priority := math.MaxInt
 	for _, p := range h.peers {
 		n := p.node
-		if !p.ready || !n.Delivery || n.Draining || p.Err() != nil || n.GroupID != group || n.Priority > priority {
+		if p.drainingUpdate || !p.ready || !n.Delivery || n.Draining || p.Err() != nil || n.GroupID != group || n.Priority > priority {
 			continue
 		}
 		if n.Priority < priority {

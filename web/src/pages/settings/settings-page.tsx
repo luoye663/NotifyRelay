@@ -392,6 +392,27 @@ export function SettingsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
+                    <Label htmlFor="set-update-interval">
+                      自动检查更新间隔（分钟）
+                    </Label>
+                    <Input
+                      id="set-update-interval"
+                      type="number"
+                      min={0}
+                      max={10080}
+                      className="tabular-nums"
+                      value={model.update_check_interval_minutes ?? 120}
+                      onChange={(e) =>
+                        updateModel({
+                          update_check_interval_minutes: Number(e.target.value),
+                        })
+                      }
+                    />
+                    <p className="text-caption text-muted-foreground">
+                      默认每 2 小时检查 GitHub 正式版。设为 0 关闭自动检查。
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
                     <Label htmlFor="set-sample-sec">运行指标采样秒数</Label>
                     <Input
                       id="set-sample-sec"

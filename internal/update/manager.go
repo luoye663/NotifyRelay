@@ -1,0 +1,424 @@
+package update
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
+	"github.com/luoye663/NotifyRelay/internal/operations"
+)
+
+type Progress struct {
+	Task   string `json:"task_id,omitempty"`
+	Target string `json:"target_version,omitempty"`
+	Stage  string `json:"stage"`
+	Bytes  int64  `json:"downloaded_bytes"`
+	Total  int64  `json:"total_bytes"`
+	Speed  int64  `json:"speed_bytes_per_second"`
+	Error  string `json:"error,omitempty"`
+}
+
+type Status struct {
+	Progress
+	Current    string `json:"current_version"`
+	Base       string `json:"base_version"`
+	Platform   string `json:"platform"`
+	Disabled   string `json:"disabled,omitempty"`
+	Latest     string `json:"latest_version,omitempty"`
+	Notes      string `json:"notes,omitempty"`
+	Published  string `json:"published_at,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Checked    int64  `json:"checked_at,omitempty"`
+	CheckError string `json:"check_error,omitempty"`
+	Available  bool   `json:"available"`
+	Checking   bool   `json:"checking"`
+}
+
+type Manager struct {
+	mu          sync.Mutex
+	dir         string
+	status      Status
+	etag        string
+	cancel      context.CancelFunc
+	restart     chan struct{}
+	publish     func(Progress)
+	lastAttempt time.Time
+	failures    int
+}
+
+func New(dir string) *Manager {
+	s := Status{Progress: Progress{Stage: "idle"}, Current: buildinfo.Version, Base: os.Getenv(baseEnv), Platform: runtime.GOOS + "/" + runtime.GOARCH}
+	root := filepath.Join(dir, "updates")
+	switch {
+	case !Stable(s.Current):
+		s.Disabled = "开发版本不支持在线安装"
+	case !Stable(s.Base) || len(keys()) == 0:
+		s.Disabled = "需先安装含更新公钥的官方版本"
+	case runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64":
+		s.Disabled = "当前平台不支持在线安装"
+	case !executableVolume(root):
+		s.Disabled = "更新目录不可写或禁止执行程序"
+	default:
+		j, err := load(root)
+		if err != nil {
+			s.Disabled = "更新状态文件不可读"
+			break
+		}
+		if j.Result != "" {
+			s.Progress = Progress{Task: j.Task, Target: j.Target, Stage: j.Result, Error: j.Reason}
+		}
+		if p, e := staged(filepath.Join(root, "staging")); e == nil && Newer(p.Target, s.Current) {
+			s.Progress = p
+			// 旧格式或轮换后已失去信任的暂存包不能继续显示为“校验通过”。
+			if _, err := verified(filepath.Join(root, "staging"), p.Target); err != nil {
+				s.Stage, s.Error = "failed", "暂存更新校验失败，请重新下载"
+				_ = os.RemoveAll(filepath.Join(root, "staging"))
+			} else if j.Result == "failed" && j.Task == p.Task {
+				s.Error = j.Reason
+			}
+		} else {
+			_ = os.RemoveAll(filepath.Join(root, "staging"))
+		}
+	}
+	if s.Base == "" {
+		s.Base = s.Current
+	}
+	return &Manager{dir: root, status: s, restart: make(chan struct{})}
+}
+
+func staged(dir string) (Progress, error) {
+	var p Progress
+	raw, e := os.ReadFile(filepath.Join(dir, "ready.json"))
+	if e != nil || json.Unmarshal(raw, &p) != nil || p.Stage != "ready" || !Stable(p.Target) || p.Task == "" {
+		return p, errors.New("没有可用更新")
+	}
+	return p, nil
+}
+
+func (m *Manager) Status() Status { m.mu.Lock(); defer m.mu.Unlock(); return m.status }
+
+func (m *Manager) OnProgress(f func(Progress)) { m.mu.Lock(); defer m.mu.Unlock(); m.publish = f }
+
+func (m *Manager) changed() {
+	if m.publish != nil {
+		m.publish(m.status.Progress)
+	}
+}
+
+func (m *Manager) Restarting() <-chan struct{} { return m.restart }
+
+func (m *Manager) Check(ctx context.Context, proxy string, manual bool, interval time.Duration) error {
+	m.mu.Lock()
+	wait := interval
+	if manual {
+		wait = 30 * time.Second
+	} else if m.failures > 0 {
+		wait = min(wait, time.Minute<<min(m.failures, 6))
+	}
+	if m.status.Checking || time.Since(m.lastAttempt) < wait || !Stable(m.status.Current) {
+		m.mu.Unlock()
+		return nil
+	}
+	etag := m.etag
+	m.status.Checking = true
+	m.lastAttempt = time.Now()
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	rel, tag, e := latest(ctx, proxy, etag)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.status.Checking = false
+	defer func() {
+		if m.publish != nil {
+			m.publish(Progress{Stage: "checked"})
+		}
+	}()
+	if e != nil {
+		m.failures++
+		m.status.CheckError = e.Error()
+		return e
+	}
+	m.failures = 0
+	m.status.Checked = time.Now().UnixMilli()
+	m.status.CheckError = ""
+	if rel != nil {
+		m.status.Latest, m.status.Notes, m.status.Published, m.status.Size = rel.Tag, rel.Body, rel.Published, 0
+		m.status.Available = Newer(rel.Tag, m.status.Current)
+		for _, a := range rel.Assets {
+			if a.Name == Archive(runtime.GOARCH) {
+				m.status.Size = a.Size
+			}
+		}
+		m.etag = tag
+	}
+	return nil
+}
+
+type release struct {
+	Tag        string `json:"tag_name"`
+	Body       string `json:"body"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Published  string `json:"published_at"`
+	Assets     []struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	} `json:"assets"`
+}
+
+func latest(ctx context.Context, proxy, etag string) (*release, string, error) {
+	c, e := client(proxy)
+	if e != nil {
+		return nil, "", e
+	}
+	defer c.CloseIdleConnections()
+	return checkLatest(ctx, c, etag)
+}
+
+func checkLatest(ctx context.Context, c *http.Client, etag string) (*release, string, error) {
+	r, e := get(ctx, c, apiURL, etag)
+	if e != nil {
+		return nil, "", e
+	}
+	defer r.Body.Close()
+	if r.StatusCode == http.StatusNotModified {
+		return nil, etag, nil
+	}
+	b, e := readSmall(r.Body, 1<<20)
+	var v release
+	if e != nil || json.Unmarshal(b, &v) != nil || v.Draft || v.Prerelease || !Stable(v.Tag) {
+		return nil, "", errors.New("无法解析 GitHub 正式版本")
+	}
+	if _, err := time.Parse(time.RFC3339, v.Published); err != nil {
+		v.Published = ""
+	}
+	return &v, r.Header.Get("ETag"), nil
+}
+
+func (m *Manager) Action(action, target, task, proxy string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := &m.status
+	if s.Disabled != "" {
+		return errors.New(s.Disabled)
+	}
+	if s.Stage == "restarting" {
+		return errors.New("正在重启")
+	}
+	dir := filepath.Join(m.dir, "staging")
+	switch action {
+	case "cancel":
+		if task == "" || task != s.Task || target != s.Target {
+			return errors.New("更新任务已变更")
+		}
+		if m.cancel != nil {
+			m.cancel()
+			return nil
+		}
+		if e := os.RemoveAll(dir); e != nil {
+			return e
+		}
+		s.Progress = Progress{Stage: "idle"}
+	case "download":
+		if !Newer(target, s.Current) {
+			return errors.New("目标版本无效")
+		}
+		if m.cancel != nil || s.Stage == "ready" {
+			if s.Target == target {
+				return nil
+			}
+			return errors.New("请先取消之前的更新任务")
+		}
+		if task == "" {
+			task = rand.Text()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		m.cancel = cancel
+		s.Progress = Progress{Stage: "verifying", Target: target, Task: task}
+		go m.download(ctx, dir, target, proxy)
+	case "restart":
+		if s.Stage != "ready" || s.Task != task || s.Target != target || !Newer(target, s.Current) {
+			return errors.New("请重新确认待安装版本")
+		}
+		if _, e := verified(dir, target); e != nil {
+			return e
+		}
+		s.Stage = "restarting"
+		close(m.restart)
+	default:
+		return errors.New("不支持的更新操作")
+	}
+	m.changed()
+	return nil
+}
+
+func (m *Manager) progress(stage string, n, total, speed int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.status.Stage, m.status.Bytes, m.status.Total, m.status.Speed = stage, n, total, speed
+	m.changed()
+}
+
+func (m *Manager) download(ctx context.Context, dir, target, proxy string) {
+	e := m.prepare(ctx, dir, target, proxy)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	defer m.cancel()
+	m.cancel = nil
+	p := m.status.Progress
+	p.Stage, p.Speed = "ready", 0
+	if e == nil && ctx.Err() == nil {
+		e = save(dir, "ready.json", p)
+	}
+	if e != nil || ctx.Err() != nil {
+		_ = os.RemoveAll(dir)
+		switch ctx.Err() {
+		case context.Canceled:
+			p = Progress{Stage: "idle"}
+		case context.DeadlineExceeded:
+			p.Stage, p.Error = "failed", "下载超时"
+		default:
+			p.Stage, p.Error = "failed", e.Error()
+		}
+	}
+	m.status.Progress = p
+	m.changed()
+}
+
+func (m *Manager) prepare(ctx context.Context, dir, target, proxy string) error {
+	c, e := client(proxy)
+	if e != nil {
+		return e
+	}
+	defer c.CloseIdleConnections()
+	return m.prepareWithClient(ctx, dir, target, c)
+}
+
+func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *http.Client) error {
+	base := "https://github.com/" + Repo + "/releases/download/" + target + "/"
+	body, e := fetch(ctx, c, base, "update.json")
+	if e != nil {
+		return e
+	}
+	sig, e := fetch(ctx, c, base, "update.json.sig")
+	if e != nil {
+		return e
+	}
+	a, e := Verify(body, sig, target)
+	if e != nil {
+		return e
+	}
+	if e = os.RemoveAll(dir); e != nil {
+		return e
+	}
+	if e = os.Mkdir(dir, 0700); e != nil {
+		return e
+	}
+	// 独立 Agent 没有主库，必须用真实存在的更新目录探测卷空间。
+	probePath := filepath.Join(filepath.Dir(m.dir), "notifyrelay.db")
+	if _, err := os.Stat(probePath); errors.Is(err, os.ErrNotExist) {
+		probePath = m.dir
+	}
+	disk := (operations.OSProbe{}).Probe(ctx, probePath)
+	if disk.Err != nil || disk.FreeBytes < uint64(a.Size+maxBinary+2*(disk.DatabaseBytes+disk.WALBytes)) {
+		return errors.New("磁盘空间不足，需预留解压和备份空间")
+	}
+	for name, b := range map[string][]byte{"update.json": body, "update.json.sig": sig} {
+		f, e := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			return e
+		}
+		_, e = f.Write(b)
+		if e = errors.Join(e, f.Sync(), f.Close()); e != nil {
+			return e
+		}
+	}
+	r, e := get(ctx, c, base+a.Filename, "")
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	if r.ContentLength >= 0 && r.ContentLength != a.Size {
+		return errors.New("文件大小与签名清单不符")
+	}
+	f, e := os.CreateTemp(dir, "archive-")
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	defer os.Remove(f.Name())
+	h := sha256.New()
+	w := io.MultiWriter(f, h)
+	start := time.Now()
+	last := start
+	var n int64
+	m.progress("downloading", 0, a.Size, 0)
+	buf := make([]byte, 64<<10)
+	for n < a.Size {
+		count, err := r.Body.Read(buf)
+		if count > 0 {
+			if _, e = w.Write(buf[:count]); e != nil {
+				return e
+			}
+			n += int64(count)
+			if time.Since(last) >= 500*time.Millisecond {
+				last = time.Now()
+				m.progress("downloading", n, a.Size, int64(float64(n)/time.Since(start).Seconds()))
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return errors.New("安装包下载中断")
+		}
+	}
+	m.progress("checksum", n, a.Size, 0)
+	if _, end := r.Body.Read(buf[:1]); n != a.Size || end != io.EOF || hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
+		return errors.New("安装包 SHA-256 校验失败")
+	}
+	m.progress("extracting", n, a.Size, 0)
+	if _, e = f.Seek(0, io.SeekStart); e != nil {
+		return e
+	}
+	if e = unpack(f, dir, a); e != nil {
+		return e
+	}
+	bin, e := verified(dir, target)
+	if e != nil {
+		return e
+	}
+	check, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(check, bin, "version")
+	cmd.Env = []string{}
+	out, e := cmd.Output()
+	if e != nil || !strings.HasPrefix(string(out), fmt.Sprintf("notifyd %s\n", target)) {
+		return errors.New("程序无法执行或版本不匹配")
+	}
+	return nil
+}
+
+func InTrial() bool { return os.Getenv("NOTIFYRELAY_TRIAL") == "1" }
+
+func (m *Manager) Committed() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.status.Stage, m.status.Target, m.status.Error = "success", m.status.Current, ""
+	m.changed()
+}

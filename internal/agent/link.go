@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -17,12 +18,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const Path = "/api/agent/v3/connect"
-const protocol = "notifyrelay.agent.v3"
+const Path = "/api/agent/v4/connect"
+const protocol = "notifyrelay.agent.v4"
 const maxFrame = 8 << 20
-const authFrame = 4096
+
+// ML-DSA-65 公钥和签名合计 5261 字节，认证完成前仍限制单帧大小。
+const authFrame = 8 << 10
 
 type link struct {
+	challenge     []byte
+	remoteKey     *mldsa.PublicKey
+	masterVersion string
 	context.Context
 	cancel        context.CancelFunc
 	conn          *websocket.Conn
@@ -44,6 +50,8 @@ func newLink(parent context.Context, conn *websocket.Conn) *link {
 }
 
 func (l *link) enableTLS(ctx context.Context, config *tls.Config, server bool) error {
+	// 只约束主服务与 Agent 的隧道，手机推送与外层 WSS 继续使用各自的 TLS 配置。
+	config.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 	stream := wire.WebSocketStream(l.conn)
 	context.AfterFunc(l, func() { stream.Close() })
 	if server {
@@ -51,7 +59,21 @@ func (l *link) enableTLS(ctx context.Context, config *tls.Config, server bool) e
 	} else {
 		l.secure = tls.Client(stream, config)
 	}
-	return l.secure.HandshakeContext(ctx)
+	if err := l.secure.HandshakeContext(ctx); err != nil {
+		return err
+	}
+	if !server {
+		// 除签名策略绑定的证书指纹外，V4 还固定短期证书的签名算法。
+		certs := l.secure.ConnectionState().PeerCertificates
+		if len(certs) != 1 {
+			return ErrInput
+		}
+		pub, ok := certs[0].PublicKey.(*mldsa.PublicKey)
+		if !ok || pub.Parameters() != mldsa.MLDSA65() {
+			return ErrInput
+		}
+	}
+	return nil
 }
 
 func (l *link) read(ctx context.Context) (*pb.Envelope, error) {

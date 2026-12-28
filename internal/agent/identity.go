@@ -3,8 +3,8 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/agent/pb"
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
@@ -29,10 +30,16 @@ import (
 var b64 = base64.RawURLEncoding.Strict()
 
 type identity struct {
-	Node     string
-	Master   []byte
-	Key      ed25519.PrivateKey
-	JoinHash []byte
+	Node, Master string
+	Key          *mldsa.PrivateKey
+	JoinHash     []byte
+}
+
+// 磁盘格式显式记录版本，避免把旧签名种子当作 ML-DSA 密钥。
+type identityFile struct {
+	Version        int
+	Node, Master   string
+	Seed, JoinHash []byte
 }
 
 func masterFingerprint(public []byte) string {
@@ -40,62 +47,77 @@ func masterFingerprint(public []byte) string {
 	return b64.EncodeToString(sum[:])
 }
 
-// 接入码通过可信管理渠道传递，首次连接前就能验证策略。重新发码轮换节点身份。
-func joinCode(node string, pub ed25519.PublicKey, code string) string {
-	return strings.Join([]string{"v2", node, b64.EncodeToString(pub), code}, ".")
+// 接入码使用固定长度的指纹，完整公钥在握手时经指纹核对后才可信。
+func joinCode(node string, pub []byte, code string) string {
+	return strings.Join([]string{"v4", node, masterFingerprint(pub), code}, ".")
+}
+
+func validFingerprint(pin string) bool {
+	raw, err := b64.DecodeString(pin)
+	return err == nil && len(pin) == 43 && len(raw) == sha256.Size
 }
 
 func loadIdentity(dir, code string) (identity, error) {
 	path := filepath.Join(dir, "agent.identity")
 	var id identity
-	raw, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return id, err
 	}
 	if err == nil {
-		info, statErr := os.Lstat(path)
-		if statErr != nil {
-			return identity{}, statErr
-		}
 		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			return identity{}, errors.New("agent.identity must be a private regular file (0600)")
+			return id, errors.New("agent.identity must be a private regular file (0600)")
 		}
-		if json.Unmarshal(raw, &id) != nil || len(id.Key) != ed25519.PrivateKeySize ||
-			!id.Key.Equal(ed25519.NewKeyFromSeed(id.Key.Seed())) || len(id.Master) != ed25519.PublicKeySize ||
-			len(id.Node) != 26 || len(id.JoinHash) != sha256.Size {
-			return identity{}, errors.New("invalid agent.identity, restore the identity or register in a new agent data directory")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return id, err
+		}
+		var disk identityFile
+		if json.Unmarshal(raw, &disk) != nil || len(disk.Node) != 26 || len(disk.JoinHash) != sha256.Size {
+			return id, errors.New("invalid agent.identity, restore the identity or register in a new agent data directory")
+		}
+		switch disk.Version {
+		case 0:
+			if !strings.HasPrefix(code, "v4.") {
+				return id, errors.New("旧版 Agent 身份已失效，请在节点管理重新发码并配置 V4 AGENT_JOIN_CODE")
+			}
+		case 4:
+			key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), disk.Seed)
+			if err != nil || !validFingerprint(disk.Master) {
+				return id, errors.New("invalid Agent V4 identity")
+			}
+			id = identity{Node: disk.Node, Master: disk.Master, Key: key, JoinHash: disk.JoinHash}
+		default:
+			return id, errors.New("unsupported agent.identity version")
 		}
 	}
 	if code == "" {
-		if err != nil {
-			return id, errors.New("V2 registration requires a new AGENT_JOIN_CODE")
+		if id.Key == nil {
+			return id, errors.New("V4 registration requires a new AGENT_JOIN_CODE")
 		}
 		return id, nil
 	}
 	parts := strings.Split(code, ".")
-	if len(parts) != 4 || parts[0] != "v2" || len(parts[1]) != 26 || len(parts[3]) != 52 {
-		return id, ErrInput
-	}
-	pub, e := b64.DecodeString(parts[2])
-	if e != nil || len(pub) != 32 {
-		return id, ErrInput
+	if len(parts) != 4 || parts[0] != "v4" || len(parts[1]) != 26 || !validFingerprint(parts[2]) || len(parts[3]) != 52 {
+		return id, errors.New("invalid Agent V4 join code")
 	}
 	join := hash(parts[3])
-	if bytes.Equal(join, id.JoinHash) && id.Node == parts[1] && bytes.Equal(id.Master, pub) {
+	if bytes.Equal(join, id.JoinHash) && id.Node == parts[1] && id.Master == parts[2] {
 		return id, nil
 	}
-	_, key, e := ed25519.GenerateKey(rand.Reader)
+	key, e := mldsa.GenerateKey(mldsa.MLDSA65())
 	if e != nil {
 		return id, e
 	}
-	id = identity{parts[1], pub, key, join}
+	id = identity{Node: parts[1], Master: parts[2], Key: key, JoinHash: join}
+	disk := identityFile{Version: 4, Node: id.Node, Master: id.Master, Seed: key.Bytes(), JoinHash: join}
 	f, e := os.CreateTemp(dir, "agent.identity-*")
 	if e != nil {
 		return id, e
 	}
 	defer os.Remove(f.Name())
 	// 先保存再注册。主节点已提交但 WELCOME 丢失时，仍可用同一把私钥重试。
-	if e = errors.Join(json.NewEncoder(f).Encode(id), f.Sync(), f.Close()); e != nil {
+	if e = errors.Join(json.NewEncoder(f).Encode(disk), f.Sync(), f.Close()); e != nil {
 		return id, e
 	}
 	return id, os.Rename(f.Name(), path)
@@ -104,16 +126,16 @@ func loadIdentity(dir, code string) (identity, error) {
 // 签名密钥与数据库一起备份，TLS 证书由独立短期密钥签发，指纹随每次策略一起验证。
 func (h *Hub) initIdentity(keys *secrets.Manager) error {
 	ctx := context.Background()
-	aad := []byte("notifyrelay:agent:signing:v2")
+	aad := []byte("notifyrelay:agent:signing:v4:mldsa65")
 	err := storage.WithTx(ctx, h.db.Write, func(tx *sql.Tx) error {
 		var sealed secrets.Ciphertext
 		e := tx.QueryRow("SELECT cipher_version,nonce,ciphertext FROM agent_identity WHERE id=1").Scan(&sealed.Version, &sealed.Nonce, &sealed.Ciphertext)
 		if errors.Is(e, sql.ErrNoRows) {
-			_, h.signer, e = ed25519.GenerateKey(rand.Reader)
+			h.signer, e = mldsa.GenerateKey(mldsa.MLDSA65())
 			if e != nil {
 				return e
 			}
-			sealed, e = keys.Encrypt(map[string]string{"seed": b64.EncodeToString(h.signer.Seed())}, aad)
+			sealed, e = keys.Encrypt(map[string]string{"seed": b64.EncodeToString(h.signer.Bytes())}, aad)
 			if e != nil {
 				return e
 			}
@@ -128,11 +150,11 @@ func (h *Hub) initIdentity(keys *secrets.Manager) error {
 			return e
 		}
 		seed, e := b64.DecodeString(fields["seed"])
-		if e != nil || len(seed) != ed25519.SeedSize {
+		if e != nil || len(seed) != mldsa.PrivateKeySize {
 			return ErrInput
 		}
-		h.signer = ed25519.NewKeyFromSeed(seed)
-		return nil
+		h.signer, e = mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+		return e
 	})
 	if err != nil {
 		return err
@@ -145,12 +167,12 @@ func (h *Hub) renewTLS() error {
 	if h.cert != nil && now.Add(24*time.Hour).Before(h.cert.Leaf.NotAfter) {
 		return nil
 	}
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		return err
 	}
-	tmpl := &x509.Certificate{Subject: pkix.Name{CommonName: "NotifyRelay Agent V3"}, NotBefore: now.Add(-time.Minute * 5), NotAfter: now.Add(30 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
+	tmpl := &x509.Certificate{Subject: pkix.Name{CommonName: "NotifyRelay Agent V4"}, NotBefore: now.Add(-time.Minute * 5), NotAfter: now.Add(30 * 24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.PublicKey(), key)
 	if err != nil {
 		return err
 	}
@@ -164,12 +186,17 @@ func (h *Hub) renewTLS() error {
 
 func nonce() []byte { b := make([]byte, 32); rand.Read(b); return b }
 
-func verifyPolicy(id identity, hello []byte, local bool, m *pb.Envelope) (*pb.Policy, error) {
+func (l *link) verifyPolicy(id identity, hello []byte, local bool, m *pb.Envelope) (*pb.Policy, error) {
 	var p pb.Policy
-	if m.Kind != pb.Envelope_POLICY || !ed25519.Verify(id.Master, append([]byte(protocol+"/policy\x00"), m.Data...), m.Signature) ||
-		proto.Unmarshal(m.Data, &p) != nil || p.NodeId != id.Node || p.Local != local || local && p.InnerTls || !bytes.Equal(hello, p.ClientNonce) || len(p.ServerNonce) != 32 {
+	if m.Kind != pb.Envelope_POLICY || proto.Unmarshal(m.Data, &p) != nil || masterFingerprint(p.MasterKey) != id.Master {
 		return nil, ErrInput
 	}
+	key, err := mldsa.NewPublicKey(mldsa.MLDSA65(), p.MasterKey)
+	if err != nil || mldsa.Verify(key, m.Data, m.Signature, &mldsa.Options{Context: protocol + "/policy"}) != nil ||
+		p.NodeId != id.Node || p.Local != local || local && p.InnerTls || !bytes.Equal(hello, p.ClientNonce) || len(p.ServerNonce) != 32 || len(p.MasterVersion) > 128 || !p.SelfUpdate {
+		return nil, ErrInput
+	}
+	l.remoteKey, l.masterVersion = key, p.MasterVersion
 	return &p, nil
 }
 
@@ -207,7 +234,7 @@ func (l *link) authenticate(ctx context.Context, id identity, local bool, pin, v
 	if err != nil {
 		return err
 	}
-	p, err := verifyPolicy(id, hello, local, m)
+	p, err := l.verifyPolicy(id, hello, local, m)
 	if err != nil {
 		return err
 	}
@@ -216,12 +243,16 @@ func (l *link) authenticate(ctx context.Context, id identity, local bool, pin, v
 			return err
 		}
 	}
-	auth := &pb.Envelope{Kind: pb.Envelope_AUTH, Data: id.Key.Public().(ed25519.PublicKey), Spki: pin, Version: version}
+	auth := &pb.Envelope{Kind: pb.Envelope_AUTH, Data: id.Key.PublicKey().Bytes(), Spki: pin, Version: version}
 	proof, err := l.proof(m.Data, auth)
 	if err != nil {
 		return err
 	}
-	auth.Signature = ed25519.Sign(id.Key, proof)
+	l.challenge = proof
+	auth.Signature, err = id.Key.Sign(nil, proof, &mldsa.Options{Context: protocol + "/auth"})
+	if err != nil {
+		return err
+	}
 	if p.Enroll {
 		auth.JoinProof = joinProof(id.JoinHash, proof)
 	}
@@ -248,12 +279,15 @@ func (h *Hub) accept(ctx context.Context, l *link, local bool) (*peer, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy := &pb.Policy{NodeId: n.ID, ClientNonce: hello.Data, ServerNonce: nonce(), InnerTls: inner, Local: local, ServerSpki: wire.Fingerprint(cert.Leaf), Enroll: enroll}
+	policy := &pb.Policy{NodeId: n.ID, ClientNonce: hello.Data, ServerNonce: nonce(), InnerTls: inner, Local: local, ServerSpki: wire.Fingerprint(cert.Leaf), Enroll: enroll, MasterKey: h.signer.PublicKey().Bytes(), MasterVersion: buildinfo.Version, SelfUpdate: true}
 	data, err := proto.Marshal(policy)
 	if err != nil {
 		return nil, err
 	}
-	signed := ed25519.Sign(h.signer, append([]byte(protocol+"/policy\x00"), data...))
+	signed, err := h.signer.Sign(nil, data, &mldsa.Options{Context: protocol + "/policy"})
+	if err != nil {
+		return nil, err
+	}
 	if err = l.write(&pb.Envelope{Kind: pb.Envelope_POLICY, Data: data, Signature: signed}); err != nil {
 		return nil, err
 	}
@@ -263,13 +297,18 @@ func (h *Hub) accept(ctx context.Context, l *link, local bool) (*peer, error) {
 		}
 	}
 	m, err := l.read(ctx)
-	if err != nil || m.Kind != pb.Envelope_AUTH || len(m.Data) != 32 || len(m.Version) > 128 {
+	if err != nil || m.Kind != pb.Envelope_AUTH || len(m.Data) != mldsa.MLDSA65PublicKeySize || len(m.Version) > 128 || !validFingerprint(m.Spki) {
+		return nil, ErrInput
+	}
+	l.remoteKey, err = mldsa.NewPublicKey(mldsa.MLDSA65(), m.Data)
+	if err != nil {
 		return nil, ErrInput
 	}
 	proof, err := l.proof(data, m)
-	if err != nil || !ed25519.Verify(m.Data, proof, m.Signature) {
+	if err != nil || mldsa.Verify(l.remoteKey, proof, m.Signature, &mldsa.Options{Context: protocol + "/auth"}) != nil {
 		return nil, ErrInput
 	}
+	l.challenge = proof
 	p := &peer{link: l, version: m.Version, local: local, inner: inner, results: make(map[string]*pendingTask), sent: make(map[string]sentConfig)}
 	return p, h.activate(ctx, p, n.ID, m, proof)
 }
@@ -277,13 +316,9 @@ func (h *Hub) accept(ctx context.Context, l *link, local bool) (*peer, error) {
 func (h *Hub) activate(ctx context.Context, p *peer, id string, m *pb.Envelope, proof []byte) error {
 	h.change.Lock()
 	defer h.change.Unlock()
-	pin, err := b64.DecodeString(m.Spki)
-	if err != nil || len(m.Spki) != 43 || len(pin) != 32 {
-		return ErrInput
-	}
 	var raw, spki string
 	var stored, join []byte
-	err = h.db.Read.QueryRowContext(ctx, `SELECT n.config,g.proxy,n.auth_public_key,coalesce(n.spki,''),n.join_hash FROM agents n JOIN agent_groups g ON g.id=n.group_id WHERE n.id=? AND (n.auth_public_key IS NOT NULL OR n.join_until>?)`, id, time.Now().UnixMilli()).Scan(&raw, &p.groupProxy, &stored, &spki, &join)
+	err := h.db.Read.QueryRowContext(ctx, `SELECT n.config,g.proxy,n.auth_public_key,coalesce(n.spki,''),n.join_hash FROM agents n JOIN agent_groups g ON g.id=n.group_id WHERE n.id=? AND (n.auth_public_key IS NOT NULL OR n.join_until>?)`, id, time.Now().UnixMilli()).Scan(&raw, &p.groupProxy, &stored, &spki, &join)
 	if err != nil || json.Unmarshal([]byte(raw), &p.node) != nil {
 		return ErrInput
 	}

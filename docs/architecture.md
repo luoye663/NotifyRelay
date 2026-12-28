@@ -4,7 +4,7 @@
 
 ## 主节点与执行节点
 
-`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和 SQLite。外部投递和手机接入由内嵌节点或独立 `notifyd agent` 执行。内嵌节点直接调用执行器。独立节点同机通过 Unix 套接字连接，跨机使用 WSS，两种连接复用同一套 [Protobuf 消息](../api/agent/v3/agent.proto)。见[接入步骤](agents.md)。
+`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和 SQLite。外部投递和手机接入由内嵌节点或独立 `notifyd agent` 执行。内嵌节点直接调用执行器。独立节点同机通过 Unix 套接字连接，跨机使用 WSS，两种连接复用同一套 [Protobuf 消息](../api/agent/v4/agent.proto)。见[接入步骤](agents.md)。
 
 ```mermaid
 flowchart LR
@@ -42,13 +42,13 @@ flowchart LR
 
 ## 主从会话
 
-V3 在发送时合并同一队列中已就绪的连续同类帧。任务、任务确认、结果、结果确认分别使用 `TASK_BATCH`、`TASK_ACK_BATCH`、`RESULT_BATCH`、`RESULT_ACK_BATCH`，每帧包含 2 至 32 个同类单帧，编码后最多 256 KiB。单条立即发送，大消息独立发送，帧上限 8 MiB。接收方逐条按租约处理，任务独立并发，结果持久化后才确认。配置与失效事件保留队列顺序，手机流量和安全设置单独排队，心跳使用 WebSocket Ping。
+V4 在发送时合并同一队列中已就绪的连续同类帧。任务、任务确认、结果、结果确认分别使用 `TASK_BATCH`、`TASK_ACK_BATCH`、`RESULT_BATCH`、`RESULT_ACK_BATCH`，每帧包含 2 至 32 个同类单帧，编码后最多 256 KiB。单条立即发送，大消息独立发送，帧上限 8 MiB。接收方逐条按租约处理，任务独立并发，结果持久化后才确认。配置与失效事件保留队列顺序，手机流量和安全设置单独排队，心跳使用 WebSocket Ping。
 
-Agent 主动连接 `/api/agent/v3/connect`，子协议为 `notifyrelay.agent.v3`。升级头不含凭据。HELLO 提交节点 ID 与随机挑战。主节点对包含双方随机数、节点 ID、传输方式、注册状态、TLS 开关及证书指纹的 POLICY 签名。Agent 使用接入码绑定的 Ed25519 公钥验证签名和挑战，按策略建立内层 TLS 1.3 并核对指纹。签名或 TLS 校验失败直接断开。
+Agent 主动连接 `/api/agent/v4/connect`，子协议为 `notifyrelay.agent.v4`。升级头不含凭据。HELLO 提交节点 ID 与随机挑战。主节点使用 ML-DSA-65 签署 POLICY，内容包括主节点公钥、版本、更新能力、双方随机数、节点 ID、传输方式、注册状态、TLS 开关及证书公钥指纹。Agent 先核对接入码绑定的主节点公钥指纹，再验证签名和挑战。启用内层 TLS 1.3 时仅允许 `X25519MLKEM768`，并校验独立的 ML-DSA-65 短期证书。签名或 TLS 校验失败直接断开。详见[签名与密钥管理](post-quantum-security.md)。
 
-AUTH 通过节点独立私钥证明身份，签名绑定协商内容、节点公钥、推送公钥指纹、软件版本及启用时的 TLS 会话。首次注册还需接入码证明。主节点原子消费接入码，登记公钥，返回 WELCOME，收到 CONFIG_ACK 后才开始调度。策略切换后重新验证当前配置，拒绝过期的确认。WebSocket Ping 用于测量 RTT 和检测断链。
+AUTH 通过节点独立的 ML-DSA-65 私钥证明身份，签名绑定协商内容、节点公钥、推送公钥指纹、软件版本及启用时的 TLS 会话。首次注册还需接入码证明。主节点原子消费接入码，登记公钥，返回 WELCOME，收到 CONFIG_ACK 后才开始调度。策略切换后重新验证当前配置，拒绝过期的确认。WebSocket Ping 用于测量 RTT 和检测断链。
 
-协商及仅外层 WSS、Unix 套接字模式使用每条二进制消息一个 Envelope。内层 TLS 字节流使用 4 字节大端长度前缀。认证前最多 4096 字节，业务帧最多 8 MiB。
+协商及仅外层 WSS、Unix 套接字模式使用每条二进制消息一个 Envelope。内层 TLS 字节流使用 4 字节大端长度前缀。认证前单帧最多 8 KiB，业务帧最多 8 MiB。
 
 外部通道先预留组内名额，再在事务中领取任务并记录执行节点。首次下发 CHANNEL_CONFIG，后续 TASK 使用租约令牌关联尝试，包含通道 ID、配置版本、渲染结果、实时代理策略和截止时间。配置、CHANNEL_INVALIDATE 和任务共用有序队列，首个任务无需等待 CHANNEL_CONFIG_ACK。Agent 缺失配置时合并 CHANNEL_CONFIG_MISS，主节点按当前连接、未完成租约、组和通道版本核验后补发。授权或租约失效时，CHANNEL_CONFIG_REJECT 只拒绝对应租约，其他任务可独立申请。Agent 回传 TASK_ACK 和 RESULT，主节点校验租约并提交结果后发送 RESULT_ACK。连接中断时未确认的结果依靠租约恢复。主节点独立维护重试、限流和过期清理。
 

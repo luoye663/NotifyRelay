@@ -12,11 +12,16 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/luoye663/NotifyRelay/internal/agent/pb"
+	"github.com/luoye663/NotifyRelay/internal/buildinfo"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/update"
 )
 
 type peer struct {
+	updates        *update.Status
+	drainingUpdate bool
+	sequence       uint64
 	*link
 	embedded                     *embeddedExecutor
 	node                         Node
@@ -72,7 +77,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 	phoneInner, gen := p.phoneInner, p.generation
 	h.mu.Unlock()
 	raw, _ := json.Marshal(n)
-	if l.write(&pb.Envelope{Kind: pb.Envelope_WELCOME, Id: n.ID, Data: raw, PushEnabled: enabled, InnerTls: phoneInner, Generation: gen}) != nil {
+	if l.write(&pb.Envelope{Kind: pb.Envelope_WELCOME, SelfUpdate: true, Version: buildinfo.Version, Id: n.ID, Data: raw, PushEnabled: enabled, InnerTls: phoneInner, Generation: gen}) != nil {
 		return
 	}
 	l.start()
@@ -82,8 +87,19 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 			return
 		}
 		switch m.Kind {
+		case pb.Envelope_UPDATE_STATUS:
+			if !h.receiveUpdate(p, m) {
+				return
+			}
 		case pb.Envelope_CONFIG_ACK:
+			if m.SelfUpdate && !h.receiveUpdate(p, m) {
+				return
+			}
 			h.mu.Lock()
+			if p.updates == nil {
+				h.mu.Unlock()
+				return
+			}
 			if m.Generation != p.generation || m.InnerTls != p.phoneInner {
 				h.mu.Unlock()
 				continue
@@ -119,7 +135,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 			h.mu.Lock()
 			node := p.node
 			phoneInner := p.phoneInner
-			ok := h.pushEnabled && p.pushReady && node.Push && !node.Draining && h.peers[node.ID] == p
+			ok := !h.paused && !p.drainingUpdate && h.pushEnabled && p.pushReady && node.Push && !node.Draining && h.peers[node.ID] == p
 			h.mu.Unlock()
 			routes := node.Routes()
 			if !ok || len(m.Id) != 26 || !((m.Transport == "tcp" && routes.TCP() && m.TlsVersion != "") || (m.Transport == "wss" && routes.WS() && phoneInner == (m.TlsVersion != ""))) {
@@ -156,9 +172,32 @@ type slot struct {
 	version    int64
 }
 
+// GlobalProxy 返回生效的运行时代理，兼容管理页面不会回显的旧版加密配置。
+func (h *Hub) GlobalProxy() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.global
+}
+
+// 节点投递和下载更新共用同一套继承规则，显式直连时终止继承。
+func (p *peer) effectiveProxy(global string) string {
+	for _, proxy := range []string{p.node.Proxy, p.groupProxy, global} {
+		if proxy == "direct" {
+			return ""
+		}
+		if proxy != "" {
+			return proxy
+		}
+	}
+	return ""
+}
+
 func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []queue.Slot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.paused {
+		return nil
+	}
 	var slots []queue.Slot
 	now := time.Now()
 	for len(slots) < limit {
@@ -176,16 +215,7 @@ func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []qu
 			h.choices.WithLabelValues(h.strategy(group), reason).Inc()
 		}
 		best.used++
-		proxy := best.node.Proxy
-		if proxy == "" {
-			proxy = best.groupProxy
-		}
-		if proxy == "" {
-			proxy = h.global
-		}
-		if proxy == "direct" {
-			proxy = ""
-		}
+		proxy := best.effectiveProxy(h.global)
 		slots = append(slots, &slot{hub: h, p: best, id: best.node.ID, proxy: proxy, private: h.private, generation: best.generation, history: h.route(best), version: h.channels[channel].ConfigVersion})
 	}
 	return slots

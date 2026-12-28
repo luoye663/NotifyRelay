@@ -31,6 +31,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/update"
 	webui "github.com/luoye663/NotifyRelay/web"
 )
 
@@ -45,6 +46,7 @@ type Config struct {
 }
 
 type Dependencies struct {
+	Updates     *update.Manager
 	Agents      *agent.Hub
 	Push        *push.Service
 	Routes      *routing.Service
@@ -99,7 +101,7 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 	if deps.Metrics != nil {
 		router.Handle("/metrics", protectMetrics(config.MetricsToken, deps.Metrics.Handler()))
 	}
-	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Agents: deps.Agents, Push: deps.Push, Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics, Runtime: deps.Runtime}).Routes())
+	router.Mount("/api/admin/v1", admin.New(authService, channelService, providerRegistry, templateService, admin.Config{BindLoopback: config.BindLoopback, SetupToken: config.SetupToken}, admin.Dependencies{Updates: deps.Updates, Agents: deps.Agents, Push: deps.Push, Routes: deps.Routes, Queue: deps.Queue, Digests: deps.Digests, Management: deps.Management, Events: deps.Events, Maintenance: deps.Maintenance, Metrics: deps.Metrics, Runtime: deps.Runtime}).Routes())
 	if deps.Ingest != nil {
 		public := publicapi.New(authService, deps.Ingest, timeSource)
 		router.Mount("/api/v1", public.Routes())

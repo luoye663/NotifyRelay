@@ -9,7 +9,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
-      # 使用 wss://面板域名/api/agent/v3/connect，接入后保留数据卷并移除接入码。
+      # 使用 wss://面板域名/api/agent/v4/connect，接入后保留数据卷并移除接入码。
       AGENT_MASTER: ${AGENT_MASTER:?Set AGENT_MASTER to the WSS endpoint}
       AGENT_JOIN_CODE: ${AGENT_JOIN_CODE:-}
       APP_PUSH_BIND: "0.0.0.0:26549"

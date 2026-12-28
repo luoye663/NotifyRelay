@@ -2,6 +2,8 @@
 
 [返回首页](../README.md) · [队列对照明细](performance-results/queue-round2.md) · [NRP/2 加密推送实测](performance-results/nrp2-tls.md) · [架构设计](architecture.md) · [运行监控](operations.md)
 
+[Agent V4 与 V3 对照实测](post-quantum-security.md#性能实测)记录了签名、验签、WSS 握手及长连接投递的开销。下文保留各阶段的历史数据。
+
 ## Agent V3 分阶段实测
 
 在 0 ms Fake 通道上，内嵌节点、Unix Socket、WSS 加内层 TLS 三种模式的吞吐量中位数分别为 **5,296.6、4,916.4、4,699.2 条/秒**。三项均达到预设目标。下表为同机测量，原单进程的 5,669 条/秒为此前对照值。

@@ -22,9 +22,11 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/push"
+	"github.com/luoye663/NotifyRelay/internal/update"
 )
 
 type Options struct {
+	updates           *update.Manager
 	Master, Dir, Code string
 	Push              push.Options
 	Client            *http.Client
@@ -66,9 +68,10 @@ func Run(ctx context.Context, o Options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("agent identity loaded", "node", id.Node, "master_fingerprint", masterFingerprint(id.Master))
+	log.Info("agent identity loaded", "node", id.Node, "master_fingerprint", id.Master)
 	delay := time.Second
 	o.Code = ""
+	o.updates = update.New(o.Dir)
 	for ctx.Err() == nil {
 		attempt, stop := context.WithTimeout(ctx, 10*time.Second)
 		c, _, err := websocket.Dial(attempt, target, dial)
@@ -76,6 +79,9 @@ func Run(ctx context.Context, o Options, log *slog.Logger) error {
 		if err == nil {
 			active, runErr := o.serve(ctx, c, id, log)
 			c.CloseNow()
+			if runErr == update.ErrRestart {
+				return runErr
+			}
 			if active {
 				delay = time.Second
 			}
@@ -125,7 +131,7 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 	m, err := l.read(auth)
 	stop()
 	var node Node
-	if err != nil || m.Kind != pb.Envelope_WELCOME || json.Unmarshal(m.Data, &node) != nil || !node.valid() || node.ID != identity.Node {
+	if err != nil || m.Kind != pb.Envelope_WELCOME || m.Version != l.masterVersion || !m.SelfUpdate || json.Unmarshal(m.Data, &node) != nil || !node.valid() || node.ID != identity.Node {
 		return false, errors.New("registration or authentication failed")
 	}
 	configure := func(m *pb.Envelope) *pb.Envelope {
@@ -145,10 +151,35 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 		return ack
 	}
 	ack := configure(m)
+	master := l.masterVersion
+	if update.InTrial() {
+		if ack.Error != "" || master != buildinfo.Version {
+			return false, ErrInput
+		}
+		if err = update.Commit(o.Dir); err != nil {
+			return false, err
+		}
+		o.updates.Committed()
+	}
+	state, err := l.signedUpdate(identity.Key, pb.Envelope_CONFIG_ACK, o.updates.Status())
+	if err != nil {
+		return false, err
+	}
+	ack.SelfUpdate, ack.Data, ack.Signature = true, state.Data, state.Signature
 	if err = l.write(ack); err != nil {
 		return true, err
 	}
 	l.start()
+	var seq uint64
+	status := o.updates.Status()
+	statePlatform, stateBase, stateDisabled := status.Platform, status.Base, status.Disabled
+	o.updates.OnProgress(func(p update.Progress) {
+		s := update.Status{Current: buildinfo.Version, Progress: p, Platform: statePlatform, Base: stateBase, Disabled: stateDisabled}
+		l.sendStatus(identity.Key, s)
+	})
+	defer o.updates.OnProgress(nil)
+	// 认证期间后台下载仍在推进，订阅后补发一次快照以免漏掉就绪事件。
+	l.sendStatus(identity.Key, o.updates.Status())
 	log.Info("agent connected", "node", node.ID, "delivery", node.Delivery, "push", node.Push && m.PushEnabled && ack.Error == "")
 	var wg sync.WaitGroup
 	defer func() { l.cancel(); wg.Wait() }()
@@ -161,6 +192,10 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 			return true, err
 		}
 		switch m.Kind {
+		case pb.Envelope_UPDATE_COMMAND:
+			if err = l.applyUpdate(identity, m, &seq, master, active, o.updates); err != nil {
+				return true, err
+			}
 		case pb.Envelope_CONFIG:
 			l.send(configure(m))
 		case pb.Envelope_CHANNEL_INVALIDATE, pb.Envelope_CHANNEL_CONFIG, pb.Envelope_CHANNEL_CONFIG_REJECT:
