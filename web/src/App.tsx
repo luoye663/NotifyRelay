@@ -28,9 +28,15 @@ import { NotFoundPage } from "@/pages/not-found-page";
 import { RoutesPage } from "@/pages/routes/routes-page";
 import { SettingsPage } from "@/pages/settings/settings-page";
 import { TemplatesPage } from "@/pages/templates/templates-page";
-const TokensPage = React.lazy(async () => ({
-  default: (await import("@/pages/tokens/tokens-page")).TokensPage,
-}));
+
+const TokensPage = React.lazy(async () => {
+  try {
+    return { default: (await import("@/pages/tokens/tokens-page")).TokensPage };
+  } catch (cause) {
+    // 已打开的控制台可能仍引用旧版分块，交给路由错误页提示用户手动刷新。
+    throw new Error("页面资源加载失败，请刷新页面后重试。", { cause });
+  }
+});
 
 function AppGate() {
   const auth = useAuth();

@@ -408,6 +408,7 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
 
         proxy_cache off;
+        expires off;
     }
 
     # 2. 管理端 SSE 事件流：关闭缓冲，避免代理卡住推送
@@ -446,6 +447,7 @@ server {
     location / {
         client_max_body_size 10m;
         proxy_cache off;
+        expires off;
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
@@ -456,5 +458,7 @@ server {
 ```
 
 - 推荐开启 HTTP/2（`listen 443 ssl http2`），管理端 SSE 与常规 API 请求可复用同一连接。
-- 直接访问 `/channels` 等页面时，notifyd 会返回前端入口 HTML。请将页面路径原样转发，并让浏览器重新验证入口 HTML。带哈希的静态资源由 notifyd 设置长期缓存，避免在 Nginx 中覆盖缺失资源的缓存策略。
+- 将页面路径和查询参数原样转发给 notifyd。首页、`/index.html`、`/channels` 等页面以及 `/startup.js` 返回 `Cache-Control: no-store`。带哈希的 `/assets/` 资源可缓存一年，已移除的资源返回 `404` 和 `no-store`。
+- 检查上层 Nginx 配置和 CDN 规则，避免用 `add_header Cache-Control` 等指令覆盖或追加缓存策略。若代理曾缓存旧入口或错误响应，升级时清除对应缓存。可用 `curl -I` 对比直连端口和公网域名下相同路径的响应头。
+- 入口脚本加载失败时，控制台会重新获取脚本和页面一次。若仍失败，点击“重新加载”。已打开的控制台若在切换页面时提示资源加载失败，请保存当前工作后刷新页面。
 - `Host`、`X-Forwarded-Proto` 和 `X-Forwarded-For` 需按示例覆盖为单值。使用 `$remote_addr` 传递客户端 IP，并限制 `8080` 端口仅允许受信任的反向代理访问。

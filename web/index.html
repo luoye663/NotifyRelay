@@ -7,9 +7,25 @@
     <meta name="description" content="NotifyRelay 自托管通知编排与投递控制台" />
     <meta name="theme-color" content="#f5f6f8" />
     <title>NotifyRelay 控制台</title>
+    <script defer src="/startup.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div
+        id="startup-error"
+        role="alert"
+        class="mt-24 text-center text-sm"
+        hidden
+      >
+        <p>页面资源加载失败，请重新加载。</p>
+        <button
+          type="button"
+          class="mt-4 cursor-pointer rounded-md bg-primary px-4 py-2 text-primary-foreground"
+        >
+          重新加载
+        </button>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
