@@ -83,7 +83,11 @@ func New(dir string) *Manager {
 		}
 		if p, e := staged(filepath.Join(root, "staging")); e == nil && Newer(p.Target, s.Current) {
 			s.Progress = p
-			if j.Result == "failed" && j.Task == p.Task {
+			// 旧格式或轮换后已失去信任的暂存包不能继续显示为“校验通过”。
+			if _, err := verified(filepath.Join(root, "staging"), p.Target); err != nil {
+				s.Stage, s.Error = "failed", "暂存更新校验失败，请重新下载"
+				_ = os.RemoveAll(filepath.Join(root, "staging"))
+			} else if j.Result == "failed" && j.Task == p.Task {
 				s.Error = j.Reason
 			}
 		} else {

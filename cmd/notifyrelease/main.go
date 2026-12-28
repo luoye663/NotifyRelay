@@ -4,8 +4,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -29,7 +28,7 @@ func main() {
 
 func run() error {
 	if len(os.Args) == 3 && os.Args[1] == "keygen" {
-		pub, k, e := ed25519.GenerateKey(rand.Reader)
+		k, e := mldsa.GenerateKey(mldsa.MLDSA65())
 		if e != nil {
 			return e
 		}
@@ -37,37 +36,44 @@ func run() error {
 		if e != nil {
 			return e
 		}
-		_, e = fmt.Fprintln(f, base64.StdEncoding.EncodeToString(k.Seed()))
+		_, e = fmt.Fprintln(f, base64.StdEncoding.EncodeToString(k.Bytes()))
 		if e = errors.Join(e, f.Close()); e != nil {
 			return e
 		}
-		fmt.Println(base64.StdEncoding.EncodeToString(pub))
+		fmt.Println(base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()))
 		return nil
 	}
 	if len(os.Args) != 2 {
 		return errors.New("usage: notifyrelease keygen PRIVATE_FILE | notifyrelease RELEASE_DIR")
 	}
 	dir := os.Args[1]
-	m := update.Manifest{Schema: 1, Version: os.Getenv("VERSION"), Commit: os.Getenv("COMMIT")}
+	m := update.Manifest{Schema: update.ManifestSchema, Algorithm: update.SignatureAlgorithm, Version: os.Getenv("VERSION"), Commit: os.Getenv("COMMIT")}
 	if !update.Stable(m.Version) || m.Commit == "" {
 		return errors.New("missing commit or invalid version")
 	}
 	update.PublicKeys = os.Getenv("UPDATE_PUBLIC_KEYS")
-	var keys []ed25519.PrivateKey
+	var keys []*mldsa.PrivateKey
+	seen := make(map[string]bool)
 	for raw := range strings.SplitSeq(strings.TrimSpace(os.Getenv("UPDATE_SIGNING_PRIVATE_KEY")), ",") {
-		b, e := base64.StdEncoding.DecodeString(raw)
-		if e != nil || len(b) != ed25519.SeedSize {
+		b, e := base64.StdEncoding.Strict().DecodeString(raw)
+		if e != nil || len(b) != mldsa.PrivateKeySize {
 			return errors.New("invalid signing seed")
 		}
-		k := ed25519.NewKeyFromSeed(b)
-		pub := k.Public().(ed25519.PublicKey)
+		k, e := mldsa.NewPrivateKey(mldsa.MLDSA65(), b)
+		if e != nil {
+			return errors.New("cannot load ML-DSA-65 key")
+		}
+		pub := k.PublicKey().Bytes()
 		if !strings.Contains(","+update.PublicKeys+",", ","+base64.StdEncoding.EncodeToString(pub)+",") {
 			return errors.New("signing key does not match embedded key")
 		}
-		keys = append(keys, k)
-		if m.KeyID == "" {
-			m.KeyID = update.KeyID(pub)
+		id := update.KeyID(pub)
+		if seen[id] || len(keys) >= update.MaxSigningKeys {
+			return errors.New("duplicate or excess signing key")
 		}
+		seen[id] = true
+		keys = append(keys, k)
+		m.KeyIDs = append(m.KeyIDs, id)
 	}
 	var sums strings.Builder
 	for _, arch := range []string{"amd64", "arm64"} {
@@ -84,7 +90,12 @@ func run() error {
 	}
 	var sig []byte
 	for _, k := range keys {
-		sig = append(sig, base64.StdEncoding.EncodeToString(ed25519.Sign(k, body))+"\n"...)
+		opts := &mldsa.Options{Context: update.SignatureContext}
+		raw, e := k.Sign(nil, body, opts)
+		if e != nil || mldsa.Verify(k.PublicKey(), body, raw, opts) != nil {
+			return errors.New("release signing failed")
+		}
+		sig = append(sig, base64.StdEncoding.EncodeToString(raw)+"\n"...)
 	}
 	if _, e = update.Verify(body, sig, m.Version); e != nil {
 		return e

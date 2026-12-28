@@ -5,7 +5,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -29,10 +29,14 @@ import (
 var PublicKeys string
 
 const (
-	Repo       = "luoye663/NotifyRelay"
-	apiURL     = "https://api.github.com/repos/" + Repo + "/releases/latest"
-	maxArchive = 128 << 20
-	maxBinary  = 256 << 20
+	ManifestSchema     = 2
+	SignatureAlgorithm = "ML-DSA-65"
+	SignatureContext   = "notifyrelay/release/v2"
+	MaxSigningKeys     = 8 // 轮换签名仍须放入 64 KiB 的签名文件。
+	Repo               = "luoye663/NotifyRelay"
+	apiURL             = "https://api.github.com/repos/" + Repo + "/releases/latest"
+	maxArchive         = 128 << 20
+	maxBinary          = 256 << 20
 )
 
 var stable = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
@@ -67,43 +71,64 @@ type Asset struct {
 }
 
 type Manifest struct {
-	Schema  int     `json:"schema_version"`
-	Version string  `json:"version"`
-	Commit  string  `json:"commit"`
-	KeyID   string  `json:"key_id"`
-	Assets  []Asset `json:"assets"`
+	Schema    int      `json:"schema_version"`
+	Version   string   `json:"version"`
+	Commit    string   `json:"commit"`
+	Algorithm string   `json:"signature_algorithm"`
+	KeyIDs    []string `json:"key_ids"`
+	Assets    []Asset  `json:"assets"`
 }
 
 func KeyID(key []byte) string { return fmt.Sprintf("%x", sha256.Sum256(key))[:16] }
 
-func keys() map[string]ed25519.PublicKey {
-	out := map[string]ed25519.PublicKey{}
+func keys() map[string]*mldsa.PublicKey {
+	out := make(map[string]*mldsa.PublicKey)
 	for s := range strings.SplitSeq(PublicKeys, ",") {
-		if b, e := base64.StdEncoding.DecodeString(s); e == nil && len(b) == ed25519.PublicKeySize {
-			out[KeyID(b)] = b
+		b, err := base64.StdEncoding.Strict().DecodeString(s)
+		if err != nil || len(out) >= MaxSigningKeys {
+			return nil
 		}
+		k, err := mldsa.NewPublicKey(mldsa.MLDSA65(), b)
+		id := KeyID(b)
+		if err != nil || out[id] != nil {
+			return nil
+		}
+		out[id] = k
 	}
 	return out
 }
 
 func Verify(body, sig []byte, version string) (Asset, error) {
+	// 先验证原始清单。轮换期每个签名对应一个受签名保护的 key_ids 条目，
+	// 旧启动器只需认识其中一把公钥。算法与用途均由本地固定。
+	trusted := keys()
+	signatures := strings.Fields(string(sig))
+	if len(signatures) == 0 || len(signatures) > MaxSigningKeys || len(trusted) == 0 {
+		return Asset{}, errors.New("缺少可信的发布签名")
+	}
 	var m Manifest
-	// 对原始字节验签后才使用清单内的路径、大小、摘要。换钥时每行一个签名。
-	valid := false
-	for _, key := range keys() {
-		for encoded := range strings.FieldsSeq(string(sig)) {
-			b, err := base64.StdEncoding.DecodeString(encoded)
-			if err == nil && ed25519.Verify(key, body, b) {
-				valid = true
-				break
+	var signer string
+	var index int
+	for i, encoded := range signatures {
+		b, err := base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil || len(b) != mldsa.MLDSA65SignatureSize {
+			return Asset{}, errors.New("发布签名格式错误")
+		}
+		if signer == "" {
+			for id, key := range trusted {
+				if mldsa.Verify(key, body, b, &mldsa.Options{Context: SignatureContext}) == nil {
+					signer, index = id, i
+					break
+				}
 			}
 		}
 	}
-	if !valid {
+	if signer == "" {
 		return Asset{}, errors.New("发布签名验证失败")
 	}
-	if json.Unmarshal(body, &m) != nil || m.Schema != 1 || !Stable(version) || m.Version != version {
-		return Asset{}, errors.New("发布清单版本错误")
+	if json.Unmarshal(body, &m) != nil || m.Schema != ManifestSchema || m.Algorithm != SignatureAlgorithm ||
+		len(m.KeyIDs) != len(signatures) || m.KeyIDs[index] != signer || !Stable(version) || m.Version != version {
+		return Asset{}, errors.New("发布清单版本或签名信息错误")
 	}
 	var asset Asset
 	for _, a := range m.Assets {

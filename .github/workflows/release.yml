@@ -58,10 +58,14 @@ jobs:
             echo "Releases must be started from the main branch" >&2
             exit 1
           fi
-          [[ "$UPDATE_PUBLIC_KEYS" =~ ^[A-Za-z0-9+/]{43}=([,][A-Za-z0-9+/]{43}=)*$ ]] || {
-            echo "Set UPDATE_PUBLIC_KEYS to the trusted Ed25519 public key(s)" >&2
-            exit 1
-          }
+          python3 - <<'PY'
+          import base64, os
+          keys = os.environ['UPDATE_PUBLIC_KEYS'].split(',')
+          if not 1 <= len(keys) <= 8 or len(set(keys)) != len(keys) or any(
+              len(base64.b64decode(key, validate=True)) != 1952 for key in keys
+          ):
+              raise SystemExit("Set UPDATE_PUBLIC_KEYS to distinct ML-DSA-65 public keys")
+          PY
           tag="$VERSION_INPUT"
           if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "Invalid release tag: $tag (expected vX.Y.Z)" >&2

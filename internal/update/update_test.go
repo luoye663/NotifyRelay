@@ -4,8 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -56,10 +55,11 @@ func signFixture(t *testing.T, version string) (map[string][]byte, Asset) {
 	t.Helper()
 	old := PublicKeys
 	t.Cleanup(func() { PublicKeys = old })
-	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	key, e := mldsa.GenerateKey(mldsa.MLDSA65())
 	if e != nil {
 		t.Fatal(e)
 	}
+	pub := key.PublicKey().Bytes()
 	PublicKeys = base64.StdEncoding.EncodeToString(pub)
 	bin := []byte("#!/bin/sh\necho 'notifyd " + version + "'\n")
 	var b bytes.Buffer
@@ -75,11 +75,15 @@ func signFixture(t *testing.T, version string) (map[string][]byte, Asset) {
 		t.Fatal(e)
 	}
 	a := Asset{OS: runtime.GOOS, Arch: runtime.GOARCH, Filename: Archive(runtime.GOARCH), Size: int64(b.Len()), SHA256: fmt.Sprintf("%x", sha256.Sum256(b.Bytes())), BinarySHA256: fmt.Sprintf("%x", sha256.Sum256(bin))}
-	manifest, e := json.Marshal(Manifest{Schema: 1, Version: version, Assets: []Asset{a}, KeyID: KeyID(pub)})
+	manifest, e := json.Marshal(Manifest{Schema: ManifestSchema, Algorithm: SignatureAlgorithm, Version: version, Assets: []Asset{a}, KeyIDs: []string{KeyID(pub)}})
 	if e != nil {
 		t.Fatal(e)
 	}
-	return map[string][]byte{"update.json": manifest, "update.json.sig": []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(key, manifest))), a.Filename: b.Bytes()}, a
+	signature, e := key.Sign(nil, manifest, &mldsa.Options{Context: SignatureContext})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return map[string][]byte{"update.json": manifest, "update.json.sig": []byte(base64.StdEncoding.EncodeToString(signature)), a.Filename: b.Bytes()}, a
 }
 
 func TestSignedDownloadAndSwitchRevalidation(t *testing.T) {
@@ -195,5 +199,84 @@ func TestUnsafeArchiveRejected(t *testing.T) {
 		if e := unpack(&b, t.TempDir(), Asset{}); e == nil {
 			t.Fatal("accepted unsafe archive")
 		}
+	}
+}
+
+func TestManifestRotationAndDomain(t *testing.T) {
+	old := PublicKeys
+	t.Cleanup(func() { PublicKeys = old })
+	const version = "v2.0.1"
+	fixture, asset := signFixture(t, version)
+	oldKey := PublicKeys
+	m := Manifest{Schema: ManifestSchema, Algorithm: SignatureAlgorithm, Version: version, Assets: []Asset{asset}}
+	var signers []*mldsa.PrivateKey
+	var pubs []string
+	for range 2 {
+		sk, e := mldsa.GenerateKey(mldsa.MLDSA65())
+		if e != nil {
+			t.Fatal(e)
+		}
+		signers = append(signers, sk)
+		pubs = append(pubs, base64.StdEncoding.EncodeToString(sk.PublicKey().Bytes()))
+		m.KeyIDs = append(m.KeyIDs, KeyID(sk.PublicKey().Bytes()))
+	}
+	signed := func(m Manifest, domain string) ([]byte, []byte) {
+		body, e := json.Marshal(m)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var signatures []string
+		for _, sk := range signers {
+			raw, e := sk.Sign(nil, body, &mldsa.Options{Context: domain})
+			if e != nil {
+				t.Fatal(e)
+			}
+			signatures = append(signatures, base64.StdEncoding.EncodeToString(raw))
+		}
+		return body, []byte(strings.Join(signatures, "\n"))
+	}
+	body, sig := signed(m, SignatureContext)
+	for _, trusted := range []string{pubs[0], pubs[1], strings.Join(pubs, ",")} {
+		PublicKeys = trusted
+		if _, e := Verify(body, sig, version); e != nil {
+			t.Fatal(e)
+		}
+	}
+	reject := func(data, signature []byte) {
+		t.Helper()
+		if _, e := Verify(data, signature, version); e == nil {
+			t.Fatal("unexpectedly accepted release")
+		}
+	}
+	reject(fixture["update.json"], fixture["update.json.sig"])
+	reject(body, sig[:len(sig)-1])
+	reject(signed(m, "notifyrelay.agent.v4/policy"))
+	m.Schema = 1
+	reject(signed(m, SignatureContext))
+	m.Schema = ManifestSchema
+	m.Algorithm = "Ed25519"
+	reject(signed(m, SignatureContext))
+	PublicKeys = oldKey
+	reject(body, sig)
+}
+
+func TestUntrustedStagingRequiresNewDownload(t *testing.T) {
+	const target = "v2.1.0"
+	old := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = old })
+	buildinfo.Version = "v2.0.0"
+	t.Setenv(baseEnv, buildinfo.Version)
+	_, _ = signFixture(t, target)
+	dir := t.TempDir()
+	stage := filepath.Join(dir, "updates", "staging")
+	if err := mkdir(stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(stage, "ready.json", Progress{Stage: "ready", Target: target, Task: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir).Status()
+	if s.Stage != "failed" || s.Error == "" {
+		t.Fatalf("untrusted staged program reported as ready: %+v", s)
 	}
 }
