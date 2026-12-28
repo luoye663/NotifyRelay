@@ -11,7 +11,7 @@
 | 进程隔离或非 Compose 安装 | [同机双进程](#同机双进程docker-compose) · [Docker 命令行](#docker-命令行) · [手动二进制](#手动安装二进制linux-amd64-和-arm64) |
 | 按需扩展（可选） | [独立部署 Agent（多机/异地）](#独立部署-agent) · [原生推送端口（手机 App）](#原生推送端口) · [进阶选项](#进阶选项) |
 
-> **从旧版升级？** 请先阅读 [V3 升级与通信安全](agents.md#v3-升级与通信安全)，并保留原配置、数据卷与密钥。**内嵌节点默认关闭**，从无 Agent 的旧版升级后需在控制台启用内嵌节点或接入独立 Agent。
+> **从旧版升级？** 请先阅读 [V4 升级与通信安全](agents.md#v4-升级与通信安全)，并保留原配置、数据卷与密钥。**内嵌节点默认关闭**，从无 Agent 的旧版升级后需在控制台启用内嵌节点或接入独立 Agent。
 
 ## 快速部署（Docker Compose）
 
@@ -118,8 +118,8 @@ server {
         proxy_buffering off;
     }
 
-    # 5. Agent V3 WebSocket 长连接（仅部署远端独立 Agent 时需要）
-    location = /api/agent/v3/connect {
+    # 5. Agent V4 WebSocket 长连接（仅部署远端独立 Agent 时需要）
+    location = /api/agent/v4/connect {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
@@ -330,7 +330,7 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:8080/readyz
 
 ### 1. 在主节点准备接入
 
-1. 为面板配置 [HTTPS 反向代理](#反向代理nginx)，确保 `/api/agent/v3/connect` 支持 WebSocket 升级并透传子协议。两台机器保持时钟同步，远端须能访问面板 WSS 地址和目标通知平台。
+1. 为面板配置 [HTTPS 反向代理](#反向代理nginx)，确保 `/api/agent/v4/connect` 支持 WebSocket 升级并透传子协议。两台机器保持时钟同步，远端须能访问面板 WSS 地址和目标通知平台。
 2. 在 **节点管理** 选择[节点组](agents.md#节点组怎么用)，点击 **添加节点**，填写名称、优先级和并发容量，按需勾选 **外部投递** 或 **原生推送**（手机推送需填写手机可达地址，详见[原生推送端口](#原生推送端口)）。
 3. 保存后复制弹窗中的「异地连接」和接入码两行。接入码仅显示一次、10 分钟内有效，每台 Agent 单独发码；过期可在该节点的「管理」中重新发码。
 
@@ -346,7 +346,7 @@ umask 077 && touch .env && chmod 600 .env
 将控制台提供的两行写入 `.env`（省略 `NOTIFYRELAY_VERSION` 时默认使用 `latest`；若主节点已[固定镜像版本](#固定镜像版本可选)，请保持版本一致）：
 
 ```dotenv
-AGENT_MASTER=wss://panel.example.com/api/agent/v3/connect
+AGENT_MASTER=wss://panel.example.com/api/agent/v4/connect
 AGENT_JOIN_CODE=替换为该节点的一次性接入码
 ```
 
@@ -375,7 +375,7 @@ docker compose -f compose.agent.yaml ps
 **前台运行**（输入接入码时只粘贴等号右侧的值）：
 
 ```bash
-export AGENT_MASTER=wss://panel.example.com/api/agent/v3/connect
+export AGENT_MASTER=wss://panel.example.com/api/agent/v4/connect
 read -rsp '输入一次性接入码 ' AGENT_JOIN_CODE
 AGENT_JOIN_CODE="$AGENT_JOIN_CODE" notifyd agent --data-dir ./agent-data
 unset AGENT_JOIN_CODE
@@ -415,7 +415,7 @@ sudo journalctl -u notifyrelay-agent -n 30
 2. **验证外部投递**：创建 [Fake 测试通道](getting-started.md#2-创建并测试通道)，将「执行节点组」设为新节点所在组并点击测试（需单独验证时可让该节点独占测试组）。
 3. **验证原生推送**：开启原生推送并在 NotifyRelay 通道的「授权推送节点组」中选中该组，手机刷新目录并连接后发送测试消息。
 
-> 若未上线，检查日志错误、面板域名证书、`/api/agent/v3/connect` 代理配置、接入码有效期及数据目录权限。若在线但任务一直等待，检查通道选组、「外部投递」开关、维护状态及并发名额。
+> 若未上线，检查日志错误、面板域名证书、`/api/agent/v4/connect` 代理配置、接入码有效期及数据目录权限。若在线但任务一直等待，检查通道选组、「外部投递」开关、维护状态及并发名额。
 
 ## 原生推送端口
 
@@ -437,7 +437,7 @@ sudo journalctl -u notifyrelay-agent -n 30
 
 ### WSS 反向代理
 
-`26550` 是明文 WS 回源端口，仅允许受信任的反向代理访问（Compose 默认仅映射到宿主机回环地址 `127.0.0.1:26550`；容器间可通过私有网络连接 `notifyrelay:26550` 或 `agent:26550`）。手机公网入口必须使用 WSS，默认同时开启 WSS 内层 TLS（见 [V3 升级与通信安全](agents.md#v3-升级与通信安全)）。
+`26550` 是明文 WS 回源端口，仅允许受信任的反向代理访问（Compose 默认仅映射到宿主机回环地址 `127.0.0.1:26550`；容器间可通过私有网络连接 `notifyrelay:26550` 或 `agent:26550`）。手机公网入口必须使用 WSS，默认同时开启 WSS 内层 TLS（见 [V4 升级与通信安全](agents.md#v4-升级与通信安全)）。
 
 - **Nginx**：与面板同域名时直接使用[反向代理（Nginx）](#反向代理nginx)中的 `location = /v2/push` 段；使用独立域名时，在配置好 HTTPS 证书的 `server` 块内加入该段（超时示例按 60 秒心跳设置，调高心跳上限时需同步调大代理超时）。
 - **Caddy**（独立域名示例）：
@@ -487,7 +487,7 @@ sudo nsenter --target "$pid" --net ss -ltn 'sport = :26549 or sport = :26550'
 
 默认保留 `NOTIFYRELAY_VERSION=latest` 即可。多台机器在不同时间拉取 `latest` 可能获得不同版本；需要统一版本时在启动前执行以下设置：
 
-1. 从 [GitHub Releases](https://github.com/luoye663/NotifyRelay/releases) 选择支持 Agent V3 的版本标签（如 `v1.2.3`），下载配置时将 URL 中的 `main` 替换为该标签（远端 `compose.agent.yaml` 亦同）。
+1. 从 [GitHub Releases](https://github.com/luoye663/NotifyRelay/releases) 选择支持 Agent V4 的版本标签（如 `v1.2.3`），下载配置时将 URL 中的 `main` 替换为该标签（远端 `compose.agent.yaml` 亦同）。
 2. 在主节点及每台[独立 Agent](#独立部署-agent) 的 `.env` 中写入同一版本：
 
 ```dotenv

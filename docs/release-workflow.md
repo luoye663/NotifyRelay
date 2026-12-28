@@ -4,7 +4,7 @@
 
 ## 发布前检查
 
-首次发布前请[配置在线更新签名密钥](web-update.md#发布签名与首次配置)，包括仓库变量 `UPDATE_PUBLIC_KEYS` 和 `release` 环境密钥 `UPDATE_SIGNING_PRIVATE_KEY`。缺少配置或公私钥不匹配会阻止发布。
+首次发布前请[生成并配置独立的 ML-DSA-65 发布密钥](web-update.md#发布签名与首次配置)，包括仓库变量 `UPDATE_PUBLIC_KEYS` 和 `release` 环境密钥 `UPDATE_SIGNING_PRIVATE_KEY`。缺少配置或公私钥不匹配会阻止发布。
 
 1. 将变更合并到 `main`，确认待发布提交的最新一次 `push` CI 成功。CI 检查两种 SQLite 驱动、Go 静态分析与竞态、前端检查与构建、依赖漏洞。
 2. 确认仓库允许 Actions 写入 Release 和 GHCR。首次公开时，确认镜像包可供目标用户拉取，检查[私密漏洞报告入口](../SECURITY.md)是否可用。
@@ -34,7 +34,7 @@ gh workflow run release.yml --ref main -f version=v1.2.3 -f architecture=both
 |---|---|
 | `notifyrelay_linux_amd64.tar.gz`、`notifyrelay_linux_arm64.tar.gz` | 含 `notifyd` 及两种角色的 systemd 单元，`notifyd version` 显示目标版本、提交和 CGO 驱动 |
 | `SHA256SUMS` | 在下载目录执行 `sha256sum --check --ignore-missing SHA256SUMS` |
-| `update.json`、`update.json.sig` | 核对目标版本、提交、两种架构摘要及独立签名任务结果 |
+| `update.json`、`update.json.sig` | 确认 `schema_version` 为 2、`signature_algorithm` 为 `ML-DSA-65`，核对 `key_ids`、目标版本、提交、两种架构摘要及签名任务结果 |
 | `ghcr.io/luoye663/notifyrelay` | 检查完整版本、主次版本、主版本及 `latest` 对应的标签，确认镜像平台与所选架构一致 |
 
 发布后从 [Releases](https://github.com/luoye663/NotifyRelay/releases) 下载并校验产物，按[部署指南](deployment.md)启动，检查 `/readyz` 并测试 Fake 通道。
