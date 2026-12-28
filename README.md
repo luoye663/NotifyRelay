@@ -23,7 +23,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 ## 核心功能
 
 - **多通道推送** — 内置 [19 种通道](docs/providers.md)，包括 NotifyRelay 客户端、Server酱、PushPlus、Bark、PushDeer、ntfy、Gotify、Pushover、Telegram、钉钉、飞书、企业微信、Slack、Discord、Microsoft Teams、Google Chat、SMTP 邮件、通用 Webhook 和本地测试。
-- **[通知编排](docs/getting-started.md#可视化通知编排)** — 同一通道可多次拖入画布，按规则独立摆放或共用节点。每条连线可分别设置模板和投递方式，整组试算后再保存。
+- **[通知编排](docs/getting-started.md#可视化通知编排)** — 在可视化模式中拖入规则和通道，逐条连线设置模板和投递方式，整组试算后再保存。切到列表模式可直接编辑单条规则。
 - **路由与模板** — 按来源、级别、标签和元数据灵活分发，在控制台实时预览模板与试算路由规则。
 - **摘要聚合** — 将时间窗口内的同类告警自动合并发送，降低告警风暴干扰。
 - **可靠投递** — 支持幂等去重、定时发送、通道限流、退避重试、熔断保护与死信重放。
@@ -44,7 +44,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 | [![通道列表与健康状态](docs/img/202612_000aw.png)](docs/img/202612_000aw.png?raw=1) | [![配置 Telegram 机器人、目标会话和发送限额](docs/img/202612_000ax.png)](docs/img/202612_000ax.png?raw=1) |
 | **消息模板** | **模板编辑与预览** |
 | [![按平台管理消息模板](docs/img/202612_000ay.png)](docs/img/202612_000ay.png?raw=1) | [![编辑模板并预览渲染结果](docs/img/202612_000az.png)](docs/img/202612_000az.png?raw=1) |
-| **路由规则** | **路由草稿测试** |
+| **路由规则 · 列表模式** | **路由草稿测试** |
 | [![查看路由优先级和启用状态](docs/img/202612_000b0.png)](docs/img/202612_000b0.png?raw=1) | [![配置匹配条件与投递目标并测试路由](docs/img/202612_000b1.png)](docs/img/202612_000b1.png?raw=1) |
 | **访问令牌** | **消息记录** |
 | [![管理 API 令牌及其权限和有效期](docs/img/202612_000b2.png)](docs/img/202612_000b2.png?raw=1) | [![按条件检索消息与处理状态](docs/img/WYL8B0nlMJ.png)](docs/img/WYL8B0nlMJ.png?raw=1) |
