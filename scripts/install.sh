@@ -119,9 +119,9 @@ if [ -f "$work_dir/notifyrelay-agent.service" ]; then
     printf '%s\n' 'AGENT_MASTER=unix:///run/notifyrelay/agent.sock' 'AGENT_JOIN_CODE=' > "$CONFIG_DIR/agent.env"
   fi
   if [ -f /var/lib/notifyrelay-agent/agent.identity ]; then
-    printf '%s\n' "Agent V2 will reuse the saved identity in /var/lib/notifyrelay-agent."
+    printf '%s\n' "Agent V4 reuses V4 identities. For older agents, issue a new code in the console and update $CONFIG_DIR/agent.env. Keep push.key."
   else
-    printf '%s\n' "For first use or a V1 upgrade, issue a new Agent V2 code in the console, configure $CONFIG_DIR/agent.env, then run systemctl enable --now notifyrelay-agent."
+    printf '%s\n' "For first use or an upgrade from an earlier protocol, issue a new Agent V4 code in the console, configure $CONFIG_DIR/agent.env, then run systemctl enable --now notifyrelay-agent."
   fi
 fi
 systemctl daemon-reload

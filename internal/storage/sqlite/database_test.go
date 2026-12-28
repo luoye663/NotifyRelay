@@ -50,8 +50,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 21 {
-		t.Fatalf("migration count = %d, want 21", count)
+	if count != 22 {
+		t.Fatalf("migration count = %d, want 22", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {
@@ -491,5 +491,64 @@ func TestSQLiteConnectionSettingsAcrossPool(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// 用真实的 V3 表结构验证升级，确保废止旧身份时不影响投递配置与手机配对。
+func TestAgentV4Migration(t *testing.T) {
+	ctx := t.Context()
+	db, err := Connect(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	migrations := embeddedMigrations()
+	entries, err := migrationFiles(migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.version >= 22 {
+			break
+		}
+		data, err := fs.ReadFile(migrations, entry.filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[entry.filename] = &fstest.MapFile{Data: data}
+	}
+	if err = migrateFS(ctx, db.Write, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Write.Exec(`
+    INSERT INTO agent_identity VALUES(1,1,x'10',x'20');
+    INSERT INTO agents(id,group_id,name,config,auth_public_key,spki) VALUES('remote','default','old','{"delivery":true}',zeroblob(32),'oldpin');
+    INSERT INTO agents(id,group_id,name,config,join_hash,join_until) VALUES('pending','default','pending','{}',zeroblob(32),1234);
+    INSERT INTO agents(id,group_id,name,config,node_type,embedded_enabled,spki) VALUES('EMBEDDED000000000000000000','default','local','{}','embedded',1,'localpin');
+    INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('phone','mobile','notifyrelay',1,1,1,1);
+    INSERT INTO push_devices(id,channel_id,cipher_version,nonce,ciphertext,paired_at_ms) VALUES('phone','phone',1,x'30',x'40',100);`); err != nil {
+		t.Fatal(err)
+	}
+	if err = Migrate(ctx, db.Write); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	if err = db.Read.QueryRow(`SELECT
+        NOT EXISTS (SELECT 1 FROM agent_identity) AND
+        EXISTS (SELECT 1 FROM agents WHERE id='remote' AND group_id='default' AND auth_public_key IS NULL AND json_extract(config,'$.delivery')) AND
+        EXISTS (SELECT 1 FROM agents WHERE id='pending' AND join_hash IS NULL AND join_until IS NULL) AND
+        EXISTS (SELECT 1 FROM agents WHERE embedded_enabled AND spki='localpin') AND
+        EXISTS (SELECT 1 FROM push_devices WHERE id='phone' AND paired_at_ms=100 AND ciphertext=x'40')`).Scan(&ok); err != nil || !ok {
+		t.Fatalf("unexpected V4 migration state: %t %v", ok, err)
+	}
+	if _, err = db.Write.Exec("UPDATE agents SET auth_public_key=zeroblob(32) WHERE id='remote'"); err == nil {
+		t.Fatal("accepted old public key")
+	}
+	if _, err = db.Write.Exec("UPDATE agents SET auth_public_key=zeroblob(1952) WHERE id='remote'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Write.Exec("UPDATE agents SET auth_public_key=zeroblob(1952) WHERE id='pending'"); err == nil {
+		t.Fatal("accepted duplicate public key")
 	}
 }

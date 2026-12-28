@@ -3,7 +3,7 @@ package agent
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -90,7 +90,7 @@ type Hub struct {
 	groups                map[string]Group
 	history               map[string]*routeHistory
 	choices               *prometheus.CounterVec
-	signer                ed25519.PrivateKey
+	signer                *mldsa.PrivateKey
 	cert                  *tls.Certificate
 	keys                  *secrets.Manager
 	channels              map[string]queue.Channel
@@ -347,7 +347,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 			fallthrough
 		case "register":
 			secret := rand.Text() + rand.Text()
-			out.Code = joinCode(out.ID, h.signer.Public().(ed25519.PublicKey), secret)
+			out.Code = joinCode(out.ID, h.signer.PublicKey().Bytes(), secret)
 			out.Until = now.Add(10 * time.Minute).UnixMilli()
 			res, err = tx.ExecContext(ctx, "UPDATE agents SET auth_public_key=NULL,spki=NULL,join_hash=?,join_until=? WHERE id=?", hash(secret), out.Until, out.ID)
 		case "revoke":
@@ -413,7 +413,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 
 func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	h.mu.Lock()
-	o := Overview{AgentInner: h.agentInner, PushInner: h.pushInner, MasterFingerprint: masterFingerprint(h.signer.Public().(ed25519.PublicKey)), Groups: []Group{}, Nodes: []Status{}}
+	o := Overview{AgentInner: h.agentInner, PushInner: h.pushInner, MasterFingerprint: masterFingerprint(h.signer.PublicKey().Bytes()), Groups: []Group{}, Nodes: []Status{}}
 	h.mu.Unlock()
 	rows, err := h.db.Read.QueryContext(ctx, `WITH backlog AS (
         SELECT g.value AS group_id, count(*) AS total

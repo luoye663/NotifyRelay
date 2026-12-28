@@ -68,7 +68,7 @@ func Run(ctx context.Context, o Options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("agent identity loaded", "node", id.Node, "master_fingerprint", masterFingerprint(id.Master))
+	log.Info("agent identity loaded", "node", id.Node, "master_fingerprint", id.Master)
 	delay := time.Second
 	o.Code = ""
 	o.updates = update.New(o.Dir)
@@ -131,7 +131,7 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 	m, err := l.read(auth)
 	stop()
 	var node Node
-	if err != nil || m.Kind != pb.Envelope_WELCOME || json.Unmarshal(m.Data, &node) != nil || !node.valid() || node.ID != identity.Node {
+	if err != nil || m.Kind != pb.Envelope_WELCOME || m.Version != l.masterVersion || !m.SelfUpdate || json.Unmarshal(m.Data, &node) != nil || !node.valid() || node.ID != identity.Node {
 		return false, errors.New("registration or authentication failed")
 	}
 	configure := func(m *pb.Envelope) *pb.Envelope {
@@ -151,9 +151,9 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 		return ack
 	}
 	ack := configure(m)
-	master, supported := m.Version, m.SelfUpdate
+	master := l.masterVersion
 	if update.InTrial() {
-		if !supported || ack.Error != "" || master != buildinfo.Version {
+		if ack.Error != "" || master != buildinfo.Version {
 			return false, ErrInput
 		}
 		if err = update.Commit(o.Dir); err != nil {
@@ -161,26 +161,25 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 		}
 		o.updates.Committed()
 	}
-	if supported {
-		state := l.signedUpdate(identity.Key, pb.Envelope_CONFIG_ACK, o.updates.Status())
-		ack.SelfUpdate, ack.Data, ack.Signature = true, state.Data, state.Signature
+	state, err := l.signedUpdate(identity.Key, pb.Envelope_CONFIG_ACK, o.updates.Status())
+	if err != nil {
+		return false, err
 	}
+	ack.SelfUpdate, ack.Data, ack.Signature = true, state.Data, state.Signature
 	if err = l.write(ack); err != nil {
 		return true, err
 	}
 	l.start()
 	var seq uint64
-	if supported {
-		status := o.updates.Status()
-		statePlatform, stateBase, stateDisabled := status.Platform, status.Base, status.Disabled
-		o.updates.OnProgress(func(p update.Progress) {
-			s := update.Status{Current: buildinfo.Version, Progress: p, Platform: statePlatform, Base: stateBase, Disabled: stateDisabled}
-			l.send(l.signedUpdate(identity.Key, pb.Envelope_UPDATE_STATUS, s))
-		})
-		defer o.updates.OnProgress(nil)
-		// 认证期间后台下载仍在推进，订阅后补发一次快照以免漏掉就绪事件。
-		l.send(l.signedUpdate(identity.Key, pb.Envelope_UPDATE_STATUS, o.updates.Status()))
-	}
+	status := o.updates.Status()
+	statePlatform, stateBase, stateDisabled := status.Platform, status.Base, status.Disabled
+	o.updates.OnProgress(func(p update.Progress) {
+		s := update.Status{Current: buildinfo.Version, Progress: p, Platform: statePlatform, Base: stateBase, Disabled: stateDisabled}
+		l.sendStatus(identity.Key, s)
+	})
+	defer o.updates.OnProgress(nil)
+	// 认证期间后台下载仍在推进，订阅后补发一次快照以免漏掉就绪事件。
+	l.sendStatus(identity.Key, o.updates.Status())
 	log.Info("agent connected", "node", node.ID, "delivery", node.Delivery, "push", node.Push && m.PushEnabled && ack.Error == "")
 	var wg sync.WaitGroup
 	defer func() { l.cancel(); wg.Wait() }()
@@ -194,9 +193,6 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 		}
 		switch m.Kind {
 		case pb.Envelope_UPDATE_COMMAND:
-			if !supported {
-				return true, ErrInput
-			}
 			if err = l.applyUpdate(identity, m, &seq, master, active, o.updates); err != nil {
 				return true, err
 			}

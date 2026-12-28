@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -19,18 +19,33 @@ type command struct {
 }
 
 // 绑定已签名的认证挑战，避免关闭内层 TLS 时中间代理伪造控制指令或跨会话重放。
-func (l *link) signedUpdate(key ed25519.PrivateKey, kind pb.Envelope_Kind, value any) *pb.Envelope {
-	data, _ := json.Marshal(value)
-	return &pb.Envelope{Kind: kind, Data: data, Signature: ed25519.Sign(key, l.updateProof(kind, data))}
+func (l *link) signedUpdate(key *mldsa.PrivateKey, kind pb.Envelope_Kind, value any) (*pb.Envelope, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := key.Sign(nil, l.updateProof(data), &mldsa.Options{Context: protocol + "/update/" + kind.String()})
+	if err != nil {
+		return nil, err
+	}
+	return &pb.Envelope{Kind: kind, Data: data, Signature: sig}, nil
 }
 
-func (l *link) updateProof(kind pb.Envelope_Kind, data []byte) []byte {
-	b := append([]byte(protocol+"/update/"+kind.String()+"\x00"), l.challenge...)
-	return append(b, data...)
+func (l *link) updateProof(data []byte) []byte {
+	b := make([]byte, 0, len(l.challenge)+len(data))
+	return append(append(b, l.challenge...), data...)
 }
 
-func (l *link) verifyUpdate(key ed25519.PublicKey, m *pb.Envelope, v any) bool {
-	return len(m.Data) <= 32<<10 && len(key) == ed25519.PublicKeySize && ed25519.Verify(key, l.updateProof(m.Kind, m.Data), m.Signature) && json.Unmarshal(m.Data, v) == nil
+func (l *link) verifyUpdate(m *pb.Envelope, v any) bool {
+	return len(m.Data) <= 32<<10 && l.remoteKey != nil &&
+		mldsa.Verify(l.remoteKey, l.updateProof(m.Data), m.Signature, &mldsa.Options{Context: protocol + "/update/" + m.Kind.String()}) == nil && json.Unmarshal(m.Data, v) == nil
+}
+
+func (l *link) sendStatus(key *mldsa.PrivateKey, s update.Status) {
+	state, err := l.signedUpdate(key, pb.Envelope_UPDATE_STATUS, s)
+	if err != nil || !l.send(state) {
+		l.cancel()
+	}
 }
 
 func (h *Hub) SetUpdateReporter(report func(string, update.Progress)) { h.reportUpdate = report }
@@ -69,7 +84,7 @@ func (h *Hub) UpdateStatus(id string) (update.Status, error) {
 
 func (h *Hub) receiveUpdate(p *peer, m *pb.Envelope) bool {
 	var s update.Status
-	if !p.verifyUpdate(p.updateKey, m, &s) || s.Current != p.version {
+	if !p.verifyUpdate(m, &s) || s.Current != p.version {
 		return false
 	}
 	h.mu.Lock()
@@ -135,7 +150,12 @@ func (h *Hub) Update(id, action, target, task string) error {
 
 func (h *Hub) sendUpdate(p *peer, c command) error {
 	c.Expires = time.Now().Add(time.Minute).Unix()
-	if !p.send(p.signedUpdate(h.signer, pb.Envelope_UPDATE_COMMAND, c)) {
+	frame, err := p.signedUpdate(h.signer, pb.Envelope_UPDATE_COMMAND, c)
+	if err != nil {
+		p.cancel()
+		return err
+	}
+	if !p.send(frame) {
 		return errors.New("节点连接已断开")
 	}
 	return nil
@@ -180,7 +200,7 @@ func (h *Hub) drainUpdate(p *peer, c command) {
 
 func (l *link) applyUpdate(id identity, m *pb.Envelope, seq *uint64, master string, active map[string]int64, manager *update.Manager) error {
 	var c command
-	if !l.verifyUpdate(id.Master, m, &c) || c.Node != id.Node || c.Sequence <= *seq || c.Expires < time.Now().Unix() || c.Action != "cancel" && c.Target != master {
+	if !l.verifyUpdate(m, &c) || c.Node != id.Node || c.Sequence <= *seq || c.Expires < time.Now().Unix() || c.Action != "cancel" && c.Target != master {
 		return ErrInput
 	}
 	*seq = c.Sequence
@@ -198,7 +218,7 @@ func (l *link) applyUpdate(id identity, m *pb.Envelope, seq *uint64, master stri
 	if err != nil {
 		s := manager.Status()
 		s.Error = err.Error()
-		l.send(l.signedUpdate(id.Key, pb.Envelope_UPDATE_STATUS, s))
+		l.sendStatus(id.Key, s)
 	} else if c.Action == "restart" {
 		return update.ErrRestart
 	}

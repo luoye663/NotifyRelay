@@ -20,7 +20,7 @@ paths:
                     properties:
                       agent_wss_inner_tls: { type: boolean }
                       push_wss_inner_tls: { type: boolean }
-                      master_fingerprint: { type: string }
+                      master_fingerprint: { type: string, description: SHA-256 of the raw ML-DSA-65 public key in unpadded Base64URL }
                       groups: { type: array, items: { $ref: "#/components/schemas/AgentGroup" } }
                       nodes: { type: array, items: { $ref: "#/components/schemas/AgentStatus" } }
     post:
@@ -52,7 +52,7 @@ paths:
                     type: object
                     properties:
                       id: { type: string }
-                      code: { type: string }
+                      code: { type: string, description: V4 single-use code with node ID and pinned master key fingerprint }
                       expires_at: { type: integer, format: int64, description: Unix milliseconds }
         "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/agents/performance:
@@ -89,13 +89,13 @@ paths:
                             rtt_ms: { type: [integer, "null"] }
                             estimated_ms: { type: [number, "null"] }
         "422": { $ref: "#/components/responses/Error" }
-  /api/agent/v3/connect:
+  /api/agent/v4/connect:
     get:
       operationId: connectAgent
-      description: WebSocket upgrade using notifyrelay.agent.v3 and binary Protobuf envelopes
+      description: WebSocket upgrade using notifyrelay.agent.v4 and binary Protobuf envelopes
       security: []
       responses:
-        "101": { description: Exchange HELLO and signed POLICY, establish negotiated TLS, then authenticate using AUTH and WELCOME }
+        "101": { description: Exchange HELLO and ML-DSA-65 signed POLICY and AUTH. Inner TLS 1.3 uses X25519MLKEM768 when enabled. Authentication frames are limited to 8 KiB. }
         "401": { description: Invalid handshake headers }
   /api/device/v1/nodes:
     get:

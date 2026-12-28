@@ -19,7 +19,6 @@ import (
 )
 
 type peer struct {
-	updateKey      []byte
 	updates        *update.Status
 	drainingUpdate bool
 	sequence       uint64
@@ -97,6 +96,10 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 				return
 			}
 			h.mu.Lock()
+			if p.updates == nil {
+				h.mu.Unlock()
+				return
+			}
 			if m.Generation != p.generation || m.InnerTls != p.phoneInner {
 				h.mu.Unlock()
 				continue

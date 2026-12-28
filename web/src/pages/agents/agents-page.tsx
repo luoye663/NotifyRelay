@@ -432,6 +432,11 @@ export function AgentsPage() {
                                     ? "离线"
                                     : "待接入"}
                           </span>
+                          {n.node_type !== "embedded" && !n.registered && (
+                            <p className="text-xs text-muted-foreground">
+                              旧版节点请升级并重新发码
+                            </p>
+                          )}
                           {n.online && n.transport && (
                             <p className="text-xs text-muted-foreground">
                               {n.transport === "embedded"
@@ -445,7 +450,7 @@ export function AgentsPage() {
                           )}
                           {n.online && n.batching && (
                             <p className="text-xs text-muted-foreground">
-                              V3 批量 ·{" "}
+                              V4 批量 ·{" "}
                               {n.batch_frames
                                 ? `平均 ${n.average_batch_size?.toFixed(1)} 条`
                                 : "暂无批次"}
@@ -773,7 +778,7 @@ export function AgentsPage() {
                   <p className="text-xs wrap-anywhere text-muted-foreground">
                     ID · {node.id}
                     <br />
-                    主节点签名公钥指纹 · {data.master_fingerprint || "—"}
+                    主节点 ML-DSA-65 公钥指纹 · {data.master_fingerprint || "—"}
                     <br />
                     推送公钥指纹 ·{" "}
                     {data.nodes.find((n) => n.id === node.id)
@@ -822,7 +827,7 @@ export function AgentsPage() {
             <DialogTitle>接入 Agent</DialogTitle>
             <DialogDescription>
               将接入码填入 Agent
-              的环境配置。接入码包含主节点公钥，请通过可信渠道传递。接入成功后移除接入码，保留节点数据目录。
+              的环境配置。接入码包含主节点公钥指纹，请通过可信渠道传递。接入成功后移除接入码，保留节点数据目录。
             </DialogDescription>
           </DialogHeader>
           {join && (
@@ -836,7 +841,7 @@ export function AgentsPage() {
               </code>
               <p className="text-xs text-muted-foreground">异地连接</p>
               <code className="text-xs wrap-anywhere select-all">
-                AGENT_MASTER=wss://{window.location.host}/api/agent/v3/connect
+                AGENT_MASTER=wss://{window.location.host}/api/agent/v4/connect
               </code>
               <p className="text-xs text-muted-foreground">同机连接</p>
               <code className="text-xs wrap-anywhere select-all">

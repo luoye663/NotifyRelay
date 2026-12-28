@@ -119,8 +119,8 @@ type batchMetrics struct {
 
 func newBatchMetrics(registry *prometheus.Registry) *batchMetrics {
 	m := &batchMetrics{
-		frames: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_agent_batch_frames_total", Help: "V3 batch frames sent or received by the hub."}, []string{"kind"}),
-		sizes:  prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_agent_batch_size", Help: "Entries per V3 batch frame.", Buckets: []float64{2, 4, 8, 16, 32}}, []string{"kind"}),
+		frames: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_agent_batch_frames_total", Help: "V4 batch frames sent or received by the hub."}, []string{"kind"}),
+		sizes:  prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_agent_batch_size", Help: "Entries per V4 batch frame.", Buckets: []float64{2, 4, 8, 16, 32}}, []string{"kind"}),
 	}
 	if registry != nil {
 		registry.MustRegister(m.frames, m.sizes)
