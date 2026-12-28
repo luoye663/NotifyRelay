@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"sort"
+	"sync"
 	"sync/atomic"
 )
 
@@ -16,6 +17,7 @@ type Loader interface {
 }
 
 type Registry struct {
+	mu       sync.Mutex
 	loader   Loader
 	snapshot atomic.Pointer[RoutingSnapshot]
 }
@@ -27,18 +29,29 @@ func NewRegistry(loader Loader) *Registry {
 }
 
 func (r *Registry) Reload(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	rules, err := r.loader.LoadEnabled(ctx)
 	if err != nil {
 		return err
 	}
+	compiled, err := CompileEnabled(rules)
+	if err != nil {
+		return err
+	}
+	r.publish(compiled)
+	return nil
+}
+
+func CompileEnabled(rules []Rule) ([]CompiledRule, error) {
 	if len(rules) > MaxEnabledRules {
-		return invalid("enabled rule limit")
+		return nil, invalid("enabled rule limit")
 	}
 	compiled := make([]CompiledRule, 0, len(rules))
 	for _, rule := range rules {
 		item, err := Compile(rule)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		compiled = append(compiled, item)
 	}
@@ -48,9 +61,12 @@ func (r *Registry) Reload(ctx context.Context) error {
 		}
 		return compiled[i].Priority < compiled[j].Priority
 	})
+	return compiled, nil
+}
+
+func (r *Registry) publish(compiled []CompiledRule) {
 	previous := r.snapshot.Load()
 	r.snapshot.Store(&RoutingSnapshot{Revision: previous.Revision + 1, Rules: compiled})
-	return nil
 }
 
 func (r *Registry) Snapshot() *RoutingSnapshot { return r.snapshot.Load() }

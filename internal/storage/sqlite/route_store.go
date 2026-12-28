@@ -20,7 +20,7 @@ func (s RouteStore) LoadEnabled(ctx context.Context) ([]routing.Rule, error) {
 	return s.load(ctx, true)
 }
 func (s RouteStore) Get(ctx context.Context, id string) (routing.Rule, error) {
-	items, err := s.loadWhere(ctx, `WHERE r.id=?`, id)
+	items, err := loadRoutes(ctx, s.DB.Read, `WHERE r.id=?`, id)
 	if err != nil {
 		return routing.Rule{}, err
 	}
@@ -31,12 +31,17 @@ func (s RouteStore) Get(ctx context.Context, id string) (routing.Rule, error) {
 }
 func (s RouteStore) load(ctx context.Context, enabled bool) ([]routing.Rule, error) {
 	if enabled {
-		return s.loadWhere(ctx, `WHERE r.enabled=1`)
+		return loadRoutes(ctx, s.DB.Read, `WHERE r.enabled=1`)
 	}
-	return s.loadWhere(ctx, ``)
+	return loadRoutes(ctx, s.DB.Read, ``)
 }
-func (s RouteStore) loadWhere(ctx context.Context, where string, args ...any) ([]routing.Rule, error) {
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT r.id,r.name,r.priority,r.enabled,r.stop_on_match,r.match_json,r.created_at_ms,r.updated_at_ms,t.id,t.channel_id,t.template_id,t.enabled,t.delivery_mode,t.delivery_priority,t.aggregate_window_ms,coalesce(t.aggregate_key_template,''),t.aggregate_max_items,t.aggregate_overflow,t.max_attempts_override,t.created_at_ms,t.updated_at_ms,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.variable_definitions_json,mt.version,mt.enabled,mt.archived_at_ms FROM routing_rules r LEFT JOIN routing_rule_targets t ON t.rule_id=r.id LEFT JOIN channels c ON c.id=t.channel_id LEFT JOIN message_templates mt ON mt.id=t.template_id `+where+` ORDER BY r.priority,r.created_at_ms,r.id,t.created_at_ms,t.id`, args...)
+
+type routeReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func loadRoutes(ctx context.Context, db routeReader, where string, args ...any) ([]routing.Rule, error) {
+	rows, err := db.QueryContext(ctx, `SELECT r.id,r.name,r.priority,r.enabled,r.stop_on_match,r.match_json,r.created_at_ms,r.updated_at_ms,t.id,t.channel_id,t.template_id,t.enabled,t.delivery_mode,t.delivery_priority,t.aggregate_window_ms,coalesce(t.aggregate_key_template,''),t.aggregate_max_items,t.aggregate_overflow,t.max_attempts_override,t.created_at_ms,t.updated_at_ms,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.variable_definitions_json,mt.version,mt.enabled,mt.archived_at_ms FROM routing_rules r LEFT JOIN routing_rule_targets t ON t.rule_id=r.id LEFT JOIN channels c ON c.id=t.channel_id LEFT JOIN message_templates mt ON mt.id=t.template_id `+where+` ORDER BY r.priority,r.created_at_ms,r.id,t.created_at_ms,t.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +77,8 @@ func (s RouteStore) loadWhere(ctx context.Context, where string, args ...any) ([
 				target.MaxAttemptsOverride = &value
 			}
 			target.Template = routing.TemplateSnapshot{ID: templateID.String, ProviderType: templateProvider.String, Version: int(templateVersion.Int64), Enabled: templateEnabled.Int64 == 1, Archived: templateArchived.Valid, Draft: templates.Draft{Format: format.String, SubjectTemplate: subject.String, TitleTemplate: title.String, BodyTemplate: body.String, ExtraTemplateFields: map[string]string{}}}
-			target.Enabled = target.Enabled && target.Channel.Enabled && target.Template.Enabled && !target.Template.Archived && !target.Channel.Archived
+			// 保留目标自身的开关，通道暂时停用时保存草稿不会永久关闭该目标。
+			target.UnavailableReason = unavailableReason(target)
 			if extra.Valid && extra.String != "" {
 				if err := json.Unmarshal([]byte(extra.String), &target.Template.Draft.ExtraTemplateFields); err != nil {
 					return nil, err
@@ -105,36 +111,7 @@ func (s RouteStore) Update(ctx context.Context, rule routing.Rule, audit routing
 		if err := validateRouteDependencies(ctx, tx, rule); err != nil {
 			return err
 		}
-		match, _ := json.Marshal(rule.Match)
-		result, err := tx.ExecContext(ctx, `UPDATE routing_rules SET name=?,priority=?,enabled=?,stop_on_match=?,match_json=?,updated_at_ms=? WHERE id=?`, rule.Name, rule.Priority, boolInt(rule.Enabled), boolInt(rule.StopOnMatch), string(match), millis(rule.UpdatedAt), rule.ID)
-		if err != nil {
-			return err
-		}
-		affected, _ := result.RowsAffected()
-		if affected == 0 {
-			return routing.ErrNotFound
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE routing_rule_targets SET enabled=0,updated_at_ms=? WHERE rule_id=?`, millis(rule.UpdatedAt), rule.ID); err != nil {
-			return err
-		}
-		for _, target := range rule.Targets {
-			var owner string
-			ownerErr := tx.QueryRowContext(ctx, `SELECT rule_id FROM routing_rule_targets WHERE id=?`, target.ID).Scan(&owner)
-			if ownerErr == nil && owner != rule.ID {
-				return routing.ErrInvalid
-			}
-			if ownerErr != nil && !errors.Is(ownerErr, sql.ErrNoRows) {
-				return ownerErr
-			}
-			if ownerErr == nil {
-				if err = updateTarget(ctx, tx, target); err != nil {
-					return err
-				}
-			} else if err = insertTarget(ctx, tx, target); err != nil {
-				return err
-			}
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM routing_rule_targets WHERE rule_id=? AND enabled=0 AND id NOT IN (`+targetPlaceholders(rule.Targets)+`) AND NOT EXISTS (SELECT 1 FROM digest_buckets b WHERE b.route_target_id=routing_rule_targets.id)`, targetArgs(rule.ID, rule.Targets)...); err != nil {
+		if err := updateRoute(ctx, tx, rule); err != nil {
 			return err
 		}
 		return insertRouteAudit(ctx, tx, audit)
@@ -142,20 +119,8 @@ func (s RouteStore) Update(ctx context.Context, rule routing.Rule, audit routing
 }
 func (s RouteStore) Delete(ctx context.Context, id string, audit routing.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		var references int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM digest_buckets b JOIN routing_rule_targets t ON t.id=b.route_target_id WHERE t.rule_id=?`, id).Scan(&references); err != nil {
+		if err := deleteRoute(ctx, tx, id); err != nil {
 			return err
-		}
-		if references > 0 {
-			return routing.ErrInUse
-		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM routing_rules WHERE id=?`, id)
-		if err != nil {
-			return err
-		}
-		n, _ := result.RowsAffected()
-		if n == 0 {
-			return routing.ErrNotFound
 		}
 		return insertRouteAudit(ctx, tx, audit)
 	})
@@ -268,4 +233,59 @@ func nullableInt(value *int) any {
 		return nil
 	}
 	return *value
+}
+
+func updateRoute(ctx context.Context, tx *sql.Tx, rule routing.Rule) error {
+	match, _ := json.Marshal(rule.Match)
+	result, err := tx.ExecContext(ctx, `UPDATE routing_rules SET name=?,priority=?,enabled=?,stop_on_match=?,match_json=?,updated_at_ms=? WHERE id=?`, rule.Name, rule.Priority, boolInt(rule.Enabled), boolInt(rule.StopOnMatch), string(match), millis(rule.UpdatedAt), rule.ID)
+	if err != nil {
+		return err
+	}
+	affected, _ := result.RowsAffected()
+	if affected == 0 {
+		return routing.ErrNotFound
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE routing_rule_targets SET enabled=0,updated_at_ms=? WHERE rule_id=?`, millis(rule.UpdatedAt), rule.ID); err != nil {
+		return err
+	}
+	for _, target := range rule.Targets {
+		var owner string
+		ownerErr := tx.QueryRowContext(ctx, `SELECT rule_id FROM routing_rule_targets WHERE id=?`, target.ID).Scan(&owner)
+		if ownerErr == nil && owner != rule.ID {
+			return routing.ErrInvalid
+		}
+		if ownerErr != nil && !errors.Is(ownerErr, sql.ErrNoRows) {
+			return ownerErr
+		}
+		if ownerErr == nil {
+			if err = updateTarget(ctx, tx, target); err != nil {
+				return err
+			}
+		} else if err = insertTarget(ctx, tx, target); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM routing_rule_targets WHERE rule_id=? AND enabled=0 AND id NOT IN (`+targetPlaceholders(rule.Targets)+`) AND NOT EXISTS (SELECT 1 FROM digest_buckets b WHERE b.route_target_id=routing_rule_targets.id)`, targetArgs(rule.ID, rule.Targets)...); err != nil {
+		return err
+	}
+	return nil
+}
+
+func deleteRoute(ctx context.Context, tx *sql.Tx, id string) error {
+	var references int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM digest_buckets b JOIN routing_rule_targets t ON t.id=b.route_target_id WHERE t.rule_id=?`, id).Scan(&references); err != nil {
+		return err
+	}
+	if references > 0 {
+		return routing.ErrInUse
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM routing_rules WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := result.RowsAffected()
+	if n == 0 {
+		return routing.ErrNotFound
+	}
+	return nil
 }

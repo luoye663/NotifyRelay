@@ -15,7 +15,7 @@ func (h *Handler) listRoutes(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, map[string]any{"items": items, "revision": h.routes.Revision()})
+	response.JSON(w, r, http.StatusOK, map[string]any{"items": items, "revision": h.routes.Revision(), "version": routing.SetVersion(items)})
 }
 func (h *Handler) getRoute(w http.ResponseWriter, r *http.Request) {
 	item, err := h.routes.Get(r.Context(), chi.URLParam(r, "id"))
@@ -103,12 +103,47 @@ func (h *Handler) previewRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	response.JSON(w, r, http.StatusOK, result)
 }
+func (h *Handler) previewRouteSet(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		routing.Set
+		Message *routing.Message `json:"message"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	if request.Message == nil {
+		routeError(w, r, routing.ErrInvalid)
+		return
+	}
+	result, err := h.routes.PreviewSet(r.Context(), request.Set, *request.Message)
+	if err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+func (h *Handler) applyRouteSet(w http.ResponseWriter, r *http.Request) {
+	var set routing.Set
+	if !decode(w, r, &set) {
+		return
+	}
+	items, err := h.routes.ApplySet(r.Context(), set, h.routeActor(r))
+	if err != nil {
+		routeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, routing.Set{Items: items, Version: routing.SetVersion(items)})
+}
 func (h *Handler) routeActor(r *http.Request) routing.Actor {
 	session := currentSession(r)
 	client := h.client(r)
 	return routing.Actor{ID: session.UserID, RequestID: client.RequestID, IPAddress: client.IPAddress}
 }
 func routeError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, routing.ErrSetConflict) {
+		apiError(w, r, http.StatusConflict, "ROUTE_VERSION_CONFLICT", "路由配置已有变更，请重新加载后再编辑")
+		return
+	}
 	if errors.Is(err, routing.ErrNotFound) {
 		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "路由不存在")
 		return

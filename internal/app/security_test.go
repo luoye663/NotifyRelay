@@ -29,7 +29,7 @@ func TestAllAdminMutationsRequireSessionOriginAndCSRF(t *testing.T) {
 		{http.MethodPost, "/api-tokens"}, {http.MethodPut, "/api-tokens/id"}, {http.MethodPost, "/api-tokens/id/rotate"}, {http.MethodPost, "/api-tokens/id/revoke"}, {http.MethodDelete, "/api-tokens/id"},
 		{http.MethodPost, "/channels"}, {http.MethodPut, "/channels/id"}, {http.MethodPost, "/channels/id/enable"}, {http.MethodPost, "/channels/id/disable"}, {http.MethodPost, "/channels/id/archive"}, {http.MethodPost, "/channels/id/clone"}, {http.MethodPost, "/channels/id/test"},
 		{http.MethodPost, "/templates"}, {http.MethodPut, "/templates/id"}, {http.MethodPost, "/templates/id/clone"}, {http.MethodPost, "/templates/id/archive"}, {http.MethodPost, "/templates/preview"},
-		{http.MethodPost, "/routes"}, {http.MethodPut, "/routes/id"}, {http.MethodDelete, "/routes/id"}, {http.MethodPost, "/routes/reorder"}, {http.MethodPost, "/routes/test-match"},
+		{http.MethodPost, "/routes"}, {http.MethodPut, "/routes/id"}, {http.MethodDelete, "/routes/id"}, {http.MethodPost, "/routes/reorder"}, {http.MethodPost, "/routes/test-match"}, {http.MethodPost, "/routes/preview-set"}, {http.MethodPost, "/routes/apply"},
 		{http.MethodPost, "/deliveries/id/retry-now"}, {http.MethodPost, "/deliveries/id/replay"}, {http.MethodPost, "/deliveries/id/cancel"}, {http.MethodPost, "/dead-letters/replay-batch"}, {http.MethodPost, "/dead-letters/cancel-batch"},
 		{http.MethodPost, "/digest-buckets/id/close"}, {http.MethodPost, "/digest-buckets/id/retry"}, {http.MethodPost, "/messages/id/cancel"}, {http.MethodPut, "/settings"},
 		{http.MethodPost, "/maintenance/checkpoint"}, {http.MethodPost, "/maintenance/integrity-check"}, {http.MethodPost, "/backups"},

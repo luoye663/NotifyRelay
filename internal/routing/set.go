@@ -1,0 +1,211 @@
+package routing
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+var ErrSetConflict = errors.New("routing configuration changed")
+
+type Set struct {
+	Version    string   `json:"version"`
+	Items      []Rule   `json:"items"`
+	DeletedIDs []string `json:"deleted_ids,omitempty"`
+}
+
+// 版本由同一份查询结果计算。进程重启会重置内存 revision，不能用它保护整组覆盖。
+func SetVersion(items []Rule) string {
+	raw, _ := json.Marshal(items)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+type RuleTrace struct {
+	Status     string        `json:"status"`
+	Conditions []MatchDetail `json:"conditions,omitempty"`
+	Targets    []TargetTrace `json:"targets,omitempty"`
+	Stop       bool          `json:"stop,omitempty"`
+	StoppedBy  int           `json:"stopped_by,omitempty"`
+}
+type TargetTrace struct {
+	Status    string `json:"status"`
+	FirstRule int    `json:"first_rule,omitempty"`
+}
+type SetTrace struct {
+	Rules   []RuleTrace `json:"rules"`
+	Targets []Target    `json:"targets"`
+}
+type Comparison struct {
+	Current SetTrace `json:"current"`
+	Draft   SetTrace `json:"draft"`
+}
+
+type SetResult struct {
+	Current, Draft []Rule
+	Compiled       []CompiledRule
+}
+type PrepareSet func([]Rule, Set) error
+
+func (s *Service) prepareSet(current []Rule, set Set) error {
+	if set.Items == nil {
+		return invalid("missing items")
+	}
+	remaining := make(map[string]Rule, len(current))
+	for _, rule := range current {
+		remaining[rule.ID] = rule
+	}
+	for _, id := range set.DeletedIDs {
+		if _, ok := remaining[id]; !ok {
+			return invalid("deleted rule")
+		}
+		delete(remaining, id)
+	}
+	now := s.clock.Now().Truncate(time.Millisecond)
+	enabled := 0
+	for i := range set.Items {
+		r := &set.Items[i]
+		old, exists := remaining[r.ID]
+		if r.ID == "" {
+			id, err := s.ids.New()
+			if err != nil {
+				return err
+			}
+			r.ID, r.CreatedAt = id, now
+		} else {
+			if !exists {
+				return invalid("unknown or duplicate rule")
+			}
+			delete(remaining, r.ID)
+			r.CreatedAt = old.CreatedAt
+		}
+		r.Name, r.UpdatedAt = strings.TrimSpace(r.Name), now
+		if r.Enabled {
+			enabled++
+		}
+		// 画布顺序就是匹配顺序。相同优先级沿用存量规则的创建顺序。
+		if i > 0 && !inOrder(set.Items[i-1], *r) {
+			return invalid("rule order")
+		}
+		owned := map[string]Target{}
+		for _, t := range old.Targets {
+			owned[t.ID] = t
+		}
+		for j := range r.Targets {
+			t := &r.Targets[j]
+			t.UnavailableReason = ""
+			applyTargetDefaults(t)
+			if t.ID != "" {
+				if _, ok := owned[t.ID]; !ok {
+					return invalid("unknown or duplicate target")
+				}
+				delete(owned, t.ID)
+			}
+		}
+		resetChangedTargetIDs(old.Targets, r.Targets)
+		if err := s.prepareTargets(r, now); err != nil {
+			return err
+		}
+		if _, err := Compile(*r); err != nil {
+			return fmt.Errorf("rule %d: %w", i+1, err)
+		}
+	}
+	// 要求显式删除，防止筛选、分页或客户端漏传导致整组误删。
+	if len(remaining) != 0 || enabled > MaxEnabledRules {
+		return invalid("incomplete or oversized rule set")
+	}
+	return nil
+}
+
+func inOrder(a, b Rule) bool {
+	if a.Priority != b.Priority {
+		return a.Priority < b.Priority
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.ID < b.ID
+}
+
+func traceSet(items []Rule, message Message) (SetTrace, error) {
+	// 改动目标可能生成新 ID。按数据库的创建时间和 ID 排序后去重，再把解释映射回画布顺序。
+	positions := make(map[string]int)
+	compiled := make([]CompiledRule, len(items))
+	for i, r := range items {
+		if !r.Enabled {
+			continue
+		}
+		for j, t := range r.Targets {
+			positions[t.ID] = j
+		}
+		r.Targets = slices.Clone(r.Targets)
+		slices.SortStableFunc(r.Targets, func(a, b Target) int {
+			if n := a.CreatedAt.Compare(b.CreatedAt); n != 0 {
+				return n
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		c, err := Compile(r)
+		if err != nil {
+			return SetTrace{}, err
+		}
+		compiled[i] = c
+	}
+	trace := make([]RuleTrace, len(items))
+	result := evaluate(compiled, message, trace)
+	for i, step := range trace {
+		if len(step.Targets) < 2 {
+			continue
+		}
+		mapped := make([]TargetTrace, len(step.Targets))
+		for j, t := range compiled[i].Targets {
+			mapped[positions[t.ID]] = step.Targets[j]
+		}
+		trace[i].Targets = mapped
+	}
+	return SetTrace{Rules: trace, Targets: result.Targets}, nil
+}
+
+func (set Set) clone() Set {
+	set.Items = slices.Clone(set.Items)
+	for i := range set.Items {
+		set.Items[i].Targets = slices.Clone(set.Items[i].Targets)
+	}
+	return set
+}
+
+func (s *Service) PreviewSet(ctx context.Context, set Set, message Message) (Comparison, error) {
+	result, err := s.store.RouteSet(ctx, set.clone(), nil, s.prepareSet)
+	if err != nil {
+		return Comparison{}, err
+	}
+	current, err := traceSet(result.Current, message)
+	if err != nil {
+		return Comparison{}, err
+	}
+	draft, err := traceSet(result.Draft, message)
+	return Comparison{Current: current, Draft: draft}, err
+}
+
+func (s *Service) ApplySet(ctx context.Context, set Set, actor Actor) ([]Rule, error) {
+	audit, err := s.audit(actor, "route.apply", "set", s.clock.Now())
+	if err != nil {
+		return nil, err
+	}
+	audit.Summary = map[string]any{"rules": len(set.Items), "deleted": len(set.DeletedIDs)}
+	// 与通道、模板变更触发的 Reload 串行，避免较旧快照在提交后覆盖新配置。
+	s.registry.mu.Lock()
+	defer s.registry.mu.Unlock()
+	result, err := s.store.RouteSet(ctx, set.clone(), &audit, s.prepareSet)
+	if err != nil {
+		return nil, err
+	}
+	s.registry.publish(result.Compiled)
+	return result.Draft, nil
+}

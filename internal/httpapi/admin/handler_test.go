@@ -821,3 +821,36 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 	saved["push_transport_mode"] = "auto"
 	settings(saved, 422)
 }
+
+func TestRouteSetAdminRoundTrip(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	const remote = "127.0.0.1:1234"
+	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, remote, nil)
+	var body struct {
+		Data struct {
+			CSRF    string `json:"csrf_token"`
+			Version string `json:"version"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(setup.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": body.Data.CSRF}
+	list := request(handler, http.MethodGet, "/routes", "", remote, headers)
+	if err := json.Unmarshal(list.Body.Bytes(), &body); err != nil || body.Data.Version == "" {
+		t.Fatalf("no version: %s", list.Body)
+	}
+	set := fmt.Sprintf(`{"version":%q,"items":[{"name":"draft","priority":10,"enabled":true,"match":{},"targets":[]}]}`, body.Data.Version)
+	preview := request(handler, http.MethodPost, "/routes/preview-set", strings.TrimSuffix(set, "}")+`,"message":{"level":"info"}}`, remote, headers)
+	if preview.Code != 200 || !strings.Contains(preview.Body.String(), `"status":"matched"`) {
+		t.Fatalf("preview: %s", preview.Body)
+	}
+	apply := request(handler, http.MethodPost, "/routes/apply", set, remote, headers)
+	if apply.Code != 200 || !strings.Contains(apply.Body.String(), `"name":"draft"`) {
+		t.Fatalf("apply: %s", apply.Body)
+	}
+	stale := request(handler, http.MethodPost, "/routes/apply", set, remote, headers)
+	if stale.Code != 409 || !strings.Contains(stale.Body.String(), "ROUTE_VERSION_CONFLICT") {
+		t.Fatalf("conflict: %s", stale.Body)
+	}
+}

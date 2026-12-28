@@ -74,6 +74,7 @@ type Target struct {
 	AggregateKeyTemplate string           `json:"aggregate_key_template,omitempty"`
 	AggregateOverflow    string           `json:"aggregate_overflow,omitempty"`
 	Enabled              bool             `json:"enabled"`
+	UnavailableReason    string           `json:"unavailable_reason,omitempty"`
 	Direct               bool             `json:"-"`
 	DeliveryPriority     int              `json:"delivery_priority"`
 	AggregateWindowMS    int              `json:"aggregate_window_ms,omitempty"`

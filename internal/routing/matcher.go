@@ -8,30 +8,73 @@ import (
 )
 
 func MatchRules(rules []CompiledRule, message Message) MatchResult {
+	return evaluate(rules, message, nil)
+}
+
+// 仅整组试算收集解释，正常接入不分配逐目标的追踪记录。
+func evaluate(rules []CompiledRule, message Message, trace []RuleTrace) MatchResult {
 	result := MatchResult{
 		Rules:      make([]RuleMatch, 0, len(rules)),
 		MatchedIDs: []string{},
 		Targets:    []Target{},
 	}
-	seen := map[string]bool{}
-	for _, rule := range rules {
+	seen := map[string]int{}
+	for i, rule := range rules {
+		if trace != nil {
+			trace[i].Status = "missed"
+			if !rule.Enabled {
+				trace[i].Status = "disabled"
+				continue
+			}
+		}
 		matched, details := matchRule(rule, message)
 		result.Rules = append(result.Rules, RuleMatch{RuleID: rule.ID, Name: rule.Name, Matched: matched, Conditions: details})
+		if trace != nil {
+			trace[i].Conditions = details
+		}
 		if !matched {
 			continue
 		}
 		result.MatchedIDs = append(result.MatchedIDs, rule.ID)
-		for _, target := range rule.Targets {
-			if !target.Enabled {
+		if trace != nil {
+			trace[i].Status = "matched"
+			trace[i].Targets = make([]TargetTrace, len(rule.Targets))
+		}
+		for j, target := range rule.Targets {
+			if !target.Enabled || target.UnavailableReason != "" {
+				if trace != nil {
+					status := target.UnavailableReason
+					if !target.Enabled {
+						status = "disabled"
+					}
+					trace[i].Targets[j].Status = status
+				}
 				continue
 			}
 			key := target.ChannelID + "\x00" + target.TemplateID
-			if !seen[key] {
-				seen[key] = true
+			if first, exists := seen[key]; exists {
+				if trace != nil {
+					trace[i].Targets[j] = TargetTrace{Status: "duplicate", FirstRule: first + 1}
+				}
+			} else {
+				if trace != nil {
+					trace[i].Targets[j].Status = "selected"
+				}
+				seen[key] = i
 				result.Targets = append(result.Targets, target)
 			}
 		}
 		if rule.StopOnMatch {
+			if trace != nil {
+				trace[i].Stop = true
+				for j := i + 1; j < len(rules); j++ {
+					trace[j].Status = "skipped"
+					trace[j].StoppedBy = i + 1
+					if !rules[j].Enabled {
+						trace[j] = RuleTrace{Status: "disabled"}
+					}
+				}
+			}
 			break
 		}
 	}
