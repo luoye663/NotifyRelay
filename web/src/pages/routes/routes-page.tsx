@@ -1,3 +1,6 @@
+import { RouteDrawer } from "./route-drawer";
+import { useRouteSet, moveRule } from "./use-route-set";
+import { RouteWorkspacePanel } from "./route-workspace";
 import { RouteTestDialog } from "./route-test-dialog";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
@@ -6,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Workflow,
   Pencil,
   Plus,
   Route as RouteIcon,
@@ -19,6 +23,7 @@ import {
   type Route,
   type RouteCondition,
   type RoutePreview,
+  type RouteSet,
   type RouteTarget,
 } from "@/api/routes";
 import { templateAPI, type MessageTemplate } from "@/api/templates";
@@ -255,7 +260,9 @@ function TargetSummary({
               <li key={target.id ?? index} className="text-muted-foreground">
                 <span
                   className={cn(
-                    target.enabled && "font-semibold text-foreground",
+                    target.enabled &&
+                      !target.unavailable_reason &&
+                      "font-semibold text-foreground",
                   )}
                 >
                   {channelName(target.channel_id)}
@@ -266,6 +273,9 @@ function TargetSummary({
                   {" · "}
                   {target.delivery_mode === "digest" ? "摘要" : "即时"}
                 </span>
+                {target.enabled && target.unavailable_reason && (
+                  <span>（不可用）</span>
+                )}
                 {!target.enabled && (
                   <span className="whitespace-nowrap">（已停用）</span>
                 )}
@@ -295,7 +305,12 @@ function TargetSummary({
 export function RoutesPage() {
   const confirm = useConfirm();
 
-  const [items, setItems] = React.useState<Route[]>([]);
+  const [base, setBase] = React.useState<RouteSet>({ items: [], version: "" });
+  const workspace = useRouteSet(base, setBase);
+  const items = workspace.items;
+  const [editIndex, setEditIndex] = React.useState(0);
+  const [focusTarget, setFocusTarget] = React.useState<number>();
+  const [initialEditor, setInitialEditor] = React.useState("");
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [templates, setTemplates] = React.useState<MessageTemplate[]>([]);
   const [mode, setMode] = React.useState<"list" | "edit">("list");
@@ -336,7 +351,7 @@ export function RoutesPage() {
         templateAPI.list(controller.signal),
       ]);
       if (controller.signal.aborted) return;
-      setItems(routeRes.items);
+      setBase({ items: routeRes.items, version: routeRes.version ?? "" });
       setChannels(channelItems);
       setTemplates(templateItems);
     } catch (reason) {
@@ -352,7 +367,8 @@ export function RoutesPage() {
 
   const reloadRoutes = React.useCallback(async () => {
     try {
-      setItems((await routeAPI.list()).items);
+      const res = await routeAPI.list();
+      setBase({ items: res.items, version: res.version ?? "" });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法加载路由规则");
     }
@@ -423,7 +439,7 @@ export function RoutesPage() {
   }, [draft]);
 
   React.useEffect(() => {
-    if (mode !== "edit") return;
+    if (mode !== "edit" || workspace.active) return;
     const timer = window.setTimeout(async () => {
       previewControllerRef.current?.abort();
       const validationError = validateDraft();
@@ -462,28 +478,56 @@ export function RoutesPage() {
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [mode, validateDraft, routePayload, messagePayload]);
+  }, [mode, validateDraft, routePayload, messagePayload, workspace.active]);
 
-  const { canDiscard } = useUnsavedChanges(mode === "edit", draft);
+  const editorDirty =
+    mode === "edit" && initialEditor !== JSON.stringify(draft);
+  const { canDiscard } = useUnsavedChanges(
+    workspace.active || mode === "edit",
+    workspace.active ? workspace.dirty || editorDirty : draft,
+  );
+  const closeEditor = async () => {
+    if (workspace.active) {
+      if (
+        editorDirty &&
+        !(await confirm({
+          title: "放弃本次编辑？",
+          description: "已加入整组草稿的修改会保留。",
+          confirmText: "放弃编辑",
+          cancelText: "继续编辑",
+          destructive: true,
+        }))
+      )
+        return;
+    } else if (!(await canDiscard())) return;
+    setMode("list");
+    setError("");
+  };
 
-  const openEditor = (item?: Route) => {
-    setDraft(
-      item
-        ? {
-            id: item.id,
-            name: item.name,
-            priority: item.priority,
-            enabled: item.enabled,
-            stop_on_match: item.stop_on_match,
-            match: {
-              all: (item.match.all ?? []).map(conditionFromAPI),
-              any: (item.match.any ?? []).map(conditionFromAPI),
-              none: (item.match.none ?? []).map(conditionFromAPI),
-            },
-            targets: (item.targets ?? []).map((t) => ({ ...t })),
-          }
-        : blankRoute(),
-    );
+  const openEditor = (item?: Route, target?: number, add?: RouteTarget) => {
+    const next = item
+      ? {
+          id: item.id,
+          name: item.name,
+          priority: item.priority,
+          enabled: item.enabled,
+          stop_on_match: item.stop_on_match,
+          match: {
+            all: (item.match.all ?? []).map(conditionFromAPI),
+            any: (item.match.any ?? []).map(conditionFromAPI),
+            none: (item.match.none ?? []).map(conditionFromAPI),
+          },
+          targets: (item.targets ?? []).map((t) => ({ ...t })),
+        }
+      : blankRoute();
+
+    if (workspace.active && !item)
+      next.priority = (items.at(-1)?.priority ?? 0) + 10;
+    if (add) next.targets.push(add);
+    setInitialEditor(JSON.stringify(next));
+    setFocusTarget(target);
+    setEditIndex(item ? items.indexOf(item) : items.length);
+    setDraft(next);
     setMessage(blankMessage());
     setMetadataRows([{ id: 1, key: "service", value: "api" }]);
     nextMetaId.current = 2;
@@ -501,10 +545,20 @@ export function RoutesPage() {
       setError(validationError);
       return;
     }
+    const payload = routePayload();
+    if (workspace.active) {
+      const current = items[editIndex];
+      workspace.edit(editIndex, {
+        ...payload,
+        created_at: current?.created_at,
+      });
+      setError("");
+      setMode("list");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      const payload = routePayload();
       if (payload.id) await routeAPI.update(payload.id, payload);
       else await routeAPI.create(payload);
       toast.success(payload.id ? "路由规则已更新" : "路由规则已创建");
@@ -520,18 +574,24 @@ export function RoutesPage() {
   };
 
   const handleRemove = async (item: Route) => {
-    if (!item.id) return;
+    if (!item.id && !workspace.active) return;
     const ok = await confirm({
       title: "删除路由规则",
-      description: `确认删除路由规则“${item.name}”？此操作不可恢复。`,
+      description: workspace.active
+        ? "将从草稿移除，保存前可以撤销。"
+        : `确认删除路由规则“${item.name}”？此操作不可恢复。`,
       confirmText: "删除",
       destructive: true,
     });
     if (!ok) return;
+    if (workspace.active) {
+      workspace.change(items.filter((r) => r !== item));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      await routeAPI.remove(item.id);
+      await routeAPI.remove(item.id!);
       toast.success("路由规则已删除");
       await reloadRoutes();
     } catch (reason) {
@@ -546,13 +606,17 @@ export function RoutesPage() {
   const handleMove = async (index: number, offset: number) => {
     const nextIdx = index + offset;
     if (nextIdx < 0 || nextIdx >= items.length) return;
+    if (workspace.active) {
+      workspace.change(moveRule(items, index, nextIdx));
+      return;
+    }
     const prevItems = [...items];
     const nextItems = [...items];
     [nextItems[index], nextItems[nextIdx]] = [
       nextItems[nextIdx]!,
       nextItems[index]!,
     ];
-    setItems(nextItems);
+    setBase({ ...base, items: nextItems });
     setBusy(true);
     setError("");
     try {
@@ -560,7 +624,7 @@ export function RoutesPage() {
       toast.success("路由顺序已更新");
       await reloadRoutes();
     } catch (reason) {
-      setItems(prevItems);
+      setBase({ ...base, items: prevItems });
       const msg = reason instanceof Error ? reason.message : "排序失败";
       setError(msg);
       toast.error(msg);
@@ -595,46 +659,74 @@ export function RoutesPage() {
 
   return (
     <section className="space-y-6">
-      <PageHeader
-        title={
-          mode === "list" ? "路由规则" : draft.id ? "编辑路由" : "新建路由"
-        }
-        description={
-          mode === "list"
-            ? "按优先级匹配消息，为每个目标选择通道、模板和投递方式。指定通道直发时默认跳过路由。"
-            : "配置匹配条件与投递目标，在右侧草稿测试台实时验证命中结果。"
-        }
-        actions={
-          mode === "list" ? (
-            <>
-              <RouteTestDialog
-                rules={items}
-                channelName={channelName}
-                templateName={templateName}
-              />
-              <Button onClick={() => openEditor()}>
-                <Plus />
-                新建路由
-              </Button>
-            </>
-          ) : (
-            <Button
-              variant="outline"
-              onClick={async () => {
-                if (await canDiscard()) setMode("list");
-              }}
-            >
-              <ArrowLeft />
-              返回列表
-            </Button>
-          )
-        }
-      />
+      {workspace.active ? (
+        <RouteWorkspacePanel
+          workspace={workspace}
+          channels={channels}
+          templates={templates}
+          onEdit={openEditor}
+          onRemove={handleRemove}
+          onExit={async () => {
+            if (!(await canDiscard())) return;
+            workspace.exit();
+            setError("");
+            if (workspace.conflict) await load();
+          }}
+        />
+      ) : (
+        <>
+          <PageHeader
+            title={
+              mode === "list" ? "路由规则" : draft.id ? "编辑路由" : "新建路由"
+            }
+            description={
+              mode === "list"
+                ? "按优先级匹配消息，为每个目标选择通道、模板和投递方式。指定通道直发时默认跳过路由。"
+                : "配置匹配条件与投递目标，在右侧草稿测试台实时验证命中结果。"
+            }
+            actions={
+              mode === "list" ? (
+                <>
+                  <Button
+                    variant="outline"
+                    disabled={loading || busy || !base.version}
+                    onClick={() => {
+                      setError("");
+                      workspace.enter();
+                    }}
+                  >
+                    <Workflow />
+                    通知编排
+                  </Button>
+                  <RouteTestDialog
+                    rules={items}
+                    channelName={channelName}
+                    templateName={templateName}
+                  />
+                  <Button onClick={() => openEditor()}>
+                    <Plus />
+                    新建路由
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    if (await canDiscard()) setMode("list");
+                  }}
+                >
+                  <ArrowLeft />
+                  返回列表
+                </Button>
+              )
+            }
+          />
 
-      <ErrorAlert message={error} />
-
+          <ErrorAlert message={error} />
+        </>
+      )}
       {mode === "list" ? (
-        loading ? (
+        workspace.active && workspace.view === "graph" ? null : loading ? (
           <div className="space-y-2.5">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-24 w-full rounded-lg" />
@@ -656,7 +748,7 @@ export function RoutesPage() {
           <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
             {items.map((item, index) => (
               <article
-                key={item.id}
+                key={item.id ?? index}
                 className={cn(
                   "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
                   item.enabled
@@ -699,7 +791,7 @@ export function RoutesPage() {
                     size="icon-sm"
                     title="上移"
                     aria-label="上移"
-                    disabled={busy || index === 0}
+                    disabled={busy || workspace.saving || index === 0}
                     onClick={() => void handleMove(index, -1)}
                   >
                     <ChevronUp />
@@ -709,7 +801,9 @@ export function RoutesPage() {
                     size="icon-sm"
                     title="下移"
                     aria-label="下移"
-                    disabled={busy || index === items.length - 1}
+                    disabled={
+                      busy || workspace.saving || index === items.length - 1
+                    }
                     onClick={() => void handleMove(index, 1)}
                   >
                     <ChevronDown />
@@ -717,7 +811,7 @@ export function RoutesPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || workspace.saving}
                     onClick={() => openEditor(item)}
                   >
                     <Pencil className="size-3.5" />
@@ -726,7 +820,7 @@ export function RoutesPage() {
                   <Button
                     variant="destructive-outline"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || workspace.saving}
                     onClick={() => void handleRemove(item)}
                   >
                     删除
@@ -737,8 +831,18 @@ export function RoutesPage() {
           </div>
         )
       ) : (
-        <div className="space-y-4">
-          <div className="flex rounded-md border border-border bg-muted/60 p-0.5 text-xs lg:hidden">
+        <RouteDrawer
+          active={workspace.active}
+          target={focusTarget}
+          error={error}
+          onClose={() => void closeEditor()}
+        >
+          <div
+            className={cn(
+              "flex rounded-md border border-border bg-muted/60 p-0.5 text-xs lg:hidden",
+              workspace.active && "hidden",
+            )}
+          >
             <button
               type="button"
               onClick={() => setMobilePane("rules")}
@@ -765,7 +869,13 @@ export function RoutesPage() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div
+            className={cn(
+              "grid grid-cols-1 gap-5",
+              !workspace.active &&
+                "lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]",
+            )}
+          >
             <form
               onSubmit={handleSave}
               className={cn(
@@ -829,7 +939,10 @@ export function RoutesPage() {
                       <Checkbox
                         checked={draft.stop_on_match}
                         onCheckedChange={(c) =>
-                          setDraft((p) => ({ ...p, stop_on_match: c === true }))
+                          setDraft((p) => ({
+                            ...p,
+                            stop_on_match: c === true,
+                          }))
                         }
                       />
                       命中后停止后续规则
@@ -975,7 +1088,10 @@ export function RoutesPage() {
                                         [group]: p.match[group].map(
                                           (item, i) =>
                                             i === idx
-                                              ? { ...item, op: e.target.value }
+                                              ? {
+                                                  ...item,
+                                                  op: e.target.value,
+                                                }
                                               : item,
                                         ),
                                       },
@@ -1142,7 +1258,18 @@ export function RoutesPage() {
                                 className="min-w-0"
                                 value={target.channel_id}
                                 onChange={(e) =>
-                                  updateTarget({ channel_id: e.target.value })
+                                  updateTarget({
+                                    channel_id: e.target.value,
+                                    unavailable_reason: undefined,
+                                    template_id:
+                                      templates.find(
+                                        (t) => t.id === target.template_id,
+                                      )?.provider_type ===
+                                      channelsById.get(e.target.value)
+                                        ?.provider_type
+                                        ? target.template_id
+                                        : "",
+                                  })
                                 }
                               >
                                 <option value="">选择通道</option>
@@ -1157,11 +1284,17 @@ export function RoutesPage() {
                             </div>
 
                             <div className="space-y-1">
-                              <Label>消息模板 *</Label>
+                              <Label htmlFor={`route-template-${idx}`}>
+                                消息模板 *
+                              </Label>
                               <NativeSelect
+                                id={`route-template-${idx}`}
                                 value={target.template_id}
                                 onChange={(e) =>
-                                  updateTarget({ template_id: e.target.value })
+                                  updateTarget({
+                                    template_id: e.target.value,
+                                    unavailable_reason: undefined,
+                                  })
                                 }
                               >
                                 <option value="">选择模板</option>
@@ -1220,6 +1353,7 @@ export function RoutesPage() {
                                 <Input
                                   type="number"
                                   min={1}
+                                  max={32}
                                   placeholder="默认"
                                   className="tabular-nums"
                                   value={target.max_attempts_override ?? ""}
@@ -1322,19 +1456,27 @@ export function RoutesPage() {
                 </CardContent>
               </Card>
 
-              <div className="flex justify-end gap-2">
+              <div
+                className={cn(
+                  "flex justify-end gap-2",
+                  workspace.active &&
+                    "sticky bottom-0 z-10 border-t bg-background py-3",
+                )}
+              >
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={async () => {
-                    if (await canDiscard()) setMode("list");
-                  }}
+                  onClick={() => void closeEditor()}
                 >
                   取消
                 </Button>
                 <Button type="submit" disabled={busy}>
                   {busy ? <Loader2 className="animate-spin" /> : <Save />}
-                  {busy ? "保存中..." : "保存路由"}
+                  {workspace.active
+                    ? "更新草稿"
+                    : busy
+                      ? "保存中..."
+                      : "保存路由"}
                 </Button>
               </div>
             </form>
@@ -1344,6 +1486,7 @@ export function RoutesPage() {
               className={cn(
                 "space-y-4",
                 mobilePane !== "test" && "hidden lg:block",
+                workspace.active && "hidden lg:hidden",
               )}
             >
               <Card className="sticky top-18">
@@ -1398,7 +1541,10 @@ export function RoutesPage() {
                         className="h-8 text-xs"
                         value={message.source}
                         onChange={(e) =>
-                          setMessage((m) => ({ ...m, source: e.target.value }))
+                          setMessage((m) => ({
+                            ...m,
+                            source: e.target.value,
+                          }))
                         }
                       />
                     </div>
@@ -1421,7 +1567,10 @@ export function RoutesPage() {
                         className="min-h-[60px] text-xs"
                         value={message.content}
                         onChange={(e) =>
-                          setMessage((m) => ({ ...m, content: e.target.value }))
+                          setMessage((m) => ({
+                            ...m,
+                            content: e.target.value,
+                          }))
                         }
                       />
                     </div>
@@ -1597,7 +1746,7 @@ export function RoutesPage() {
               </Card>
             </aside>
           </div>
-        </div>
+        </RouteDrawer>
       )}
     </section>
   );

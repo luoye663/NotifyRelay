@@ -14,6 +14,7 @@ export interface RouteMatch {
 
 export interface RouteTarget {
   id?: string;
+  unavailable_reason?: string;
   channel_id: string;
   template_id: string;
   enabled: boolean;
@@ -48,9 +49,48 @@ export interface RoutePreview {
   targets: RouteTarget[] | null;
 }
 
+export interface RouteSet {
+  items: Route[];
+  version: string;
+  deleted_ids?: string[];
+}
+
+export interface RuleTrace {
+  status: "matched" | "missed" | "disabled" | "skipped";
+  conditions?: RoutePreview["rules"][number]["conditions"];
+  targets?: Array<{ status: string; first_rule?: number }>;
+  stop?: boolean;
+  stopped_by?: number;
+}
+
+export interface RouteTrace {
+  rules: RuleTrace[];
+  targets: RouteTarget[];
+}
+
+export interface RouteComparison {
+  current: RouteTrace;
+  draft: RouteTrace;
+}
+
 export const routeAPI = {
+  previewSet: (
+    set: RouteSet,
+    message: Record<string, unknown>,
+    signal: AbortSignal,
+  ) =>
+    apiRequest<RouteComparison>("/routes/preview-set", {
+      method: "POST",
+      body: JSON.stringify({ ...set, message }),
+      signal,
+    }),
+  apply: (set: RouteSet) =>
+    apiRequest<RouteSet>("/routes/apply", {
+      method: "POST",
+      body: JSON.stringify(set),
+    }),
   list: (signal?: AbortSignal) =>
-    apiRequest<{ items: Route[]; revision: number }>(
+    apiRequest<{ items: Route[]; revision: number; version?: string }>(
       "/routes",
       signal ? { signal } : undefined,
     ),

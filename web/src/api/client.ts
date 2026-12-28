@@ -12,18 +12,21 @@ export class APIError extends Error {
   readonly code: string;
   readonly requestID: string;
   readonly status: number;
+  readonly details?: Record<string, string>;
 
   constructor(
     message: string,
     requestID = "",
     code = "REQUEST_FAILED",
     status = 0,
+    details?: Record<string, string>,
   ) {
     super(requestID ? `${message} (Request ID: ${requestID})` : message);
     this.name = "APIError";
     this.code = code;
     this.requestID = requestID;
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -122,6 +125,7 @@ export async function apiRequest<T>(
         body.request_id ?? "",
         body.error?.code,
         response.status,
+        body.error?.details,
       );
     }
     return body.data;
