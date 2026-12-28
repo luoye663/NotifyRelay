@@ -49,7 +49,7 @@ export function useRouteSet(
   const [result, setResult] = React.useState<RouteComparison>();
   const controller = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => controller.current?.abort(), []);
-  // 节点可多选，单条连线和试算面板独占选择。属性面板只跟随唯一的选中项。
+  // 节点可多选，单条连线和模拟面板独占选择。属性面板只跟随唯一的选中项。
   const [selection, setSelection] = React.useState(new Set<string>());
   const focus =
     selection.size === 1 ? selection.values().next().value : undefined;
@@ -191,18 +191,9 @@ export function useRouteSet(
       setConflict(true);
     else setError(reason instanceof Error ? reason.message : "操作失败");
   }
-  async function test(input: string) {
+  async function test(message: Record<string, unknown>) {
     if (pending >= 0) return;
     clearTest();
-    let message;
-    try {
-      message = JSON.parse(input);
-      if (!message || typeof message !== "object" || Array.isArray(message))
-        throw new Error();
-    } catch {
-      setError("请填写有效的 JSON 消息对象");
-      return;
-    }
     const request = new AbortController();
     controller.current = request;
     setTesting(true);

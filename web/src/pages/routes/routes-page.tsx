@@ -811,6 +811,7 @@ export function RoutesPage() {
                 <span
                   className={cn(
                     "text-label text-muted-foreground tabular-nums",
+                    graph && "max-[26rem]:sr-only",
                     workspace.dirty && "max-sm:sr-only",
                   )}
                 >
