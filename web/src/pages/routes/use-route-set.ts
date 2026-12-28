@@ -93,6 +93,22 @@ export function useRouteSet(
       future: [],
     });
   }
+  // 面板展开后才能确定新节点的落点。只修正这次新增的快照，撤销、重做仍各需一步。
+  function placeNewNode(id: string, point: CanvasPoint) {
+    setHistory((h) => {
+      if (
+        !h ||
+        h.present !== draft ||
+        !positions[id] ||
+        h.past.at(-1)?.positions[id]
+      )
+        return h;
+      return {
+        ...h,
+        present: { ...draft, positions: { ...positions, [id]: point } },
+      };
+    });
+  }
   function undo() {
     if (!history.past.length || saving) return;
     const present = history.past.at(-1)!;
@@ -198,6 +214,7 @@ export function useRouteSet(
     focus,
     select,
     addRule,
+    placeNewNode,
     pending,
     dirty,
     canSave,

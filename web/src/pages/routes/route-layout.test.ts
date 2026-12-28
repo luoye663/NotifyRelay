@@ -181,3 +181,20 @@ it("新增连线直接绑定指定实例，临时目标 ID 不随草稿提交", 
   expect(rows[1][1]).toBe(rows[2][0]);
   expect(rows[1][0]).not.toBe(rows[1][1]);
 });
+
+it("按面板展开后的可用区域确定落点，撤销和重做只需一步", () => {
+  const { result } = renderHook(() => useRouteSet(routes, vi.fn()));
+  const original = result.current.positions;
+  let id = "";
+  act(() => {
+    id = result.current.addRule().id;
+  });
+  const point = { x: -300, y: 1220 };
+  act(() => result.current.placeNewNode(id, point));
+  expect(result.current.positions).toEqual({ ...original, [id]: point });
+  act(() => result.current.undo());
+  expect(result.current.canUndo).toBe(false);
+  expect(result.current.positions).toEqual(original);
+  act(() => result.current.redo());
+  expect(result.current.positions[id]).toEqual(point);
+});

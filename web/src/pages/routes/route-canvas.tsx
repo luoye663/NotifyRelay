@@ -42,6 +42,7 @@ import {
 } from "./route-layout";
 
 import { CardNode, DeliveryEdge } from "./route-elements";
+import { placementInView, revealNode } from "./route-viewport";
 
 const nodeTypes = { card: React.memo(CardNode) };
 const edgeTypes = { delivery: React.memo(DeliveryEdge) };
@@ -101,100 +102,89 @@ function Board(props: WorkspaceProps) {
         w.change(w.items, { ...positions, ...moved });
     }
   }
-  const fit = React.useCallback(
-    (coords: Positions, focus?: string, keepY = false) => {
-      const el = container.current;
-      if (!el) return;
-      const all = Object.entries(coords);
-      const left = all.length ? Math.min(...all.map(([, p]) => p.x)) : 0;
-      const top = all.length ? Math.min(...all.map(([, p]) => p.y)) : 0;
-      const right = all.length
-        ? Math.max(
-            ...all.map(
-              ([id, p]) => p.x + (isChannel(id) ? channelWidth : ruleWidth),
-            ),
-          )
-        : columnGap + channelWidth;
-      const bottom = all.length
-        ? Math.max(...all.map(([, p]) => p.y + nodeHeight))
-        : nodeHeight;
-      // 短图尽量完整显示。高度不足时保留可读字号，长图按规则定位或滚动查看。
-      const width = Math.max(right - left, columnGap + channelWidth);
-      const heightZoom = (el.clientHeight - 110) / (bottom - top);
-      const zoom = Math.min(
-        1.06,
-        Math.max(0.32, (el.clientWidth - 56) / width),
-        Math.max(0.8, heightZoom),
-      );
-      const point = focus ? coords[focus] : undefined;
-      const x = (el.clientWidth - width * zoom) / 2 - left * zoom;
-      const current = flow.getViewport();
-      const y =
+  // 首次进入或点击「自动布局」时，根据整张图计算视野。
+  function fit(coords: Positions) {
+    const el = container.current;
+    if (!el) return;
+    const all = Object.entries(coords);
+    const left = all.length ? Math.min(...all.map(([, p]) => p.x)) : 0;
+    const top = all.length ? Math.min(...all.map(([, p]) => p.y)) : 0;
+    const right = all.length
+      ? Math.max(
+          ...all.map(
+            ([id, p]) => p.x + (isChannel(id) ? channelWidth : ruleWidth),
+          ),
+        )
+      : columnGap + channelWidth;
+    const bottom = all.length
+      ? Math.max(...all.map(([, p]) => p.y + nodeHeight))
+      : nodeHeight;
+    // 短图尽量完整显示，长图从顶部开始并保留可读字号。
+    const width = Math.max(right - left, columnGap + channelWidth);
+    const heightZoom = (el.clientHeight - 110) / (bottom - top);
+    const zoom = Math.min(
+      1.06,
+      Math.max(0.32, (el.clientWidth - 56) / width),
+      Math.max(0.8, heightZoom),
+    );
+    void flow.setViewport({
+      x: (el.clientWidth - width * zoom) / 2 - left * zoom,
+      y:
         zoom <= heightZoom
           ? (el.clientHeight - (bottom - top) * zoom) / 2 - top * zoom - 14
-          : point
-            ? el.clientHeight / 2 - (point.y + nodeHeight / 2) * zoom
-            : keepY
-              ? el.clientHeight / 2 -
-                ((el.clientHeight / 2 - current.y) / current.zoom) * zoom
-              : 64 - top * zoom;
-      void flow.setViewport({
-        x:
-          point && width * zoom > el.clientWidth
-            ? el.clientWidth / 2 - (point.x + ruleWidth / 2) * zoom
-            : x,
-        y,
-        zoom,
-      });
-    },
-    [flow],
-  );
-  const lastSize = React.useRef({ width: 0, height: 0 });
-  React.useEffect(() => {
-    const el = container.current!;
-
-    const observer = new ResizeObserver(() => {
-      const { width, height } = lastSize.current;
-      if (height && height !== el.clientHeight) {
-        // 属性面板移到下方时，重新居中长图的选中节点，避免被面板覆盖。
-        fit(positions, w.focus, true);
-      } else if (width && width !== el.clientWidth) {
-        // 变更侧栏宽度时保留拖放点和长图的纵向视野。
-        const current = flow.getViewport();
-        const visible = Object.entries(positions).every(([id, p]) => {
-          const left = p.x * current.zoom + current.x;
-          return (
-            left >= 10 &&
-            left + (isChannel(id) ? channelWidth : ruleWidth) * current.zoom <=
-              el.clientWidth - 10
-          );
-        });
-        if (!visible || el.clientWidth > width) fit(positions, w.focus, true);
-      }
-      lastSize.current = { width: el.clientWidth, height: el.clientHeight };
+          : 64 - top * zoom,
+      zoom,
     });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [fit, flow, positions, w.focus]);
+  }
+
+  // 等本次选择引起的属性面板开合完成后再测量。普通点击和尺寸变化不触发定位。
+  const pending = React.useRef<
+    | { kind: "locate"; id: string }
+    | { kind: "place"; id: string; preferred?: XYPosition }
+  >(undefined);
+  React.useLayoutEffect(() => {
+    const action = pending.current;
+    if (!action) return;
+    pending.current = undefined;
+    const el = container.current;
+    const { id } = action;
+    if (!el?.clientWidth || !el.clientHeight || !positions[id]) return;
+    const view = {
+      ...flow.getViewport(),
+      width: el.clientWidth,
+      height: el.clientHeight,
+    };
+    if (action.kind === "place") {
+      w.placeNewNode(
+        id,
+        placementInView(view, positions, id, action.preferred),
+      );
+    } else {
+      const next = revealNode(view, id, positions[id]);
+      if (next) void flow.setViewport(next);
+    }
+  });
+
   function locate(id: string) {
+    pending.current = { kind: "locate", id };
     w.select(id);
     setSelection(new Set([id]));
-    fit(positions, id);
   }
   function insert(
     { next, id }: ReturnType<typeof addChannel>,
-    center: boolean,
+    place: boolean,
+    preferred?: XYPosition,
   ) {
+    if (place) pending.current = { kind: "place", id, preferred };
     w.commit(next);
     w.select(id);
     setSelection(new Set([id]));
-    if (center) fit(next.positions, id);
   }
   function add(kind: string, point?: XYPosition) {
     setMenu(undefined);
     if (kind === "rule") {
-      const { id, next } = w.addRule(point);
-      if (!point) fit(next.positions, id);
+      const { id } = w.addRule(point);
+      if (!point) pending.current = { kind: "place", id };
       setSelection(new Set([id]));
       return;
     }
@@ -269,7 +259,7 @@ function Board(props: WorkspaceProps) {
               minZoom={0.25}
               maxZoom={2}
               onlyRenderVisibleElements={nodes.length > 40}
-              elevateNodesOnSelect={false}
+              autoPanOnNodeFocus={false}
               panOnScroll
               zoomOnScroll={false}
               deleteKeyCode={null}
@@ -445,12 +435,8 @@ function Board(props: WorkspaceProps) {
           <Inspector
             {...props}
             locate={locate}
-            copy={(id) => insert(copyChannel(w.draft, id), true)}
-            split={(id) => {
-              const next = splitChannel(w.draft, id);
-              w.commit(next);
-              fit(next.positions, id);
-            }}
+            copy={(id) => insert(copyChannel(w.draft, id), true, positions[id])}
+            split={(id) => w.commit(splitChannel(w.draft, id))}
           />
         </div>
       </div>
