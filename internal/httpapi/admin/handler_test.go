@@ -365,6 +365,25 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"short_id":"ops-1"`) || strings.Contains(listed.Body.String(), "api-secret-value") {
 		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
 	}
+	checkSummary := func(shortID string, archived bool) {
+		t.Helper()
+		got := request(handler, http.MethodGet, "/channels?view=summary", "", "127.0.0.1:1234", headers)
+		var body struct {
+			Data struct {
+				Items []map[string]any `json:"items"`
+			} `json:"data"`
+		}
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &body) != nil || len(body.Data.Items) != 1 {
+			t.Fatalf("summary status=%d body=%s", got.Code, got.Body.String())
+		}
+		item := body.Data.Items[0]
+		_, hasArchive := item["archived_at"]
+		if len(item) != 6 || item["id"] != id || item["short_id"] != shortID || item["name"] != "telegram one" ||
+			item["provider_type"] != "telegram" || item["enabled"] != false || !hasArchive || (item["archived_at"] != nil) != archived {
+			t.Fatalf("unexpected channel summary: %v", item)
+		}
+	}
+	checkSummary("ops-1", false)
 	invalid := request(handler, http.MethodPut, "/channels/"+id, `{"short_id":"bad id"}`, "127.0.0.1:1234", headers)
 	if invalid.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid short ID: %s", invalid.Body.String())
@@ -373,6 +392,7 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"short_id":"ops_2"`) {
 		t.Fatalf("update short ID: %s", updated.Body.String())
 	}
+	checkSummary("ops_2", false)
 	conflict := request(handler, http.MethodPost, "/channels", `{"name":"new","short_id":"ops-1","provider_type":"fake","config":{"mode":"success"}}`, "127.0.0.1:1234", headers)
 	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "CHANNEL_SHORT_ID_TAKEN") {
 		t.Fatalf("retired ID conflict: %s", conflict.Body.String())
@@ -396,6 +416,7 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	if archived.Code != http.StatusOK {
 		t.Fatalf("archive status=%d body=%s", archived.Code, archived.Body.String())
 	}
+	checkSummary("ops_2", true)
 	enable := request(handler, http.MethodPost, "/channels/"+id+"/enable", `{}`, "127.0.0.1:1234", headers)
 	if enable.Code != http.StatusConflict {
 		t.Fatalf("archived enable status=%d body=%s", enable.Code, enable.Body.String())

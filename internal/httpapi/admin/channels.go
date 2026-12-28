@@ -40,6 +40,15 @@ type channelUpdateRequest struct {
 }
 
 func (h *Handler) listChannels(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "summary" {
+		items, err := h.channels.ListSummaries(r.Context())
+		if err != nil {
+			internalError(w, r)
+			return
+		}
+		response.JSON(w, r, http.StatusOK, map[string]any{"items": items})
+		return
+	}
 	items, err := h.channels.List(r.Context())
 	if err != nil {
 		internalError(w, r)

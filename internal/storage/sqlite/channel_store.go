@@ -12,6 +12,28 @@ import (
 
 type ChannelStore struct{ DB *Database }
 
+// 编排只需要通道标识与状态。保留归档项以展示已有绑定，避免读取配置和密钥。
+func (s ChannelStore) ListSummaries(ctx context.Context) ([]channels.Summary, error) {
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,coalesce(a.short_id,''),c.name,c.provider_type,c.enabled,c.archived_at_ms
+		FROM channels c LEFT JOIN channel_short_ids a ON a.channel_id=c.id AND a.active=1
+		ORDER BY c.created_at_ms DESC,c.id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []channels.Summary{}
+	for rows.Next() {
+		var item channels.Summary
+		var archived sql.NullInt64
+		if err := rows.Scan(&item.ID, &item.ShortID, &item.Name, &item.ProviderType, &item.Enabled, &archived); err != nil {
+			return nil, err
+		}
+		item.ArchivedAt = timePtr(archived)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (s ChannelStore) List(ctx context.Context) ([]channels.Channel, error) {
 	rows, err := s.DB.Read.QueryContext(ctx, channelSelect+` ORDER BY c.created_at_ms DESC,c.id DESC`)
 	if err != nil {

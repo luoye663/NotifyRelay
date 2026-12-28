@@ -318,8 +318,31 @@ paths:
   /api/admin/v1/channels:
     get:
       operationId: listChannels
+      parameters:
+        - name: view
+          in: query
+          description: Omit for full channels. The summary view returns only identity and status, including archived channels for existing references.
+          schema: { type: string, enum: [summary] }
       responses:
-        "200": { $ref: "#/components/responses/Success" }
+        "200":
+          description: Channels in descending creation order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, request_id]
+                properties:
+                  request_id: { type: string }
+                  data:
+                    type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          oneOf:
+                            - { $ref: "#/components/schemas/Channel" }
+                            - { $ref: "#/components/schemas/ChannelSummary" }
         "401": { $ref: "#/components/responses/Error" }
     post:
       operationId: createChannel
@@ -2088,6 +2111,17 @@ components:
       description: Optional case-sensitive direct delivery ID. Empty clears it, omission on update preserves it. Retired IDs remain reserved for their original channel. The system ID always works.
       pattern: "^[A-Za-z0-9_-]{0,64}$"
       example: ops-wecom
+    ChannelSummary:
+      type: object
+      additionalProperties: false
+      required: [id, short_id, name, provider_type, enabled, archived_at]
+      properties:
+        id: { type: string }
+        short_id: { $ref: "#/components/schemas/ChannelShortID" }
+        name: { type: string }
+        provider_type: { type: string }
+        enabled: { type: boolean }
+        archived_at: { type: [string, "null"], format: date-time }
     Channel:
       type: object
       required:

@@ -70,6 +70,15 @@ type SecretState struct {
 	Masked string `json:"masked"`
 }
 
+type Summary struct {
+	ID           string     `json:"id"`
+	ShortID      string     `json:"short_id"`
+	Name         string     `json:"name"`
+	ProviderType string     `json:"provider_type"`
+	Enabled      bool       `json:"enabled"`
+	ArchivedAt   *time.Time `json:"archived_at"`
+}
+
 type View struct {
 	AgentGroups           []string               `json:"agent_groups"`
 	ShortID               string                 `json:"short_id"`
@@ -123,6 +132,7 @@ type DisableResult struct {
 
 type Store interface {
 	List(context.Context) ([]Channel, error)
+	ListSummaries(context.Context) ([]Summary, error)
 	Get(context.Context, string) (Channel, error)
 	Create(context.Context, Channel, Audit) error
 	Update(context.Context, Channel, bool, bool, Audit) error
@@ -188,6 +198,10 @@ type UpdateInput struct {
 
 func NewService(store Store, registry *providers.Registry, manager *secrets.Manager, timeSource clock.Clock, generator ids.Generator) *Service {
 	return &Service{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator}
+}
+
+func (s *Service) ListSummaries(ctx context.Context) ([]Summary, error) {
+	return s.store.ListSummaries(ctx)
 }
 
 func (s *Service) List(ctx context.Context) ([]View, error) {
