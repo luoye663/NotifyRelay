@@ -14,6 +14,15 @@ import (
 
 var ErrSetConflict = errors.New("routing configuration changed")
 
+// RuleError 保留画布序号，未保存的规则还没有可供客户端定位的 ID。
+type RuleError struct {
+	Index int
+	Err   error
+}
+
+func (e *RuleError) Error() string { return fmt.Sprintf("rule %d: %v", e.Index+1, e.Err) }
+func (e *RuleError) Unwrap() error { return e.Err }
+
 type Set struct {
 	Version    string   `json:"version"`
 	Items      []Rule   `json:"items"`
@@ -88,6 +97,9 @@ func (s *Service) prepareSet(current []Rule, set Set) error {
 		r.Name, r.UpdatedAt = strings.TrimSpace(r.Name), now
 		if r.Enabled {
 			enabled++
+			if enabled > MaxEnabledRules {
+				return &RuleError{Index: i, Err: invalid("enabled rule limit")}
+			}
 		}
 		// 画布顺序就是匹配顺序。相同优先级沿用存量规则的创建顺序。
 		if i > 0 && !inOrder(set.Items[i-1], *r) {
@@ -113,12 +125,12 @@ func (s *Service) prepareSet(current []Rule, set Set) error {
 			return err
 		}
 		if _, err := Compile(*r); err != nil {
-			return fmt.Errorf("rule %d: %w", i+1, err)
+			return &RuleError{Index: i, Err: err}
 		}
 	}
 	// 要求显式删除，防止筛选、分页或客户端漏传导致整组误删。
-	if len(remaining) != 0 || enabled > MaxEnabledRules {
-		return invalid("incomplete or oversized rule set")
+	if len(remaining) != 0 {
+		return invalid("incomplete rule set")
 	}
 	return nil
 }

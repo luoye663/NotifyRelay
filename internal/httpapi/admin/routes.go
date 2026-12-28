@@ -2,7 +2,9 @@ package admin
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
@@ -149,6 +151,11 @@ func routeError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	if errors.Is(err, routing.ErrInvalid) {
+		var issue *routing.RuleError
+		if errors.As(err, &issue) {
+			response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", fmt.Sprintf("第 %d 条规则无效，请检查条件及通道和模板配置，启用规则最多 %d 条", issue.Index+1, routing.MaxEnabledRules), map[string]string{"rule_index": strconv.Itoa(issue.Index)})
+			return
+		}
 		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "路由规则不合法")
 		return
 	}

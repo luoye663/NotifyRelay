@@ -132,3 +132,64 @@ func TestRouteSetConcurrentWriters(t *testing.T) {
 		t.Fatalf("concurrent writes: %v %v", first, second)
 	}
 }
+
+func TestRouteSetPreviewMatchesSavedTargetOrder(t *testing.T) {
+	_, svc := newRouteSet(t)
+	ctx := t.Context()
+	// 同一通道与模板只保留最早创建的目标。修改它的配置会产生新 ID，
+	// 原先排第二的目标将优先命中，试算结果仍要对应画布原来的位置。
+	first := routing.Target{ChannelID: "on", TemplateID: "tpl", DeliveryMode: "immediate", Enabled: true}
+	second := first
+	second.DeliveryPriority = 10
+	items, err := svc.ApplySet(ctx, routing.Set{Version: routing.SetVersion([]routing.Rule{}), Items: []routing.Rule{
+		{Name: "rule", Enabled: true, Targets: []routing.Target{first, second}},
+	}}, routing.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := routing.Set{Version: routing.SetVersion(items), Items: items}
+	draft.Items[0].Targets[0].DeliveryPriority = 20
+	preview, err := svc.PreviewSet(ctx, draft, routing.Message{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Current.Targets[0].DeliveryPriority != 0 || preview.Draft.Targets[0].DeliveryPriority != 10 || preview.Draft.Rules[0].Targets[0].Status != "duplicate" || preview.Draft.Rules[0].Targets[1].Status != "selected" {
+		t.Fatalf("wrong target order: %+v", preview)
+	}
+	if _, err = svc.ApplySet(ctx, draft, routing.Actor{}); err != nil {
+		t.Fatal(err)
+	}
+	if live := svc.Test(routing.Message{}); len(live.Targets) != 1 || live.Targets[0].ID != preview.Draft.Targets[0].ID {
+		t.Fatalf("preview mismatch: %+v", live)
+	}
+}
+
+func TestRouteSetEnabledLimitAndReorder(t *testing.T) {
+	_, svc := newRouteSet(t)
+	ctx := t.Context()
+	draft := routing.Set{Version: routing.SetVersion([]routing.Rule{}), Items: make([]routing.Rule, routing.MaxEnabledRules+1)}
+	for i := range draft.Items {
+		draft.Items[i] = routing.Rule{Name: "rule", Priority: i + 1, Enabled: true}
+	}
+	var issue *routing.RuleError
+	if _, err := svc.ApplySet(ctx, draft, routing.Actor{}); !errors.As(err, &issue) || issue.Index != routing.MaxEnabledRules {
+		t.Fatalf("limit error: %v", err)
+	}
+	draft.Items[0].Enabled = false
+	saved, err := svc.ApplySet(ctx, draft, routing.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := routing.SetVersion(saved)
+	last := len(saved) - 1
+	saved[1], saved[last] = saved[last], saved[1]
+	saved[1].Priority, saved[last].Priority = 2, last+1
+	_, err = svc.ApplySet(ctx, routing.Set{Version: version, Items: saved}, routing.Actor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := svc.Test(routing.Message{})
+	if len(live.MatchedIDs) != routing.MaxEnabledRules || live.MatchedIDs[0] != saved[1].ID {
+		t.Fatalf("reorder not active: %v", live.MatchedIDs)
+	}
+}

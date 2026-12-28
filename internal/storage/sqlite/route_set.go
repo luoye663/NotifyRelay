@@ -4,7 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/luoye663/NotifyRelay/internal/routing"
 )
@@ -51,7 +52,7 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 		for i := range set.Items {
 			rule := &set.Items[i]
 			if err = resolveTargets(ctx, tx, rule, old[rule.ID]); err != nil {
-				return fmt.Errorf("rule %d: %w", i+1, err)
+				return &routing.RuleError{Index: i, Err: err}
 			}
 		}
 		if audit == nil {
@@ -64,8 +65,16 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 			}
 		}
 		for _, r := range set.Items {
-			if _, exists := old[r.ID]; exists {
-				err = updateRoute(ctx, tx, r)
+			if before, exists := old[r.ID]; exists {
+				// 目标配置变化会更换 ID。普通调序无需逐一更新目标或刷新未改动规则的时间戳。
+				if sameRuleBody(before, r) {
+					if before.Priority == r.Priority {
+						continue
+					}
+					_, err = tx.ExecContext(ctx, `UPDATE routing_rules SET priority=?,updated_at_ms=? WHERE id=?`, r.Priority, millis(r.UpdatedAt), r.ID)
+				} else {
+					err = updateRoute(ctx, tx, r)
+				}
 			} else {
 				err = insertRoute(ctx, tx, r)
 			}
@@ -91,6 +100,13 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 		return insertRouteAudit(ctx, tx, *audit)
 	})
 	return result, err
+}
+
+func sameRuleBody(a, b routing.Rule) bool {
+	return a.Name == b.Name && a.Enabled == b.Enabled && a.StopOnMatch == b.StopOnMatch &&
+		reflect.DeepEqual(a.Match, b.Match) && slices.EqualFunc(a.Targets, b.Targets, func(left, right routing.Target) bool {
+		return left.ID == right.ID && left.Enabled == right.Enabled
+	})
 }
 
 func resolveTargets(ctx context.Context, tx *sql.Tx, rule *routing.Rule, before routing.Rule) error {
