@@ -9,32 +9,45 @@ import (
 )
 
 func TestHandlerServesAssetsAndFallsBackToIndex(t *testing.T) {
+	const index = "<html>notifyrelay</html>"
 	handler := NewHandler(fstest.MapFS{
-		"index.html":    {Data: []byte("<html>notifyrelay</html>")},
-		"assets/app.js": {Data: []byte("console.log('app')")},
+		"index.html":           {Data: []byte(index)},
+		"startup.js":           {Data: []byte("console.log('startup')")},
+		"assets/app-abc12.css": {Data: []byte("body {}")},
 	})
 	for _, test := range []struct {
-		path string
-		want string
+		path  string
+		want  string
+		cache string
 	}{
-		{path: "/assets/app.js", want: "console.log('app')"},
-		{path: "/channels", want: "<html>notifyrelay</html>"},
-		{path: "/channels/new", want: "<html>notifyrelay</html>"},
+		{"/", index, "no-store"},
+		{"/index.html", index, "no-store"},
+		{"/channels", index, "no-store"},
+		{"/channels/new?__nr_retry=1", index, "no-store"},
+		{"/startup.js", "console.log('startup')", "no-store"},
+		{"/assets/app-abc12.css", "body {}", "public, max-age=31536000, immutable"},
 	} {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, test.path, nil))
-		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), test.want) {
-			t.Fatalf("GET %s = %d %q", test.path, recorder.Code, recorder.Body.String())
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(method, test.path, nil))
+			if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != test.cache {
+				t.Fatalf("%s %s = %d %v", method, test.path, rec.Code, rec.Header())
+			}
+			if method == http.MethodGet && rec.Body.String() != test.want {
+				t.Fatalf("GET %s = %q, want %q", test.path, rec.Body.String(), test.want)
+			}
 		}
 	}
 }
 
 func TestHandlerDoesNotCacheMissingAssetsAsHTML(t *testing.T) {
 	handler := NewHandler(fstest.MapFS{"index.html": {Data: []byte("<html>notifyrelay</html>")}})
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/index-old.js", nil))
-	if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(rec.Body.String(), "<html>") {
-		t.Fatalf("missing asset = %d %v %q", rec.Code, rec.Header(), rec.Body.String())
+	for _, path := range []string{"/assets/index-old.js", "/assets/index-old.css", "/startup.js"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" || strings.Contains(rec.Body.String(), "<html>") {
+			t.Fatalf("GET %s = %d %v %q", path, rec.Code, rec.Header(), rec.Body.String())
+		}
 	}
 }
 
@@ -75,11 +88,5 @@ func TestHandlerSetsCacheHeadersAndGzipForAssets(t *testing.T) {
 	}
 	if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
 		t.Fatalf("asset Content-Encoding = %q, want gzip", got)
-	}
-
-	indexRec := httptest.NewRecorder()
-	handler.ServeHTTP(indexRec, httptest.NewRequest(http.MethodGet, "/dashboard", nil))
-	if got := indexRec.Header().Get("Cache-Control"); got != "no-cache" {
-		t.Fatalf("index Cache-Control = %q, want no-cache", got)
 	}
 }

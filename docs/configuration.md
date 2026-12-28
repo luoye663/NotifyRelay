@@ -2,60 +2,88 @@
 
 [返回首页](../README.md) · [部署指南](deployment.md) · [通知通道](providers.md) · [安全策略](../SECURITY.md)
 
+NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境变量 / 命令行参数，修改需重启），以及在控制台实时修改生效的**运行时设置**（保存在 SQLite 中）。
+
 ## 进程配置
 
-`notifyd serve` 和 `notifyd agent` 启动时读取环境变量，命令行参数优先。修改进程配置后重启服务。Compose 使用[环境变量示例](../.env.example)，只有 [compose.yaml](../compose.yaml) 中引用的变量会影响容器。
+`notifyd serve` 和 `notifyd agent` 启动时读取环境变量，命令行参数优先级更高。Compose 仅将所选 YAML 中引用的变量传入容器，示例见 [.env.example](../.env.example)。
+
+### 常用服务配置
 
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
-| `APP_AGENT_SOCKET` | — | 空 | 面板提供给同机 Agent 的 Unix 套接字路径，父目录须已存在 |
-| `AGENT_MASTER` | — | 独立节点必填 | 独立 Agent 的主节点地址，使用 `unix:///绝对路径` 或 `wss://域名/api/agent/v3/connect` |
-| `AGENT_JOIN_CODE` | — | 空 | 独立 Agent 首次注册或重新发码时使用，成功后移除 |
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
-| `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 推送开关的初始值，保存系统设置后以数据库为准 |
-| `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 独立或内嵌 Agent 本机 TCP 监听地址，与 HTTP 分开 |
-| `APP_PUSH_WS_BIND` | `--push-ws-bind` | `127.0.0.1:26550` | 独立或内嵌 Agent 的私有 WS 回源监听地址。Compose 在容器内使用 `0.0.0.0:26550` |
-| `APP_PUSH_WS_TRUSTED_PROXIES` | `--push-ws-trusted-proxies` | `127.0.0.1/32,::1/128` | 以逗号分隔的直接代理 CIDR，详见[真实来源地址](deployment.md#真实来源地址) |
-| `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 主节点限制所有设备会话，Agent 限制本站两端口连接，包含握手中的连接，范围 1 至 1000000，需预留系统文件描述符 |
-| `APP_DATA_DIR` | `--data-dir` | `./data` | 面板存储数据库和主密钥。Agent 默认使用独立的 `./agent-data`，容器各自挂载独立的 `/data` |
-| `APP_LOG_LEVEL` | `--log-level` | `info` | 可选 `debug`、`info`、`warn`、`error` |
+| `APP_DATA_DIR` | `--data-dir` | `./data` | 面板数据目录（含数据库和主密钥）；Agent 默认 `./agent-data`，容器内为 `/data` |
+| `APP_SETUP_TOKEN` | `--setup-token` | 空 | 监听非回环地址时首次创建管理员所需令牌 |
+| `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | 初始时区（IANA 名称） |
+| `APP_LOG_LEVEL` | `--log-level` | `info` | 日志级别：`debug`、`info`、`warn`、`error` |
 | `APP_LOG_FORMAT` | `--log-format` | `json` | 结构化 JSON 日志 |
-| `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机密钥的 Base64 编码 |
-| `APP_SETUP_TOKEN` | `--setup-token` | 空 | 监听非回环地址时首次创建管理员所需的令牌 |
-| `APP_METRICS_TOKEN` | `--metrics-token` | 空 | 设置后抓取 `/metrics` 需要 Bearer 令牌 |
-| `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | 初始时区，使用 IANA 时区名称 |
-| `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | 机器人和通用 Webhook 的私网访问初始设置 |
+| `APP_METRICS_TOKEN` | `--metrics-token` | 空 | 设置后抓取 `/metrics` 需携带 Bearer 令牌 |
+| `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机主密钥的 Base64 编码 |
+| `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | 机器人与通用 Webhook 访问私网目标的初始开关 |
 
-Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_PUSH_PORT` 指定推送的宿主机 TCP 端口，默认 `26549`，容器内固定为 `26549`。`NOTIFYRELAY_WS_PORT` 默认为 `26550`，仅绑定宿主机 `127.0.0.1`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后执行 `docker compose up -d --force-recreate`。
+### Docker Compose 变量
+
+在 `.env` 中配置以下变量，修改后执行 `docker compose up -d`（远端 Agent 执行 `docker compose -f compose.agent.yaml up -d agent`）生效：
+
+| 变量 | 默认值 | 用途 |
+|---|---|---|
+| `NOTIFYRELAY_VERSION` | `latest` | 镜像标签 |
+| `NOTIFYRELAY_PORT` | `8080` | 宿主机回环映射端口（绑定 `127.0.0.1`） |
+| `NOTIFYRELAY_PUSH_PORT` | `26549` | 宿主机原生推送 TCP 映射端口（容器内固定 `26549`） |
+| `NOTIFYRELAY_WS_PORT` | `26550` | 宿主机原生推送 WS 回源映射端口（绑定 `127.0.0.1`） |
+| `NOTIFYRELAY_LOG_MAX_SIZE` | `10m` | 单个容器日志文件大小上限 |
+| `NOTIFYRELAY_LOG_MAX_FILES` | `5` | 保留的容器日志文件数量 |
+
+### Agent 与原生推送配置（按需）
+
+| 环境变量 | 命令行参数 | 默认值 | 用途 |
+|---|---|---|---|
+| `APP_AGENT_SOCKET` | — | 空 | 面板提供给同机 Agent 的 Unix 套接字路径（父目录须已存在） |
+| `AGENT_MASTER` | — | 独立节点必填 | 独立 Agent 的主节点地址：`unix:///绝对路径` 或 `wss://域名/api/agent/v3/connect` |
+| `AGENT_JOIN_CODE` | — | 空 | 独立 Agent 首次注册或重新发码时的一次性接入码，上线后移除 |
+| `APP_PUSH_ENABLED` | `--push-enabled` | `false` | 原生推送初始开关（后台保存系统设置后以数据库为准） |
+| `APP_PUSH_BIND` | `--push-bind` | `0.0.0.0:26549` | 内嵌或独立 Agent 的 TCP 推送监听地址 |
+| `APP_PUSH_WS_BIND` | `--push-ws-bind` | `127.0.0.1:26550` | 私有 WS 回源监听地址（Compose 容器内固定 `0.0.0.0:26550`） |
+| `APP_PUSH_WS_TRUSTED_PROXIES` | `--push-ws-trusted-proxies` | `127.0.0.1/32,::1/128` | 逗号分隔的直接反代 CIDR，详见[真实来源地址](deployment.md#真实来源地址) |
+| `APP_PUSH_MAX_CONNECTIONS` | `--push-max-connections` | `2000` | 最大推送连接数（含握手中，范围 `1–1000000`，需预留文件描述符） |
+
+## 清理初始化令牌（可选）
+
+数据库已有管理员后，初始化入口会自动永久关闭，即使保留 `APP_SETUP_TOKEN` 也无法再次创建管理员。为减少明文凭据留存，可在方便时清理（清理时请保留数据卷与数据库）：
+
+- **Docker Compose**：从 `.env` 删除 `APP_SETUP_TOKEN`，下次执行 `docker compose up -d` 生效。
+- **systemd**：从 `/etc/notifyrelay/notifyrelay.env` 删除该项，下次重启 `notifyrelay` 生效。
+- **Docker 命令行**：下次重建容器时省略 `-e APP_SETUP_TOKEN`。
 
 ## 运行时设置
 
-在控制台 **系统设置** 修改，保存后生效。推送公网地址和节点代理在[节点管理](agents.md)中设置。已有的推送开关、时区和私网访问设置优先于进程提供的初始值。下表列出常用字段，容量按字节传入。
+在控制台 **系统设置** 修改并立即生效（推送公网地址与节点代理在[节点管理](agents.md)中配置）。数据库中已保存的推送开关、时区与私网开关优先于进程环境变量。
 
 | 字段 | 默认值 | 说明 |
 |---|---:|---|
-| `push_enabled` | `false` | 启停所选的推送线路。关闭会断开当前设备，保留绑定和离线收件箱 |
-| `push_tcp_listening`、`push_ws_listening` | `false` | 只读，是否存在已启动对应监听器的在线 Agent |
-| `completed_days` | 7 | 成功或取消记录保留天数 |
+| `push_enabled` | `false` | 启停原生推送（关闭会断开连接，但保留绑定与离线收件箱） |
+| `push_tcp_listening`、`push_ws_listening` | `false` | 只读，表示是否有在线 Agent 已启动对应监听 |
+| `completed_days` | 7 | 成功/取消消息记录保留天数 |
 | `dead_days` | 30 | 死信记录保留天数 |
-| `audit_days` | 90 | 审计记录保留天数 |
-| `max_pending_deliveries` | 200000 | 待处理与等待重试的任务上限 |
+| `audit_days` | 90 | 审计日志保留天数 |
+| `max_pending_deliveries` | 200000 | 待处理与待重试任务上限 |
 | `max_open_digest_buckets` | 10000 | 同时打开的摘要桶上限 |
-| `max_database_bytes` | 5368709120 | 数据库与 WAL 合计上限，5 GiB |
-| `min_free_disk_bytes` | 2147483648 | 磁盘最少可用空间，2 GiB |
+| `max_database_bytes` | 5368709120 | 数据库与 WAL 合计上限（5 GiB） |
+| `min_free_disk_bytes` | 2147483648 | 磁盘最少可用空间（2 GiB） |
 | `min_free_disk_percent` | 10 | 磁盘最少可用百分比 |
 | `token_reveal_ttl_seconds` | 120 | 解锁令牌查看权限的有效秒数 |
 
-存储阈值触发时，系统限制接入并使 `/readyz` 返回未就绪。处理方法见[运维指南](operations.md)。还可在系统设置中调整 `retry_policy`、运行指标采样间隔和历史保留时间。
+> 触发存储阈值时，系统会自动限流并使 `/readyz` 返回未就绪，处理方式见[磁盘空间不足](operations.md#磁盘空间不足)。此外还可在系统设置中调整 `retry_policy`、监控采样间隔和历史保留时间。
 
 ## 出站代理与私网目标
 
-启用 `use_outbound_proxy`，将 `outbound_proxy_url` 设为带主机名的 HTTP 或 HTTPS 代理地址，例如 `http://proxy.example.com:3128`。地址中不能包含用户名或密码。Turnstile 验证使用全局代理。HTTP 投递优先使用节点代理，其次为组代理，最后继承全局设置。节点或组选择直连会停止继承。
-
-`allow_private_webhook_targets` 单独控制通用 Webhook 和机器人通道的私网访问。Telegram 保留独立的地址校验，SMTP 使用邮件协议。代理端也需要限制目标地址，详见[网络部署](../SECURITY.md)。
+- **出站代理**：开启 `use_outbound_proxy` 并填写 `outbound_proxy_url`（带主机名的 HTTP/HTTPS 代理，如 `http://proxy.example.com:3128`，不支持内嵌用户名密码）。优先级为 **节点代理 > 组代理 > 全局代理**（选「直连」停止继承）。Turnstile 验证使用全局代理。
+- **私网目标**：`allow_private_webhook_targets` 仅控制通用 Webhook 和机器人通道的私网访问；Telegram 保留独立校验，SMTP 走邮件协议。代理侧同样应限制目标网段，详见[安全策略](../SECURITY.md)。
 
 ## Cloudflare Turnstile
 
-在 **系统设置 → 登录安全** 填写 Site Key 和 Secret Key 后启用。普通管理员登录需要通过挑战，首次初始化和已有会话不受影响。启用前请确认服务器能访问 Cloudflare 验证服务，验证服务不可达时登录会被拒绝。
+在 **系统设置 → 登录安全** 填写 Site Key 与 Secret Key 后启用，仅对普通管理员登录生效（不影响首次初始化和已有会话）。
 
-Site Key 提供给登录页面。Secret Key 在 SQLite 的 `app_settings` 中以明文保存，管理接口隐藏其值。请限制数据库及备份的读取权限。
+- 启用前请确认服务器能正常访问 Cloudflare 验证服务，否则无法登录。
+- Secret Key 以明文保存在 SQLite `app_settings` 中（接口侧隐藏），请严格控制数据库与备份文件权限。

@@ -72,12 +72,13 @@ func NewHandler(root fs.FS) http.Handler {
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, "/")
-		if path != "" {
+		// 直接访问入口和刷新前端路由都使用下面同一份 HTML 和缓存策略。
+		if path != "" && path != "index.html" {
 			if info, err := fs.Stat(root, path); err == nil && !info.IsDir() {
 				if strings.HasPrefix(path, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else if path == "index.html" {
-					w.Header().Set("Cache-Control", "no-cache")
+				} else if path == "startup.js" {
+					w.Header().Set("Cache-Control", "no-store")
 				}
 				if data, readErr := fs.ReadFile(root, path); readErr == nil && isCompressibleAsset(path) {
 					serveBytes(w, r, path, data)
@@ -88,7 +89,7 @@ func NewHandler(root fs.FS) http.Handler {
 			}
 		}
 		// 发布后旧页面可能仍引用已移除的资源，避免代理将入口 HTML 缓存为脚本或样式。
-		if strings.HasPrefix(path, "assets/") {
+		if path == "startup.js" || strings.HasPrefix(path, "assets/") {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
@@ -97,7 +98,7 @@ func NewHandler(root fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Cache-Control", "no-store")
 		serveBytes(w, r, "index.html", index)
 	})
 }
