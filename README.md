@@ -8,9 +8,26 @@
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-087EA4?style=flat-square&logo=tailwindcss&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-1369BC?style=flat-square&logo=docker&logoColor=white)
 
-NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并异步投递。Go 二进制文件包含管理控制台，消息和投递记录保存在本地 SQLite 数据库中。
+NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并可靠投递。单个 Go 二进制内置管理控制台，数据保存在本地 SQLite 中，零外部依赖即可运行。
 
-[界面预览](#界面预览) · [快速开始](#快速开始) · [部署指南](docs/deployment.md) · [API 参考](docs/api.md) · [架构设计](docs/architecture.md) · [性能报告](docs/performance-report.md)
+[快速开始](#快速开始) · [界面预览](#界面预览) · [部署指南](docs/deployment.md) · [API 接入](docs/api.md) · [文档导航](#文档导航)
+
+## 快速开始
+
+1. **启动服务** — 按 [部署指南 · 快速部署](docs/deployment.md#快速部署docker-compose) 用单容器 Docker Compose 启动（约 2 分钟完成），或使用 [Linux 安装脚本](docs/deployment.md#linux-安装脚本systemd)。
+2. **发送第一条通知** — 按 [快速上手](docs/getting-started.md) 初始化管理员、启用内嵌节点、配置通道与路由并调用 API 发送消息。
+3. **按需扩展（可选）** — 需要外网域名访问时配置 [Nginx 反向代理](docs/deployment.md#反向代理nginx)；需要多机/异地网络出口或手机原生推送时，查看 [独立部署 Agent](docs/deployment.md#独立部署-agent) 与 [原生推送端口](docs/deployment.md#原生推送端口)。
+
+> **从旧版升级？** 先查看 [V3 升级与通信安全](docs/agents.md#v3-升级与通信安全) 与 [升级与恢复](docs/operations.md#升级与停机)。
+
+## 核心功能
+
+- **多通道推送** — 内置 [NotifyRelay 原生客户端](docs/providers.md#notifyrelay-客户端)、Telegram、SMTP 邮件、钉钉、飞书、企业微信、通用 Webhook 及本地 Fake 测试通道。
+- **路由与模板** — 按来源、级别、标签和元数据灵活分发，在控制台实时预览模板与试算路由规则。
+- **摘要聚合** — 将时间窗口内的同类告警自动合并发送，降低告警风暴干扰。
+- **可靠投递** — 支持幂等去重、定时发送、通道限流、退避重试、熔断保护与死信重放。
+- **权限与追踪** — 按业务分配独立 API 令牌（限定权限、通道与速率），完整追踪消息、投递尝试与审计日志。
+- **分布式执行（可选）** — 支持按[节点组](docs/agents.md#节点组怎么用)分配多地网络出口与手机推送接入点，支持主备切换与按容量/延迟自动调度。
 
 ## 界面预览
 
@@ -35,58 +52,47 @@ NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一�
 
 下载仓库后，用浏览器打开 [`docs/gallery.html`](docs/gallery.html) 可在灯箱中放大和切换截图。
 
-## 核心功能
-
-- **分布式执行** — 通过[节点组](docs/agents.md#节点组怎么用)为通道指定可用的网络出口，支持主备切换，按剩余容量或实际投递延迟选择同级节点。
-- **多通道推送** — 支持 [NotifyRelay 原生客户端](docs/providers.md#notifyrelay-客户端)、Telegram、SMTP 邮件、钉钉、飞书、企业微信和通用 Webhook，内置 Fake 通道供本地测试。
-- **路由与模板** — 按来源、级别、标签等条件分发消息，在控制台预览模板、测试规则。
-- **摘要聚合** — 将同一时间窗口内的同类告警合并发送，减少重复通知。
-- **可靠投递** — 支持幂等接入、定时发送、通道限流、退避重试、熔断和死信重放。
-- **权限与追踪** — 为不同业务分配独立令牌，限制可用通道和速率，追踪消息、投递尝试和管理操作。
-
 ## 性能表现
 
-在 2 个逻辑 CPU、CGO SQLite、32 并发、Fake 通道无模拟延迟的测试中，内嵌节点、Unix Socket 和 WSS 加内层 TLS 的吞吐量中位数分别为 **5,296.6、4,916.4 和 4,699.2 条/秒**。详见[各场景实测和历史基准](docs/performance-report.md)。
-
-## 快速开始
-
-- **首次使用** — 先按[部署指南](docs/deployment.md)选择单进程或同机双进程，再按[快速上手](docs/getting-started.md)创建通道、配置路由并发送第一条通知。
-- **已有主节点** — 在其他机器上[独立部署 Agent](docs/deployment.md#独立部署-agent)，为通道增加网络出口或手机接入点。
-- **升级已有实例** — 查看 [Agent V3 升级说明](docs/agents.md#v3-升级与通信安全)和[备份与恢复步骤](docs/operations.md#升级与停机)。
+在 2 核 CPU、CGO SQLite、32 并发、Fake 通道无模拟延迟环境下，内嵌节点、同机 Unix Socket 与异地 WSS（含内层 TLS）的吞吐量中位数分别为 **5,296.6、4,916.4 和 4,699.2 条/秒**。详见 [性能报告](docs/performance-report.md)。
 
 ## 文档导航
 
-### 使用与接入
+### 入门与接入
 
-| 文档 | 内容 |
+| 文档 | 适合何时阅读 |
 |---|---|
-| [快速上手](docs/getting-started.md) | 管理员初始化、模板、路由、发送与排错 |
-| [通知通道](docs/providers.md) | 各平台配置、消息格式、网络策略 |
-| [API 参考](docs/api.md) | 鉴权、单条与批量推送、幂等、错误处理 |
-| [OpenAPI](api/openapi.yaml) | 机器可读的接口定义 |
+| [部署指南](docs/deployment.md) | 首次快速部署、Nginx 反代、其他安装方式、独立 Agent 与手机推送端口 |
+| [快速上手](docs/getting-started.md) | 初始化管理员、创建通道、配模板与路由、发送第一条消息 |
+| [通知通道](docs/providers.md) | 各平台通道配置项、NotifyRelay 手机客户端配对、限流与重试规则 |
+| [API 接入](docs/api.md) | 业务推送 API（单条/批量/简化推送）、令牌权限、错误码与 OpenAPI（[openapi.yaml](api/openapi.yaml)） |
 
-### 部署与运维
+### 运维与进阶
 
-| 文档 | 内容 |
+| 文档 | 适合何时阅读 |
 |---|---|
-| [部署指南](docs/deployment.md) | 主节点安装、内嵌与独立 Agent 部署、推送端口及反向代理 |
-| [节点管理](docs/agents.md) | 节点分组、通道授权、主备切换、调度策略与通信安全 |
-| [配置参考](docs/configuration.md) | 环境变量、系统设置、出站代理、Turnstile |
-| [运维指南](docs/operations.md) | 升级、监控、备份恢复、磁盘空间排查 |
+| [配置参考](docs/configuration.md) | 环境变量、Compose 参数、系统设置、出站代理与 Turnstile |
+| [运维指南](docs/operations.md) | 健康检查、升级停机、备份恢复、磁盘保护与 Prometheus 监控 |
+| [节点管理](docs/agents.md) | 多出口节点分组、主备切换、调度策略与 Agent V3 通信安全 |
 
-### 开发与维护
+### 开发与架构
+
+<details>
+<summary>展开开发文档、协议规范与性能实测</summary>
 
 | 文档 | 内容 |
 |---|---|
 | [系统架构](docs/architecture.md) | 存储设计、消息生命周期与队列调度 |
-| [原生推送方案](docs/native-push-plan.md) | 架构、可靠投递、心跳和[TCP 与 WSS 千连接实测](docs/performance-results/wss.md) |
-| [NRP/2 协议](docs/push-protocol.md) | [TCP / WSS 及自动选择](docs/deployment.md#原生推送端口)、Protobuf、扫码配对和[Android 开发交接](docs/android-client.md) |
-| [本地开发](docs/development.md) | 环境、构建、测试、SQLite 驱动与通道扩展 |
+| [本地开发](docs/development.md) | 开发环境、构建、测试、SQLite 驱动与扩展通道 |
 | [前端开发](web/README.md) | React 控制台、开发代理和前端检查 |
-| [性能报告](docs/performance-report.md) | 吞吐量、延迟、资源消耗与故障恢复 |
+| [原生推送方案](docs/native-push-plan.md) | 架构、可靠投递、心跳与[TCP/WSS 千连接实测](docs/performance-results/wss.md) |
+| [NRP/2 协议](docs/push-protocol.md) | [TCP/WSS 接入](docs/deployment.md#原生推送端口)、Protobuf、扫码配对与 [Android 开发交接](docs/android-client.md) |
+| [性能报告](docs/performance-report.md) | 吞吐量、延迟、资源消耗与故障恢复实测 |
 | [发布流程](docs/release-workflow.md) | 版本校验、构建产物与发布操作 |
+
+</details>
 
 ## 安全与版本
 
-- [安全策略与私密漏洞报告](SECURITY.md)
-- [下载发布包与查看版本记录](https://github.com/luoye663/NotifyRelay/releases)
+- [安全策略与漏洞报告](SECURITY.md)
+- [GitHub Releases（下载发布包与版本记录）](https://github.com/luoye663/NotifyRelay/releases)
