@@ -463,6 +463,105 @@ it("整组试算展示去重和跳过原因，修改输入后失效，不发送�
   expect(apply).not.toHaveBeenCalled();
 });
 
+it("Del 只删除画布选择，跳过文本编辑、输入法和长按，取消确认后保留选择", async () => {
+  const remove = vi.spyOn(routeAPI, "remove");
+  await openWorkspace([rule]);
+  const library = within(screen.getByLabelText("组件库"));
+  const entry = library.getByTitle(rule.name);
+  fireEvent.click(entry);
+  const name = screen.getByLabelText("规则名称");
+  fireEvent.change(name, { target: { value: "修改后" } });
+  fireEvent.keyDown(name, { key: "z", ctrlKey: true });
+  expect(name).toHaveValue("修改后");
+  fireEvent.keyDown(name, { key: "Delete" });
+  fireEvent.keyDown(screen.getByLabelText("搜索通知通道"), { key: "Delete" });
+  const filters = library.getByRole("button", { name: "筛选通道" });
+  fireEvent.click(filters);
+  fireEvent.keyDown(filters, { key: "Delete" });
+  fireEvent.keyDown(filters, { key: "Escape" });
+  expect(screen.queryByLabelText("通道筛选条件")).toBeNull();
+  expect(name).toBeVisible();
+  fireEvent.keyDown(entry, { key: "Delete", isComposing: true });
+  fireEvent.keyDown(entry, { key: "Delete", repeat: true });
+  fireEvent.keyDown(entry, { key: "Backspace" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+
+  fireEvent.keyDown(entry, { key: "Delete" });
+  const dialog = within(await screen.findByRole("alertdialog"));
+  expect(dialog.getByText(/修改后.*断开 1 条连线/)).toBeVisible();
+  fireEvent.keyDown(dialog.getByRole("button", { name: "取消" }), {
+    key: "z",
+    ctrlKey: true,
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(screen.getByLabelText("规则名称")).toHaveValue("修改后");
+  fireEvent.keyDown(entry, { key: "Escape" });
+  expect(screen.queryByLabelText("属性面板")).toBeNull();
+  fireEvent.keyDown(entry, { key: "Delete" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it("Ctrl 混选节点后一次确认删除，整批可以一步撤销和重做", async () => {
+  const apply = vi.spyOn(routeAPI, "apply");
+  const remove = vi.spyOn(routeAPI, "remove");
+  await openWorkspace([rule, { ...secondRule, targets: [target] }], true);
+  const entry = within(screen.getByLabelText("组件库")).getByTitle(rule.name);
+  fireEvent.click(entry);
+  const node = screen.getByLabelText("运维群");
+  fireEvent.keyDown(node, { key: "Control", ctrlKey: true });
+  fireEvent.click(node, { ctrlKey: true });
+  fireEvent.keyUp(node, { key: "Control" });
+  expect(screen.getByText("已选中 2 个节点")).toBeVisible();
+  expect(screen.queryByLabelText("属性面板")).toBeNull();
+  fireEvent.keyDown(node, { key: "Delete" });
+  const dialog = within(await screen.findByRole("alertdialog"));
+  expect(
+    dialog.getByText(/1 条规则、1 个通道节点，同时断开 2 条连线/),
+  ).toBeVisible();
+  fireEvent.click(dialog.getByRole("button", { name: "删除" }));
+  await waitFor(() => expect(screen.queryByLabelText("运维群")).toBeNull());
+  expect(entry).not.toBeInTheDocument();
+  const canvas = screen.getByRole("tabpanel");
+  fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+  expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+  expect(await screen.findByLabelText("运维群")).toBeInTheDocument();
+  fireEvent.keyDown(canvas, { key: "y", ctrlKey: true });
+  await waitFor(() => expect(screen.queryByLabelText("运维群")).toBeNull());
+  expect(apply).not.toHaveBeenCalled();
+  expect(remove).not.toHaveBeenCalled();
+});
+
+it("从属性面板选中的连线可直接删除，快捷键撤销和重做只影响这一条投递", async () => {
+  const apply = vi
+    .spyOn(routeAPI, "apply")
+    .mockImplementation(async (data) => ({
+      ...data,
+      version: "v2",
+    }));
+  await openWorkspace([
+    { ...rule, targets: [target, { ...target, template_id: "summary" }] },
+  ]);
+  const entry = screen.getByRole("button", { name: "定位通道 运维群" });
+  fireEvent.click(entry);
+  fireEvent.click(
+    within(screen.getByLabelText("属性面板")).getByText("汇总模板"),
+  );
+  fireEvent.keyDown(screen.getByLabelText("投递方式"), { key: "Delete" });
+  expect(screen.getByText("投递设置")).toBeVisible();
+  fireEvent.keyDown(screen.getByLabelText("属性面板"), { key: "Delete" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByLabelText("属性面板")).toBeNull();
+  expect(apply).not.toHaveBeenCalled();
+  fireEvent.keyDown(entry, { key: "z", metaKey: true });
+  expect(screen.getByRole("button", { name: "保存并生效" })).toBeDisabled();
+  fireEvent.keyDown(entry, { key: "Z", metaKey: true, shiftKey: true });
+  fireEvent.click(screen.getByRole("button", { name: "保存并生效" }));
+  expect(apply.mock.calls[0][0].items).toEqual([rule]);
+  await screen.findByRole("button", { name: "添加规则" });
+});
+
 it("显式提交删除项，版本冲突保留草稿，放弃前需要确认", async () => {
   const apply = vi
     .spyOn(routeAPI, "apply")

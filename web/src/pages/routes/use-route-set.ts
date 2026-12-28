@@ -10,6 +10,7 @@ import {
 import { APIError } from "@/api/client";
 
 import {
+  edgeID,
   groupNodes,
   fromSet,
   reconcile,
@@ -48,7 +49,10 @@ export function useRouteSet(
   const [result, setResult] = React.useState<RouteComparison>();
   const controller = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => controller.current?.abort(), []);
-  const [focus, select] = React.useState<string>();
+  // 节点可多选，单条连线和试算面板独占选择。属性面板只跟随唯一的选中项。
+  const [selection, setSelection] = React.useState(new Set<string>());
+  const focus =
+    selection.size === 1 ? selection.values().next().value : undefined;
   const nextID = React.useRef(0);
   const draft = history.present;
   const { items, positions } = draft;
@@ -61,6 +65,30 @@ export function useRouteSet(
     r.targets?.some((t) => !t.template_id),
   );
   const canSave = dirty && !saving && !conflict && pending < 0;
+  function select(id?: string) {
+    setSelection(new Set(id ? [id] : []));
+  }
+  function selectNodes(changes: { id: string; selected: boolean }[]) {
+    setSelection((old) => {
+      const ids = new Set([...old].filter((id) => positions[id]));
+      for (const { id, selected } of changes) {
+        if (selected) ids.add(id);
+        else ids.delete(id);
+      }
+      return ids;
+    });
+  }
+  function keepSelection(present: Snapshot) {
+    // 撤销新增或重做删除时清掉失效选择，防止后续复用节点 ID 时误删。
+    const valid = [...selection].filter(
+      (id) =>
+        id === "trial" ||
+        present.positions[id] ||
+        (id.startsWith("edge:") &&
+          present.items.some((r) => r.targets?.some((t) => edgeID(t) === id))),
+    );
+    if (valid.length !== selection.size) setSelection(new Set(valid));
+  }
   function payload(): RouteSet {
     return toSet(base, draft);
   }
@@ -112,6 +140,7 @@ export function useRouteSet(
   function undo() {
     if (!history.past.length || saving) return;
     const present = history.past.at(-1)!;
+    keepSelection(present);
     if (present.items !== items) clearTest();
     setHistory({
       past: history.past.slice(0, -1),
@@ -122,6 +151,7 @@ export function useRouteSet(
   function redo() {
     if (!history.future.length || saving) return;
     const present = history.future[0]!;
+    keepSelection(present);
     if (present.items !== items) clearTest();
     setHistory({
       past: [...history.past, history.present],
@@ -212,7 +242,9 @@ export function useRouteSet(
     ...draft,
     ...grouped,
     focus,
+    selection,
     select,
+    selectNodes,
     addRule,
     placeNewNode,
     pending,

@@ -15,12 +15,14 @@ import {
   PanelLeft,
   Plus,
   Split,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { WorkspaceProps } from "./route-workspace";
 import { Library } from "./route-library";
 import { ChannelPicker, componentType } from "./channel-picker";
 import { useChannelIndex } from "./use-channel-index";
+import { useCanvasCommands } from "./use-canvas-commands";
 import type { ListHandle } from "./virtual-list";
 import { Inspector } from "./route-inspector";
 import { graph, type Card, type Delivery } from "./route-graph";
@@ -57,31 +59,22 @@ function Board(props: WorkspaceProps) {
     () => !window.matchMedia("(max-width: 767px)").matches,
   );
   const [drag, setDrag] = React.useState<Positions>({});
-  const [selection, setSelection] = React.useState(new Set<string>());
+  const [selecting, setSelecting] = React.useState(false);
   const [menu, setMenu] = React.useState<{
     left: number;
     top: number;
     point: XYPosition;
   }>();
+  const remove = useCanvasCommands(props, menu && (() => setMenu(undefined)));
   const layout = React.useMemo(() => graph(props), [props]);
   const positions = w.positions;
   const nodes = layout.nodes.map((node) => ({
     ...node,
-    selected: selection.has(node.id),
     position: drag[node.id] ?? node.position,
   }));
   function changeNodes(changes: NodeChange<Card>[]) {
-    if (changes.some((c) => c.type === "select")) {
-      setSelection((old) => {
-        const ids = new Set(old);
-        for (const c of changes)
-          if (c.type === "select") {
-            if (c.selected) ids.add(c.id);
-            else ids.delete(c.id);
-          }
-        return ids;
-      });
-    }
+    const selected = changes.filter((c) => c.type === "select");
+    if (selected.length) w.selectNodes(selected);
     // React Flow 一次给出整组选中节点的位置。拖动途中只更新视图，松手才计入撤销历史。
     const moved: Positions = {};
     let dragging = false;
@@ -168,7 +161,6 @@ function Board(props: WorkspaceProps) {
   function locate(id: string) {
     pending.current = { kind: "locate", id };
     w.select(id);
-    setSelection(new Set([id]));
   }
   function insert(
     { next, id }: ReturnType<typeof addChannel>,
@@ -178,14 +170,12 @@ function Board(props: WorkspaceProps) {
     if (place) pending.current = { kind: "place", id, preferred };
     w.commit(next);
     w.select(id);
-    setSelection(new Set([id]));
   }
   function add(kind: string, point?: XYPosition) {
     setMenu(undefined);
     if (kind === "rule") {
       const { id } = w.addRule(point);
       if (!point) pending.current = { kind: "place", id };
-      setSelection(new Set([id]));
       return;
     }
     const channel = channelsById.get(kind);
@@ -207,11 +197,9 @@ function Board(props: WorkspaceProps) {
   return (
     <div
       className="@container/board flex h-full"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
+      onPointerDownCapture={(e) => {
+        if (menu && !(e.target as Element).closest('[role="menu"]'))
           setMenu(undefined);
-          w.select(undefined);
-        }
       }}
     >
       <Library
@@ -255,6 +243,11 @@ function Board(props: WorkspaceProps) {
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
               onNodesChange={changeNodes}
+              onSelectionStart={() => {
+                setSelecting(true);
+                w.select();
+              }}
+              onSelectionEnd={() => setSelecting(false)}
               onInit={() => fit(positions)}
               minZoom={0.25}
               maxZoom={2}
@@ -311,7 +304,6 @@ function Board(props: WorkspaceProps) {
                 );
                 w.commit(next);
                 w.select(edge);
-                setSelection(new Set());
                 setMenu(undefined);
               }}
               edgesReconnectable={false}
@@ -359,6 +351,32 @@ function Board(props: WorkspaceProps) {
                 自动布局
               </Button>
             </div>
+            {w.selection.size > 1 && (
+              <div className="absolute top-14 right-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-1 rounded-lg border bg-card p-1 shadow-xs @min-[30rem]/flow:top-3">
+                <span className="px-2 text-xs tabular-nums" role="status">
+                  已选中 {w.selection.size} 个节点
+                </span>
+                <Button
+                  size="sm"
+                  variant="destructive-outline"
+                  className="h-7"
+                  title="删除选中 (Del)"
+                  onClick={remove}
+                >
+                  <Trash2 />
+                  删除选中
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7"
+                  title="取消选择 (Esc)"
+                  onClick={() => w.select()}
+                >
+                  取消选择
+                </Button>
+              </div>
+            )}
             {!nodes.length && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
                 <p className="font-semibold text-foreground">从一条规则开始</p>
@@ -407,8 +425,9 @@ function Board(props: WorkspaceProps) {
                 <Maximize />
               </Button>
             </div>
-            <span className="pointer-events-none absolute right-4 bottom-6 hidden rounded bg-card/90 px-2 py-1 text-caption text-muted-foreground @min-[34rem]/flow:block">
-              Shift 框选 · 右键添加 · 拖动圆点连线
+            <span className="pointer-events-none absolute right-4 bottom-6 hidden rounded bg-card/90 px-2 py-1 text-caption text-muted-foreground @min-[38rem]/flow:block">
+              Shift 框选 · Ctrl/⌘ 多选 · Del 删除 · Esc 取消 · 右键添加 ·
+              拖动圆点连线
             </span>
             {menu && (
               <div
@@ -432,12 +451,18 @@ function Board(props: WorkspaceProps) {
               </div>
             )}
           </div>
-          <Inspector
-            {...props}
-            locate={locate}
-            copy={(id) => insert(copyChannel(w.draft, id), true, positions[id])}
-            split={(id) => w.commit(splitChannel(w.draft, id))}
-          />
+          {/* 框选途中可能短暂只选中一个节点，等松手再展开属性，避免改变框选范围。 */}
+          {!selecting && (
+            <Inspector
+              {...props}
+              onRemove={remove}
+              locate={locate}
+              copy={(id) =>
+                insert(copyChannel(w.draft, id), true, positions[id])
+              }
+              split={(id) => w.commit(splitChannel(w.draft, id))}
+            />
+          )}
         </div>
       </div>
     </div>

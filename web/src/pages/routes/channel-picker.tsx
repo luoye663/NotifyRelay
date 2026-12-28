@@ -39,8 +39,10 @@ function Filters({
     <div
       ref={panel}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && open) {
-          e.stopPropagation();
+        if (!open) return;
+        // 筛选面板内的按键只作用于筛选，避免误删画布上仍选中的节点。
+        e.stopPropagation();
+        if (e.key === "Escape" && !e.nativeEvent.isComposing) {
           setOpen(false);
           toggle.current?.focus();
         }

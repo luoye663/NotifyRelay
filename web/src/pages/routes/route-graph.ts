@@ -19,7 +19,6 @@ export type Card = Node<
     active?: boolean;
     muted?: boolean;
     invalid?: boolean;
-    focused: boolean;
     archived?: boolean;
   },
   "card"
@@ -57,6 +56,7 @@ export function graph({
       type: "card",
       width,
       height: nodeHeight,
+      selected: w.selection.has(id),
       position: w.positions[id],
       data,
       ariaLabel: w.nodeTitle(id, data.title),
@@ -89,7 +89,6 @@ export function graph({
       active: trace?.status === "matched",
       muted: trace ? trace.status !== "matched" : !r.enabled,
       invalid: w.invalidIndex === index || targets.some((t) => !t.template_id),
-      focused: w.focus === r.id,
     });
     const parallel = new Map<string, number>();
     for (const t of targets) {
@@ -131,6 +130,7 @@ export function graph({
         source: r.id!,
         target,
         type: "delivery",
+        selected: focused,
         reconnectable: focused && w.nodeLabels.has(target) ? "target" : false,
         ariaLabel: summary,
         data: {
@@ -189,7 +189,6 @@ export function graph({
       archived: !!ch.archived_at,
       active,
       muted: !ch.enabled || !!ch.archived_at || (!!w.result && !active),
-      focused: w.focus === key,
     });
   }
   // 同一端口可能有多条投递线，把当前连线的改接圆点置于其他线的命中区域之上。

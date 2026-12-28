@@ -13,7 +13,7 @@ import {
   placeNodes,
   reconcile,
   reconnect,
-  removeChannel,
+  removeSelection,
   toSet,
 } from "./route-layout";
 import { moveRule, useRouteSet } from "./use-route-set";
@@ -162,7 +162,7 @@ it("同一规则的单条连线可改接同通道节点，调序和列表编辑�
   const arranged = { ...edited, positions: placeNodes(edited, true) };
   const restored = fromSet(toSet(routes, arranged));
   expect(restored).toEqual(arranged);
-  const removed = removeChannel(restored, copy.id);
+  const { next: removed } = removeSelection(restored, new Set([copy.id]))!;
   expect(removed.items.map((r) => r.targets?.map((t) => t.id))).toEqual([
     ["two"],
     ["three"],
@@ -170,6 +170,39 @@ it("同一规则的单条连线可改接同通道节点，调序和列表编辑�
   ]);
   expect(removed.instances).toEqual(draft.instances);
   expect(removed.bindings).not.toHaveProperty("summary");
+});
+
+it("混选规则与共享节点按目标断线，一步撤销恢复投递、绑定和位置", () => {
+  const { result } = renderHook(() => useRouteSet(routes, vi.fn()));
+  const draft = result.current.draft;
+  const shared = draft.bindings.alert;
+  const linked = reconnect(draft, draft.items[1].targets![0], shared);
+  act(() => result.current.commit(linked));
+  act(() => result.current.select("one"));
+  act(() => result.current.selectNodes([{ id: shared, selected: true }]));
+  expect(result.current.focus).toBeUndefined();
+  const removal = removeSelection(linked, result.current.selection)!;
+  expect(removal.links).toBe(4);
+  expect(removal.channels).toEqual([shared]);
+  expect(removal.rules).toEqual([linked.items[0]]);
+  act(() => result.current.commit(removal.next));
+  const next = result.current.draft;
+  expect(next.items).toEqual([
+    { ...linked.items[1], targets: [] },
+    linked.items[2],
+  ]);
+  expect(next.bindings).toEqual({ three: draft.bindings.three });
+  expect(next.positions[draft.bindings.mail]).toEqual(
+    draft.positions[draft.bindings.mail],
+  );
+  expect(next.positions[shared]).toBeUndefined();
+  expect(next.positions.one).toBeUndefined();
+  expect(toSet(routes, next).deleted_ids).toEqual(["one"]);
+  act(() => result.current.undo());
+  expect(result.current.draft).toEqual(linked);
+  act(() => result.current.redo());
+  expect(result.current.draft).toEqual(next);
+  expect(result.current.selection.size).toBe(0);
 });
 
 it("新增连线直接绑定指定实例，临时目标 ID 不随草稿提交", () => {

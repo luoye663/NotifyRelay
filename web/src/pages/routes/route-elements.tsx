@@ -19,8 +19,7 @@ export function CardNode({ data: d, selected }: NodeProps<Card>) {
         "relative flex h-full flex-col justify-between rounded-xl border border-border bg-card px-3.5 py-3 text-foreground shadow-xs transition-colors hover:border-indigo-400",
         d.muted && "border-dashed bg-muted text-muted-foreground",
         d.active && "border-emerald-500 bg-emerald-50 dark:bg-emerald-950",
-        (selected || d.focused) &&
-          "border-indigo-500 ring-2 ring-indigo-500/20",
+        selected && "border-indigo-500 ring-2 ring-indigo-500/20",
         d.invalid && "border-destructive",
       )}
     >

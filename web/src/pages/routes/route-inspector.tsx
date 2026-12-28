@@ -9,8 +9,6 @@ import {
   X,
 } from "lucide-react";
 import type { Route, RouteCondition, RouteTarget } from "@/api/routes";
-import type { ChannelSummary } from "@/api/channels";
-import { useConfirm } from "@/contexts/confirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,7 +16,7 @@ import { NativeSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ConditionInput, TargetFields } from "./route-fields";
 import { conditionFromAPI, GROUPS } from "./route-conditions";
-import { edgeID, removeChannel, reconnect } from "./route-layout";
+import { edgeID, reconnect } from "./route-layout";
 import { deliveryLabel, targetStatus } from "./route-labels";
 import type { WorkspaceProps } from "./route-workspace";
 
@@ -122,11 +120,11 @@ export function Inspector({
   copy,
   split,
 }: WorkspaceProps & {
+  onRemove: () => void;
   locate: (id: string) => void;
   copy: (id: string) => void;
   split: (id: string) => void;
 }) {
-  const confirm = useConfirm();
   const focused = w.focus ?? "";
   const channel = channelsById.get(w.instances[focused]);
   const ruleIndex = w.items.findIndex(
@@ -141,30 +139,12 @@ export function Inspector({
   if (!rule && !channel) return null;
   const update = (patch: Partial<Route>) =>
     w.edit(ruleIndex, { ...rule, ...patch });
-  const disconnect = () => {
-    update({ targets: rule.targets?.filter((_, j) => j !== index) });
-    w.select(rule.id);
-  };
   const links = w.items.flatMap((r) =>
     (r.targets ?? []).flatMap((t) =>
       (channel ? w.bindings[t.id!] === focused : r === rule) ? [{ r, t }] : [],
     ),
   );
   const shared = new Set(links.map(({ r }) => r.id)).size > 1;
-  async function remove(ch: ChannelSummary) {
-    if (
-      links.length &&
-      !(await confirm({
-        title: "从画布移除通道？",
-        description: `同时断开 ${links.length} 条连线。仅移除此节点，保留其他节点和通知通道“${ch.name}”。`,
-        confirmText: "移除",
-        destructive: true,
-      }))
-    )
-      return;
-    w.commit(removeChannel(w.draft, focused));
-    w.select(undefined);
-  }
   return (
     <aside
       key={w.focus}
@@ -257,7 +237,8 @@ export function Inspector({
             className="flex"
             size="sm"
             variant="destructive-outline"
-            onClick={disconnect}
+            title="删除连线 (Del)"
+            onClick={onRemove}
           >
             <Unlink />
             删除连线
@@ -370,7 +351,8 @@ export function Inspector({
           <Button
             size="sm"
             variant="destructive-outline"
-            onClick={() => (channel ? void remove(channel) : onRemove(rule))}
+            title={channel ? "从画布移除 (Del)" : "删除规则 (Del)"}
+            onClick={onRemove}
           >
             <Trash2 />
             {channel ? "从画布移除" : "删除规则"}

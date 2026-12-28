@@ -326,17 +326,44 @@ export function splitChannel(draft: Snapshot, id: string): Snapshot {
   return { ...draft, instances, bindings, positions };
 }
 
-export function removeChannel(draft: Snapshot, id: string): Snapshot {
+export function removeSelection(draft: Snapshot, ids: ReadonlySet<string>) {
   const positions = { ...draft.positions },
-    instances = { ...draft.instances };
-  delete positions[id];
-  delete instances[id];
-  if (!Object.values(draft.bindings).includes(id))
-    return { ...draft, positions, instances };
-  const items = draft.items.map((r) =>
-    r.targets?.some((t) => draft.bindings[t.id!] === id)
-      ? { ...r, targets: r.targets.filter((t) => draft.bindings[t.id!] !== id) }
-      : r,
-  );
-  return reconcile({ ...draft, items, positions, instances });
+    instances = { ...draft.instances },
+    bindings = { ...draft.bindings };
+  const channels = [...ids].filter((id) => instances[id]);
+  for (const id of channels) {
+    delete positions[id];
+    delete instances[id];
+  }
+  const rules: Route[] = [];
+  const items: Route[] = [];
+  let links = 0;
+  for (const rule of draft.items) {
+    const selected = ids.has(rule.id!);
+    // 按投递目标统计，同选连线两端只断开一次，同一通道的其他实例不受影响。
+    const targets =
+      rule.targets?.filter((t) => {
+        if (!selected && !ids.has(bindings[t.id!]) && !ids.has(edgeID(t)))
+          return true;
+        delete bindings[t.id!];
+        links++;
+        return false;
+      }) ?? null;
+    if (selected) {
+      delete positions[rule.id!];
+      rules.push(rule);
+    } else {
+      items.push(
+        targets?.length !== rule.targets?.length ? { ...rule, targets } : rule,
+      );
+    }
+  }
+  if (!rules.length && !channels.length && !links) return;
+  const next: Snapshot = {
+    items: rules.length || links ? items : draft.items,
+    positions,
+    instances,
+    bindings,
+  };
+  return { next, rules, channels, links };
 }

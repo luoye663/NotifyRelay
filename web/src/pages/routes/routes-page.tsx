@@ -273,6 +273,7 @@ function initialTab(): RouteTab {
 
 export function RoutesPage() {
   const confirm = useConfirm();
+  const workspaceScope = React.useRef<HTMLElement>(null);
 
   const [tab, setTab] = React.useState(initialTab);
   const [confirmSwitch, setConfirmSwitch] = React.useState(false);
@@ -565,25 +566,18 @@ export function RoutesPage() {
   };
 
   const handleRemove = async (item: Route) => {
-    if (!item.id && !graph) return;
+    if (!item.id) return;
     const ok = await confirm({
       title: "删除路由规则",
-      description: graph
-        ? "将从草稿移除，保存前可以撤销。"
-        : `确认删除路由规则“${item.name}”？此操作不可恢复。`,
+      description: `确认删除路由规则“${item.name}”？此操作不可恢复。`,
       confirmText: "删除",
       destructive: true,
     });
     if (!ok) return;
-    if (graph) {
-      workspace.change(items.filter((r) => r !== item));
-      workspace.select(undefined);
-      return;
-    }
     setBusy(true);
     setError("");
     try {
-      await routeAPI.remove(item.id!);
+      await routeAPI.remove(item.id);
       toast.success("路由规则已删除");
       await reloadRoutes();
     } catch (reason) {
@@ -736,6 +730,7 @@ export function RoutesPage() {
 
   return (
     <section
+      ref={workspaceScope}
       className="space-y-4"
       aria-busy={loading || busy || workspace.saving}
     >
@@ -846,7 +841,7 @@ export function RoutesPage() {
                   channelsById={channelsById}
                   templates={templates}
                   onRefresh={refreshLibrary}
-                  onRemove={handleRemove}
+                  scope={workspaceScope}
                   onReload={reloadCanvas}
                 />
               </TabsContent>

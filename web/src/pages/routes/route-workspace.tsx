@@ -19,7 +19,7 @@ export interface WorkspaceProps {
   channelsById: Map<string, ChannelSummary>;
   templates: MessageTemplate[];
   onRefresh: () => Promise<void>;
-  onRemove: (rule: Route) => void;
+  scope: React.RefObject<HTMLElement | null>;
 }
 
 export function RouteWorkspaceActions({
@@ -63,6 +63,7 @@ export function RouteWorkspaceHistory({
         size="sm"
         className="max-sm:w-8 max-sm:px-0"
         onClick={w.undo}
+        title="撤销 (Ctrl/⌘+Z)"
         disabled={!w.canUndo || w.saving}
       >
         <Undo2 />
@@ -73,6 +74,7 @@ export function RouteWorkspaceHistory({
         size="sm"
         className="max-sm:w-8 max-sm:px-0"
         onClick={w.redo}
+        title="重做 (Ctrl/⌘+Shift+Z 或 Ctrl+Y)"
         disabled={!w.canRedo || w.saving}
       >
         <Redo2 />
