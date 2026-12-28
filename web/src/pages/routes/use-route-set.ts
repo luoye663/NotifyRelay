@@ -32,13 +32,14 @@ export function moveRule(items: Route[], from: number, to: number) {
   return sorted.map((item, i) => ({ ...item, priority: (i + 1) * 10 }));
 }
 
-// 画布和列表共用整组草稿。每次确认编辑或完成拖动只记录一步。
+// 从已加载的规则生成画布。只有编辑后才需要独立保存草稿和撤销历史。
 export function useRouteSet(
   base: RouteSet,
   onSaved: (value: RouteSet) => void,
 ) {
-  const [history, setHistory] = React.useState<History | null>(null);
-  const [view, setView] = React.useState<"graph" | "list">("graph");
+  const original = React.useMemo(() => initial(base), [base]);
+  const [changes, setHistory] = React.useState<History | null>(null);
+  const history = changes ?? original;
   const [saving, setSaving] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
   const [invalidIndex, setInvalidIndex] = React.useState<number>();
@@ -49,21 +50,17 @@ export function useRouteSet(
   React.useEffect(() => () => controller.current?.abort(), []);
   const [focus, select] = React.useState<string>();
   const nextID = React.useRef(0);
-  const draft: Snapshot = history?.present ?? {
-    items: base.items,
-    positions: {},
-    instances: {},
-    bindings: {},
-  };
+  const draft = history.present;
   const { items, positions } = draft;
   const grouped = React.useMemo(
     () => groupNodes(draft.instances),
     [draft.instances],
   );
-  const dirty = !!history?.past.length;
+  const dirty = history.past.length > 0;
   const pending = items.findIndex((r) =>
     r.targets?.some((t) => !t.template_id),
   );
+  const canSave = dirty && !saving && !conflict && pending < 0;
   function payload(): RouteSet {
     return toSet(base, draft);
   }
@@ -74,14 +71,8 @@ export function useRouteSet(
     setError("");
     setInvalidIndex(undefined);
   }
-  function enter() {
+  function reset() {
     select(undefined);
-    setHistory(initial(base));
-    setView(window.matchMedia("(max-width: 767px)").matches ? "list" : "graph");
-    setConflict(false);
-    clearTest();
-  }
-  function exit() {
     setHistory(null);
     clearTest();
     setConflict(false);
@@ -94,7 +85,7 @@ export function useRouteSet(
     return present;
   }
   function commit(present: Snapshot) {
-    if (!history || saving || present === draft) return;
+    if (saving || present === draft) return;
     if (items !== present.items) clearTest();
     setHistory({
       past: [...history.past, history.present],
@@ -103,7 +94,7 @@ export function useRouteSet(
     });
   }
   function undo() {
-    if (!history?.past.length || saving) return;
+    if (!history.past.length || saving) return;
     const present = history.past.at(-1)!;
     if (present.items !== items) clearTest();
     setHistory({
@@ -113,7 +104,7 @@ export function useRouteSet(
     });
   }
   function redo() {
-    if (!history?.future.length || saving) return;
+    if (!history.future.length || saving) return;
     const present = history.future[0]!;
     if (present.items !== items) clearTest();
     setHistory({
@@ -144,16 +135,7 @@ export function useRouteSet(
   }
   function edit(index: number, rule: Route) {
     const next = items.slice();
-    next[index] = rule.id ? rule : { ...rule, id: "draft:" + ++nextID.current };
-    if (items[index]?.priority === rule.priority) return change(next);
-    // 手动改优先级时，同优先级的存量规则按数据库创建顺序匹配。
-    next.sort(
-      (a, b) =>
-        a.priority - b.priority ||
-        (a.created_at ? Date.parse(a.created_at) : Infinity) -
-          (b.created_at ? Date.parse(b.created_at) : Infinity) ||
-        (a.id ?? "").localeCompare(b.id ?? ""),
-    );
+    next[index] = rule;
     change(next);
   }
   function fail(reason: unknown) {
@@ -192,23 +174,23 @@ export function useRouteSet(
     }
   }
   async function save() {
-    if (!dirty || saving || conflict || pending >= 0) return;
+    if (!canSave) return false;
     clearTest();
     setSaving(true);
     try {
       const res = await routeAPI.apply(payload());
       onSaved(res);
-      setHistory(initial(res));
-      select(undefined);
+      reset();
       toast.success("整组路由已生效");
+      return true;
     } catch (reason) {
       fail(reason);
+      return false;
     } finally {
       setSaving(false);
     }
   }
   return {
-    active: !!history,
     draft,
     commit,
     ...draft,
@@ -218,16 +200,14 @@ export function useRouteSet(
     addRule,
     pending,
     dirty,
-    view,
-    setView,
-    enter,
-    exit,
+    canSave,
+    reset,
     edit,
     change,
     undo,
     redo,
-    canUndo: !!history?.past.length,
-    canRedo: !!history?.future.length,
+    canUndo: dirty,
+    canRedo: !!history.future.length,
     saving,
     testing,
     save,

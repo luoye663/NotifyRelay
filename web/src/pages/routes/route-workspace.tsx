@@ -1,20 +1,9 @@
 import * as React from "react";
-import {
-  ArrowLeft,
-  FlaskConical,
-  List,
-  Plus,
-  Redo2,
-  Save,
-  Undo2,
-  Workflow,
-  X,
-} from "lucide-react";
+import { FlaskConical, Redo2, Save, Undo2, X } from "lucide-react";
 import type { Route, RouteTarget, RouteComparison } from "@/api/routes";
 import type { Channel } from "@/api/channels";
 import type { MessageTemplate } from "@/api/templates";
-import { ErrorAlert, PageHeader } from "@/components/shared/page-header";
-import { Badge } from "@/components/ui/badge";
+import { ErrorAlert } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -30,16 +19,74 @@ export interface WorkspaceProps {
   channels: Channel[];
   templates: MessageTemplate[];
   onRefresh: () => Promise<void>;
-  onEdit: (rule?: Route, target?: number) => void;
   onRemove: (rule: Route) => void;
 }
 
-export function RouteWorkspacePanel(
-  props: WorkspaceProps & { onExit: () => void },
-) {
-  const { workspace: w, channels, templates, onEdit, onExit } = props;
+export function RouteWorkspaceActions({
+  workspace: w,
+}: {
+  workspace: RouteWorkspace;
+}) {
   const show = w.focus === "trial";
-  const setShow = (open: boolean) => w.select(open ? "trial" : undefined);
+  return (
+    <>
+      <Button
+        variant={show ? "secondary" : "outline"}
+        aria-pressed={show}
+        onClick={() => w.select(show ? undefined : "trial")}
+      >
+        <FlaskConical className="hidden sm:block" />
+        整组试算
+      </Button>
+      <Button onClick={() => void w.save()} disabled={!w.canSave}>
+        <Save className="hidden sm:block" />
+        {w.saving ? "保存中…" : "保存并生效"}
+      </Button>
+    </>
+  );
+}
+
+export function RouteWorkspaceHistory({
+  workspace: w,
+}: {
+  workspace: RouteWorkspace;
+}) {
+  return (
+    <div className="flex items-center gap-1">
+      {w.result && (
+        <Button size="sm" variant="ghost" onClick={w.clearTest}>
+          清除试算
+        </Button>
+      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="max-sm:w-8 max-sm:px-0"
+        onClick={w.undo}
+        disabled={!w.canUndo || w.saving}
+      >
+        <Undo2 />
+        <span className="max-sm:sr-only">撤销</span>
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="max-sm:w-8 max-sm:px-0"
+        onClick={w.redo}
+        disabled={!w.canRedo || w.saving}
+      >
+        <Redo2 />
+        <span className="max-sm:sr-only">重做</span>
+      </Button>
+    </div>
+  );
+}
+
+export function RouteWorkspacePanel(
+  props: WorkspaceProps & { onReload: () => void },
+) {
+  const { workspace: w, channels, templates, onReload } = props;
+  const show = w.focus === "trial";
   const problem = w.pending >= 0 ? w.pending : w.invalidIndex;
   const [input, setInput] = React.useState(sample);
   const names = React.useMemo(
@@ -49,51 +96,13 @@ export function RouteWorkspacePanel(
     }),
     [channels, templates],
   );
-  const graph = w.view === "graph";
   return (
     <div className="space-y-4">
-      <PageHeader
-        title="通知编排"
-        description="同一通道可多次拖入。把规则右侧的圆点连到通道，点击连线设置投递方式。左侧列表决定匹配顺序。"
-        actions={
-          <>
-            <Button variant="ghost" onClick={onExit} disabled={w.saving}>
-              <ArrowLeft />
-              返回路由
-            </Button>
-            {!graph && (
-              <Button
-                variant="outline"
-                onClick={() => onEdit()}
-                disabled={w.saving}
-              >
-                <Plus />
-                添加规则
-              </Button>
-            )}
-            <Button
-              variant={show ? "secondary" : "outline"}
-              aria-pressed={show}
-              onClick={() => setShow(!show)}
-            >
-              <FlaskConical />
-              整组试算
-            </Button>
-            <Button
-              onClick={() => void w.save()}
-              disabled={!w.dirty || w.saving || w.conflict || w.pending >= 0}
-            >
-              <Save />
-              {w.saving ? "保存中…" : "保存并生效"}
-            </Button>
-          </>
-        }
-      />
       {w.conflict && (
         <ErrorAlert
-          message="路由配置已变更，当前草稿已保留。请核对修改后返回路由，重新加载最新配置。"
+          message="路由配置已变更，当前草稿已保留。重新加载将替换当前草稿。"
           action={
-            <Button size="sm" variant="outline" onClick={onExit}>
+            <Button size="sm" variant="outline" onClick={onReload}>
               重新加载
             </Button>
           }
@@ -114,8 +123,7 @@ export function RouteWorkspacePanel(
               onClick={() => {
                 const r = w.items[problem];
                 const j = r.targets?.findIndex((t) => !t.template_id) ?? -1;
-                if (graph) w.select(j >= 0 ? edgeID(r.targets![j]) : r.id);
-                else onEdit(r, j >= 0 ? j : undefined);
+                w.select(j >= 0 ? edgeID(r.targets![j]) : r.id);
               }}
             >
               {w.pending >= 0 ? "配置连线" : "编辑规则"}
@@ -124,83 +132,14 @@ export function RouteWorkspacePanel(
         }
       />
       <div className="overflow-hidden rounded-xl border bg-card dark:shadow-[var(--shadow-card)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b p-2.5">
-          <div className="flex items-center gap-3">
-            <div className="flex rounded-lg bg-muted p-0.5">
-              {(["graph", "list"] as const).map((v) => (
-                <Button
-                  key={v}
-                  variant="ghost"
-                  size="sm"
-                  aria-pressed={v === w.view}
-                  onClick={() => {
-                    if (!show) w.select(undefined);
-                    w.setView(v);
-                  }}
-                  className={cn(
-                    v === w.view && "bg-card text-foreground shadow-xs",
-                  )}
-                >
-                  {v === "graph" ? (
-                    <>
-                      <Workflow />
-                      画布
-                    </>
-                  ) : (
-                    <>
-                      <List />
-                      列表
-                    </>
-                  )}
-                </Button>
-              ))}
-            </div>
-            <span className="text-label text-muted-foreground tabular-nums">
-              {w.items.length} 条规则
-            </span>
-            {w.dirty && <Badge variant="warning">未保存</Badge>}
-          </div>
-          <div className="flex items-center gap-1">
-            {w.result && (
-              <Button size="sm" variant="ghost" onClick={w.clearTest}>
-                清除试算
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={w.undo}
-              disabled={!w.canUndo || w.saving}
-            >
-              <Undo2 />
-              撤销
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={w.redo}
-              disabled={!w.canRedo || w.saving}
-            >
-              <Redo2 />
-              重做
-            </Button>
-          </div>
-        </div>
         <div
           className={cn(
             "grid min-w-0",
-            show && graph && "xl:grid-cols-[minmax(0,1fr)_22rem]",
+            show && "xl:grid-cols-[minmax(0,1fr)_22rem]",
           )}
         >
           {show && (
-            <aside
-              className={cn(
-                "min-w-0 space-y-3 overflow-y-auto border-b bg-card p-4",
-                "max-h-[55dvh]",
-                graph &&
-                  "xl:order-2 xl:max-h-[max(32rem,calc(100dvh-16rem))] xl:border-b-0 xl:border-l",
-              )}
-            >
+            <aside className="max-h-[55dvh] min-w-0 space-y-3 overflow-y-auto border-b bg-card p-4 xl:order-2 xl:max-h-[max(32rem,calc(100dvh-16rem))] xl:border-b-0 xl:border-l">
               <div className="flex items-center justify-between">
                 <label htmlFor="set-json" className="text-sm font-semibold">
                   测试消息
@@ -209,7 +148,7 @@ export function RouteWorkspacePanel(
                   size="icon-sm"
                   aria-label="收起试算"
                   variant="ghost"
-                  onClick={() => setShow(false)}
+                  onClick={() => w.select(undefined)}
                 >
                   <X />
                 </Button>
@@ -241,22 +180,20 @@ export function RouteWorkspacePanel(
               )}
             </aside>
           )}
-          {graph && (
-            <div
-              inert={w.saving}
-              className="relative h-[max(32rem,calc(100dvh-16rem))] min-w-0 bg-background"
+          <div
+            inert={w.saving}
+            className="relative h-[max(32rem,calc(100dvh-16rem))] min-w-0 bg-background"
+          >
+            <React.Suspense
+              fallback={
+                <p className="p-4 text-sm text-muted-foreground">
+                  正在加载画布…
+                </p>
+              }
             >
-              <React.Suspense
-                fallback={
-                  <p className="p-4 text-sm text-muted-foreground">
-                    正在加载画布…
-                  </p>
-                }
-              >
-                <Canvas {...props} />
-              </React.Suspense>
-            </div>
-          )}
+              <Canvas {...props} />
+            </React.Suspense>
+          </div>
         </div>
       </div>
     </div>
@@ -278,7 +215,11 @@ function Results({
   const draft = index(result.draft.targets);
   const keys = [...new Set([...current.keys(), ...draft.keys()])];
   return (
-    <section aria-live="polite" className="space-y-3 border-t pt-3 text-label">
+    <section
+      aria-label="整组试算结果"
+      aria-live="polite"
+      className="space-y-3 border-t pt-3 text-label"
+    >
       <h3 className="font-semibold">投递目标对比</h3>
       <div className="grid grid-cols-[minmax(0,1fr)_5rem_5rem] gap-2 text-caption text-muted-foreground">
         <span>通道 · 模板</span>

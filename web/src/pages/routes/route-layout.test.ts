@@ -56,7 +56,6 @@ it("缺少可用模板时保留待配置连线并阻止发布", async () => {
   const { result } = renderHook(() =>
     useRouteSet({ version: "v1", items: [] }, vi.fn()),
   );
-  act(() => result.current.enter());
   act(() => {
     result.current.addRule();
   });
@@ -93,7 +92,6 @@ it("移动多个节点只记录一步，调序保留各自坐标和独立通道"
     },
   };
   const { result } = renderHook(() => useRouteSet(base, vi.fn()));
-  act(() => result.current.enter());
   const initial = fromSet(base);
   const moved = {
     ...initial.positions,

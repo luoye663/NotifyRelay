@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { APIError } from "@/api/client";
 import { channelAPI, type Channel } from "@/api/channels";
@@ -48,7 +54,7 @@ const rule: Route = {
   targets: [target],
 };
 
-async function renderRoutes(items: Route[], shared = false) {
+function mountRoutes(items: Route[], shared = false) {
   vi.spyOn(routeAPI, "list").mockResolvedValue({
     items,
     revision: 1,
@@ -67,15 +73,29 @@ async function renderRoutes(items: Route[], shared = false) {
   });
   vi.spyOn(channelAPI, "list").mockResolvedValue(channels);
   vi.spyOn(templateAPI, "list").mockResolvedValue(templates);
-  render(
+  return render(
     <ConfirmProvider>
       <RoutesPage />
     </ConfirmProvider>,
   );
+}
+
+const tabKey = "notifyrelay.routes.tab";
+
+async function renderList(items: Route[]) {
+  localStorage.setItem(tabKey, "list");
+  mountRoutes(items);
   return screen.findAllByRole("article");
 }
 
-afterEach(() => vi.restoreAllMocks());
+function selectTab(name: string) {
+  fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0 });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.removeItem(tabKey);
+});
 
 it("按规则独立展开和收起目标，保留同一通道的不同模板与停用状态", async () => {
   const targets: RouteTarget[] = [
@@ -84,7 +104,7 @@ it("按规则独立展开和收起目标，保留同一通道的不同模板与�
     { ...target, channel_id: channels[2].id, enabled: false },
     { ...target, channel_id: channels[1].id },
   ];
-  const [first, second, third] = await renderRoutes([
+  const [first, second, third] = await renderList([
     { ...rule, targets },
     { ...rule, id: "other", targets },
     { ...rule, id: "three", targets: targets.slice(0, 3) },
@@ -107,7 +127,7 @@ it("按规则独立展开和收起目标，保留同一通道的不同模板与�
 });
 
 it("按组展示匹配条件，并区分无目标与找不到通道或模板的情况", async () => {
-  const [filtered, fallback] = await renderRoutes([
+  const [filtered, fallback] = await renderList([
     {
       ...rule,
       match: {
@@ -136,7 +156,7 @@ it("按组展示匹配条件，并区分无目标与找不到通道或模板的�
 
 it("编辑时只展示通道名称、可选短 ID 和归档标记，保存仍使用系统 ID", async () => {
   const update = vi.spyOn(routeAPI, "update").mockResolvedValue(rule);
-  await renderRoutes([rule]);
+  await renderList([rule]);
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   const picker = screen.getByRole("combobox", { name: /通知通道/ });
   expect(picker).toHaveDisplayValue("运维群 · ops");
@@ -169,7 +189,7 @@ it("全局路由试算仅在提交有效消息时执行，修改输入后清除�
     matched_ids: ["ops"],
     targets: [target],
   });
-  await renderRoutes([{ ...rule, stop_on_match: true }]);
+  await renderList([{ ...rule, stop_on_match: true }]);
   fireEvent.click(screen.getByRole("button", { name: "路由试算" }));
   const dialog = within(screen.getByRole("dialog"));
   const input = dialog.getByLabelText("测试消息 JSON");
@@ -187,7 +207,7 @@ it("全局路由试算仅在提交有效消息时执行，修改输入后清除�
 });
 
 it("返回列表时允许继续编辑未保存的路由", async () => {
-  await renderRoutes([rule]);
+  await renderList([rule]);
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
   const name = screen.getByDisplayValue(rule.name);
   fireEvent.change(name, { target: { value: "尚未保存" } });
@@ -206,34 +226,115 @@ const secondRule: Route = {
   priority: 20,
   targets: [{ ...target, channel_id: channels[1].id }],
 };
-async function openWorkspace() {
-  await renderRoutes([rule, secondRule]);
-  fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
-  fireEvent.click(screen.getByRole("button", { name: "列表" }));
+async function openWorkspace(items = [rule, secondRule], shared = false) {
+  const page = mountRoutes(items, shared);
+  await screen.findByRole("button", { name: "添加规则" });
+  return page;
 }
 
-it("编排内调序和编辑共用草稿，撤销重做后整组保存", async () => {
+it("列表调序和删除直接生效，切换画布后使用最新规则", async () => {
+  const apply = vi.spyOn(routeAPI, "apply");
+  const reorder = vi.spyOn(routeAPI, "reorder").mockResolvedValue({});
+  const remove = vi.spyOn(routeAPI, "remove").mockResolvedValue({});
+  const [first] = await renderList([rule, secondRule]);
+  vi.mocked(routeAPI.list)
+    .mockResolvedValueOnce({
+      items: [secondRule, rule],
+      version: "v2",
+      revision: 2,
+    })
+    .mockResolvedValue({ items: [secondRule], version: "v3", revision: 3 });
+  fireEvent.click(within(first).getByRole("button", { name: "下移" }));
+  expect(reorder).toHaveBeenCalledWith([secondRule.id, rule.id]);
+  const removeButton = within(first).getByRole("button", { name: "删除" });
+  await waitFor(() => expect(removeButton).toBeEnabled());
+  fireEvent.click(removeButton);
+  const dialog = within(await screen.findByRole("alertdialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "删除" }));
+  expect(await screen.findByRole("article")).toHaveTextContent(secondRule.name);
+  expect(remove).toHaveBeenCalledWith(rule.id);
+  selectTab("可视化模式");
+  expect(
+    await screen.findByRole("button", { name: "01 归档通知" }),
+  ).toBeVisible();
+  expect(screen.queryByTitle(rule.name)).toBeNull();
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it("桌面默认显示可视化模式，切换到列表后重新进入仍显示列表", async () => {
+  const page = await openWorkspace();
+  expect(screen.getAllByRole("tab")).toHaveLength(2);
+  expect(screen.getByRole("tab", { name: "可视化模式" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.queryByRole("button", { name: "通知编排" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "返回路由" })).toBeNull();
+  expect(screen.queryByRole("article")).toBeNull();
+  selectTab("列表模式");
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: "保存并生效" })).toBeNull();
+  page.unmount();
+  mountRoutes([rule]);
+  expect(await screen.findByRole("article")).toHaveTextContent(rule.name);
+  expect(screen.getByRole("tab", { name: "列表模式" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
+it("浏览器禁用本地存储时仍可切换，加载失败时可重试", async () => {
+  const blocked = () => {
+    throw new Error("禁止访问");
+  };
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(blocked);
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(blocked);
+  await openWorkspace([rule]);
+  selectTab("列表模式");
+  expect(screen.getByRole("article")).toHaveTextContent(rule.name);
+  vi.mocked(routeAPI.list).mockRejectedValueOnce(new Error("刷新失败"));
+  selectTab("可视化模式");
+  expect(await screen.findByText("刷新失败")).toBeVisible();
+  expect(screen.getByRole("article")).toHaveTextContent(rule.name);
+  selectTab("可视化模式");
+  expect(await screen.findByRole("button", { name: "添加规则" })).toBeVisible();
+});
+
+it("手机偏好无效时显示列表，主动选择可视化后下次优先恢复画布", async () => {
+  const media = window.matchMedia("(max-width: 767px)");
+  vi.spyOn(window, "matchMedia").mockReturnValue({ ...media, matches: true });
+  localStorage.setItem(tabKey, "invalid");
+  const page = mountRoutes([rule]);
+  await screen.findByRole("article");
+  selectTab("可视化模式");
+  await screen.findByRole("button", { name: "整组试算" });
+  page.unmount();
+  mountRoutes([rule]);
+  expect(await screen.findByRole("button", { name: "整组试算" })).toBeVisible();
+});
+
+it("画布调序和编辑可撤销重做，保存并切换后列表展示发布结果", async () => {
   const apply = vi
     .spyOn(routeAPI, "apply")
     .mockImplementation(async (value) => ({ ...value, version: "v2" }));
   const reorder = vi.spyOn(routeAPI, "reorder");
   const update = vi.spyOn(routeAPI, "update");
   await openWorkspace();
-  fireEvent.click(screen.getAllByRole("button", { name: "下移" })[0]);
-  fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[0]);
-  const drawer = within(await screen.findByRole("dialog"));
-  fireEvent.change(drawer.getByLabelText(/路由名称/), {
-    target: { value: "新归档通知" },
-  });
-  fireEvent.click(drawer.getByRole("button", { name: "更新草稿" }));
-  expect(screen.getAllByRole("article")[0]).toHaveTextContent("新归档通知");
+  fireEvent.click(screen.getByRole("button", { name: "下移 生产告警" }));
+  fireEvent.click(
+    within(screen.getByLabelText("组件库")).getByTitle("归档通知"),
+  );
+  const name = screen.getByLabelText("规则名称");
+  fireEvent.change(name, { target: { value: "新归档通知" } });
   fireEvent.click(screen.getByRole("button", { name: "撤销" }));
-  expect(screen.getAllByRole("article")[0]).not.toHaveTextContent("新归档通知");
+  expect(name).toHaveValue("归档通知");
   fireEvent.click(screen.getByRole("button", { name: "重做" }));
+  expect(name).toHaveValue("新归档通知");
   expect(reorder).not.toHaveBeenCalled();
   expect(update).not.toHaveBeenCalled();
+  selectTab("列表模式");
   expect(apply).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "保存并生效" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并切换" }));
   expect(apply).toHaveBeenCalledWith({
     version: "v1",
     deleted_ids: [],
@@ -250,10 +351,61 @@ it("编排内调序和编辑共用草稿，撤销重做后整组保存", async (
       expect.objectContaining({ id: "ops", priority: 20 }),
     ],
   });
-  expect(
-    await screen.findByRole("button", { name: "保存并生效" }),
-  ).toBeDisabled();
+  expect((await screen.findAllByRole("article"))[0]).toHaveTextContent(
+    "新归档通知",
+  );
+  expect(localStorage.getItem(tabKey)).toBe("list");
   expect(screen.queryByText("未保存")).toBeNull();
+});
+
+it("取消切换保留修改，放弃修改只显示已生效规则，再次进入画布加载最新版本", async () => {
+  const apply = vi.spyOn(routeAPI, "apply");
+  await openWorkspace([rule]);
+  fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
+  selectTab("列表模式");
+  fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByLabelText("规则名称")).toHaveValue("新规则 1");
+  expect(localStorage.getItem(tabKey)).toBeNull();
+  selectTab("列表模式");
+  fireEvent.click(screen.getByRole("button", { name: "放弃修改" }));
+  expect(screen.getByRole("article")).toHaveTextContent(rule.name);
+  expect(apply).not.toHaveBeenCalled();
+  vi.mocked(routeAPI.list).mockResolvedValueOnce({
+    items: [{ ...rule, name: "刷新后的规则" }],
+    version: "v2",
+    revision: 2,
+  });
+  selectTab("可视化模式");
+  expect(
+    await screen.findByRole("button", { name: "01 刷新后的规则" }),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+  expect(screen.queryByText("未保存")).toBeNull();
+});
+
+it("保存失败保留画布内容和模式偏好，未配置的连线禁止保存并切换", async () => {
+  vi.spyOn(routeAPI, "apply").mockRejectedValue(new Error("写入失败"));
+  await openWorkspace([rule]);
+  fireEvent.click(
+    within(screen.getByLabelText("组件库")).getByTitle(rule.name),
+  );
+  fireEvent.change(screen.getByLabelText("规则名称"), {
+    target: { value: "保留修改" },
+  });
+  selectTab("列表模式");
+  fireEvent.click(screen.getByRole("button", { name: "保存并切换" }));
+  expect(await screen.findByText("写入失败")).toBeVisible();
+  expect(screen.getByLabelText("规则名称")).toHaveValue("保留修改");
+  expect(localStorage.getItem(tabKey)).toBeNull();
+  fireEvent.click(
+    within(screen.getByLabelText("属性面板")).getByText("告警模板"),
+  );
+  fireEvent.change(screen.getByLabelText(/消息模板/), {
+    target: { value: "" },
+  });
+  selectTab("列表模式");
+  expect(screen.getByRole("button", { name: "保存并切换" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "继续编辑" })).toBeEnabled();
 });
 
 it("整组试算展示去重和跳过原因，修改输入后失效，不发送通知", async () => {
@@ -278,8 +430,9 @@ it("整组试算展示去重和跳过原因，修改输入后失效，不发送�
   fireEvent.change(input, { target: { value: '{"level":"critical"}' } });
   fireEvent.click(screen.getByRole("button", { name: "开始试算" }));
   expect(await screen.findByText("投递目标对比")).toBeVisible();
-  expect(screen.getByText(/第 1 条命中后跳过/)).toBeInTheDocument();
-  expect(screen.getByText(/与第 1 条重复/)).toBeInTheDocument();
+  const results = within(screen.getByLabelText("整组试算结果"));
+  expect(results.getByText(/第 1 条命中后跳过/)).toBeInTheDocument();
+  expect(results.getByText(/与第 1 条重复/)).toBeInTheDocument();
   expect(screen.getByText("已移除")).toBeVisible();
   expect(test).toHaveBeenCalledWith(
     {
@@ -304,10 +457,9 @@ it("显式提交删除项，版本冲突保留草稿，放弃前需要确认", a
     .mockRejectedValue(new APIError("过期", "", "ROUTE_VERSION_CONFLICT", 409));
   await openWorkspace();
   fireEvent.click(
-    within(screen.getAllByRole("article")[0]).getByRole("button", {
-      name: "删除",
-    }),
+    within(screen.getByLabelText("组件库")).getByTitle(rule.name),
   );
+  fireEvent.click(screen.getByRole("button", { name: "删除规则" }));
   fireEvent.click(
     within(await screen.findByRole("alertdialog")).getByRole("button", {
       name: "删除",
@@ -327,11 +479,20 @@ it("显式提交删除项，版本冲突保留草稿，放弃前需要确认", a
       target_nodes: [["n2"]],
     },
   });
-  expect(screen.getAllByRole("article")).toHaveLength(1);
+  expect(screen.queryByTitle(rule.name)).toBeNull();
+  selectTab("列表模式");
+  expect(screen.getByRole("button", { name: "保存并切换" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
   fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
   fireEvent.click(await screen.findByRole("button", { name: "继续编辑" }));
   expect(screen.getByRole("button", { name: "保存并生效" })).toBeDisabled();
-  expect(screen.getAllByRole("article")).toHaveLength(1);
+  expect(screen.queryByTitle(rule.name)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
+  fireEvent.click(await screen.findByRole("button", { name: "放弃修改" }));
+  expect(
+    await screen.findByRole("button", { name: "01 生产告警" }),
+  ).toBeVisible();
+  expect(screen.queryByText("未保存")).toBeNull();
 });
 
 it("画布直接添加停用规则和独立通道，撤销重做后提交布局且不发送临时 ID", async () => {
@@ -342,8 +503,7 @@ it("画布直接添加停用规则和独立通道，撤销重做后提交布局�
       version: "v2",
       items: data.items.map((r) => (r.id ? r : { ...r, id: "created" })),
     }));
-  await renderRoutes([rule]);
-  fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
+  await openWorkspace([rule]);
   fireEvent.click(await screen.findByRole("button", { name: "添加规则" }));
   const panel = within(screen.getByLabelText("属性面板"));
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -392,14 +552,13 @@ it("一条规则可用不同模板连接同一通道，删除连线只更新对�
     .spyOn(routeAPI, "apply")
     .mockImplementation(async (data) => ({ ...data, version: "v2" }));
   const summary = { ...target, template_id: "summary" };
-  await renderRoutes(
+  await openWorkspace(
     [
       { ...rule, targets: [target, summary] },
       { ...secondRule, targets: [target] },
     ],
     true,
   );
-  fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "定位通道 运维群" }),
   );
@@ -420,8 +579,7 @@ it("一条规则可用不同模板连接同一通道，删除连线只更新对�
 });
 
 it("移除共享通道一次断开全部关联，可整体撤销且保留真实通道", async () => {
-  await renderRoutes([rule, { ...secondRule, targets: [target] }], true);
-  fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
+  await openWorkspace([rule, { ...secondRule, targets: [target] }], true);
   fireEvent.click(
     await screen.findByRole("button", { name: "定位通道 运维群" }),
   );
@@ -450,8 +608,7 @@ it("按规则拆分可一步撤销，同一通道的各节点可依次定位并�
     max_attempts_override: 6,
   };
   const items = [rule, { ...secondRule, targets: [target, summary] }];
-  await renderRoutes(items, true);
-  fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
+  await openWorkspace(items, true);
   const locate = await screen.findByRole("button", { name: "定位通道 运维群" });
   fireEvent.click(locate);
   fireEvent.click(screen.getByRole("button", { name: "按规则拆分" }));
