@@ -1997,7 +1997,7 @@ components:
       additionalProperties: false
     RouteCanvasLayout:
       type: object
-      required: [rules, channels]
+      required: [rules, channel_nodes, target_nodes]
       properties:
         rules:
           type: array
@@ -2006,10 +2006,30 @@ components:
             oneOf:
               - { $ref: "#/components/schemas/RouteCanvasPoint" }
               - { type: "null" }
-        channels:
+        channel_nodes:
           type: object
-          description: Points keyed by existing channel ID. Disconnected channels may be included.
-          additionalProperties: { $ref: "#/components/schemas/RouteCanvasPoint" }
+          description: >
+            Nodes keyed by a nonblank client-assigned node ID of at most 256 UTF-8 bytes.
+            Multiple nodes may reference one channel. Nodes without incoming edges are allowed.
+          propertyNames: { type: string, pattern: '\S', maxLength: 256 }
+          additionalProperties:
+            type: object
+            required: [channel_id, x, y]
+            properties:
+              channel_id: { type: string, description: ID of an existing channel. }
+              x: { type: number, minimum: -10000000, maximum: 10000000 }
+              y: { type: number, minimum: -10000000, maximum: 10000000 }
+            additionalProperties: false
+        target_nodes:
+          type: array
+          description: >
+            One row per rule with one node ID per target in request order.
+            The node at target_nodes[i][j] must reference the channel of items[i].targets[j].
+            An empty string leaves the target unplaced for automatic layout.
+            Use an empty row for a rule without targets.
+          items:
+            type: array
+            items: { type: string, maxLength: 256 }
       additionalProperties: false
     RouteSet:
       type: object
@@ -2020,7 +2040,7 @@ components:
           description: Opaque version from listRoutes or applyRouteSet. Layout changes invalidate this version.
         layout:
           $ref: "#/components/schemas/RouteCanvasLayout"
-          description: Replace the complete layout on apply. Omitting layout preserves saved positions for surviving nodes.
+          description: Replace the complete layout on apply. Omitting layout preserves saved positions and bindings for surviving nodes and targets.
         items:
           type: array
           description: >

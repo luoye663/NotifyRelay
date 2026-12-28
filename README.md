@@ -23,7 +23,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 ## 核心功能
 
 - **多通道推送** — 内置 [19 种通道](docs/providers.md)，包括 NotifyRelay 客户端、Server酱、PushPlus、Bark、PushDeer、ntfy、Gotify、Pushover、Telegram、钉钉、飞书、企业微信、Slack、Discord、Microsoft Teams、Google Chat、SMTP 邮件、通用 Webhook 和本地测试。
-- **[通知编排](docs/getting-started.md#可视化通知编排)** — 分别拖入规则和已有通道，连线设置模板、即时或摘要投递。用同一条消息试算修改前后的去向，确认后整组保存。
+- **[通知编排](docs/getting-started.md#可视化通知编排)** — 同一通道可多次拖入画布，按规则独立摆放或共用节点。每条连线可分别设置模板和投递方式，整组试算后再保存。
 - **路由与模板** — 按来源、级别、标签和元数据灵活分发，在控制台实时预览模板与试算路由规则。
 - **摘要聚合** — 将时间窗口内的同类告警自动合并发送，降低告警风暴干扰。
 - **可靠投递** — 支持幂等去重、定时发送、通道限流、退避重试、熔断保护与死信重放。
@@ -34,7 +34,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 
 [![NotifyRelay 控制台概览，展示消息统计、资源趋势、队列积压和通道健康状态](docs/img/202612_000av.png)](docs/img/202612_000av.png?raw=1)
 
-[![通知编排，展示整组试算、命中路径、目标去重和草稿对比](docs/img/route-orchestration.png)](docs/img/route-orchestration.png?raw=1)
+[![通知编排，展示同一通道的多个节点、命中路径、目标去重和草稿对比](docs/img/route-orchestration.png)](docs/img/route-orchestration.png?raw=1)
 
 <details>
 <summary>展开更多截图 · 通道、模板、路由、访问令牌与投递记录</summary>
