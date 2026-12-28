@@ -270,32 +270,47 @@ export function ChannelsPage() {
     setMode("form");
   };
 
-  const openEdit = (item: Channel) => {
-    setEditing(item);
-    setGroups(item.agent_groups ?? ["default"]);
-    setSelectedType(item.provider_type);
-    setName(item.name);
-    setShortID(item.short_id ?? "");
-    setRatePerSecond(item.rate_per_second);
-    setBurst(item.burst);
-    setMaxConcurrency(item.max_concurrency);
-    setTimeoutMS(item.timeout_ms);
-    setMaxAttempts(item.max_attempts);
-    // 提前补齐表单默认值，避免打开旧配置时触发未保存提醒。
-    const fields =
-      providers
-        .find((p) => p.type === item.provider_type)
-        ?.form.sections.flatMap((section) => section.fields) ?? [];
-    const defaults = Object.fromEntries(
-      fields
-        .filter((f) => f.default !== undefined)
-        .map((f) => [f.key, f.default]),
+  const openEdit = React.useCallback(
+    (item: Channel) => {
+      setEditing(item);
+      setGroups(item.agent_groups ?? ["default"]);
+      setSelectedType(item.provider_type);
+      setName(item.name);
+      setShortID(item.short_id ?? "");
+      setRatePerSecond(item.rate_per_second);
+      setBurst(item.burst);
+      setMaxConcurrency(item.max_concurrency);
+      setTimeoutMS(item.timeout_ms);
+      setMaxAttempts(item.max_attempts);
+      // 提前补齐表单默认值，避免打开旧配置时触发未保存提醒。
+      const fields =
+        providers
+          .find((p) => p.type === item.provider_type)
+          ?.form.sections.flatMap((section) => section.fields) ?? [];
+      const defaults = Object.fromEntries(
+        fields
+          .filter((f) => f.default !== undefined)
+          .map((f) => [f.key, f.default]),
+      );
+      setConfig({ ...defaults, ...item.config });
+      setClearSecretKeys([]);
+      setError("");
+      setMode("form");
+    },
+    [providers],
+  );
+
+  React.useEffect(() => {
+    const id = searchParams.get("edit");
+    if (!id || loading || mode !== "list") return;
+    const channel = channels.find(
+      (item) => item.id === id && !item.archived_at,
     );
-    setConfig({ ...defaults, ...item.config });
-    setClearSecretKeys([]);
-    setError("");
-    setMode("form");
-  };
+    if (channel) openEdit(channel);
+    const next = new URLSearchParams(searchParams);
+    next.delete("edit");
+    setSearchParams(next, { replace: true });
+  }, [channels, loading, mode, openEdit, searchParams, setSearchParams]);
 
   const handleProviderChange = (nextType: string) => {
     setSelectedType(nextType);

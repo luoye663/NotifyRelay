@@ -49,7 +49,13 @@ export interface RoutePreview {
   targets: RouteTarget[] | null;
 }
 
+export type CanvasPoint = { x: number; y: number };
+
 export interface RouteSet {
+  layout?: {
+    rules: (CanvasPoint | null)[];
+    channels: Record<string, CanvasPoint>;
+  };
   items: Route[];
   version: string;
   deleted_ids?: string[];
@@ -90,7 +96,7 @@ export const routeAPI = {
       body: JSON.stringify(set),
     }),
   list: (signal?: AbortSignal) =>
-    apiRequest<{ items: Route[]; revision: number; version?: string }>(
+    apiRequest<RouteSet & { revision: number }>(
       "/routes",
       signal ? { signal } : undefined,
     ),

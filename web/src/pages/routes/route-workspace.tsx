@@ -20,6 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { RouteWorkspace } from "./use-route-set";
 import { deliveryLabel, targetStatus, ruleStatus } from "./route-labels";
+import { edgeID } from "./route-layout";
 import { sample } from "./route-sample";
 
 const Canvas = React.lazy(() => import("./route-canvas"));
@@ -28,7 +29,8 @@ export interface WorkspaceProps {
   workspace: RouteWorkspace;
   channels: Channel[];
   templates: MessageTemplate[];
-  onEdit: (rule?: Route, target?: number, add?: RouteTarget) => void;
+  onRefresh: () => Promise<void>;
+  onEdit: (rule?: Route, target?: number) => void;
   onRemove: (rule: Route) => void;
 }
 
@@ -36,7 +38,9 @@ export function RouteWorkspacePanel(
   props: WorkspaceProps & { onExit: () => void },
 ) {
   const { workspace: w, channels, templates, onEdit, onExit } = props;
-  const [show, setShow] = React.useState(false);
+  const show = w.focus === "trial";
+  const setShow = (open: boolean) => w.select(open ? "trial" : undefined);
+  const problem = w.pending >= 0 ? w.pending : w.invalidIndex;
   const [input, setInput] = React.useState(sample);
   const names = React.useMemo(
     () => ({
@@ -50,21 +54,23 @@ export function RouteWorkspacePanel(
     <div className="space-y-4">
       <PageHeader
         title="通知编排"
-        description="纵向排列规则，向右连接投递目标。整组保存后，后续消息按新配置匹配。"
+        description="拖入规则和已有通道，从规则右侧连到通道。拖动节点只改变位置，左侧列表决定匹配顺序。"
         actions={
           <>
             <Button variant="ghost" onClick={onExit} disabled={w.saving}>
               <ArrowLeft />
               返回路由
             </Button>
-            <Button
-              variant="outline"
-              onClick={() => onEdit()}
-              disabled={w.saving}
-            >
-              <Plus />
-              添加规则
-            </Button>
+            {!graph && (
+              <Button
+                variant="outline"
+                onClick={() => onEdit()}
+                disabled={w.saving}
+              >
+                <Plus />
+                添加规则
+              </Button>
+            )}
             <Button
               variant={show ? "secondary" : "outline"}
               aria-pressed={show}
@@ -75,7 +81,7 @@ export function RouteWorkspacePanel(
             </Button>
             <Button
               onClick={() => void w.save()}
-              disabled={!w.dirty || w.saving || w.conflict}
+              disabled={!w.dirty || w.saving || w.conflict || w.pending >= 0}
             >
               <Save />
               {w.saving ? "保存中…" : "保存并生效"}
@@ -94,16 +100,25 @@ export function RouteWorkspacePanel(
         />
       )}
       <ErrorAlert
-        message={w.error}
+        message={
+          w.pending >= 0
+            ? `第 ${w.pending + 1} 条规则有待配置的连线，请选择可用模板。`
+            : w.error
+        }
         action={
-          w.invalidIndex !== undefined &&
-          w.items[w.invalidIndex] && (
+          problem !== undefined &&
+          w.items[problem] && (
             <Button
               variant="outline"
               size="sm"
-              onClick={() => onEdit(w.items[w.invalidIndex!])}
+              onClick={() => {
+                const r = w.items[problem];
+                const j = r.targets?.findIndex((t) => !t.template_id) ?? -1;
+                if (graph) w.select(j >= 0 ? edgeID(r, j) : r.id);
+                else onEdit(r, j >= 0 ? j : undefined);
+              }}
             >
-              编辑规则
+              {w.pending >= 0 ? "配置连线" : "编辑规则"}
             </Button>
           )
         }
@@ -118,7 +133,10 @@ export function RouteWorkspacePanel(
                   variant="ghost"
                   size="sm"
                   aria-pressed={v === w.view}
-                  onClick={() => w.setView(v)}
+                  onClick={() => {
+                    if (!show) w.select(undefined);
+                    w.setView(v);
+                  }}
                   className={cn(
                     v === w.view && "bg-card text-foreground shadow-xs",
                   )}
@@ -210,7 +228,9 @@ export function RouteWorkspacePanel(
                 仅匹配路由，不发送通知
                 <Button
                   size="sm"
-                  disabled={w.testing || w.saving || w.conflict}
+                  disabled={
+                    w.testing || w.saving || w.conflict || w.pending >= 0
+                  }
                   onClick={() => void w.test(input)}
                 >
                   {w.testing ? "试算中…" : "开始试算"}

@@ -1,0 +1,194 @@
+import type { Edge, Node } from "@xyflow/react";
+import {
+  conditionValue,
+  fieldLabel,
+  GROUPS,
+  operationLabel,
+} from "./route-conditions";
+import { deliveryLabel, ruleStatus, targetStatus } from "./route-labels";
+import {
+  channelNode,
+  channelWidth,
+  edgeID,
+  isChannel,
+  nodeHeight,
+  ruleWidth,
+} from "./route-layout";
+import type { WorkspaceProps } from "./route-workspace";
+
+export type Card = Node<
+  {
+    title: string;
+    detail: string;
+    index?: number;
+    status: string;
+    info: string;
+    active?: boolean;
+    muted?: boolean;
+    invalid?: boolean;
+    focused: boolean;
+    archived?: boolean;
+  },
+  "card"
+>;
+
+export type Delivery = Edge<
+  {
+    offset: number;
+    label: string;
+    summary: string;
+    digest: boolean;
+    active: boolean;
+    focused: boolean;
+    warning: boolean;
+    muted: boolean;
+    open: () => void;
+  },
+  "delivery"
+>;
+
+export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
+  const nodes: Card[] = [];
+  const edges: Delivery[] = [];
+  const byId = new Map(channels.map((c) => [channelNode(c.id), c]));
+  const templateNames = new Map(templates.map((t) => [t.id, t.name]));
+  const counts = new Map<string, number>();
+  const selected = new Set<string>();
+  const labelRows = new Map<number, { y: number; edge: Delivery }[]>();
+  const node = (id: string, width: number, data: Card["data"]) =>
+    nodes.push({
+      id,
+      type: "card",
+      width,
+      height: nodeHeight,
+      position: w.positions[id],
+      data,
+      ariaLabel: data.title,
+    });
+  w.items.forEach((r, index) => {
+    const trace = w.result?.draft.rules[index];
+    const targets = r.targets ?? [];
+    const conditions = GROUPS.flatMap(([key]) => r.match[key] ?? []);
+    const first = conditions[0];
+    const detail = first
+      ? [
+          fieldLabel(first.field),
+          operationLabel(first.op),
+          conditionValue(first.value),
+          conditions.length > 1 ? "等 " + conditions.length + " 项" : "",
+        ].join(" ")
+      : "匹配所有消息";
+    node(r.id!, ruleWidth, {
+      index,
+      title: r.name || "未命名规则",
+      detail,
+      status: trace
+        ? ruleStatus(trace)
+        : !r.enabled
+          ? "已停用"
+          : r.stop_on_match
+            ? "命中即停"
+            : "已启用",
+      info: targets.length + " 条连线",
+      active: trace?.status === "matched",
+      muted: trace ? trace.status !== "matched" : !r.enabled,
+      invalid: w.invalidIndex === index || targets.some((t) => !t.template_id),
+      focused: w.focus === r.id,
+    });
+    const parallel = new Map<string, number>();
+    for (const t of targets)
+      parallel.set(t.channel_id, (parallel.get(t.channel_id) ?? 0) + 1);
+    for (const cid of parallel.keys())
+      counts.set(cid, (counts.get(cid) ?? 0) + 1);
+    targets.forEach((t, i) => {
+      const id = edgeID(r, i),
+        target = channelNode(t.channel_id),
+        ch = byId.get(target);
+      const total = parallel.get(t.channel_id)!;
+      const step = trace?.targets?.[i];
+      const active = step?.status === "selected";
+      if (active) selected.add(t.channel_id);
+      const unavailable = ch?.archived_at
+        ? "channel_archived"
+        : !ch?.enabled
+          ? "channel_disabled"
+          : t.unavailable_reason?.startsWith("template_")
+            ? t.unavailable_reason
+            : "";
+      const label = !t.template_id
+        ? "待配置"
+        : step
+          ? targetStatus(step.status, step.first_rule)
+          : !t.enabled
+            ? "已停用"
+            : unavailable
+              ? targetStatus(unavailable)
+              : deliveryLabel(t);
+      const template = templateNames.get(t.template_id) ?? "待配置";
+      const summary = `${r.name} → ${ch?.name} · ${template} · ${label}`;
+      const focused = w.focus === id;
+      const edge: Delivery = {
+        id,
+        source: r.id!,
+        target,
+        type: "delivery",
+        ariaLabel: summary,
+        data: {
+          offset: 0,
+          label: total > 1 ? `${label} · ${template}` : label,
+          summary,
+          digest: t.delivery_mode === "digest",
+          active,
+          focused,
+          warning:
+            !t.template_id || !!unavailable || step?.status === "duplicate",
+          muted: trace ? !active : !r.enabled || !t.enabled,
+          open: () => w.select(id),
+        },
+      };
+      edges.push(edge);
+      const a = w.positions[r.id!],
+        b = w.positions[target];
+      if (!a || !b) return;
+      const column = Math.round((a.x + b.x) / 240);
+      const rows = labelRows.get(column) ?? [];
+      rows.push({
+        y: Math.abs(b.y - a.y) > 1000 ? a.y : (a.y + b.y) / 2,
+        edge,
+      });
+      labelRows.set(column, rows);
+    });
+  });
+  // 平行线和交叉线可能有相同中点。为同列的标签留出独立的点击区域。
+  for (const rows of labelRows.values()) {
+    rows.sort((a, b) => a.y - b.y);
+    let last = -Infinity;
+    for (const { y, edge } of rows) {
+      const next = Math.max(y, last + 34);
+      edge.data!.offset = next - y;
+      last = next;
+    }
+  }
+  for (const key of Object.keys(w.positions).filter(isChannel)) {
+    const ch = byId.get(key);
+    if (!ch) continue;
+    const active = selected.has(ch.id);
+    node(key, channelWidth, {
+      title: ch.name,
+      detail: [ch.provider_type, ch.short_id].filter(Boolean).join(" · "),
+      status: ch.archived_at
+        ? "已归档"
+        : !ch.enabled
+          ? "已停用"
+          : active
+            ? "已选中"
+            : "已启用",
+      info: (counts.get(ch.id) ?? 0) + " 条规则",
+      archived: !!ch.archived_at,
+      active,
+      muted: !ch.enabled || !!ch.archived_at || (!!w.result && !active),
+      focused: w.focus === key,
+    });
+  }
+  return { nodes, edges };
+}

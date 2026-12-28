@@ -1,3 +1,14 @@
+import { ConditionInput, TargetFields } from "./route-fields";
+import {
+  GROUPS,
+  type ConditionDraft,
+  type MatchGroup,
+  conditionValue,
+  conditionFromAPI,
+  conditionPayload,
+  fieldLabel,
+  operationLabel,
+} from "./route-conditions";
 import { RouteDrawer } from "./route-drawer";
 import { useRouteSet, moveRule } from "./use-route-set";
 import { RouteWorkspacePanel } from "./route-workspace";
@@ -21,7 +32,6 @@ import { channelAPI, type Channel } from "@/api/channels";
 import {
   routeAPI,
   type Route,
-  type RouteCondition,
   type RoutePreview,
   type RouteSet,
   type RouteTarget,
@@ -51,14 +61,6 @@ import {
 } from "@/components/shared/page-header";
 import { LifecycleBadge } from "@/components/shared/status-badge";
 
-type MatchGroup = "all" | "any" | "none";
-
-interface ConditionDraft {
-  field: string;
-  op: string;
-  value: string;
-}
-
 interface MetadataRow {
   id: number;
   key: string;
@@ -83,35 +85,6 @@ interface RouteDraft {
   match: Record<MatchGroup, ConditionDraft[]>;
   targets: RouteTarget[];
 }
-
-const CONDITION_FIELDS = [
-  ["route_key", "路由键"],
-  ["level", "级别"],
-  ["source", "来源"],
-  ["title", "标题"],
-  ["content", "内容"],
-  ["tags", "标签"],
-  ["metadata", "元数据字段"],
-] as const;
-
-const OPERATIONS = [
-  ["eq", "等于"],
-  ["neq", "不等于"],
-  ["in", "属于任一值"],
-  ["not_in", "不属于任一值"],
-  ["contains", "包含"],
-  ["prefix", "开头是"],
-  ["suffix", "结尾是"],
-  ["glob", "通配匹配"],
-  ["regex", "正则匹配"],
-  ["exists", "字段存在"],
-] as const;
-
-const GROUPS: Array<[MatchGroup, string, string]> = [
-  ["all", "全部满足", "这一组里的每个条件都必须匹配。"],
-  ["any", "任一满足", "存在条件时，其中至少一个条件需要匹配。"],
-  ["none", "均不满足", "这一组里的所有条件都不能匹配，可用于排除消息。"],
-];
 
 const LEVELS = ["debug", "info", "success", "warning", "error", "critical"];
 const COLLAPSED_TARGET_LIMIT = 3;
@@ -138,30 +111,6 @@ function blankMessage(): MessageDraft {
   };
 }
 
-function conditionValue(value: RouteCondition["value"]) {
-  return Array.isArray(value) ? value.join(", ") : (value ?? "");
-}
-
-function conditionFromAPI(c: RouteCondition): ConditionDraft {
-  return {
-    field: c.field,
-    op: c.op,
-    value: conditionValue(c.value),
-  };
-}
-
-function conditionPayload(c: ConditionDraft): RouteCondition {
-  const res: RouteCondition = { field: c.field.trim(), op: c.op };
-  if (c.op === "exists") return res;
-  res.value = ["in", "not_in"].includes(c.op)
-    ? c.value
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : c.value;
-  return res;
-}
-
 function nestedMetadata(rows: MetadataRow[]) {
   const result: Record<string, unknown> = {};
   for (const row of rows) {
@@ -185,15 +134,6 @@ function nestedMetadata(rows: MetadataRow[]) {
     }
   }
   return result;
-}
-
-function fieldLabel(field: string) {
-  if (field.startsWith("metadata.")) return `元数据 ${field}`;
-  return CONDITION_FIELDS.find(([val]) => val === field)?.[1] ?? field;
-}
-
-function operationLabel(op: string) {
-  return OPERATIONS.find(([val]) => val === op)?.[1] ?? op;
 }
 
 function ConditionSummary({ match }: { match: Route["match"] }) {
@@ -351,7 +291,7 @@ export function RoutesPage() {
         templateAPI.list(controller.signal),
       ]);
       if (controller.signal.aborted) return;
-      setBase({ items: routeRes.items, version: routeRes.version ?? "" });
+      setBase(routeRes);
       setChannels(channelItems);
       setTemplates(templateItems);
     } catch (reason) {
@@ -365,10 +305,26 @@ export function RoutesPage() {
     }
   }, []);
 
+  async function refreshLibrary() {
+    // 从新标签页配置通道或模板后，只更新组件库，保留当前草稿与读取时的版本。
+    try {
+      const [freshChannels, freshTemplates] = await Promise.all([
+        channelAPI.list(),
+        templateAPI.list(),
+      ]);
+      setChannels(freshChannels);
+      setTemplates(freshTemplates);
+      workspace.clearTest();
+      toast.success("通道和模板已刷新");
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "组件库刷新失败");
+    }
+  }
+
   const reloadRoutes = React.useCallback(async () => {
     try {
       const res = await routeAPI.list();
-      setBase({ items: res.items, version: res.version ?? "" });
+      setBase(res);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法加载路由规则");
     }
@@ -504,7 +460,7 @@ export function RoutesPage() {
     setError("");
   };
 
-  const openEditor = (item?: Route, target?: number, add?: RouteTarget) => {
+  const openEditor = (item?: Route, target?: number) => {
     const next = item
       ? {
           id: item.id,
@@ -521,9 +477,10 @@ export function RoutesPage() {
         }
       : blankRoute();
 
-    if (workspace.active && !item)
+    if (workspace.active && !item) {
       next.priority = (items.at(-1)?.priority ?? 0) + 10;
-    if (add) next.targets.push(add);
+      next.enabled = false;
+    }
     setInitialEditor(JSON.stringify(next));
     setFocusTarget(target);
     setEditIndex(item ? items.indexOf(item) : items.length);
@@ -642,16 +599,6 @@ export function RoutesPage() {
     [templates],
   );
 
-  const templatesFor = (target: RouteTarget) => {
-    const ch = channelsById.get(target.channel_id);
-    return templates.filter(
-      (t) =>
-        (!ch || t.provider_type === ch.provider_type) &&
-        (!t.archived_at || t.id === target.template_id) &&
-        (t.enabled || t.id === target.template_id),
-    );
-  };
-
   const channelName = (id: string) => channelsById.get(id)?.name ?? "未知通道";
   const templateName = (id: string) => templateNames.get(id) ?? "未知模板";
 
@@ -664,6 +611,7 @@ export function RoutesPage() {
           workspace={workspace}
           channels={channels}
           templates={templates}
+          onRefresh={refreshLibrary}
           onEdit={openEditor}
           onRemove={handleRemove}
           onExit={async () => {
@@ -1009,156 +957,32 @@ export function RoutesPage() {
                       ) : (
                         <div className="space-y-2">
                           {draft.match[group].map((cond, idx) => (
-                            <div
-                              key={`${group}-${idx}`}
-                              className="flex flex-wrap items-center gap-2"
-                            >
-                              <div className="w-32">
-                                <NativeSelect
-                                  aria-label="条件字段"
-                                  className="h-8 text-xs"
-                                  value={
-                                    cond.field.startsWith("metadata.")
-                                      ? "metadata"
-                                      : cond.field
-                                  }
-                                  onChange={(e) => {
-                                    const nextField =
-                                      e.target.value === "metadata"
-                                        ? "metadata."
-                                        : e.target.value;
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? { ...item, field: nextField }
-                                              : item,
-                                        ),
-                                      },
-                                    }));
-                                  }}
-                                >
-                                  {CONDITION_FIELDS.map(([val, label]) => (
-                                    <option key={val} value={val}>
-                                      {label}
-                                    </option>
-                                  ))}
-                                </NativeSelect>
-                              </div>
-
-                              {cond.field.startsWith("metadata.") && (
-                                <Input
-                                  aria-label="元数据字段路径"
-                                  placeholder="metadata.service.name"
-                                  className="h-8 w-40 font-mono text-xs"
-                                  value={cond.field}
-                                  onChange={(e) =>
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? {
-                                                  ...item,
-                                                  field: e.target.value,
-                                                }
-                                              : item,
-                                        ),
-                                      },
-                                    }))
-                                  }
-                                />
-                              )}
-
-                              <div className="w-32">
-                                <NativeSelect
-                                  aria-label="条件运算符"
-                                  className="h-8 text-xs"
-                                  value={cond.op}
-                                  onChange={(e) =>
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? {
-                                                  ...item,
-                                                  op: e.target.value,
-                                                }
-                                              : item,
-                                        ),
-                                      },
-                                    }))
-                                  }
-                                >
-                                  {OPERATIONS.map(([val, label]) => (
-                                    <option key={val} value={val}>
-                                      {label}
-                                    </option>
-                                  ))}
-                                </NativeSelect>
-                              </div>
-
-                              {cond.op !== "exists" ? (
-                                <Input
-                                  className="h-8 min-w-[130px] flex-1 font-mono text-xs"
-                                  placeholder={
-                                    cond.op === "in" || cond.op === "not_in"
-                                      ? "使用逗号分隔"
-                                      : "匹配值"
-                                  }
-                                  value={cond.value}
-                                  onChange={(e) =>
-                                    setDraft((p) => ({
-                                      ...p,
-                                      match: {
-                                        ...p.match,
-                                        [group]: p.match[group].map(
-                                          (item, i) =>
-                                            i === idx
-                                              ? {
-                                                  ...item,
-                                                  value: e.target.value,
-                                                }
-                                              : item,
-                                        ),
-                                      },
-                                    }))
-                                  }
-                                />
-                              ) : (
-                                <span className="flex-1 text-xs text-muted-foreground">
-                                  无需匹配值
-                                </span>
-                              )}
-
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label="删除条件"
-                                onClick={() =>
-                                  setDraft((p) => ({
-                                    ...p,
-                                    match: {
-                                      ...p.match,
-                                      [group]: p.match[group].filter(
-                                        (_, i) => i !== idx,
-                                      ),
-                                    },
-                                  }))
-                                }
-                              >
-                                <Trash2 />
-                              </Button>
-                            </div>
+                            <ConditionInput
+                              key={idx}
+                              condition={cond}
+                              onChange={(value) =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  match: {
+                                    ...p.match,
+                                    [group]: p.match[group].map((c, i) =>
+                                      i === idx ? value : c,
+                                    ),
+                                  },
+                                }))
+                              }
+                              onRemove={() =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  match: {
+                                    ...p.match,
+                                    [group]: p.match[group].filter(
+                                      (_, i) => i !== idx,
+                                    ),
+                                  },
+                                }))
+                              }
+                            />
                           ))}
                         </div>
                       )}
@@ -1248,207 +1072,13 @@ export function RoutesPage() {
                             </Button>
                           </div>
 
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div className="min-w-0 space-y-1">
-                              <Label htmlFor={`route-channel-${idx}`}>
-                                通知通道 *
-                              </Label>
-                              <NativeSelect
-                                id={`route-channel-${idx}`}
-                                className="min-w-0"
-                                value={target.channel_id}
-                                onChange={(e) =>
-                                  updateTarget({
-                                    channel_id: e.target.value,
-                                    unavailable_reason: undefined,
-                                    template_id:
-                                      templates.find(
-                                        (t) => t.id === target.template_id,
-                                      )?.provider_type ===
-                                      channelsById.get(e.target.value)
-                                        ?.provider_type
-                                        ? target.template_id
-                                        : "",
-                                  })
-                                }
-                              >
-                                <option value="">选择通道</option>
-                                {channels.map((ch) => (
-                                  <option key={ch.id} value={ch.id}>
-                                    {ch.name}
-                                    {ch.short_id ? ` · ${ch.short_id}` : ""}
-                                    {ch.archived_at ? "（已归档）" : ""}
-                                  </option>
-                                ))}
-                              </NativeSelect>
-                            </div>
-
-                            <div className="space-y-1">
-                              <Label htmlFor={`route-template-${idx}`}>
-                                消息模板 *
-                              </Label>
-                              <NativeSelect
-                                id={`route-template-${idx}`}
-                                value={target.template_id}
-                                onChange={(e) =>
-                                  updateTarget({
-                                    template_id: e.target.value,
-                                    unavailable_reason: undefined,
-                                  })
-                                }
-                              >
-                                <option value="">选择模板</option>
-                                {templatesFor(target).map((tpl) => (
-                                  <option key={tpl.id} value={tpl.id}>
-                                    {tpl.name}
-                                  </option>
-                                ))}
-                              </NativeSelect>
-                            </div>
-
-                            <div className="space-y-1">
-                              <Label>投递方式</Label>
-                              <NativeSelect
-                                value={target.delivery_mode}
-                                onChange={(e) => {
-                                  const modeVal = e.target.value as
-                                    "immediate" | "digest";
-                                  updateTarget(
-                                    modeVal === "digest"
-                                      ? {
-                                          delivery_mode: modeVal,
-                                          aggregate_window_ms:
-                                            target.aggregate_window_ms ?? 60000,
-                                          aggregate_max_items:
-                                            target.aggregate_max_items ?? 100,
-                                          aggregate_overflow:
-                                            target.aggregate_overflow ??
-                                            "count_only",
-                                        }
-                                      : { delivery_mode: modeVal },
-                                  );
-                                }}
-                              >
-                                <option value="immediate">即时投递</option>
-                                <option value="digest">摘要投递</option>
-                              </NativeSelect>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2">
-                              <div className="space-y-1">
-                                <Label>投递优先级</Label>
-                                <Input
-                                  type="number"
-                                  className="tabular-nums"
-                                  value={target.delivery_priority}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      delivery_priority: Number(e.target.value),
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>最大重试</Label>
-                                <Input
-                                  type="number"
-                                  min={1}
-                                  max={32}
-                                  placeholder="默认"
-                                  className="tabular-nums"
-                                  value={target.max_attempts_override ?? ""}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      max_attempts_override: e.target.value
-                                        ? Number(e.target.value)
-                                        : undefined,
-                                    })
-                                  }
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
-                            <Checkbox
-                              checked={target.enabled}
-                              onCheckedChange={(c) =>
-                                updateTarget({ enabled: c === true })
-                              }
-                            />
-                            启用此目标
-                          </label>
-
-                          {target.delivery_mode === "digest" && (
-                            <div className="grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2">
-                              <div className="space-y-1">
-                                <Label>聚合窗口（毫秒）</Label>
-                                <Input
-                                  type="number"
-                                  min={1000}
-                                  max={3600000}
-                                  className="tabular-nums"
-                                  value={target.aggregate_window_ms ?? 60000}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_window_ms: Number(
-                                        e.target.value,
-                                      ),
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>最大条数</Label>
-                                <Input
-                                  type="number"
-                                  min={1}
-                                  max={1000}
-                                  className="tabular-nums"
-                                  value={target.aggregate_max_items ?? 100}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_max_items: Number(
-                                        e.target.value,
-                                      ),
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>聚合键模板</Label>
-                                <Input
-                                  className="font-mono text-xs"
-                                  placeholder="{{ .RouteKey }}"
-                                  value={target.aggregate_key_template ?? ""}
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_key_template: e.target.value,
-                                    })
-                                  }
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <Label>溢出策略</Label>
-                                <NativeSelect
-                                  value={
-                                    target.aggregate_overflow ?? "count_only"
-                                  }
-                                  onChange={(e) =>
-                                    updateTarget({
-                                      aggregate_overflow: e.target.value as
-                                        "count_only" | "drop_oldest_sample",
-                                    })
-                                  }
-                                >
-                                  <option value="count_only">仅计数</option>
-                                  <option value="drop_oldest_sample">
-                                    丢弃最早样本
-                                  </option>
-                                </NativeSelect>
-                              </div>
-                            </div>
-                          )}
+                          <TargetFields
+                            target={target}
+                            idx={idx}
+                            channels={channels}
+                            templates={templates}
+                            updateTarget={updateTarget}
+                          />
                         </div>
                       );
                     })

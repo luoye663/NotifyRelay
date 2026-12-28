@@ -4,19 +4,28 @@ import {
   routeAPI,
   type Route,
   type RouteComparison,
+  type CanvasPoint,
   type RouteSet,
 } from "@/api/routes";
 import { APIError } from "@/api/client";
 
-type History = { past: Route[][]; present: Route[]; future: Route[][] };
-const initial = (items: Route[]): History => ({
+import {
+  fromSet,
+  placeNodes,
+  toSet,
+  type Snapshot,
+  type Positions,
+} from "./route-layout";
+
+type History = { past: Snapshot[]; present: Snapshot; future: Snapshot[] };
+const initial = (set: RouteSet): History => ({
   past: [],
-  present: items,
+  present: fromSet(set),
   future: [],
 });
 
 export function moveRule(items: Route[], from: number, to: number) {
-  if (to < 0 || to >= items.length || from === to) return items;
+  if (!items[from] || !items[to] || from === to) return items;
   const sorted = items.slice();
   sorted.splice(to, 0, ...sorted.splice(from, 1));
   return sorted.map((item, i) => ({ ...item, priority: (i + 1) * 10 }));
@@ -37,17 +46,16 @@ export function useRouteSet(
   const [result, setResult] = React.useState<RouteComparison>();
   const controller = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => controller.current?.abort(), []);
-  const items = history?.present ?? base.items;
-  const dirty = items !== base.items;
+  const [focus, select] = React.useState<string>();
+  const nextID = React.useRef(0);
+  const items = history?.present.items ?? base.items;
+  const positions = history?.present.positions ?? {};
+  const dirty = !!history?.past.length;
+  const pending = items.findIndex((r) =>
+    r.targets?.some((t) => !t.template_id),
+  );
   function payload(): RouteSet {
-    const ids = new Set(items.map((item) => item.id));
-    return {
-      version: base.version,
-      items,
-      deleted_ids: base.items.flatMap((r) =>
-        r.id && !ids.has(r.id) ? [r.id] : [],
-      ),
-    };
+    return toSet(base, { items, positions });
   }
   function clearTest() {
     controller.current?.abort();
@@ -57,7 +65,8 @@ export function useRouteSet(
     setInvalidIndex(undefined);
   }
   function enter() {
-    setHistory(initial(base.items));
+    select(undefined);
+    setHistory(initial(base));
     setView(window.matchMedia("(max-width: 767px)").matches ? "list" : "graph");
     setConflict(false);
     clearTest();
@@ -67,32 +76,60 @@ export function useRouteSet(
     clearTest();
     setConflict(false);
   }
-  function change(next: Route[]) {
-    if (!history || saving || items === next) return;
-    clearTest();
-    setHistory({ past: [...history.past, items], present: next, future: [] });
+  function change(next: Route[], layout: Positions = positions) {
+    if (!history || saving || (items === next && layout === positions)) return;
+    if (items !== next) clearTest();
+    const present = {
+      items: next,
+      positions: items === next ? layout : placeNodes(next, layout),
+    };
+    setHistory({
+      past: [...history.past, history.present],
+      present,
+      future: [],
+    });
   }
   function undo() {
     if (!history?.past.length || saving) return;
-    clearTest();
+    const present = history.past.at(-1)!;
+    if (present.items !== items) clearTest();
     setHistory({
       past: history.past.slice(0, -1),
-      present: history.past.at(-1)!,
-      future: [items, ...history.future],
+      present,
+      future: [history.present, ...history.future],
     });
   }
   function redo() {
     if (!history?.future.length || saving) return;
-    clearTest();
+    const present = history.future[0]!;
+    if (present.items !== items) clearTest();
     setHistory({
-      past: [...history.past, items],
-      present: history.future[0]!,
+      past: [...history.past, history.present],
+      present,
       future: history.future.slice(1),
     });
   }
+  function addRule(point?: CanvasPoint) {
+    let n = 1;
+    while (items.some((r) => r.name === "新规则 " + n)) n++;
+    const id = "draft:" + ++nextID.current;
+    const rule: Route = {
+      id,
+      name: "新规则 " + n,
+      priority: (items.at(-1)?.priority ?? 0) + 10,
+      enabled: false,
+      stop_on_match: false,
+      match: {},
+      targets: [],
+    };
+    change([...items, rule], point ? { ...positions, [id]: point } : positions);
+    select(id);
+    return rule;
+  }
   function edit(index: number, rule: Route) {
     const next = items.slice();
-    next[index] = rule;
+    next[index] = rule.id ? rule : { ...rule, id: "draft:" + ++nextID.current };
+    if (items[index]?.priority === rule.priority) return change(next);
     // 手动改优先级时，同优先级的存量规则按数据库创建顺序匹配。
     next.sort(
       (a, b) =>
@@ -111,6 +148,7 @@ export function useRouteSet(
     else setError(reason instanceof Error ? reason.message : "操作失败");
   }
   async function test(input: string) {
+    if (pending >= 0) return;
     clearTest();
     let message;
     try {
@@ -138,13 +176,14 @@ export function useRouteSet(
     }
   }
   async function save() {
-    if (!dirty || saving || conflict) return;
+    if (!dirty || saving || conflict || pending >= 0) return;
     clearTest();
     setSaving(true);
     try {
       const res = await routeAPI.apply(payload());
       onSaved(res);
-      setHistory(initial(res.items));
+      setHistory(initial(res));
+      select(undefined);
       toast.success("整组路由已生效");
     } catch (reason) {
       fail(reason);
@@ -155,6 +194,11 @@ export function useRouteSet(
   return {
     active: !!history,
     items,
+    positions,
+    focus,
+    select,
+    addRule,
+    pending,
     dirty,
     view,
     setView,
