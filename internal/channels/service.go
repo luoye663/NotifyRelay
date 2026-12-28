@@ -511,17 +511,16 @@ func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, err
 	}
 	now := s.clock.Now()
 	payload := `{"stage":5,"title":"NotifyRelay test","content":"Channel test delivery"}`
-	if item.ProviderType == "notifyrelay" || item.ProviderType == "generic_webhook" || item.ProviderType == "telegram" || item.ProviderType == "smtp" || item.ProviderType == "dingtalk_robot" || item.ProviderType == "feishu_robot" || item.ProviderType == "wecom_robot" {
+	if item.ProviderType != "fake" {
 		provider, providerErr := s.providers.Provider(item.ProviderType)
 		if providerErr != nil {
 			return "", providerErr
 		}
-		format := "json"
-		body := payload
-		if item.ProviderType == "notifyrelay" {
-			format, body = "text", "Channel test delivery"
+		// 通道默认使用独立标题和纯文本正文，只有协议要求特定格式的通道才需要定制测试内容。
+		format, body := "text", "Channel test delivery"
+		if item.ProviderType == "generic_webhook" {
+			format, body = "json", payload
 		} else if item.ProviderType == "smtp" {
-			format, body = "text", "Channel test delivery"
 			if sendHTML, _ := item.Config["send_html"].(bool); sendHTML {
 				format, body = "html", "<p>Channel test delivery</p>"
 			}
@@ -533,8 +532,8 @@ func (s *Service) Test(ctx context.Context, id string, actor Actor) (string, err
 			case "MarkdownV2":
 				format, body = "markdown_v2", "*NotifyRelay test*\nChannel test delivery"
 			}
-		} else if item.ProviderType != "generic_webhook" {
-			format, _ = item.Config["message_type"].(string)
+		} else if messageType, ok := item.Config["message_type"].(string); ok {
+			format = messageType
 			body = "NotifyRelay test\nChannel test delivery"
 			if item.ProviderType == "dingtalk_robot" && format == "markdown" {
 				body = "## NotifyRelay test\n\nChannel test delivery"

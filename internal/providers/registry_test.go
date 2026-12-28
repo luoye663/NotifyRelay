@@ -17,23 +17,30 @@ func TestBuiltinsHaveCompleteDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	definitions := registry.Definitions()
-	if len(definitions) != 8 {
-		t.Fatalf("definition count = %d", len(definitions))
+	expected := map[string]string{}
+	for category, types := range map[string][]string{
+		"push":    {"notifyrelay", "serverchan", "pushplus", "bark", "pushdeer", "ntfy", "gotify", "pushover"},
+		"chat":    {"dingtalk_robot", "wecom_robot", "feishu_robot", "telegram", "slack_webhook", "discord_webhook", "teams_workflow", "google_chat_webhook"},
+		"general": {"smtp", "generic_webhook", "fake"},
+	} {
+		for _, key := range types {
+			expected[key] = category
+		}
 	}
-	expected := map[string]bool{"notifyrelay": false, "telegram": false, "smtp": false, "dingtalk_robot": false, "feishu_robot": false, "wecom_robot": false, "generic_webhook": false, "fake": false}
 	for _, definition := range definitions {
 		if _, ok := expected[definition.Type]; !ok {
 			t.Fatalf("unexpected provider %q", definition.Type)
 		}
-		expected[definition.Type] = true
+		if definition.Category != expected[definition.Type] {
+			t.Errorf("unexpected category for %q: %q", definition.Type, definition.Category)
+		}
+		delete(expected, definition.Type)
 		if definition.SchemaVersion != 1 || definition.Form.Version != 1 || len(definition.Form.Sections) == 0 || len(definition.SupportedFormats) == 0 {
 			t.Fatalf("incomplete definition: %+v", definition)
 		}
 	}
-	for providerType, found := range expected {
-		if !found {
-			t.Errorf("provider %q was not registered", providerType)
-		}
+	for providerType := range expected {
+		t.Errorf("provider %q was not registered", providerType)
 	}
 }
 

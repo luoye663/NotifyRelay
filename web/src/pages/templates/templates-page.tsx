@@ -39,6 +39,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ProviderOptions } from "@/components/shared/provider-options";
 import { NativeSelect } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -809,11 +810,7 @@ export function TemplatesPage() {
                 onChange={(e) => setProviderFilter(e.target.value)}
               >
                 <option value="">全部提供方</option>
-                {providerTypes.map((p) => (
-                  <option key={p.type} value={p.type}>
-                    {p.display_name}
-                  </option>
-                ))}
+                <ProviderOptions providers={providerTypes} />
               </NativeSelect>
             </div>
             <span className="ml-auto text-xs text-muted-foreground tabular-nums">
@@ -1100,11 +1097,7 @@ export function TemplatesPage() {
                         }));
                       }}
                     >
-                      {providerTypes.map((p) => (
-                        <option key={p.type} value={p.type}>
-                          {p.display_name}
-                        </option>
-                      ))}
+                      <ProviderOptions providers={providerTypes} />
                     </NativeSelect>
                   </div>
                   <div className="space-y-1.5">

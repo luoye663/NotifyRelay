@@ -28,23 +28,24 @@ func NewRegistry() (*providers.Registry, error) { return NewRegistryWithOptions(
 func NewRegistryWithOptions(options RegistryOptions) (*providers.Registry, error) {
 	registry := providers.NewRegistry()
 	webhookPolicy := outbound.Policy{AllowPrivate: options.AllowPrivateWebhookTargets}
-	telegramPolicy := outbound.Policy{}
+	publicPolicy := outbound.Policy{}
 	if options.UseOutboundProxy && options.OutboundProxyURL != "" {
 		parsed, err := url.Parse(options.OutboundProxyURL)
 		if err != nil || parsed.User != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 			return nil, errors.New("configured outbound proxy URL is invalid")
 		}
 		webhookPolicy.ProxyURL = parsed
-		telegramPolicy.ProxyURL = parsed
+		publicPolicy.ProxyURL = parsed
 	}
 	items := []providers.Provider{
 		native.Provider{},
-		telegram.New(telegramDefinition(), telegram.Options{Policy: telegramPolicy}), smtp.New(smtpDefinition(), smtp.Options{}),
+		telegram.New(telegramDefinition(), telegram.Options{Policy: publicPolicy}), smtp.New(smtpDefinition(), smtp.Options{}),
 		dingtalk.New(dingtalkDefinition(), dingtalk.Options{Policy: webhookPolicy}),
 		feishu.New(feishuDefinition(), feishu.Options{Policy: webhookPolicy}),
 		wecom.New(wecomDefinition(), wecom.Options{Policy: webhookPolicy}),
 		genericwebhook.New(webhookDefinition(), genericwebhook.Options{Policy: webhookPolicy}), fake.New(),
 	}
+	items = append(items, notificationProviders(publicPolicy, webhookPolicy)...)
 	for _, item := range items {
 		if err := registry.Register(item); err != nil {
 			return nil, err
@@ -90,8 +91,8 @@ func switchField(key, label string, defaultValue bool) providers.FormField {
 func limits(rate float64, burst, concurrency int) providers.RateLimitConfig {
 	return providers.RateLimitConfig{RatePerSecond: rate, Burst: burst, MaxConcurrency: concurrency}
 }
-func definition(providerType, name, description string, capabilities providers.Capabilities, rate providers.RateLimitConfig, timeout int, formats []string, sections ...providers.FormSection) providers.ProviderDefinition {
-	return providers.ProviderDefinition{Type: providerType, DisplayName: name, Description: description, SchemaVersion: providers.SchemaVersion, Capabilities: capabilities, Form: providers.FormSchema{Version: providers.SchemaVersion, Sections: sections}, DefaultRateLimit: rate, DefaultTimeoutMS: timeout, DefaultMaxAttempts: 8, SupportedFormats: formats}
+func definition(category, providerType, name, description string, capabilities providers.Capabilities, rate providers.RateLimitConfig, timeout int, formats []string, sections ...providers.FormSection) providers.ProviderDefinition {
+	return providers.ProviderDefinition{Category: category, Type: providerType, DisplayName: name, Description: description, SchemaVersion: providers.SchemaVersion, Capabilities: capabilities, Form: providers.FormSchema{Version: providers.SchemaVersion, Sections: sections}, DefaultRateLimit: rate, DefaultTimeoutMS: timeout, DefaultMaxAttempts: 8, SupportedFormats: formats}
 }
 
 func telegramDefinition() providers.ProviderDefinition {
@@ -105,7 +106,7 @@ func telegramDefinition() providers.ProviderDefinition {
 	api.Default = "https://api.telegram.org"
 	api.Advanced = true
 	api.Validation.AllowedSchemes = []string{"https"}
-	return definition("telegram", "Telegram Bot", "通过 Telegram Bot API 投递消息", providers.Capabilities{SupportsTitle: true, SupportsHTML: true, SupportsMarkdown: true}, limits(.9, 1, 1), 15000, []string{"text", "html", "markdown"},
+	return definition(providers.CategoryChat, "telegram", "Telegram Bot", "通过 Telegram Bot API 投递消息", providers.Capabilities{SupportsTitle: true, SupportsHTML: true, SupportsMarkdown: true}, limits(.9, 1, 1), 15000, []string{"text", "html", "markdown"},
 		providers.FormSection{Key: "connection", Title: "连接", Fields: []providers.FormField{token, chat, thread, api}},
 		providers.FormSection{Key: "message", Title: "消息", Fields: []providers.FormField{selectField("parse_mode", "解析模式", false, "HTML", option("HTML", "HTML"), option("MarkdownV2", "MarkdownV2"), option("纯文本", "")), switchField("disable_notification", "静默通知", false), switchField("protect_content", "保护内容", false), selectField("oversize_policy", "超长内容处理", true, "truncate", option("截断", "truncate"), option("拒绝", "reject"))}},
 	)
@@ -135,7 +136,7 @@ func smtpDefinition() providers.ProviderDefinition {
 	subjectPrefix := field("subject_prefix", "主题前缀", "text", false, false)
 	subjectPrefixMax := 128
 	subjectPrefix.Validation.MaxLength = &subjectPrefixMax
-	return definition("smtp", "SMTP 邮件", "通过 SMTP 服务器投递邮件", providers.Capabilities{SupportsTitle: true, SupportsHTML: true}, limits(5, 5, 2), 30000, []string{"text", "html"},
+	return definition(providers.CategoryGeneral, "smtp", "SMTP 邮件", "通过 SMTP 服务器投递邮件", providers.Capabilities{SupportsTitle: true, SupportsHTML: true}, limits(5, 5, 2), 30000, []string{"text", "html"},
 		providers.FormSection{Key: "connection", Title: "服务器", Fields: []providers.FormField{host, port, security, field("username", "用户名", "text", false, false), password}},
 		providers.FormSection{Key: "addresses", Title: "邮件地址", Fields: []providers.FormField{field("from_address", "发件地址", "email", true, false), fromName, to, cc, bcc, field("reply_to", "回复地址", "email", false, false)}},
 		providers.FormSection{Key: "message", Title: "消息", Fields: []providers.FormField{subjectPrefix, switchField("send_html", "发送 HTML", true)}},
@@ -169,7 +170,7 @@ func robotDefinition(providerType, name, description string, fields []providers.
 	} else if providerType == "wecom_robot" {
 		formats = []string{"text", "markdown", "markdown_v2"}
 	}
-	return definition(providerType, name, description, providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(.25, 1, 1), 15000, formats, providers.FormSection{Key: "message", Title: "机器人配置", Fields: fields})
+	return definition(providers.CategoryChat, providerType, name, description, providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(.25, 1, 1), 15000, formats, providers.FormSection{Key: "message", Title: "机器人配置", Fields: fields})
 }
 func oversizeField() providers.FormField {
 	return selectField("oversize_policy", "超长内容处理", true, "truncate", option("截断", "truncate"), option("拒绝", "reject"))
@@ -208,7 +209,7 @@ func webhookDefinition() providers.ProviderDefinition {
 	contentType.Default = "application/json"
 	bodyTemplate := field("body_template", "Body 模板", "template", true, false)
 	bodyTemplate.Default = "{{ .Body }}"
-	return definition("generic_webhook", "通用 HTTP Webhook", "向可配置 HTTP 端点投递消息", providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(10, 20, 8), 15000, []string{"text", "markdown", "json"},
+	return definition(providers.CategoryGeneral, "generic_webhook", "通用 HTTP Webhook", "向可配置 HTTP 端点投递消息", providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(10, 20, 8), 15000, []string{"text", "markdown", "json"},
 		providers.FormSection{Key: "request", Title: "请求", Fields: []providers.FormField{urlField, selectField("method", "HTTP 方法", true, "POST", option("POST", "POST"), option("PUT", "PUT"), option("PATCH", "PATCH")), contentType, headers, switchField("follow_redirects", "跟随重定向", false), timeout}},
 		providers.FormSection{Key: "authentication", Title: "认证", Fields: []providers.FormField{authType, bearer, username, password, headerName, headerValue}},
 		providers.FormSection{Key: "payload", Title: "Payload", Fields: []providers.FormField{bodyTemplate, selectField("signature_type", "签名方式", true, "none", option("无", "none"), option("HMAC-SHA256", "hmac_sha256")), signatureSecret, signatureHeader, timestampHeader}},

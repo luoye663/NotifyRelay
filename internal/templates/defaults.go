@@ -23,6 +23,14 @@ Samples: {{ .StoredCount }}
 Omitted: {{ .DroppedCount }}{{ range .Items }}
 - {{ .Title }}: {{ .Content }}{{ end }}`}},
 	}
+	// 每个新增通道只有一个默认模板，确保 API 直发和路由起始格式一致。
+	for _, provider := range []struct{ key, name string }{
+		{"serverchan", "Server酱"}, {"pushplus", "PushPlus"}, {"bark", "Bark"}, {"pushdeer", "PushDeer"},
+		{"ntfy", "ntfy"}, {"gotify", "Gotify"}, {"pushover", "Pushover"}, {"slack_webhook", "Slack"},
+		{"discord_webhook", "Discord"}, {"teams_workflow", "Microsoft Teams"}, {"google_chat_webhook", "Google Chat"},
+	} {
+		items = append(items, Template{ID: "builtin." + provider.key + ".text", Name: provider.name + " 文本", ProviderType: provider.key, Draft: Draft{Format: "text", TitleTemplate: "{{ .Title }}", BodyTemplate: "{{ .Content }}"}})
+	}
 	for index := range items {
 		items[index].Version = 1
 		switch items[index].ID {

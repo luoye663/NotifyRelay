@@ -55,7 +55,7 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 13 {
+	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 24 {
 		t.Fatalf("built-ins=%d err=%v", count, err)
 	}
 	var digestVersion int
@@ -185,5 +185,19 @@ func TestNativeClickActions(t *testing.T) {
 		if _, err := service.Create(t.Context(), input, templates.Actor{}); !errors.Is(err, templates.ErrRender) {
 			t.Fatalf("accepted action %v: %v", fields, err)
 		}
+	}
+}
+
+func TestSlackPreviewUsesPlatformCharactersAndFormats(t *testing.T) {
+	service, _ := testService(t)
+	draft := templates.Draft{Format: "markdown", BodyTemplate: "{{ .Content }}"}
+	message := templates.TemplateMessage{Content: strings.Repeat("告", 30000)}
+	preview, err := service.Preview(t.Context(), "slack_webhook", draft, message)
+	if err != nil || preview.Payload.(map[string]any)["text"] != message.Content {
+		t.Fatalf("valid non-ASCII preview rejected or truncated: %v", err)
+	}
+	draft.Format = "markdown_v2"
+	if _, err = service.Preview(t.Context(), "slack_webhook", draft, message); err == nil {
+		t.Fatal("Slack accepted Telegram MarkdownV2")
 	}
 }

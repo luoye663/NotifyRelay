@@ -21,6 +21,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
+	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 	"google.golang.org/protobuf/proto"
@@ -212,5 +213,51 @@ func TestAgentWebhookProxyAndDestinationPolicy(t *testing.T) {
 	}
 	if v := <-got; v != "http://127.0.0.1:1/test Bearer test-only {}" {
 		t.Fatal(v)
+	}
+}
+
+func TestGotifyProxyOnRemoteAndEmbeddedAgents(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.String() != "http://127.0.0.1:1/prefix/message" || r.Header.Get("X-Gotify-Key") != "private-token" {
+			t.Errorf("unexpected request to %s", r.URL)
+		}
+		_, _ = io.WriteString(w, `{"id":125}`)
+	}))
+	defer proxy.Close()
+	ctx := t.Context()
+	const config = `{"server_url":"http://127.0.0.1:1/prefix/","priority":5,"oversize_policy":"truncate"}`
+	const payload = `{"message":"ready","priority":5}`
+	credentials := map[string]string{"app_token": "private-token"}
+	cache := &providerCache{}
+	task := &pb.Task{TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(), Proxy: proxy.URL, Payload: []byte(payload)}
+	cfg := &pb.ChannelConfig{Provider: "gotify", Config: []byte(config), Secrets: credentials}
+	current := func() bool { return true }
+	if r := cache.execute(ctx, task, cfg, current); r.Code != "TARGET_NOT_ALLOWED" {
+		t.Fatalf("private target allowed: %v", r)
+	}
+	task.PrivateTargets = true
+	if r := cache.execute(ctx, task, cfg, current); !r.Success || r.MessageId != "125" {
+		t.Fatalf("remote result: %v", r)
+	}
+
+	keys, _ := secrets.NewManager(make([]byte, 32))
+	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}, waiting: map[string]map[string]func(){}}
+	defer h.Close()
+	h.installEmbedded(Node{ID: embeddedID, GroupID: "g", Capacity: 1, Delivery: true, Enabled: true}, proxy.URL)
+	ch := queue.Channel{ID: "self", AgentGroup: "g", Enabled: true, ConfigVersion: 1, ProviderType: "gotify", ConfigJSON: config, TimeoutMS: 2000}
+	encrypted, err := keys.Encrypt(credentials, secrets.ChannelAAD(ch.ID, ch.ProviderType))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.CipherVersion, ch.Nonce, ch.Ciphertext = encrypted.Version, encrypted.Nonce, encrypted.Ciphertext
+	h.SyncChannels([]queue.Channel{ch})
+	slots := h.Reserve("g", 1, ch.ID, nil)
+	if len(slots) != 1 {
+		t.Fatal("missing embedded slot")
+	}
+	defer slots[0].Release()
+	result, _, known := slots[0].Send(ctx, ch, queue.ClaimedDelivery{PayloadJSON: payload, LeaseUntil: time.Now().Add(time.Minute)})
+	if !known || !result.Success || result.ProviderMessageID != "125" {
+		t.Fatalf("embedded result: %+v", result)
 	}
 }

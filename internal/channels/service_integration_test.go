@@ -358,3 +358,25 @@ func TestShortIDOwnershipAndExistingChannel(t *testing.T) {
 	}
 	setID(other.ID, "Ops_1", channels.ErrShortIDTaken)
 }
+
+func TestNotificationConfigRejectsInvalidEndpointsAndCredentials(t *testing.T) {
+	f := newFixture(t)
+	for _, tc := range []struct {
+		provider string
+		config   map[string]any
+	}{
+		{"serverchan", map[string]any{"send_key": "scx-bad-key"}},
+		{"gotify", map[string]any{"server_url": "https://push.example.com?token=private", "app_token": "token"}},
+		{"bark", map[string]any{"server_url": "https://user:pass@push.example.com", "device_key": "key"}},
+		{"ntfy", map[string]any{"topic": "test", "priority": 2.5}},
+		{"ntfy", map[string]any{"topic": "test", "access_token": "token\r\nInvalid: value"}},
+		{"pushover", map[string]any{"app_token": "token", "user_key": "key", "priority": 2}},
+		{"slack_webhook", map[string]any{"webhook_url": "http://example.com/private"}},
+		{"google_chat_webhook", map[string]any{"webhook_url": "https://example.com/private?key=value"}},
+	} {
+		if _, err := f.service.Create(t.Context(), channels.CreateInput{Name: tc.provider, ProviderType: tc.provider, Config: tc.config}, f.actor); err == nil {
+			t.Errorf("%s accepted invalid configuration", tc.provider)
+		}
+	}
+	assertCount(t, f.db.Read, "channels", 0)
+}

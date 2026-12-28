@@ -2160,6 +2160,9 @@ components:
       properties:
         type: { type: string }
         display_name: { type: string }
+        category:
+          type: string
+          description: Optional UI grouping (push, chat, general). Unknown values use the other group.
         description: { type: string }
         schema_version: { type: integer, minimum: 1 }
         capabilities: { $ref: "#/components/schemas/Capabilities" }

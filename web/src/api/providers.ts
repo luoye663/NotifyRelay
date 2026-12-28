@@ -66,6 +66,7 @@ export interface FormSchema {
 }
 
 export interface ProviderDefinition {
+  category?: string;
   type: string;
   display_name: string;
   description: string;

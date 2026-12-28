@@ -57,6 +57,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ProviderOptions } from "@/components/shared/provider-options";
 import { NativeSelect } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -506,11 +507,7 @@ export function ChannelsPage() {
                 onChange={(e) => setProviderFilter(e.target.value)}
               >
                 <option value="">全部服务提供方</option>
-                {providers.map((item) => (
-                  <option key={item.type} value={item.type}>
-                    {item.display_name}
-                  </option>
-                ))}
+                <ProviderOptions providers={providers} />
               </NativeSelect>
             </div>
             <div className="min-w-[130px] space-y-1">
@@ -842,11 +839,7 @@ export function ChannelsPage() {
                   onChange={(e) => handleProviderChange(e.target.value)}
                 >
                   <option value="">选择服务提供方</option>
-                  {providers.map((item) => (
-                    <option key={item.type} value={item.type}>
-                      {item.display_name}
-                    </option>
-                  ))}
+                  <ProviderOptions providers={providers} />
                 </NativeSelect>
                 {selectedProvider && (
                   <p className="text-xs text-muted-foreground">
@@ -903,6 +896,7 @@ export function ChannelsPage() {
           {selectedProvider && (
             <>
               <DynamicForm
+                key={selectedType}
                 ref={formRef}
                 schema={selectedProvider.form}
                 value={config}
