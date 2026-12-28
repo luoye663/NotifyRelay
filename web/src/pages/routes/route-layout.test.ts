@@ -3,7 +3,19 @@ import { expect, it, vi } from "vitest";
 import type { Channel } from "@/api/channels";
 import { routeAPI, type RouteSet } from "@/api/routes";
 import type { MessageTemplate } from "@/api/templates";
-import { channelNode, newTarget, fromSet, toSet } from "./route-layout";
+import {
+  channelNode,
+  connect,
+  copyChannel,
+  fromSet,
+  newTarget,
+  nodeHeight,
+  placeNodes,
+  reconcile,
+  reconnect,
+  removeChannel,
+  toSet,
+} from "./route-layout";
 import { moveRule, useRouteSet } from "./use-route-set";
 
 const ch = { id: "ops", provider_type: "fake" } as Channel;
@@ -76,7 +88,8 @@ it("移动多个节点只记录一步，调序保留各自坐标和独立通道"
     ],
     layout: {
       rules: [{ x: 1, y: 2 }, null],
-      channels: { ops: { x: 10, y: 20 } },
+      channel_nodes: { ops: { channel_id: "ops", x: 10, y: 20 } },
+      target_nodes: [[], []],
     },
   };
   const { result } = renderHook(() => useRouteSet(base, vi.fn()));
@@ -95,6 +108,78 @@ it("移动多个节点只记录一步，调序保留各自坐标和独立通道"
   act(() => result.current.change(moveRule(result.current.items, 0, 1)));
   expect(toSet(base, result.current).layout).toEqual({
     rules: [initial.positions.two, moved.one],
-    channels: { ops: { x: 80, y: 640 } },
+    channel_nodes: { ops: { channel_id: "ops", x: 80, y: 640 } },
+    target_nodes: [[], []],
   });
+});
+
+const target = newTarget(ch, [custom]);
+const routes: RouteSet = {
+  version: "v1",
+  items: ["one", "two", "three"].map((id, i) => ({
+    id,
+    name: id,
+    priority: 10 * (i + 1),
+    match: {},
+    enabled: true,
+    stop_on_match: false,
+    targets:
+      i === 0
+        ? [
+            { ...target, id: "alert" },
+            { ...target, id: "summary", template_id: "summary" },
+            { ...target, id: "mail", channel_id: "mail" },
+          ]
+        : [{ ...target, id }],
+  })),
+};
+
+it("默认按规则分配通道节点，同一规则的多个模板共用一个节点，组间留足空间", () => {
+  const draft = fromSet(routes);
+  const { bindings: b, positions: p } = draft;
+  expect(b.alert).toBe(b.summary);
+  expect(new Set([b.alert, b.mail, b.two, b.three]).size).toBe(4);
+  expect(p.one.y).toBe((p[b.alert].y + p[b.mail].y) / 2);
+  expect(p[b.mail].y + nodeHeight).toBeLessThan(p[b.two].y);
+  expect(p.two.y).toBe(p[b.two].y);
+  expect(p.three.y).toBe(p[b.three].y);
+  expect(fromSet(toSet(routes, draft))).toEqual(draft);
+});
+
+it("同一规则的单条连线可改接同通道节点，调序和列表编辑后保留终点，移除只断开该节点", () => {
+  const draft = fromSet(routes);
+  const summary = draft.items[0].targets![1];
+  expect(reconnect(draft, summary, draft.bindings.mail)).toBe(draft);
+  const copy = copyChannel(draft, draft.bindings.alert);
+  const linked = reconnect(copy.next, summary, copy.id);
+  expect(linked.items).toBe(draft.items);
+  const reordered = moveRule(linked.items, 0, 2);
+  reordered[2].targets = [
+    { ...summary, delivery_priority: 99 },
+    ...reordered[2].targets!.slice(0, 1),
+  ];
+  const edited = reconcile({ ...linked, items: reordered });
+  expect(edited.bindings.summary).toBe(copy.id);
+  expect(edited.bindings.alert).toBe(draft.bindings.alert);
+  const arranged = { ...edited, positions: placeNodes(edited, true) };
+  const restored = fromSet(toSet(routes, arranged));
+  expect(restored).toEqual(arranged);
+  const removed = removeChannel(restored, copy.id);
+  expect(removed.items.map((r) => r.targets?.map((t) => t.id))).toEqual([
+    ["two"],
+    ["three"],
+    ["alert"],
+  ]);
+  expect(removed.instances).toEqual(draft.instances);
+  expect(removed.bindings).not.toHaveProperty("summary");
+});
+
+it("新增连线直接绑定指定实例，临时目标 ID 不随草稿提交", () => {
+  const draft = fromSet(routes);
+  const { next } = connect(draft, draft.items[1], draft.bindings.three, target);
+  const saved = toSet(routes, next);
+  expect(saved.items[1].targets![1]).toEqual(target);
+  const rows = saved.layout!.target_nodes;
+  expect(rows[1][1]).toBe(rows[2][0]);
+  expect(rows[1][0]).not.toBe(rows[1][1]);
 });

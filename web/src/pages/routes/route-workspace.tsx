@@ -54,7 +54,7 @@ export function RouteWorkspacePanel(
     <div className="space-y-4">
       <PageHeader
         title="通知编排"
-        description="拖入规则和已有通道，从规则右侧连到通道。拖动节点只改变位置，左侧列表决定匹配顺序。"
+        description="同一通道可多次拖入。把规则右侧的圆点连到通道，点击连线设置投递方式。左侧列表决定匹配顺序。"
         actions={
           <>
             <Button variant="ghost" onClick={onExit} disabled={w.saving}>
@@ -114,7 +114,7 @@ export function RouteWorkspacePanel(
               onClick={() => {
                 const r = w.items[problem];
                 const j = r.targets?.findIndex((t) => !t.template_id) ?? -1;
-                if (graph) w.select(j >= 0 ? edgeID(r, j) : r.id);
+                if (graph) w.select(j >= 0 ? edgeID(r.targets![j]) : r.id);
                 else onEdit(r, j >= 0 ? j : undefined);
               }}
             >

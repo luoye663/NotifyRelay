@@ -6,14 +6,7 @@ import {
   operationLabel,
 } from "./route-conditions";
 import { deliveryLabel, ruleStatus, targetStatus } from "./route-labels";
-import {
-  channelNode,
-  channelWidth,
-  edgeID,
-  isChannel,
-  nodeHeight,
-  ruleWidth,
-} from "./route-layout";
+import { channelWidth, edgeID, nodeHeight, ruleWidth } from "./route-layout";
 import type { WorkspaceProps } from "./route-workspace";
 
 export type Card = Node<
@@ -50,7 +43,7 @@ export type Delivery = Edge<
 export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
   const nodes: Card[] = [];
   const edges: Delivery[] = [];
-  const byId = new Map(channels.map((c) => [channelNode(c.id), c]));
+  const byId = new Map(channels.map((c) => [c.id, c]));
   const templateNames = new Map(templates.map((t) => [t.id, t.name]));
   const counts = new Map<string, number>();
   const selected = new Set<string>();
@@ -63,7 +56,7 @@ export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
       height: nodeHeight,
       position: w.positions[id],
       data,
-      ariaLabel: data.title,
+      ariaLabel: w.nodeTitle(id, data.title),
     });
   w.items.forEach((r, index) => {
     const trace = w.result?.draft.rules[index];
@@ -96,18 +89,20 @@ export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
       focused: w.focus === r.id,
     });
     const parallel = new Map<string, number>();
-    for (const t of targets)
-      parallel.set(t.channel_id, (parallel.get(t.channel_id) ?? 0) + 1);
+    for (const t of targets) {
+      const node = w.bindings[t.id!];
+      parallel.set(node, (parallel.get(node) ?? 0) + 1);
+    }
     for (const cid of parallel.keys())
       counts.set(cid, (counts.get(cid) ?? 0) + 1);
     targets.forEach((t, i) => {
-      const id = edgeID(r, i),
-        target = channelNode(t.channel_id),
-        ch = byId.get(target);
-      const total = parallel.get(t.channel_id)!;
+      const id = edgeID(t),
+        target = w.bindings[t.id!],
+        ch = byId.get(t.channel_id);
+      const total = parallel.get(target)!;
       const step = trace?.targets?.[i];
       const active = step?.status === "selected";
-      if (active) selected.add(t.channel_id);
+      if (active) selected.add(target);
       const unavailable = ch?.archived_at
         ? "channel_archived"
         : !ch?.enabled
@@ -125,13 +120,15 @@ export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
               ? targetStatus(unavailable)
               : deliveryLabel(t);
       const template = templateNames.get(t.template_id) ?? "待配置";
-      const summary = `${r.name} → ${ch?.name} · ${template} · ${label}`;
+      const destination = w.nodeTitle(target, ch?.name ?? "未知通道");
+      const summary = `${r.name} → ${destination} · ${template} · ${label}`;
       const focused = w.focus === id;
       const edge: Delivery = {
         id,
         source: r.id!,
         target,
         type: "delivery",
+        reconnectable: focused && w.nodeLabels.has(target) ? "target" : false,
         ariaLabel: summary,
         data: {
           offset: 0,
@@ -169,13 +166,15 @@ export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
       last = next;
     }
   }
-  for (const key of Object.keys(w.positions).filter(isChannel)) {
-    const ch = byId.get(key);
+  for (const [key, channel] of Object.entries(w.instances)) {
+    const ch = byId.get(channel);
     if (!ch) continue;
-    const active = selected.has(ch.id);
+    const active = selected.has(key);
     node(key, channelWidth, {
       title: ch.name,
-      detail: [ch.provider_type, ch.short_id].filter(Boolean).join(" · "),
+      detail: [ch.provider_type, w.nodeLabels.get(key), ch.short_id]
+        .filter(Boolean)
+        .join(" · "),
       status: ch.archived_at
         ? "已归档"
         : !ch.enabled
@@ -183,12 +182,14 @@ export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
           : active
             ? "已选中"
             : "已启用",
-      info: (counts.get(ch.id) ?? 0) + " 条规则",
+      info: (counts.get(key) ?? 0) + " 条规则",
       archived: !!ch.archived_at,
       active,
       muted: !ch.enabled || !!ch.archived_at || (!!w.result && !active),
       focused: w.focus === key,
     });
   }
+  // 同一端口可能有多条投递线，把当前连线的改接圆点置于其他线的命中区域之上。
+  edges.sort((a, b) => Number(a.data!.focused) - Number(b.data!.focused));
   return { nodes, edges };
 }

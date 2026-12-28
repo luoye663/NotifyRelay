@@ -24,7 +24,11 @@ import { Library, componentType } from "./route-library";
 import { Inspector } from "./route-inspector";
 import { graph, type Card, type Delivery } from "./route-graph";
 import {
-  channelNode,
+  addChannel,
+  copyChannel,
+  connect,
+  reconnect,
+  splitChannel,
   channelWidth,
   columnGap,
   edgeID,
@@ -44,6 +48,7 @@ const edgeTypes = { delivery: React.memo(DeliveryEdge) };
 function Board(props: WorkspaceProps) {
   const { workspace: w, channels, templates } = props;
   const flow = useReactFlow<Card, Delivery>();
+  const reconnecting = React.useRef<string | undefined>(undefined);
   const container = React.useRef<HTMLDivElement>(null);
   const [library, setLibrary] = React.useState(
     () => !window.matchMedia("(max-width: 767px)").matches,
@@ -111,17 +116,19 @@ function Board(props: WorkspaceProps) {
       const bottom = all.length
         ? Math.max(...all.map(([, p]) => p.y + nodeHeight))
         : nodeHeight;
-      // 长图只按宽度缩放，搜索或展开属性面板时保留目标附近的视野。
+      // 短图尽量完整显示。高度不足时保留可读字号，长图按规则定位或滚动查看。
       const width = Math.max(right - left, columnGap + channelWidth);
+      const heightZoom = (el.clientHeight - 110) / (bottom - top);
       const zoom = Math.min(
         1.06,
         Math.max(0.32, (el.clientWidth - 56) / width),
+        Math.max(0.8, heightZoom),
       );
       const point = focus ? coords[focus] : undefined;
       const x = (el.clientWidth - width * zoom) / 2 - left * zoom;
       const current = flow.getViewport();
       const y =
-        (bottom - top) * zoom <= el.clientHeight - 110
+        zoom <= heightZoom
           ? (el.clientHeight - (bottom - top) * zoom) / 2 - top * zoom - 14
           : point
             ? el.clientHeight / 2 - (point.y + nodeHeight / 2) * zoom
@@ -169,27 +176,28 @@ function Board(props: WorkspaceProps) {
     setSelection(new Set([id]));
     fit(positions, id);
   }
+  function insert(
+    { next, id }: ReturnType<typeof addChannel>,
+    center: boolean,
+  ) {
+    w.commit(next);
+    w.select(id);
+    setSelection(new Set([id]));
+    if (center) fit(next.positions, id);
+  }
   function add(kind: string, point?: XYPosition) {
     setMenu(undefined);
     if (kind === "rule") {
-      const rule = w.addRule(point);
-      if (!point) fit(placeNodes([...w.items, rule], positions), rule.id);
-      setSelection(new Set([rule.id!]));
+      const { id, next } = w.addRule(point);
+      if (!point) fit(next.positions, id);
+      setSelection(new Set([id]));
       return;
     }
-    if (!channels.some((c) => channelNode(c.id) === kind && !c.archived_at))
-      return;
-    if (positions[kind]) return locate(kind);
-    const coords = point
-      ? { ...positions, [kind]: point }
-      : placeNodes(w.items, positions, false, kind);
-    w.change(w.items, coords);
-    w.select(kind);
-    setSelection(new Set([kind]));
-    if (!point) fit(coords, kind);
+    if (!channels.some((c) => c.id === kind && !c.archived_at)) return;
+    insert(addChannel(w.draft, kind, point), !point);
   }
   function arrange() {
-    const next = placeNodes(w.items, positions, true);
+    const next = placeNodes(w.draft, true);
     if (
       Object.keys(next).some(
         (id) =>
@@ -199,9 +207,7 @@ function Board(props: WorkspaceProps) {
       w.change(w.items, next);
     fit(next);
   }
-  const available = channels.filter(
-    (c) => !c.archived_at && !positions[channelNode(c.id)],
-  );
+  const available = channels.filter((c) => !c.archived_at);
   return (
     <div className="@container/board h-full">
       <div
@@ -293,18 +299,39 @@ function Board(props: WorkspaceProps) {
                 });
               }}
               onConnect={({ source, target }) => {
+                const rule = w.items.find((r) => r.id === source);
+                const ch = channels.find((c) => c.id === w.instances[target]);
+                if (!rule || !ch || ch.archived_at) return;
+                const { next, edge } = connect(
+                  w.draft,
+                  rule,
+                  target,
+                  newTarget(ch, templates),
+                );
+                w.commit(next);
+                w.select(edge);
                 setSelection(new Set());
-                const i = w.items.findIndex((r) => r.id === source);
-                const ch = channels.find((c) => channelNode(c.id) === target);
-                if (i < 0 || !ch || ch.archived_at) return;
-                const rule = w.items[i];
-                const targets = rule.targets ?? [];
-                w.edit(i, {
-                  ...rule,
-                  targets: [...targets, newTarget(ch, templates)],
-                });
-                w.select(edgeID(rule, targets.length));
                 setMenu(undefined);
+              }}
+              edgesReconnectable={false}
+              reconnectRadius={8}
+              className="[&_.react-flow__edgeupdater-target]:fill-card [&_.react-flow__edgeupdater-target]:stroke-indigo-500 [&_.react-flow__edgeupdater-target]:stroke-2"
+              onReconnectStart={(_, edge) => {
+                reconnecting.current = w.instances[edge.target];
+              }}
+              onReconnectEnd={() => {
+                reconnecting.current = undefined;
+              }}
+              isValidConnection={({ target }) =>
+                !reconnecting.current ||
+                w.instances[target] === reconnecting.current
+              }
+              onReconnect={(edge, connection) => {
+                const target = w.items
+                  .find((r) => r.id === edge.source)
+                  ?.targets?.find((t) => edgeID(t) === edge.id);
+                if (target && connection.source === edge.source)
+                  w.commit(reconnect(w.draft, target, connection.target));
               }}
             >
               <Background gap={20} size={1.3} color="var(--input)" />
@@ -409,7 +436,7 @@ function Board(props: WorkspaceProps) {
                       "w-full justify-start text-foreground",
                       !c.enabled && "text-muted-foreground",
                     )}
-                    onClick={() => add(channelNode(c.id), menu.point)}
+                    onClick={() => add(c.id, menu.point)}
                   >
                     <Send />
                     <span className="truncate">{c.name}</span>
@@ -419,7 +446,15 @@ function Board(props: WorkspaceProps) {
             )}
           </div>
         </div>
-        <Inspector {...props} />
+        <Inspector
+          {...props}
+          copy={(id) => insert(copyChannel(w.draft, id), true)}
+          split={(id) => {
+            const next = splitChannel(w.draft, id);
+            w.commit(next);
+            fit(next.positions, id);
+          }}
+        />
       </div>
     </div>
   );

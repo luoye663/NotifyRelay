@@ -54,7 +54,8 @@ export type CanvasPoint = { x: number; y: number };
 export interface RouteSet {
   layout?: {
     rules: (CanvasPoint | null)[];
-    channels: Record<string, CanvasPoint>;
+    channel_nodes: Record<string, CanvasPoint & { channel_id: string }>;
+    target_nodes: string[][];
   };
   items: Route[];
   version: string;

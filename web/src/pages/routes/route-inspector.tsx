@@ -1,5 +1,7 @@
 import {
   ArrowRight,
+  Copy,
+  Split,
   ExternalLink,
   Plus,
   Trash2,
@@ -12,10 +14,11 @@ import { useConfirm } from "@/contexts/confirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ConditionInput, TargetFields } from "./route-fields";
 import { conditionFromAPI, GROUPS } from "./route-conditions";
-import { channelNode, edgeID, removeChannel } from "./route-layout";
+import { edgeID, removeChannel, reconnect } from "./route-layout";
 import { deliveryLabel, targetStatus } from "./route-labels";
 import type { WorkspaceProps } from "./route-workspace";
 
@@ -115,19 +118,23 @@ export function Inspector({
   channels,
   templates,
   onRemove,
-}: WorkspaceProps) {
+  copy,
+  split,
+}: WorkspaceProps & {
+  copy: (id: string) => void;
+  split: (id: string) => void;
+}) {
   const confirm = useConfirm();
-  const channel = channels.find(
-    (c) => channelNode(c.id) === w.focus && w.positions[channelNode(c.id)],
-  );
+  const focused = w.focus ?? "";
+  const channel = channels.find((c) => c.id === w.instances[focused]);
   const ruleIndex = w.items.findIndex(
-    (r) =>
-      r.id === w.focus || r.targets?.some((_, i) => edgeID(r, i) === w.focus),
+    (r) => r.id === w.focus || r.targets?.some((t) => edgeID(t) === w.focus),
   );
   const rule = w.items[ruleIndex];
-  const index =
-    rule?.targets?.findIndex((_, i) => edgeID(rule, i) === w.focus) ?? -1;
+  const index = rule?.targets?.findIndex((t) => edgeID(t) === w.focus) ?? -1;
   const target = rule?.targets?.[index];
+  const destinationNode = target ? w.bindings[target.id!] : focused;
+  const siblings = w.groups.get(target?.channel_id ?? channel?.id ?? "") ?? [];
   const destination = channels.find((c) => c.id === target?.channel_id);
   if (!rule && !channel) return null;
   const update = (patch: Partial<Route>) =>
@@ -137,23 +144,23 @@ export function Inspector({
     w.select(rule.id);
   };
   const links = w.items.flatMap((r) =>
-    (r.targets ?? []).flatMap((t, i) =>
-      (channel ? t.channel_id === channel.id : r === rule) ? [{ r, t, i }] : [],
+    (r.targets ?? []).flatMap((t) =>
+      (channel ? w.bindings[t.id!] === focused : r === rule) ? [{ r, t }] : [],
     ),
   );
+  const shared = new Set(links.map(({ r }) => r.id)).size > 1;
   async function remove(ch: Channel) {
     if (
       links.length &&
       !(await confirm({
         title: "从画布移除通道？",
-        description: `同时断开 ${links.length} 条连线。通知通道“${ch.name}”仍保留在通道管理中。`,
+        description: `同时断开 ${links.length} 条连线。仅移除此节点，保留其他节点和通知通道“${ch.name}”。`,
         confirmText: "移除",
         destructive: true,
       }))
     )
       return;
-    const draft = removeChannel(w, ch.id);
-    w.change(draft.items, draft.positions);
+    w.commit(removeChannel(w.draft, focused));
     w.select(undefined);
   }
   return (
@@ -187,11 +194,32 @@ export function Inspector({
             <ArrowRight className="size-3.5 shrink-0" />
             <button
               className="min-w-0 cursor-pointer truncate hover:underline"
-              onClick={() => w.select(channelNode(target.channel_id))}
+              onClick={() => w.select(destinationNode)}
             >
               {destination?.name ?? "未知通道"}
             </button>
           </div>
+          {siblings.length > 1 && (
+            <div className="space-y-1.5">
+              <Label htmlFor="route-instance">连接到节点</Label>
+              <NativeSelect
+                id="route-instance"
+                value={destinationNode}
+                onChange={(e) =>
+                  w.commit(reconnect(w.draft, target, e.target.value))
+                }
+              >
+                {siblings.map((id) => (
+                  <option key={id} value={id}>
+                    {w.nodeTitle(id, destination?.name ?? "未知通道")}
+                  </option>
+                ))}
+              </NativeSelect>
+              <p className="text-caption text-muted-foreground">
+                也可拖动线末端的圆点，改接同一通道的其他节点。
+              </p>
+            </div>
+          )}
           {!target.template_id && (
             <p className="text-xs text-amber-700 dark:text-amber-400">
               待配置，请选择同类型的已启用模板。也可以先到{" "}
@@ -237,7 +265,14 @@ export function Inspector({
         <>
           {channel ? (
             <div className="space-y-2">
-              <p className="font-medium wrap-anywhere">{channel.name}</p>
+              <p className="font-medium wrap-anywhere">
+                {channel.name}
+                {siblings.length > 1 && (
+                  <span className="ml-2 text-xs text-muted-foreground">
+                    {w.nodeLabels.get(focused)} / {siblings.length}
+                  </span>
+                )}
+              </p>
               <p className="text-xs text-muted-foreground">
                 {channel.provider_type} ·{" "}
                 {channel.archived_at
@@ -246,16 +281,39 @@ export function Inspector({
                     ? "已启用"
                     : "已停用"}
               </p>
-              <Button asChild variant="outline" size="sm">
-                <a
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  href={`/channels?${channel.archived_at ? "detail" : "edit"}=${encodeURIComponent(channel.id)}`}
+              <div className="flex flex-wrap gap-2">
+                {!channel.archived_at && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => copy(focused)}
+                  >
+                    <Copy />
+                    复制节点
+                  </Button>
+                )}
+                <Button asChild variant="outline" size="sm">
+                  <a
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    href={`/channels?${channel.archived_at ? "detail" : "edit"}=${encodeURIComponent(channel.id)}`}
+                  >
+                    {channel.archived_at ? "查看详情" : "配置通道"}
+                    <ExternalLink />
+                  </a>
+                </Button>
+              </div>
+              {shared && (
+                <Button
+                  className="w-full"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => split(focused)}
                 >
-                  {channel.archived_at ? "查看详情" : "配置通道"}
-                  <ExternalLink />
-                </a>
-              </Button>
+                  <Split />
+                  按规则拆分
+                </Button>
+              )}
             </div>
           ) : (
             <RuleFields rule={rule} update={update} />
@@ -269,16 +327,20 @@ export function Inspector({
                 从规则右侧圆点拖到通道左侧即可连接。
               </p>
             )}
-            {links.map(({ r, t, i }) => (
+            {links.map(({ r, t }) => (
               <button
-                key={edgeID(r, i)}
-                onClick={() => w.select(edgeID(r, i))}
+                key={edgeID(t)}
+                onClick={() => w.select(edgeID(t))}
                 className="block w-full cursor-pointer rounded-md p-2 text-left text-xs hover:bg-accent"
               >
                 <span className="block truncate font-medium">
                   {channel
                     ? r.name
-                    : channels.find((c) => c.id === t.channel_id)?.name}{" "}
+                    : w.nodeTitle(
+                        w.bindings[t.id!],
+                        channels.find((c) => c.id === t.channel_id)?.name ??
+                          "未知通道",
+                      )}{" "}
                   · {deliveryLabel(t)}
                 </span>
                 <span className="block truncate text-muted-foreground">

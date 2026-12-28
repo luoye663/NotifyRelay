@@ -10,8 +10,9 @@ import {
 import { APIError } from "@/api/client";
 
 import {
+  groupNodes,
   fromSet,
-  placeNodes,
+  reconcile,
   toSet,
   type Snapshot,
   type Positions,
@@ -48,14 +49,23 @@ export function useRouteSet(
   React.useEffect(() => () => controller.current?.abort(), []);
   const [focus, select] = React.useState<string>();
   const nextID = React.useRef(0);
-  const items = history?.present.items ?? base.items;
-  const positions = history?.present.positions ?? {};
+  const draft: Snapshot = history?.present ?? {
+    items: base.items,
+    positions: {},
+    instances: {},
+    bindings: {},
+  };
+  const { items, positions } = draft;
+  const grouped = React.useMemo(
+    () => groupNodes(draft.instances),
+    [draft.instances],
+  );
   const dirty = !!history?.past.length;
   const pending = items.findIndex((r) =>
     r.targets?.some((t) => !t.template_id),
   );
   function payload(): RouteSet {
-    return toSet(base, { items, positions });
+    return toSet(base, draft);
   }
   function clearTest() {
     controller.current?.abort();
@@ -77,12 +87,15 @@ export function useRouteSet(
     setConflict(false);
   }
   function change(next: Route[], layout: Positions = positions) {
-    if (!history || saving || (items === next && layout === positions)) return;
-    if (items !== next) clearTest();
-    const present = {
-      items: next,
-      positions: items === next ? layout : placeNodes(next, layout),
-    };
+    if (items === next && layout === positions) return;
+    const snapshot = { ...draft, items: next, positions: layout };
+    const present = items === next ? snapshot : reconcile(snapshot);
+    commit(present);
+    return present;
+  }
+  function commit(present: Snapshot) {
+    if (!history || saving || present === draft) return;
+    if (items !== present.items) clearTest();
     setHistory({
       past: [...history.past, history.present],
       present,
@@ -122,9 +135,12 @@ export function useRouteSet(
       match: {},
       targets: [],
     };
-    change([...items, rule], point ? { ...positions, [id]: point } : positions);
+    const next = change(
+      [...items, rule],
+      point ? { ...positions, [id]: point } : positions,
+    )!;
     select(id);
-    return rule;
+    return { id, next };
   }
   function edit(index: number, rule: Route) {
     const next = items.slice();
@@ -193,8 +209,10 @@ export function useRouteSet(
   }
   return {
     active: !!history,
-    items,
-    positions,
+    draft,
+    commit,
+    ...draft,
+    ...grouped,
     focus,
     select,
     addRule,

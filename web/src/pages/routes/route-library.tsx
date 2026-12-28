@@ -1,6 +1,5 @@
 import * as React from "react";
 import {
-  Check,
   ChevronDown,
   ChevronUp,
   GripVertical,
@@ -14,7 +13,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { Channel } from "@/api/channels";
-import { channelNode } from "./route-layout";
 import { moveRule, type RouteWorkspace } from "./use-route-set";
 
 export const componentType = "application/x-notifyrelay-component";
@@ -33,6 +31,10 @@ export function Library({
   locate: (id: string) => void;
   onRefresh: () => Promise<void>;
 }) {
+  function locateNext(ids: string[]) {
+    const i = ids.indexOf(w.focus ?? "");
+    locate(ids[(i + 1) % ids.length]);
+  }
   const [refreshing, setRefreshing] = React.useState(false);
   const [search, setSearch] = React.useState("");
   const term = search.trim().toLowerCase();
@@ -94,7 +96,10 @@ export function Library({
             onKeyDown={(e) => {
               if (e.key !== "Enter") return;
               if (rules.length) locate(rules[0].r.id!);
-              else if (list.length) add(channelNode(list[0].id));
+              else if (list.length) {
+                const existing = w.groups.get(list[0].id) ?? [];
+                if (existing.length) locateNext(existing);
+              }
             }}
           />
         </div>
@@ -116,43 +121,51 @@ export function Library({
       </h4>
       <div className="min-h-14 shrink overflow-y-auto px-2 pb-2 max-h-[36%]">
         {list.map((ch) => {
-          const id = channelNode(ch.id);
-          const exists = !!w.positions[id];
+          const ids = w.groups.get(ch.id) ?? [];
           return (
-            <button
-              key={id}
+            <div
+              key={ch.id}
               className={cn(
-                "flex w-full cursor-pointer items-center gap-2 rounded-md p-2 text-left hover:bg-accent",
-                !exists && "cursor-grab active:cursor-grabbing",
-                w.focus === id && "bg-accent",
+                "flex items-center rounded-md pr-1 hover:bg-accent",
+                ids.includes(w.focus ?? "") && "bg-accent",
               )}
-              title={ch.name + " · " + (exists ? "定位通道" : "拖入画布")}
-              aria-label={(exists ? "定位通道 " : "添加通道 ") + ch.name}
-              draggable={!exists}
-              onDragStart={(e) => drag(e, id)}
-              onClick={() => add(id)}
             >
-              <Send
-                className={cn(
-                  "size-3.5 shrink-0",
-                  ch.enabled
-                    ? "text-teal-600 dark:text-teal-400"
-                    : "text-muted-foreground",
-                )}
-              />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{ch.name}</span>
-                <span className="block truncate text-caption text-muted-foreground">
-                  {ch.provider_type}
-                  {!ch.enabled ? " · 停用" : ""}
+              <button
+                className="flex min-w-0 flex-1 cursor-grab items-center gap-2 p-2 text-left active:cursor-grabbing"
+                title={ch.name + " · 点击或拖入新节点"}
+                aria-label={"添加通道 " + ch.name}
+                draggable
+                onDragStart={(e) => drag(e, ch.id)}
+                onClick={() => add(ch.id)}
+              >
+                <Send
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    ch.enabled
+                      ? "text-teal-600 dark:text-teal-400"
+                      : "text-muted-foreground",
+                  )}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{ch.name}</span>
+                  <span className="block truncate text-caption text-muted-foreground">
+                    {ch.provider_type}
+                    {!ch.enabled ? " · 停用" : ""}
+                  </span>
                 </span>
-              </span>
-              {exists ? (
-                <Check className="size-3.5 shrink-0 text-muted-foreground" />
-              ) : (
-                <Plus className="size-3.5 shrink-0" />
+                <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+              {!!ids.length && (
+                <button
+                  title={`画布上有 ${ids.length} 个节点，点击依次定位`}
+                  aria-label={"定位通道 " + ch.name}
+                  className="min-w-6 cursor-pointer rounded border bg-card px-1 py-0.5 text-caption font-medium text-muted-foreground tabular-nums hover:text-foreground"
+                  onClick={() => locateNext(ids)}
+                >
+                  {ids.length}
+                </button>
               )}
-            </button>
+            </div>
           );
         })}
         {!list.length && (

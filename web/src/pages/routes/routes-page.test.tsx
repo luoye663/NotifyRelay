@@ -48,14 +48,21 @@ const rule: Route = {
   targets: [target],
 };
 
-async function renderRoutes(items: Route[]) {
+async function renderRoutes(items: Route[], shared = false) {
   vi.spyOn(routeAPI, "list").mockResolvedValue({
     items,
     revision: 1,
     version: "v1",
     layout: {
       rules: items.map((_, i) => ({ x: i * 5, y: i * 100 })),
-      channels: {},
+      channel_nodes: shared
+        ? { shared: { channel_id: channel.id, x: 450, y: 0 } }
+        : {},
+      target_nodes: items.map((r) =>
+        (r.targets ?? []).map((t) =>
+          shared && t.channel_id === channel.id ? "shared" : "",
+        ),
+      ),
     },
   });
   vi.spyOn(channelAPI, "list").mockResolvedValue(channels);
@@ -235,7 +242,8 @@ it("编排内调序和编辑共用草稿，撤销重做后整组保存", async (
         { x: 5, y: 100 },
         { x: 0, y: 0 },
       ],
-      channels: expect.any(Object),
+      channel_nodes: expect.any(Object),
+      target_nodes: expect.any(Array),
     },
     items: [
       expect.objectContaining({ id: "two", priority: 10, name: "新归档通知" }),
@@ -313,9 +321,10 @@ it("显式提交删除项，版本冲突保留草稿，放弃前需要确认", a
     deleted_ids: ["ops"],
     layout: {
       rules: [{ x: 5, y: 100 }],
-      channels: expect.objectContaining({
-        [channels[0].id]: expect.any(Object),
+      channel_nodes: expect.objectContaining({
+        n1: expect.objectContaining({ channel_id: channels[0].id }),
       }),
+      target_nodes: [["n2"]],
     },
   });
   expect(screen.getAllByRole("article")).toHaveLength(1);
@@ -370,9 +379,11 @@ it("画布直接添加停用规则和独立通道，撤销重做后提交布局�
   });
   expect(draft.items[1]).not.toHaveProperty("id");
   expect(draft.layout?.rules).toHaveLength(2);
-  expect(Object.keys(draft.layout!.channels).sort()).toEqual(
-    channels.slice(0, 2).map((c) => c.id),
-  );
+  expect(
+    Object.values(draft.layout!.channel_nodes)
+      .map((n) => n.channel_id)
+      .sort(),
+  ).toEqual(channels.slice(0, 2).map((c) => c.id));
   await screen.findByRole("button", { name: "添加规则" });
 });
 
@@ -381,10 +392,13 @@ it("一条规则可用不同模板连接同一通道，删除连线只更新对�
     .spyOn(routeAPI, "apply")
     .mockImplementation(async (data) => ({ ...data, version: "v2" }));
   const summary = { ...target, template_id: "summary" };
-  await renderRoutes([
-    { ...rule, targets: [target, summary] },
-    { ...secondRule, targets: [target] },
-  ]);
+  await renderRoutes(
+    [
+      { ...rule, targets: [target, summary] },
+      { ...secondRule, targets: [target] },
+    ],
+    true,
+  );
   fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "定位通道 运维群" }),
@@ -401,12 +415,12 @@ it("一条规则可用不同模板连接同一通道，删除连线只更新对�
   fireEvent.click(screen.getByRole("button", { name: "保存并生效" }));
   const draft = apply.mock.calls[0][0];
   expect(draft.items.map((r) => r.targets)).toEqual([[target], [target]]);
-  expect(Object.keys(draft.layout!.channels)).toEqual([channel.id]);
+  expect(Object.keys(draft.layout!.channel_nodes)).toEqual(["shared"]);
   await screen.findByRole("button", { name: "添加规则" });
 });
 
 it("移除共享通道一次断开全部关联，可整体撤销且保留真实通道", async () => {
-  await renderRoutes([rule, { ...secondRule, targets: [target] }]);
+  await renderRoutes([rule, { ...secondRule, targets: [target] }], true);
   fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
   fireEvent.click(
     await screen.findByRole("button", { name: "定位通道 运维群" }),
@@ -424,4 +438,44 @@ it("移除共享通道一次断开全部关联，可整体撤销且保留真实�
     within(screen.getByLabelText("属性面板")).getAllByText("告警模板"),
   ).toHaveLength(2);
   expect(screen.getByRole("button", { name: "保存并生效" })).toBeDisabled();
+});
+
+it("按规则拆分可一步撤销，同一通道的各节点可依次定位并独立改接", async () => {
+  const apply = vi
+    .spyOn(routeAPI, "apply")
+    .mockImplementation(async (data) => ({ ...data, version: "v2" }));
+  const summary = {
+    ...target,
+    template_id: "summary",
+    max_attempts_override: 6,
+  };
+  const items = [rule, { ...secondRule, targets: [target, summary] }];
+  await renderRoutes(items, true);
+  fireEvent.click(screen.getByRole("button", { name: "通知编排" }));
+  const locate = await screen.findByRole("button", { name: "定位通道 运维群" });
+  fireEvent.click(locate);
+  fireEvent.click(screen.getByRole("button", { name: "按规则拆分" }));
+  expect(locate).toHaveTextContent("2");
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect(locate).toHaveTextContent("1");
+  fireEvent.click(screen.getByRole("button", { name: "重做" }));
+  fireEvent.click(locate);
+  const panel = within(screen.getByLabelText("属性面板"));
+  expect(panel.getAllByText("告警模板")).toHaveLength(1);
+  fireEvent.click(panel.getByText("汇总模板"));
+  expect(screen.getByLabelText("最大重试")).toHaveValue(6);
+  const picker = screen.getByLabelText("连接到节点");
+  fireEvent.change(picker, { target: { value: "channel:shared" } });
+  fireEvent.click(screen.getByRole("button", { name: secondRule.name }));
+  const links = within(screen.getByLabelText("属性面板"));
+  expect(links.getByRole("button", { name: /节点 1.*告警模板/ })).toBeVisible();
+  expect(links.getByRole("button", { name: /节点 2.*汇总模板/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "保存并生效" }));
+  const draft = apply.mock.calls[0][0];
+  expect(draft.items).toEqual(items);
+  const [[first], [second, third]] = draft.layout!.target_nodes;
+  expect(first).toBe("shared");
+  expect(second).not.toBe(first);
+  expect(third).toBe(first);
+  await screen.findByRole("button", { name: "添加规则" });
 });
