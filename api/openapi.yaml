@@ -793,6 +793,7 @@ paths:
   /api/admin/v1/routes:
     get:
       operationId: listRoutes
+      description: Returns data.items in matching order and an opaque data.version for whole-set preview and apply. Target enabled stores the configured switch. An optional unavailable_reason explains blocked channels and templates.
       responses:
         "200": { $ref: "#/components/responses/Success" }
     post:
@@ -856,6 +857,63 @@ paths:
                 message: { $ref: "#/components/schemas/MessageInput" }
       responses:
         "200": { $ref: "#/components/responses/Success" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/routes/preview-set:
+    post:
+      operationId: previewRouteSet
+      security: [{ adminSession: [] }]
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      description: >
+        Evaluate the saved and proposed route sets against one message without
+        changing configuration or scheduling deliveries. Both data.current and
+        data.draft contain ordered rules and deduplicated targets. Each rule has
+        status matched, missed, skipped or disabled. stopped_by and first_rule use
+        one-based positions within their respective set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/RouteSet" }
+                - type: object
+                  required: [message]
+                  properties:
+                    message:
+                      type: object
+                      description: Routing fields only. No direct channel selection or token defaults.
+                      properties:
+                        title: { type: string }
+                        content: { type: string }
+                        content_format: { type: string }
+                        level: { type: string }
+                        source: { type: string }
+                        route_key: { type: string }
+                        url: { type: string }
+                        tags: { type: array, items: { type: string } }
+                        metadata: { type: object }
+                      additionalProperties: false
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/admin/v1/routes/apply:
+    post:
+      operationId: applyRouteSet
+      security: [{ adminSession: [] }]
+      parameters: [{ $ref: "#/components/parameters/CSRF" }]
+      description: >
+        Apply all changes atomically and return data.items and data.version.
+        A stale version or deletion of a rule with digest history returns 409.
+        A validation error may include the zero-based error.details.rule_index.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteSet" }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /api/admin/v1/dashboard:
     get:
@@ -1930,6 +1988,25 @@ components:
         digest_target_count: { type: integer, minimum: 0 }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    RouteSet:
+      type: object
+      required: [version, items]
+      properties:
+        version:
+          type: string
+          description: Opaque version from listRoutes or applyRouteSet.
+        items:
+          type: array
+          description: >
+            Complete draft in ascending priority order, including disabled rules.
+            Keep existing rule and target IDs. Omit IDs for new entries.
+            Up to 200 rules can be enabled.
+          items: { $ref: "#/components/schemas/Route" }
+        deleted_ids:
+          type: array
+          uniqueItems: true
+          description: Every stored rule missing from items must be explicitly listed here.
+          items: { type: string }
     Route:
       type: object
       required: [name, priority, enabled, stop_on_match, match, targets]

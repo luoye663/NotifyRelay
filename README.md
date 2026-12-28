@@ -23,6 +23,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 ## 核心功能
 
 - **多通道推送** — 内置 [NotifyRelay 原生客户端](docs/providers.md#notifyrelay-客户端)、Telegram、SMTP 邮件、钉钉、飞书、企业微信、通用 Webhook 及本地 Fake 测试通道。
+- **[通知编排](docs/getting-started.md#可视化通知编排)** — 在画布上拖动规则、连接通道，用同一条测试消息对比修改前后的去向，确认后整组生效。
 - **路由与模板** — 按来源、级别、标签和元数据灵活分发，在控制台实时预览模板与试算路由规则。
 - **摘要聚合** — 将时间窗口内的同类告警自动合并发送，降低告警风暴干扰。
 - **可靠投递** — 支持幂等去重、定时发送、通道限流、退避重试、熔断保护与死信重放。
@@ -32,6 +33,8 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 ## 界面预览
 
 [![NotifyRelay 控制台概览，展示消息统计、资源趋势、队列积压和通道健康状态](docs/img/202612_000av.png)](docs/img/202612_000av.png?raw=1)
+
+[![通知编排，展示整组试算、命中路径、目标去重和草稿对比](docs/img/route-orchestration.png)](docs/img/route-orchestration.png?raw=1)
 
 <details>
 <summary>展开更多截图 · 通道、模板、路由、访问令牌与投递记录</summary>
