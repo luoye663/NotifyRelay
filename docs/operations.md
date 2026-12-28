@@ -9,11 +9,13 @@
 `/readyz` 反映主节点的接入能力。另在「节点管理」检查各执行组的在线节点、积压、RTT 和投递成功率。整组离线时主节点仍可接收消息，待节点恢复后继续投递。
 
 ```bash
-docker compose logs -f --tail=200 notifyrelay agent
+docker compose logs -f --tail=200
 docker compose exec notifyrelay /app/notifyd version
 docker compose exec notifyrelay /app/notifyd doctor --full --data-dir /data
 docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 ```
+
+在[仅运行 Agent 的机器](deployment.md#独立部署-agent)上，用 `docker compose -f compose.agent.yaml logs --tail 200 agent` 或 `sudo journalctl -u notifyrelay-agent -n 200` 查看连接和投递日志。数据库检查在主节点执行。
 
 | 端点 | 用途 |
 |---|---|
@@ -69,8 +71,10 @@ notifyd backup verify /secure/notifyrelay-20260801T120000.db
 
 ## 升级与停机
 
-1. 核对目标版本，创建并验证备份，确认主密钥可用。二进制部署在下载目录执行 `sha256sum -c SHA256SUMS`。
-2. Compose 部署在 `.env` 中更新 `NOTIFYRELAY_VERSION`，执行 `docker compose pull`，再执行 `docker compose up -d`。systemd 部署使用[安装脚本](deployment.md)指定目标版本。
+1. 核对[主节点和 Agent 的版本及身份要求](agents.md#v3-升级与通信安全)，创建并验证备份，确认主密钥可用。二进制部署在下载目录执行 `sha256sum -c SHA256SUMS`。
+2. 同步更新主节点和独立 Agent，保留各自的环境文件和数据目录。
+   - Compose 默认使用 `latest`，可直接拉取镜像。若已[固定镜像版本](deployment.md#固定镜像版本可选)，先在各自的 `.env` 中更新 `NOTIFYRELAY_VERSION`。主节点执行 `docker compose pull && docker compose up -d`，独立部署的 Agent 执行 `docker compose -f compose.agent.yaml pull && docker compose -f compose.agent.yaml up -d agent`。
+   - 使用 systemd 时，主节点通过[安装脚本](deployment.md#linux-安装脚本systemd)指定版本。远端机器按[独立部署步骤](deployment.md#独立部署-agent)更新二进制和服务文件，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl restart notifyrelay-agent`。
 3. 服务启动时自动向前迁移。需要手动迁移时，停服后使用新版本运行 `notifyd migrate up --data-dir /data`。
 4. 检查 `notifyd version`、`/readyz` 和 `notifyd doctor --full --data-dir /data`，确认 `integrity_check=ok`，测试 Fake 通道后恢复流量。回退旧版本时恢复升级前的备份和密钥。
 

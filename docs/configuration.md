@@ -4,7 +4,7 @@
 
 ## 进程配置
 
-`notifyd serve` 和 `notifyd agent` 启动时读取环境变量，命令行参数优先。修改进程配置后重启服务。Compose 使用[环境变量示例](../.env.example)，只有 [compose.yaml](../compose.yaml) 中引用的变量会影响容器。
+`notifyd serve` 和 `notifyd agent` 启动时读取环境变量，命令行参数优先。修改进程配置后重启服务。Compose 只将所选配置文件中引用的变量传给容器。主节点使用[单进程](../compose.single.yaml)或[同机双进程](../compose.yaml)配置及[环境变量示例](../.env.example)。远端机器使用 [compose.agent.yaml](../compose.agent.yaml)，单独准备 [Agent 的环境文件](deployment.md#独立部署-agent)。
 
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
@@ -21,12 +21,22 @@
 | `APP_LOG_LEVEL` | `--log-level` | `info` | 可选 `debug`、`info`、`warn`、`error` |
 | `APP_LOG_FORMAT` | `--log-format` | `json` | 结构化 JSON 日志 |
 | `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机密钥的 Base64 编码 |
-| `APP_SETUP_TOKEN` | `--setup-token` | 空 | 监听非回环地址时首次创建管理员所需的令牌 |
+| `APP_SETUP_TOKEN` | `--setup-token` | 空 | 监听非回环地址时首次创建管理员所需的令牌。数据库已有管理员后无法再次初始化 |
 | `APP_METRICS_TOKEN` | `--metrics-token` | 空 | 设置后抓取 `/metrics` 需要 Bearer 令牌 |
 | `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | 初始时区，使用 IANA 时区名称 |
 | `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | 机器人和通用 Webhook 的私网访问初始设置 |
 
-Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_PUSH_PORT` 指定推送的宿主机 TCP 端口，默认 `26549`，容器内固定为 `26549`。`NOTIFYRELAY_WS_PORT` 默认为 `26550`，仅绑定宿主机 `127.0.0.1`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后执行 `docker compose up -d --force-recreate`。
+Compose 的 `NOTIFYRELAY_VERSION` 选择镜像标签，默认 `latest`。`NOTIFYRELAY_PORT` 指定宿主机回环端口，默认 `8080`。`NOTIFYRELAY_PUSH_PORT` 指定推送的宿主机 TCP 端口，默认 `26549`，容器内固定为 `26549`。`NOTIFYRELAY_WS_PORT` 默认为 `26550`，仅绑定宿主机 `127.0.0.1`。`NOTIFYRELAY_LOG_MAX_SIZE` 和 `NOTIFYRELAY_LOG_MAX_FILES` 分别控制单个日志文件大小和保留数量，默认为 `10m` 和 `5`。修改 `.env` 后在对应目录执行 `docker compose up -d`，远端 Agent 使用 `docker compose -f compose.agent.yaml up -d agent`。
+
+## 清理初始化令牌（可选）
+
+服务根据数据库中是否已有管理员判断能否初始化。创建管理员后，即使保留 `APP_SETUP_TOKEN` 并重启服务，也无法用它在同一数据库中再次创建管理员。服务不会自动生成令牌或改写配置文件。
+
+如果以后用同一份配置启动空数据库，原令牌仍可用于首次初始化。为减少明文留存，建议在下次维护时清理。保留原数据卷和数据库，按部署方式操作。
+
+- **Docker Compose** — 从 `.env` 移除 `APP_SETUP_TOKEN`，下次执行 `docker compose up -d notifyrelay` 时应用。仅编辑文件不会改变当前容器的环境变量。
+- **systemd** — 从 `/etc/notifyrelay/notifyrelay.env` 移除该项，下次重启 `notifyrelay` 服务时生效。
+- **Docker 命令行** — 下次重建容器时省略 `-e APP_SETUP_TOKEN`。
 
 ## 运行时设置
 
