@@ -793,7 +793,7 @@ paths:
   /api/admin/v1/routes:
     get:
       operationId: listRoutes
-      description: Returns data.items in matching order and an opaque data.version for whole-set preview and apply. Target enabled stores the configured switch. An optional unavailable_reason explains blocked channels and templates.
+      description: Returns data.items in matching order, optional data.layout (RouteCanvasLayout) and an opaque data.version covering both rules and layout for whole-set preview and apply. Target enabled stores the configured switch. An optional unavailable_reason explains blocked channels and templates.
       responses:
         "200": { $ref: "#/components/responses/Success" }
     post:
@@ -903,7 +903,7 @@ paths:
       security: [{ adminSession: [] }]
       parameters: [{ $ref: "#/components/parameters/CSRF" }]
       description: >
-        Apply all changes atomically and return data.items and data.version.
+        Apply rules and canvas layout atomically and return data.items, optional data.layout and data.version.
         A stale version or deletion of a rule with digest history returns 409.
         A validation error may include the zero-based error.details.rule_index.
       requestBody:
@@ -1988,13 +1988,39 @@ components:
         digest_target_count: { type: integer, minimum: 0 }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    RouteCanvasPoint:
+      type: object
+      required: [x, y]
+      properties:
+        x: { type: number, minimum: -10000000, maximum: 10000000 }
+        y: { type: number, minimum: -10000000, maximum: 10000000 }
+      additionalProperties: false
+    RouteCanvasLayout:
+      type: object
+      required: [rules, channels]
+      properties:
+        rules:
+          type: array
+          description: One point per item in matching order, including new rules. Null means no saved position. Coordinates never affect matching order.
+          items:
+            oneOf:
+              - { $ref: "#/components/schemas/RouteCanvasPoint" }
+              - { type: "null" }
+        channels:
+          type: object
+          description: Points keyed by existing channel ID. Disconnected channels may be included.
+          additionalProperties: { $ref: "#/components/schemas/RouteCanvasPoint" }
+      additionalProperties: false
     RouteSet:
       type: object
       required: [version, items]
       properties:
         version:
           type: string
-          description: Opaque version from listRoutes or applyRouteSet.
+          description: Opaque version from listRoutes or applyRouteSet. Layout changes invalidate this version.
+        layout:
+          $ref: "#/components/schemas/RouteCanvasLayout"
+          description: Replace the complete layout on apply. Omitting layout preserves saved positions for surviving nodes.
         items:
           type: array
           description: >
