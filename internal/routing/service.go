@@ -17,6 +17,7 @@ type Audit struct {
 }
 type Store interface {
 	Loader
+	LoadSet(context.Context) (Set, error)
 	RouteSet(context.Context, Set, *Audit, PrepareSet) (SetResult, error)
 	List(context.Context) ([]Rule, error)
 	Get(context.Context, string) (Rule, error)

@@ -12,12 +12,15 @@ import (
 )
 
 func (h *Handler) listRoutes(w http.ResponseWriter, r *http.Request) {
-	items, err := h.routes.List(r.Context())
+	set, err := h.routes.LoadSet(r.Context())
 	if err != nil {
 		internalError(w, r)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, map[string]any{"items": items, "revision": h.routes.Revision(), "version": routing.SetVersion(items)})
+	response.JSON(w, r, http.StatusOK, struct {
+		routing.Set
+		Revision int64 `json:"revision"`
+	}{set, h.routes.Revision()})
 }
 func (h *Handler) getRoute(w http.ResponseWriter, r *http.Request) {
 	item, err := h.routes.Get(r.Context(), chi.URLParam(r, "id"))
@@ -129,12 +132,12 @@ func (h *Handler) applyRouteSet(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &set) {
 		return
 	}
-	items, err := h.routes.ApplySet(r.Context(), set, h.routeActor(r))
+	saved, err := h.routes.ApplySet(r.Context(), set, h.routeActor(r))
 	if err != nil {
 		routeError(w, r, err)
 		return
 	}
-	response.JSON(w, r, http.StatusOK, routing.Set{Items: items, Version: routing.SetVersion(items)})
+	response.JSON(w, r, http.StatusOK, saved)
 }
 func (h *Handler) routeActor(r *http.Request) routing.Actor {
 	session := currentSession(r)

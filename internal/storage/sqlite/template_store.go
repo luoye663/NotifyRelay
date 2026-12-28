@@ -137,7 +137,7 @@ func (s TemplateStore) ReferenceCounts(ctx context.Context, ids []string) (map[s
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT template_id,count(*) FROM routing_rule_targets WHERE template_id IN (`+placeholders+`) GROUP BY template_id`, args...)
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT template_id,count(*) FROM routing_rule_targets WHERE retired=0 AND template_id IN (`+placeholders+`) GROUP BY template_id`, args...)
 	if err != nil {
 		return nil, err
 	}

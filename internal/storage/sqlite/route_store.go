@@ -41,7 +41,7 @@ type routeReader interface {
 }
 
 func loadRoutes(ctx context.Context, db routeReader, where string, args ...any) ([]routing.Rule, error) {
-	rows, err := db.QueryContext(ctx, `SELECT r.id,r.name,r.priority,r.enabled,r.stop_on_match,r.match_json,r.created_at_ms,r.updated_at_ms,t.id,t.channel_id,t.template_id,t.enabled,t.delivery_mode,t.delivery_priority,t.aggregate_window_ms,coalesce(t.aggregate_key_template,''),t.aggregate_max_items,t.aggregate_overflow,t.max_attempts_override,t.created_at_ms,t.updated_at_ms,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.variable_definitions_json,mt.version,mt.enabled,mt.archived_at_ms FROM routing_rules r LEFT JOIN routing_rule_targets t ON t.rule_id=r.id LEFT JOIN channels c ON c.id=t.channel_id LEFT JOIN message_templates mt ON mt.id=t.template_id `+where+` ORDER BY r.priority,r.created_at_ms,r.id,t.created_at_ms,t.id`, args...)
+	rows, err := db.QueryContext(ctx, `SELECT r.id,r.name,r.priority,r.enabled,r.stop_on_match,r.match_json,r.created_at_ms,r.updated_at_ms,t.id,t.channel_id,t.template_id,t.enabled,t.delivery_mode,t.delivery_priority,t.aggregate_window_ms,coalesce(t.aggregate_key_template,''),t.aggregate_max_items,t.aggregate_overflow,t.max_attempts_override,t.created_at_ms,t.updated_at_ms,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,mt.provider_type,mt.format,coalesce(mt.subject_template,''),coalesce(mt.title_template,''),mt.body_template,mt.extra_template_json,mt.variable_definitions_json,mt.version,mt.enabled,mt.archived_at_ms FROM routing_rules r LEFT JOIN routing_rule_targets t ON t.rule_id=r.id AND t.retired=0 LEFT JOIN channels c ON c.id=t.channel_id LEFT JOIN message_templates mt ON mt.id=t.template_id `+where+` ORDER BY r.priority,r.created_at_ms,r.id,t.created_at_ms,t.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -207,9 +207,9 @@ func targetPlaceholders(items []routing.Target) string {
 	}
 	return strings.TrimSuffix(strings.Repeat("?,", len(items)), ",")
 }
-func targetArgs(ruleID string, items []routing.Target) []any {
-	args := []any{ruleID}
-	for _, item := range items {
+func targetArgs(rule routing.Rule) []any {
+	args := []any{millis(rule.UpdatedAt), rule.ID}
+	for _, item := range rule.Targets {
 		args = append(args, item.ID)
 	}
 	return args
@@ -245,13 +245,11 @@ func updateRoute(ctx context.Context, tx *sql.Tx, rule routing.Rule) error {
 	if affected == 0 {
 		return routing.ErrNotFound
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE routing_rule_targets SET enabled=0,updated_at_ms=? WHERE rule_id=?`, millis(rule.UpdatedAt), rule.ID); err != nil {
-		return err
-	}
 	for _, target := range rule.Targets {
 		var owner string
-		ownerErr := tx.QueryRowContext(ctx, `SELECT rule_id FROM routing_rule_targets WHERE id=?`, target.ID).Scan(&owner)
-		if ownerErr == nil && owner != rule.ID {
+		var retired bool
+		ownerErr := tx.QueryRowContext(ctx, `SELECT rule_id,retired FROM routing_rule_targets WHERE id=?`, target.ID).Scan(&owner, &retired)
+		if ownerErr == nil && (owner != rule.ID || retired) {
 			return routing.ErrInvalid
 		}
 		if ownerErr != nil && !errors.Is(ownerErr, sql.ErrNoRows) {
@@ -265,7 +263,11 @@ func updateRoute(ctx context.Context, tx *sql.Tx, rule routing.Rule) error {
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM routing_rule_targets WHERE rule_id=? AND enabled=0 AND id NOT IN (`+targetPlaceholders(rule.Targets)+`) AND NOT EXISTS (SELECT 1 FROM digest_buckets b WHERE b.route_target_id=routing_rule_targets.id)`, targetArgs(rule.ID, rule.Targets)...); err != nil {
+	// 摘要桶仍引用移除的目标。保留当时的投递配置，并与用户主动停用的目标区分。
+	if _, err = tx.ExecContext(ctx, `UPDATE routing_rule_targets SET retired=1,enabled=0,updated_at_ms=? WHERE rule_id=? AND retired=0 AND id NOT IN (`+targetPlaceholders(rule.Targets)+`)`, targetArgs(rule)...); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM routing_rule_targets WHERE rule_id=? AND retired=1 AND NOT EXISTS (SELECT 1 FROM digest_buckets b WHERE b.route_target_id=routing_rule_targets.id)`, rule.ID); err != nil {
 		return err
 	}
 	return nil

@@ -32,18 +32,24 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 		db = s.DB.Write
 	}
 	err := WithTx(ctx, db, func(tx *sql.Tx) error {
-		current, err := loadRoutes(ctx, tx, "")
+		base, err := readRouteSet(ctx, tx)
+		current := base.Items
 		if err != nil {
 			return err
 		}
 		if set.Version == "" {
 			return routing.ErrInvalid
 		}
-		if routing.SetVersion(current) != set.Version {
+		if base.Version != set.Version {
 			return routing.ErrSetConflict
 		}
 		if err = prepare(current, set); err != nil {
 			return err
+		}
+		if set.Layout != nil {
+			if err = validateLayout(ctx, tx, set.Layout); err != nil {
+				return err
+			}
 		}
 		old := map[string]routing.Rule{}
 		for _, r := range current {
@@ -56,7 +62,7 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 			}
 		}
 		if audit == nil {
-			result.Current, result.Draft = current, set.Items
+			result.Current, result.Draft = current, set
 			return nil
 		}
 		for _, id := range set.DeletedIDs {
@@ -82,13 +88,18 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 				return err
 			}
 		}
-		// 在提交前按实际加载顺序编译完整快照，失败时配置和审计一并回滚。
-		result.Draft, err = loadRoutes(ctx, tx, "")
+		if set.Layout != nil {
+			if err = saveLayout(ctx, tx, set); err != nil {
+				return err
+			}
+		}
+		// 按实际加载顺序编译完整快照，失败时规则、布局和审计一并回滚。
+		result.Draft, err = readRouteSet(ctx, tx)
 		if err != nil {
 			return err
 		}
-		enabled := make([]routing.Rule, 0, len(result.Draft))
-		for _, rule := range result.Draft {
+		enabled := make([]routing.Rule, 0, len(result.Draft.Items))
+		for _, rule := range result.Draft.Items {
 			if rule.Enabled {
 				enabled = append(enabled, rule)
 			}

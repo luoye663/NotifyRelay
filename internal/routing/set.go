@@ -23,17 +23,31 @@ type RuleError struct {
 func (e *RuleError) Error() string { return fmt.Sprintf("rule %d: %v", e.Index+1, e.Err) }
 func (e *RuleError) Unwrap() error { return e.Err }
 
+type Point struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+type CanvasLayout struct {
+	// 与 items 逐项对应，草稿中新规则的 ID 由服务端在保存时分配。
+	Rules    []*Point         `json:"rules"`
+	Channels map[string]Point `json:"channels"`
+}
+
 type Set struct {
-	Version    string   `json:"version"`
-	Items      []Rule   `json:"items"`
-	DeletedIDs []string `json:"deleted_ids,omitempty"`
+	Layout     *CanvasLayout `json:"layout,omitempty"`
+	Version    string        `json:"version"`
+	Items      []Rule        `json:"items"`
+	DeletedIDs []string      `json:"deleted_ids,omitempty"`
 }
 
 // 版本由同一份查询结果计算。进程重启会重置内存 revision，不能用它保护整组覆盖。
-func SetVersion(items []Rule) string {
-	raw, _ := json.Marshal(items)
+func NewSet(items []Rule, layout *CanvasLayout) Set {
+	set := Set{Items: items, Layout: layout}
+	raw, _ := json.Marshal(set)
 	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
+	set.Version = hex.EncodeToString(sum[:])
+	return set
 }
 
 type RuleTrace struct {
@@ -57,14 +71,18 @@ type Comparison struct {
 }
 
 type SetResult struct {
-	Current, Draft []Rule
-	Compiled       []CompiledRule
+	Current  []Rule
+	Draft    Set
+	Compiled []CompiledRule
 }
 type PrepareSet func([]Rule, Set) error
 
 func (s *Service) prepareSet(current []Rule, set Set) error {
 	if set.Items == nil {
 		return invalid("missing items")
+	}
+	if layout := set.Layout; layout != nil && (layout.Rules == nil || len(layout.Rules) != len(set.Items) || layout.Channels == nil) {
+		return invalid("canvas layout")
 	}
 	remaining := make(map[string]Rule, len(current))
 	for _, rule := range current {
@@ -101,7 +119,7 @@ func (s *Service) prepareSet(current []Rule, set Set) error {
 				return &RuleError{Index: i, Err: invalid("enabled rule limit")}
 			}
 		}
-		// 画布顺序就是匹配顺序。相同优先级沿用存量规则的创建顺序。
+		// 匹配顺序与节点坐标无关。相同优先级沿用存量规则的创建顺序。
 		if i > 0 && !inOrder(set.Items[i-1], *r) {
 			return invalid("rule order")
 		}
@@ -201,14 +219,16 @@ func (s *Service) PreviewSet(ctx context.Context, set Set, message Message) (Com
 	if err != nil {
 		return Comparison{}, err
 	}
-	draft, err := traceSet(result.Draft, message)
+	draft, err := traceSet(result.Draft.Items, message)
 	return Comparison{Current: current, Draft: draft}, err
 }
 
-func (s *Service) ApplySet(ctx context.Context, set Set, actor Actor) ([]Rule, error) {
+func (s *Service) LoadSet(ctx context.Context) (Set, error) { return s.store.LoadSet(ctx) }
+
+func (s *Service) ApplySet(ctx context.Context, set Set, actor Actor) (Set, error) {
 	audit, err := s.audit(actor, "route.apply", "set", s.clock.Now())
 	if err != nil {
-		return nil, err
+		return Set{}, err
 	}
 	audit.Summary = map[string]any{"rules": len(set.Items), "deleted": len(set.DeletedIDs)}
 	// 与通道、模板变更触发的 Reload 串行，避免较旧快照在提交后覆盖新配置。
@@ -216,7 +236,7 @@ func (s *Service) ApplySet(ctx context.Context, set Set, actor Actor) ([]Rule, e
 	defer s.registry.mu.Unlock()
 	result, err := s.store.RouteSet(ctx, set.clone(), &audit, s.prepareSet)
 	if err != nil {
-		return nil, err
+		return Set{}, err
 	}
 	s.registry.publish(result.Compiled)
 	return result.Draft, nil
