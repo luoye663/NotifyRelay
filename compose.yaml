@@ -8,19 +8,12 @@ services:
     init: true
     ports:
       - "127.0.0.1:${NOTIFYRELAY_PORT:-8080}:8080"
-      # 仅发布端口，应用默认不监听，管理员在系统设置中启用。
-      - "${NOTIFYRELAY_PUSH_PORT:-26549}:26549/tcp"
-      # 仅供宿主机上的 HTTPS 反向代理回源。
-      - "127.0.0.1:${NOTIFYRELAY_WS_PORT:-26550}:26550/tcp"
     environment:
       APP_BIND: "0.0.0.0:8080"
       APP_DATA_DIR: "/data"
       APP_PUSH_ENABLED: "${APP_PUSH_ENABLED:-false}"
-      APP_PUSH_BIND: "0.0.0.0:26549"
-      APP_PUSH_WS_BIND: "0.0.0.0:26550"
-      APP_PUSH_WS_TRUSTED_PROXIES: "${APP_PUSH_WS_TRUSTED_PROXIES:-127.0.0.1/32,::1/128}"
-      APP_PUSH_PUBLIC_ADDR: "${APP_PUSH_PUBLIC_ADDR:-}"
-      APP_PUSH_MAX_CONNECTIONS: "${APP_PUSH_MAX_CONNECTIONS:-2000}"
+      APP_PUSH_MAX_CONNECTIONS: ${APP_PUSH_MAX_CONNECTIONS:-2000}
+      APP_AGENT_SOCKET: "/run/notifyrelay/agent.sock"
       APP_LOG_LEVEL: ${APP_LOG_LEVEL:-info}
       APP_LOG_FORMAT: "json"
       APP_SETUP_TOKEN: ${APP_SETUP_TOKEN:-}
@@ -29,6 +22,7 @@ services:
       APP_ALLOW_PRIVATE_WEBHOOK_TARGETS: ${APP_ALLOW_PRIVATE_WEBHOOK_TARGETS:-false}
     volumes:
       - notifyrelay-data:/data
+      - agent-socket:/run/notifyrelay
     tmpfs:
       - /tmp:size=16m,mode=1777
     cap_drop:
@@ -48,5 +42,35 @@ services:
         max-size: ${NOTIFYRELAY_LOG_MAX_SIZE:-10m}
         max-file: ${NOTIFYRELAY_LOG_MAX_FILES:-5}
 
+  agent:
+    image: ghcr.io/luoye663/notifyrelay:${NOTIFYRELAY_VERSION:-latest}
+    depends_on:
+      notifyrelay:
+        condition: service_healthy
+    command: ["agent", "--data-dir", "/data"]
+    restart: unless-stopped
+    read_only: true
+    init: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      AGENT_MASTER: "unix:///run/notifyrelay/agent.sock"
+      AGENT_JOIN_CODE: ${AGENT_JOIN_CODE:-}
+      APP_PUSH_BIND: "0.0.0.0:26549"
+      APP_PUSH_WS_BIND: "0.0.0.0:26550"
+      APP_PUSH_MAX_CONNECTIONS: ${APP_PUSH_MAX_CONNECTIONS:-2000}
+      APP_PUSH_WS_TRUSTED_PROXIES: "${APP_PUSH_WS_TRUSTED_PROXIES:-127.0.0.1/32,::1/128}"
+    # 仅启用原生推送时需要发布相应端口。
+    ports:
+      - "${NOTIFYRELAY_PUSH_PORT:-26549}:26549/tcp"
+      - "127.0.0.1:${NOTIFYRELAY_WS_PORT:-26550}:26550/tcp"
+    volumes:
+      - agent-data:/data
+      - agent-socket:/run/notifyrelay:ro
+    stop_grace_period: 45s
+
 volumes:
+  agent-data:
+  agent-socket:
   notifyrelay-data:

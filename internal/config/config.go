@@ -278,7 +278,7 @@ func (c Config) Validate() error {
 	if !ValidPushAddress(c.Push.Bind, false) {
 		errors = append(errors, FieldError{"push_bind", "must be a valid host:port address"})
 	}
-	if (c.Push.Enabled || c.Push.PublicAddr != "") && !ValidPushAddress(c.Push.PublicAddr, true) {
+	if c.Push.PublicAddr != "" && !ValidPushAddress(c.Push.PublicAddr, true) {
 		errors = append(errors, FieldError{"push_public_addr", "must be a valid host:port address"})
 	}
 	if c.Push.MaxConnections < 1 || c.Push.MaxConnections > 1000000 {

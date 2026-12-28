@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"log/slog"
+	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,9 @@ type Options struct {
 }
 
 type Service struct {
+	master      bool
+	forward     func(context.Context, net.Conn, string, string)
+	renew       func() error
 	events      recentEvents
 	listener    listenerState
 	certificate atomic.Pointer[tls.Certificate]
@@ -59,6 +63,9 @@ func New(db *storage.Database, keys *secrets.Manager, cfg Options, reg *promethe
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "notifyrelay_push_pending", Help: "Unacknowledged nonexpired inbox entries."}, func() float64 {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
+			if s.db == nil {
+				return 0
+			}
 			var n int
 			if s.db.Read.QueryRowContext(ctx, "SELECT count(*) FROM push_inbox WHERE cancelled=0 AND ack_ms IS NULL AND expires_ms>?", time.Now().UnixMilli()).Scan(&n) != nil {
 				return -1

@@ -16,11 +16,12 @@ func Fingerprint(leaf *x509.Certificate) string {
 
 var ErrIdentity = errors.New("push server certificate or public key mismatch")
 
-func clientTLS(pin string) *tls.Config {
+// PinnedTLS 根据可信配置中的公钥指纹验证隧道内的自签证书。
+func PinnedTLS(pin string) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		// 本协议通过可信二维码绑定公钥，替代公共 CA 和 DNS 身份。握手完成前强制校验，
-		// 包括证书有效期和自签名，未通过时禁止发送设备标识。
+		// 通过签名策略或已认证的节点目录绑定公钥。握手完成前校验
+		// 公钥指纹、证书有效期和自签名，失败时禁止发送认证信息。
 		InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if len(state.PeerCertificates) != 1 {

@@ -729,3 +729,30 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 		t.Fatalf("complete=%d attempts=%d err=%v", complete, attempts, err)
 	}
 }
+
+func TestAgentRefillRequiresValidLeasesAndPreservesRetryAfter(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.Now().Truncate(time.Millisecond)
+	seedQueueDelivery(t, db, "ch", "first", "normal", true, 3, now)
+	seedAdditionalDelivery(t, db, "ch", "second", "normal", 3, now, nil)
+	store := QueueStore{DB: db}
+	req := queue.ClaimRequest{ChannelID: "ch", AgentGroup: "default", ConfigVersion: 1, Owner: "worker", AgentIDs: []string{"one", "two"}, Limit: 2, Now: now, LeaseUntil: now.Add(time.Minute)}
+	jobs, err := store.CompleteAndClaim(t.Context(), nil, req)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("claim %v %v", jobs, err)
+	}
+	seedAdditionalDelivery(t, db, "ch", "next", "normal", 3, now, nil)
+	batch := []queue.Completion{
+		{DeliveryID: jobs[0].ID, LeaseToken: jobs[0].LeaseToken, ChannelID: "ch", Outcome: "retry", FinishedAt: now, HealthStatus: "degraded", BlockedUntil: now.Add(time.Minute), AvailableAt: now.Add(time.Minute)},
+		{DeliveryID: jobs[1].ID, LeaseToken: jobs[1].LeaseToken, ChannelID: "ch", Outcome: "success", FinishedAt: req.LeaseUntil, PersistHealth: true},
+	}
+	if next, err := store.CompleteAndClaim(t.Context(), batch, req); !errors.Is(err, queue.ErrStaleLease) || len(next) != 0 {
+		t.Fatalf("expired %v %v", next, err)
+	}
+	assertDeliveryStatus(t, db.Read, jobs[0].ID, "processing")
+	batch[1].FinishedAt = now
+	if next, err := store.CompleteAndClaim(t.Context(), batch, req); err != nil || len(next) != 0 {
+		t.Fatalf("blocked %v %v", next, err)
+	}
+	assertDeliveryStatus(t, db.Read, "next", "pending")
+}

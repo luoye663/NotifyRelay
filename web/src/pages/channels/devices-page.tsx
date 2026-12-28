@@ -1,3 +1,4 @@
+import { GroupPicker } from "@/pages/agents/group-picker";
 import * as React from "react";
 import { Link } from "react-router";
 import {
@@ -99,6 +100,7 @@ export function DevicesPage() {
     };
   }, [connected, load]);
 
+  const [groups, setGroups] = React.useState(["default"]);
   async function create(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim() || busy) return;
@@ -108,9 +110,13 @@ export function DevicesPage() {
       const ch = await channelAPI.create({
         name: name.trim(),
         provider_type: "notifyrelay",
+        ...(groups.length === 1 && groups[0] === "default"
+          ? {}
+          : { agent_groups: groups }),
         config: {},
       });
       setName("");
+      setGroups(["default"]);
       setCreating(false);
       setSelected(ch);
       void load();
@@ -187,7 +193,7 @@ export function DevicesPage() {
               />
               {lines
                 ? `推送服务正在监听 ${lines}`
-                : "推送服务未开启，请先设置手机可访问的地址并开启监听。"}
+                : "暂无可用的推送节点，请检查节点状态及推送设置。"}
             </div>
             <Link
               to="/settings#push-settings"
@@ -444,6 +450,7 @@ export function DevicesPage() {
                 onChange={(e) => setName(e.target.value)}
               />
             </div>
+            <GroupPicker multiple value={groups} change={setGroups} />
             <Button className="w-full" disabled={!name.trim() || busy}>
               创建并配对
             </Button>

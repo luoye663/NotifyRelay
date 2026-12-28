@@ -15,11 +15,11 @@
 
 ```bash
 make bootstrap   # 检查工具链并安装前端依赖
-make run-api     # 启动 Go 后端（默认监听 127.0.0.1:26548，数据目录 ./data）
+APP_AGENT_SOCKET="$PWD/data/agent.sock" make run-api  # 启动 Go 后端（默认监听 127.0.0.1:26548，数据目录 ./data）
 make run-web     # 启动 Vite 前端开发服务器
 ```
 
-首次启动会自动在 `./data/master.key` 生成主密钥，打开 Vite 输出的地址即可初始化管理员并体验控制台。
+首次启动会自动在 `./data/master.key` 生成主密钥，打开 Vite 输出的地址即可初始化管理员。本地开发可以在节点管理中启用内嵌节点。联调主从协议时，按[同机二进制接入](agents.md#二进制)发码，并在另一终端启动 Agent。
 
 ## 检查与构建
 
@@ -34,15 +34,15 @@ make build       # 构建带内嵌前端资源的发布二进制与校验和
 
 ## 原生推送联调
 
-常规构建直接使用仓库中的 Go 类型。修改 [push.proto](../api/push/v1/push.proto) 后，用 protoc 32.1 和 protoc-gen-go v1.36.8 重新生成并提交 `internal/push/pb/push.pb.go`。变更帧类型或字段时同步更新[协议文档](push-protocol.md)、[测试向量](../testdata/push/v2.json)和[客户端开发指南](android-client.md)。
+常规构建直接使用仓库中的 Go 类型。修改 [push.proto](../api/push/v1/push.proto) 或 [agent.proto](../api/agent/v3/agent.proto) 后，用 protoc 32.1 和 protoc-gen-go v1.36.8 重新生成并提交对应的 Go 类型。变更帧类型或字段时同步更新[协议文档](push-protocol.md)、[测试向量](../testdata/push/v2.json)和[客户端开发指南](android-client.md)。
 
 ```bash
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.8
 PATH="$(go env GOPATH)/bin:$PATH" make generate-push
-APP_PUSH_BIND=127.0.0.1:26549 make run-api
+APP_AGENT_SOCKET="$PWD/data/agent.sock" make run-api
 ```
 
-在另一终端用 `make run-web` 打开控制台。在「系统设置 → 服务端推送端口」填入 `127.0.0.1:26549` 并启用，适用于同机或 [ADB 反向转发](wsl-adb.md)。执行 `make build` 可得到 [notifypush](push-protocol.md#7-联调与互操作) 联调工具。真机需使用手机可访问的监听地址和公开地址。长时间负载测试仅在显式指定时执行，见[复现命令与数据](performance-results/native-push.md)。
+在另一终端用 `make run-web` 打开控制台。在系统设置开启原生推送，给 Agent 配置公网地址。V4 配对需要手机可访问且信任的面板 HTTPS 域名。执行 `make build` 可得到 [notifypush](push-protocol.md#7-联调与互操作) 联调工具。真机需使用手机可访问的监听地址和公开地址。长时间负载测试仅在显式指定时执行，见[复现命令与数据](performance-results/native-push.md)。
 
 ## SQLite 驱动选择
 

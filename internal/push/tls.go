@@ -82,23 +82,11 @@ func (s *Service) loadIdentity(ctx context.Context, now time.Time) error {
 			}
 			event = "tls_created"
 		}
-		// 允许少量时钟误差。服务身份由带外指纹标识，与 DNS 和 IP 地址无关。
-		tmpl := &x509.Certificate{
-			Subject:   pkix.Name{CommonName: "NotifyRelay Push"},
-			NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(365 * 24 * time.Hour),
-			KeyUsage:              x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			BasicConstraintsValid: true,
-		}
-		raw, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		cert, err = issueCertificate(key, now)
 		if err != nil {
 			return err
 		}
-		leaf, err := x509.ParseCertificate(raw)
-		if err != nil {
-			return err
-		}
-		cert = &tls.Certificate{Certificate: [][]byte{raw}, PrivateKey: key, Leaf: leaf}
+		raw := cert.Certificate[0]
 		der, err := x509.MarshalECPrivateKey(key)
 		if err != nil {
 			return err
@@ -118,6 +106,27 @@ func (s *Service) loadIdentity(ctx context.Context, now time.Time) error {
 		s.counts.WithLabelValues(event).Inc()
 	}
 	return nil
+}
+
+// 各种部署方式共用同一证书模板。自签证书的 Subject 同时是 Issuer，JVM 会拒绝空的签发者名称。
+func issueCertificate(key *ecdsa.PrivateKey, now time.Time) (*tls.Certificate, error) {
+	// 允许少量时钟误差。服务身份由带外指纹标识，与 DNS 和 IP 地址无关。
+	tmpl := &x509.Certificate{
+		Subject:   pkix.Name{CommonName: "NotifyRelay Push"},
+		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	raw, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Certificate{Certificate: [][]byte{raw}, PrivateKey: key, Leaf: leaf}, nil
 }
 
 // 整个监听器共用一份不可变 TLS 配置，握手快路径只读原子指针。

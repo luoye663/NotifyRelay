@@ -15,6 +15,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/luoye663/NotifyRelay/internal/agent"
 	"github.com/luoye663/NotifyRelay/internal/app"
 	"github.com/luoye663/NotifyRelay/internal/buildinfo"
 	"github.com/luoye663/NotifyRelay/internal/clock"
@@ -39,9 +40,11 @@ func main() {
 
 func execute(ctx context.Context, args []string, stdout, stderr io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 {
-		return errors.New("usage: notifyd <serve|healthcheck|version|doctor|migrate|backup>")
+		return errors.New("usage: notifyd <serve|agent|healthcheck|version|doctor|migrate|backup>")
 	}
 	switch args[0] {
+	case "agent":
+		return runAgent(ctx, args[1:], stderr, lookup)
 	case "serve":
 		return runServe(ctx, args[1:], stderr, lookup)
 	case "version":
@@ -169,9 +172,13 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return errors.Join(fmt.Errorf("timezone: %w", err), listener.Close(), database.Close())
 	}
+	var socket string
+	if lookup != nil {
+		socket, _ = lookup("APP_AGENT_SOCKET")
+	}
 	application, err := app.New(logger, clock.System{}, ids.NewULIDGenerator(), database, secretManager, templateLocation, cfg.AllowPrivateWebhookTargets, httpapi.Config{
 		BindLoopback: cfg.BindIsLoopback(), SetupToken: cfg.SetupToken, MetricsToken: cfg.MetricsToken,
-	}, app.Options{Push: push.Options(cfg.Push)})
+	}, app.Options{AgentSocket: socket, Push: push.Options(cfg.Push)})
 	if err != nil {
 		return errors.Join(fmt.Errorf("initialize application: %w", err), listener.Close(), database.Close())
 	}
@@ -266,4 +273,23 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		}
 	}
 	return nil
+}
+
+func runAgent(ctx context.Context, args []string, stderr io.Writer, lookup config.LookupEnv) error {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	cfg, err := config.Load(args, func(name string) (string, bool) {
+		value, found := lookup(name)
+		if name == "APP_DATA_DIR" && !found {
+			return "./agent-data", true
+		}
+		return value, found
+	}, stderr)
+	if err != nil {
+		return err
+	}
+	master, _ := lookup("AGENT_MASTER")
+	code, _ := lookup("AGENT_JOIN_CODE")
+	return agent.Run(ctx, agent.Options{Master: master, Dir: cfg.DataDir, Code: code, Push: push.Options(cfg.Push)}, observability.NewLogger(stderr, cfg.LogLevel))
 }

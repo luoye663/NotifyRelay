@@ -16,6 +16,8 @@ import (
 
 // 两个监听器共享连接、未认证握手和来源速率限额，以及唯一回执队列。
 type pushRun struct {
+	ctx                            context.Context
+	sessions                       sync.WaitGroup
 	s                              *Service
 	tls                            *tls.Config
 	active, handshakes             chan struct{}
@@ -29,14 +31,35 @@ type pushRun struct {
 func (s *Service) startRun() *pushRun {
 	ctx, cancel := context.WithCancel(context.Background())
 	flush, stopFlush := context.WithCancel(context.Background())
-	r := &pushRun{s: s, tls: s.serverTLS(), active: make(chan struct{}, s.cfg.MaxConnections), handshakes: make(chan struct{}, min(256, s.cfg.MaxConnections)), ips: map[string]int{}, cancel: cancel, stopFlush: stopFlush, done: make(chan struct{}), maintained: make(chan struct{})}
-	s.pending = make(chan receipt, 1024)
-	s.activity = make(chan activity, 2048)
-	r.activityDone = make(chan struct{})
-	go func() { defer close(r.activityDone); s.batchActivity(flush) }()
-	go func() { defer close(r.done); s.batchReceipts(flush) }()
+	r := &pushRun{ctx: ctx, s: s, tls: s.serverTLS(), active: make(chan struct{}, s.cfg.MaxConnections), handshakes: make(chan struct{}, min(256, s.cfg.MaxConnections)), ips: map[string]int{}, cancel: cancel, stopFlush: stopFlush, done: make(chan struct{}), maintained: make(chan struct{})}
+	// 只有持有设备数据库的进程写入活动和回执，Agent 只需维护监听器和 TLS 身份。
+	if s.forward == nil {
+		s.pending = make(chan receipt, 1024)
+		s.activity = make(chan activity, 2048)
+		r.activityDone = make(chan struct{})
+		go func() { defer close(r.activityDone); s.batchActivity(flush) }()
+		go func() { defer close(r.done); s.batchReceipts(flush) }()
+	}
 	go func() {
 		defer close(r.maintained)
+		if s.master {
+			return
+		}
+		if s.forward != nil {
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if s.renew() != nil {
+						go r.fail(nil, ErrIdentity)
+						return
+					}
+				}
+			}
+		}
 		s.maintainCertificate(ctx, func() error { go r.fail(nil, ErrIdentity); return nil })
 	}()
 	return r
@@ -44,12 +67,16 @@ func (s *Service) startRun() *pushRun {
 
 func (r *pushRun) finish() {
 	r.cancel()
+	r.sessions.Wait()
 	<-r.maintained
+	defer r.stopFlush()
+	if r.s.forward != nil {
+		return
+	}
 	close(r.s.pending)
 	close(r.s.activity)
 	<-r.activityDone
 	<-r.done
-	r.stopFlush()
 }
 
 func (r *pushRun) fail(e *endpoint, err error) {
@@ -268,6 +295,25 @@ func (e *endpoint) handle(raw *slot, conn net.Conn, transport string, inner bool
 	if inner {
 		conn = tls.Server(conn, e.tls)
 	}
+	if s.forward != nil {
+		defer interrupt()
+		secure, ok := conn.(*tls.Conn)
+		if !ok {
+			if transport == "wss" && !inner {
+				raw.authenticated()
+				s.forward(e.ctx, conn, transport, "")
+			}
+			return
+		}
+		ctx, stop := context.WithTimeout(e.ctx, handshakeTimeout)
+		err := secure.HandshakeContext(ctx)
+		stop()
+		raw.authenticated()
+		if err == nil {
+			s.forward(e.ctx, secure, transport, tls.VersionName(secure.ConnectionState().Version))
+		}
+		return
+	}
 	c, err := s.login(e.ctx, conn, transport, inner, maximum)
 	interrupt()
 	raw.authenticated()
@@ -277,6 +323,9 @@ func (e *endpoint) handle(raw *slot, conn net.Conn, transport string, inner bool
 		}
 		return
 	}
+	s.runSession(e.ctx, c)
+}
+func (s *Service) runSession(ctx context.Context, c *session) {
 	defer func() {
 		s.mu.Lock()
 		if s.live[c.channel] == c {
@@ -284,7 +333,7 @@ func (e *endpoint) handle(raw *slot, conn net.Conn, transport string, inner bool
 		}
 		s.mu.Unlock()
 	}()
-	err = c.run(e.ctx)
+	err := c.run(ctx)
 	if c.event.Result == "connected" {
 		ev := c.event
 		ev.Stage = "link"

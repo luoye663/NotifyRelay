@@ -10,13 +10,15 @@
 
 初始化完成后清除启动配置中的 `APP_SETUP_TOKEN`。
 
-- Compose 删除 `.env` 中的对应行，再执行 `docker compose up -d --force-recreate`。
+- Compose 删除 `.env` 中的对应行，再执行 `docker compose up -d notifyrelay`。
 - systemd 编辑 `/etc/notifyrelay/notifyrelay.env`，再执行 `sudo systemctl restart notifyrelay`。
 - Docker 命令行部署时，使用原数据卷重新创建容器，省略 `-e APP_SETUP_TOKEN`。
 
 登录后，点击右上角的头像进入 **账号安全**。可以查看登录设备、撤销其他会话或修改密码。修改密码会退出其他会话，当前会话继续有效。
 
 ## 2. 创建并测试通道
+
+在「节点管理 → 内嵌节点」启用外部投递，或[接入独立 Agent](agents.md)，并确认默认组有在线节点。测试任务也要等待对应组有空闲名额。
 
 在 **通知通道 → 新建通道** 中选择 **Fake**，结果设为 **成功**，命名为 `demo`，将可选的短 ID 设为 `demo-fake`。保存后点击 **测试**，在弹窗确认投递成功，再启用通道。点击列表中的健康状态可查看连续失败次数、最近错误和恢复投递时间。
 

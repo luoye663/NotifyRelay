@@ -193,8 +193,8 @@ jobs:
           mkdir -p release/package
           make build-server SERVER_OUTPUT=release/package/notifyd
           release/package/notifyd version | grep -Fx 'SQLite driver: cgo'
-          cp packaging/notifyrelay.service release/package/notifyrelay.service
-          tar -C release/package -czf release/notifyrelay_linux_amd64.tar.gz notifyd notifyrelay.service
+          cp packaging/notifyrelay.service packaging/notifyrelay-agent.service release/package/
+          tar -C release/package -czf release/notifyrelay_linux_amd64.tar.gz notifyd notifyrelay.service notifyrelay-agent.service
           cd release
           sha256sum notifyrelay_linux_amd64.tar.gz > SHA256SUMS
       - name: Attest release artifacts

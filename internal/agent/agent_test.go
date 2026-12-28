@@ -1,0 +1,216 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luoye663/NotifyRelay/internal/agent/pb"
+	"github.com/luoye663/NotifyRelay/internal/channels"
+	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/push/wire"
+	"github.com/luoye663/NotifyRelay/internal/secrets"
+	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestRegistrationRotationAndLostWelcome(t *testing.T) {
+	ctx := t.Context()
+	db, err := storage.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	keys, _ := secrets.NewManager(make([]byte, 32))
+	h, err := New(db, nil, nil, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	change := func(c Change) Created {
+		out, err := h.Change(ctx, c, channels.Actor{ID: "admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	reg := change(Change{Action: "node", Node: Node{Name: "a", Delivery: true, GroupID: "default", Capacity: 1}})
+	dir := t.TempDir()
+	if _, err = loadIdentity(dir, ""); err == nil {
+		t.Fatal("missing code accepted")
+	}
+	load := func(code string) identity {
+		id, err := loadIdentity(dir, code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	id := load(reg.Code)
+	pin := b64.EncodeToString(make([]byte, 32))
+	connect := func(id identity, enroll bool, spki string) bool {
+		child, cancel := context.WithCancel(ctx)
+		t.Cleanup(cancel)
+		m := &pb.Envelope{Data: id.Key.Public().(ed25519.PublicKey), Spki: spki}
+		proof := nonce()
+		if enroll {
+			m.JoinProof = joinProof(id.JoinHash, proof)
+		}
+		return h.activate(ctx, &peer{local: true, link: &link{Context: child, cancel: cancel}}, id.Node, m, proof) == nil
+	}
+	if !connect(id, true, pin) || connect(id, true, pin) {
+		t.Fatal("join code must be consumed once")
+	}
+	if !id.Key.Equal(load(reg.Code).Key) || !id.Key.Equal(load("").Key) || !connect(id, false, pin) {
+		t.Fatal("lost welcome")
+	}
+	if connect(id, false, b64.EncodeToString(bytes.Repeat([]byte{1}, 32))) {
+		t.Fatal("accepted changed push identity")
+	}
+	next := change(Change{Action: "register", ID: reg.ID})
+	fresh := load(next.Code)
+	if id.Key.Equal(fresh.Key) || connect(id, true, pin) || !connect(fresh, true, pin) || connect(id, false, pin) {
+		t.Fatal("old identity restored")
+	}
+	change(Change{Action: "revoke", ID: reg.ID})
+	if connect(fresh, false, pin) || connect(fresh, true, pin) {
+		t.Fatal("revoked agent")
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "agent.identity"))
+	if strings.Contains(string(raw), strings.Split(next.Code, ".")[3]) {
+		t.Fatal("stored join code")
+	}
+	if err := os.Chmod(filepath.Join(dir, "agent.identity"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadIdentity(dir, ""); err == nil {
+		t.Fatal("insecure identity permissions accepted")
+	}
+	reboot, err := New(db, nil, nil, keys, nil)
+	if err != nil || !reboot.signer.Equal(h.signer) {
+		t.Fatal("lost pinned identity", err)
+	}
+}
+
+func TestPolicyRejectsDowngradeAndReplay(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	id := identity{Node: "a", Master: pub}
+	hello := nonce()
+	p := &pb.Policy{NodeId: "a", InnerTls: true, ClientNonce: hello, ServerNonce: nonce()}
+	raw, _ := proto.Marshal(p)
+	m := &pb.Envelope{Kind: pb.Envelope_POLICY, Data: raw, Signature: ed25519.Sign(priv, append([]byte(protocol+"/policy\x00"), raw...))}
+	if _, err := verifyPolicy(id, hello, false, m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyPolicy(id, nonce(), false, m); err == nil {
+		t.Fatal("replay")
+	}
+	if _, err := verifyPolicy(id, hello, true, m); err == nil {
+		t.Fatal("wrong transport")
+	}
+	p.InnerTls = false
+	m.Data, _ = proto.Marshal(p)
+	if _, err := verifyPolicy(id, hello, false, m); err == nil {
+		t.Fatal("accepted downgrade")
+	}
+}
+
+func TestGroupCapacityAndProxyInheritance(t *testing.T) {
+	h := &Hub{waiting: map[string]map[string]func(){}, peers: map[string]*peer{}}
+	h.Policy(management.Settings{UseOutboundProxy: true, OutboundProxyURL: "http://global", AllowPrivateWebhook: true})
+	add := func(group string, capacity, priority int) *peer {
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		p := &peer{link: &link{Context: ctx, cancel: cancel}, node: Node{ID: rand.Text(), Delivery: true, GroupID: group, Priority: priority, Capacity: capacity}, ready: true}
+		h.peers[p.node.ID] = p
+		return p
+	}
+	a, b, backup := add("hk", 2, 10), add("hk", 4, 10), add("hk", 20, 20)
+	add("other", 100, 0)
+	b.groupProxy = "https://group"
+	b.node.Proxy = "direct"
+	slots := h.Reserve("hk", 7, "", nil)
+	if len(slots) != 6 || slots[0].ID() != b.node.ID || slots[1].ID() != b.node.ID || a.used != 2 || b.used != 4 || backup.used != 0 {
+		t.Fatal("incorrect distribution or overflow to backup")
+	}
+	woke := false
+	if len(h.Reserve("hk", 1, "ch", func() { woke = true })) != 0 {
+		t.Fatal("overallocated")
+	}
+	for _, s := range slots {
+		want := "http://global"
+		if s.ID() == b.node.ID {
+			want = ""
+		}
+		if v := s.(*slot); v.proxy != want || !v.private {
+			t.Fatal("incorrect proxy")
+		}
+		s.Release()
+	}
+	if !woke {
+		t.Fatal("channel not woken on release")
+	}
+	for _, step := range []struct{ node, want string }{{"", "https://group"}, {"http://node", "http://node"}} {
+		b.node.Proxy = step.node
+		s := h.Reserve("hk", 1, "", nil)[0]
+		if s.(*slot).proxy != step.want {
+			t.Fatal("proxy override ignored")
+		}
+		s.Release()
+	}
+}
+
+func TestAndroidDirectoryProof(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(wire.DirectoryMessage("0123456789ABCDEFGHIJKLMNOP", "1710000000000", "", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")))
+	if base64.RawURLEncoding.EncodeToString(mac.Sum(nil)) != "_CE0ah3Ad8jvOjtD_zbUFIkrvHmdau04eIVOlgywUOc" {
+		t.Fatal("directory signature mismatch")
+	}
+	if wire.DirectoryProof(key, "0123456789ABCDEFGHIJKLMNOP", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", []byte(`{"nodes":[]}`)) != "nNpVP4ayk0V4C7jOnsbQSJfzQGclkGhaHcGV1fmubzA" {
+		t.Fatal("directory response signature")
+	}
+}
+
+const testWebhookConfig = `{"method":"POST","content_type":"application/json","auth_type":"bearer","body_template":"{{ .Body }}","signature_type":"none","signature_header":"X-Signature","timestamp_header":"X-Timestamp","success_statuses":"200-299","follow_redirects":false,"timeout_ms":1000}`
+
+func TestAgentWebhookProxyAndDestinationPolicy(t *testing.T) {
+	got := make(chan string, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got <- r.URL.String() + " " + r.Header.Get("Authorization") + " " + string(body)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer proxy.Close()
+	task := &pb.Task{TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(), Proxy: proxy.URL}
+	config := &pb.ChannelConfig{Provider: "generic_webhook",
+		Secrets: map[string]string{"url": "http://127.0.0.1:1/test", "bearer_token": "test-only"},
+		Config:  []byte(testWebhookConfig)}
+	task.Payload = []byte(`{"body":"{}"}`)
+	cache := &providerCache{}
+	if r := cache.execute(t.Context(), task, config, func() bool { return true }); r.Success || len(got) != 0 {
+		t.Fatal("private destination policy ignored")
+	}
+	task.PrivateTargets = true
+	if r := cache.execute(t.Context(), task, config, func() bool { return true }); !r.Success || r.Status != http.StatusAccepted {
+		t.Fatalf("proxy did not receive task: %v", r)
+	}
+	if v := <-got; v != "http://127.0.0.1:1/test Bearer test-only {}" {
+		t.Fatal(v)
+	}
+}

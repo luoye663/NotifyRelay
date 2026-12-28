@@ -1,0 +1,89 @@
+syntax = "proto3";
+package notifyrelay.agent.v3;
+option go_package="github.com/luoye663/NotifyRelay/internal/agent/pb";
+
+// 协商帧使用独立 WebSocket 二进制消息。开启内层 TLS 后用大端 uint32 标记 Envelope 长度。
+message Policy {
+  string node_id = 1;
+  bytes client_nonce = 2;
+  bytes server_nonce = 3;
+  bool inner_tls = 4;
+  string server_spki = 5;
+  bool local = 6;
+  bool enroll = 7;
+}
+message ChannelConfig {
+  string channel_id = 1;
+  int64 version = 2;
+  string provider = 3;
+  bytes config = 4;
+  map<string,string> secrets = 5;
+}
+
+message Envelope {
+  enum Kind {
+    UNKNOWN = 0;
+    HELLO = 1;
+    WELCOME = 2;
+    CONFIG = 3;
+    CONFIG_ACK = 4;
+    TASK = 5;
+    TASK_ACK = 6;
+    RESULT = 7;
+    RESULT_ACK = 8;
+    OPEN = 9;
+    DATA = 10;
+    CLOSE = 11;
+    DRAIN = 12;
+    DISCONNECT = 13;
+    POLICY = 14;
+    AUTH = 15;
+    CHANNEL_CONFIG = 16;
+    CHANNEL_CONFIG_ACK = 17;
+    CHANNEL_INVALIDATE = 18;
+    CHANNEL_CONFIG_MISS = 19;
+    CHANNEL_CONFIG_REJECT = 20; // Id 为无法补发配置的租约令牌
+    TASK_BATCH = 21;
+    TASK_ACK_BATCH = 22;
+    RESULT_BATCH = 23;
+    RESULT_ACK_BATCH = 24;
+  }
+  Kind kind = 1;
+  string id = 2;
+  string version = 3;
+  string spki = 4;
+  bytes signature = 5;
+  Task task = 6;
+  Result result = 7;
+  bytes data = 8;
+  string transport = 9;
+  string tls_version = 10;
+  string error = 11;
+  bool push_enabled = 12;
+  bool inner_tls = 13;
+  bytes join_proof = 14;
+  ChannelConfig channel = 15;
+  uint64 generation = 16;
+  repeated Envelope items = 17; // 仅批量帧使用，成员必须是对应的单条帧
+}
+message Task {
+  string delivery_id = 1;
+  string channel_id = 2;
+  int64 config_version = 3;
+  bytes payload = 5;
+  int64 timeout_ms = 6;
+  int64 deadline_ms = 7;
+  string proxy = 8;
+  bool private_targets = 9;
+}
+message Result {
+  bool success = 1;
+  bool retryable = 2;
+  int64 retry_after_ms = 3;
+  int32 status = 4;
+  string code = 5;
+  string message_id = 6;
+  string excerpt = 7;
+  string error = 8;
+  int64 duration_ms = 9;
+}

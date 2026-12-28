@@ -8,6 +8,9 @@ After=network-online.target
 Type=simple
 User=notifyrelay
 Group=notifyrelay
+RuntimeDirectory=notifyrelay
+RuntimeDirectoryMode=0750
+Environment=APP_AGENT_SOCKET=/run/notifyrelay/agent.sock
 EnvironmentFile=/etc/notifyrelay/notifyrelay.env
 ExecStart=/usr/local/bin/notifyd serve
 Restart=on-failure

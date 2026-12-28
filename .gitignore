@@ -26,3 +26,8 @@ coverage/
 .DS_Store
 .idea/
 *:Zone.Identifier
+
+/agent-data/
+agent.token*
+agent.identity*
+push.key

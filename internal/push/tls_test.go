@@ -249,3 +249,27 @@ func testMaxPushAndReplay(t *testing.T, mode string) {
 		}
 	}
 }
+
+func TestAgentCertificateIdentityAcrossRestarts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.key")
+	var pin string
+	for range 2 {
+		edge, err := NewEdge(Options{}, path, nil, slog.Default())
+		if err != nil {
+			t.Fatal(err)
+		}
+		current, _ := edge.TLSIdentity()
+		if current == "" || (pin != "" && current != pin) {
+			t.Fatal("agent changed its public key on restart")
+		}
+		pin = current
+		leaf := edge.certificate.Load().Leaf
+		if leaf.Issuer.String() == "" || leaf.Issuer.String() != leaf.Subject.String() {
+			t.Fatal("JVM clients require a non-empty issuer on the self-signed certificate")
+		}
+		if err = leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature); err != nil {
+			t.Fatal(err)
+		}
+		edge.Close()
+	}
+}

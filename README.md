@@ -37,6 +37,7 @@ NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一�
 
 ## 核心功能
 
+- **分布式执行** — 主节点可以启用内嵌节点，也可连接不同地区的 [Agent](docs/agents.md)。每组按容量或平台投递延迟分配任务，支持主备优先级。
 - **多通道推送** — 支持 [NotifyRelay 原生客户端](docs/providers.md#notifyrelay-客户端)、Telegram、SMTP 邮件、钉钉、飞书、企业微信和通用 Webhook，内置 Fake 通道供本地测试。
 - **路由与模板** — 按来源、级别、标签等条件分发消息，在控制台预览模板、测试规则。
 - **摘要聚合** — 将同一时间窗口内的同类告警合并发送，减少重复通知。
@@ -56,20 +57,24 @@ NotifyRelay 是一个自托管的通知中继服务。业务系统通过统一�
 | 从开始提交到队列清空 | 26.74 秒 | **15.91 秒** |
 | 投递成功率 | 100% | 100% |
 
-测试使用并发为 32 的本地 Fake 通道。实际外部投递速度还取决于网络延迟和平台限额。详见[测试方法、队列优化对照与历史数据](docs/performance-report.md)。
+上表为引入 Agent 前的历史基准，使用并发为 32 的本地 Fake 通道。实际外部投递速度还取决于网络延迟和平台限额。详见[测试方法、队列优化对照与历史数据](docs/performance-report.md)。
 
 ## 快速开始
 
+从 V2 升级请同步更新主节点和 Agent，保留数据卷，反代及远程连接改用 `/api/agent/v3/connect`。从 Agent V1 升级时需统一更新主节点、Agent 和 Android 客户端，为每个节点重新发码。已有 V4 手机保留绑定。详见 [V3 升级与通信安全](docs/agents.md#v3-升级与通信安全)。
+
 ### 1. 使用 Docker Compose 启动
 
-将 [compose.yaml](compose.yaml) 和 [.env.example](.env.example) 下载到同一个空目录，在该目录执行以下命令。请保存终端输出的初始化令牌。
+单进程部署可将 [compose.single.yaml](compose.single.yaml) 保存为 `compose.yaml`，使用下方相同的初始化命令。新装和升级均默认关闭内嵌节点。
+
+开发分支请先按[本地镜像说明](docs/agents.md#docker-compose)构建两个角色共用的镜像。双进程部署使用已发布版本时，将 [compose.yaml](compose.yaml) 和 [.env.example](.env.example) 下载到同一个空目录，在该目录执行以下命令。请保存终端输出的初始化令牌。
 
 ```bash
 umask 077
 setup_token="$(openssl rand -base64 32)"
 sed "s|^APP_SETUP_TOKEN=.*$|APP_SETUP_TOKEN=${setup_token}|" .env.example > .env
 printf '初始化令牌：%s\n' "$setup_token"
-docker compose up -d
+docker compose up -d notifyrelay
 ```
 
 启动后检查服务是否就绪。
@@ -82,10 +87,11 @@ Compose 默认将 HTTP 管理端口映射到本机，发布 `26549/tcp` 供客�
 
 ### 2. 配置第一条路由
 
-1. 打开 [管理控制台](http://127.0.0.1:8080)，用初始化令牌创建管理员。随后删除 `.env` 中的 `APP_SETUP_TOKEN`，执行 `docker compose up -d --force-recreate`。
-2. 新建 Fake 通道，结果选择“成功”，测试并启用通道。
-3. 新建并启用路由，匹配 `route_key` 等于 `operations`，选择该通道和内置文本模板，使用即时投递。
-4. 创建具有 `messages:send` 权限的 API 令牌，替换下方的 `YOUR_TOKEN`。
+1. 打开 [管理控制台](http://127.0.0.1:8080)，用初始化令牌创建管理员。随后删除 `.env` 中的 `APP_SETUP_TOKEN`，执行 `docker compose up -d notifyrelay`。
+2. 单进程部署在 **节点管理 → 内嵌节点** 勾选 **启用内嵌节点** 和 **外部投递**，保存即可。双进程部署在 **节点管理 → 默认组** 添加具备外部投递能力的节点。将接入码写入 `.env` 的 `AGENT_JOIN_CODE`，执行 `docker compose up -d agent`。节点在线后删除接入码并再次执行该命令。详见[同机和异地接入](docs/agents.md)。
+3. 新建 Fake 通道，结果选择“成功”，测试并启用通道。
+4. 新建并启用路由，匹配 `route_key` 等于 `operations`，选择该通道和内置文本模板，使用即时投递。
+5. 创建具有 `messages:send` 权限的 API 令牌，替换下方的 `YOUR_TOKEN`。
 
 ### 3. 发送消息
 
@@ -113,6 +119,7 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages \
 
 | 文档 | 内容 |
 |---|---|
+| [节点管理](docs/agents.md) | 同机与异地接入、区域分组、主备切换和故障恢复 |
 | [部署指南](docs/deployment.md) | Compose、Linux 脚本、Docker、二进制与 Nginx |
 | [配置参考](docs/configuration.md) | 环境变量、系统设置、出站代理、Turnstile |
 | [运维指南](docs/operations.md) | 升级、监控、备份恢复、磁盘空间排查 |

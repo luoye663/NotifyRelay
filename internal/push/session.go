@@ -27,6 +27,7 @@ const (
 )
 
 type session struct {
+	agentID                    string
 	connected                  atomic.Int64
 	event                      ConnectionEvent
 	ended                      string
@@ -178,11 +179,17 @@ func (s *Service) login(ctx context.Context, conn net.Conn, transport string, in
 	// 升级和认证之间可能切换策略，必须在消费配对码之前再次确认。
 	s.configMu.RLock()
 	defer s.configMu.RUnlock()
-	if !s.cfg.Enabled || (transport == "tcp" && !s.routes.TCP()) || (transport == "wss" && (!s.routes.WS() || inner != s.routes.InnerTLS || maximum != uint32(s.routes.MaxHeartbeat))) {
+	if !s.cfg.Enabled || (transport == "tcp" && !s.routes.TCP()) || (transport == "wss" && (!s.routes.WS() || (!s.master && inner != s.routes.InnerTLS) || maximum != uint32(s.routes.MaxHeartbeat))) {
 		return nil, ErrState
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
+	}
+	if remote, ok := conn.(*agentConn); ok {
+		if !remote.valid() || !s.allowed(ctx, channel, remote.group) {
+			return nil, ErrState
+		}
+		c.agentID, c.tlsVersion = remote.id, remote.version
 	}
 	if err = s.activate(ctx, c, key, pair); err != nil {
 		return nil, err

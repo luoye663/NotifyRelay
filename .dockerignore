@@ -13,3 +13,8 @@ web/coverage
 *.sqlite3
 *-wal
 *-shm
+
+agent-data
+**/agent.token*
+**/agent.identity*
+**/push.key

@@ -132,7 +132,11 @@ func TestPushConfiguration(t *testing.T) {
 	if err != nil || !cfg.Push.Enabled || cfg.Push.Bind != "[::1]:26550" || cfg.Push.PublicAddr != "example.com:26549" || cfg.Push.MaxConnections != 64 {
 		t.Fatalf("effective config=%+v err=%v", cfg.Push, err)
 	}
-	for _, args := range [][]string{{"--push-public-addr="}, {"--push-public-addr=0.0.0.0:1"}, {"--push-public-addr=http://host:77"}, {"--push-max-connections=0"}, {"--push-bind=:65536"}} {
+	// 主节点不再要求共享公网地址，实际地址在每台 Agent 的配置中指定。
+	if _, err := Load([]string{"--push-public-addr="}, lookup, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--push-public-addr=0.0.0.0:1"}, {"--push-public-addr=http://host:77"}, {"--push-max-connections=0"}, {"--push-bind=:65536"}} {
 		if _, err := Load(args, lookup, io.Discard); err == nil {
 			t.Fatalf("accepted %v", args)
 		}

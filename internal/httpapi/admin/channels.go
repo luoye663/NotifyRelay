@@ -12,6 +12,7 @@ import (
 )
 
 type channelRequest struct {
+	AgentGroups     []string       `json:"agent_groups,omitempty"`
 	ShortID         string         `json:"short_id,omitempty"`
 	Name            string         `json:"name"`
 	ProviderType    string         `json:"provider_type"`
@@ -25,6 +26,7 @@ type channelRequest struct {
 }
 
 type channelUpdateRequest struct {
+	AgentGroups     []string       `json:"agent_groups,omitempty"`
 	ShortID         *string        `json:"short_id,omitempty"`
 	Name            *string        `json:"name,omitempty"`
 	ProviderType    *string        `json:"provider_type,omitempty"`
@@ -60,7 +62,7 @@ func (h *Handler) createChannel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	item, err := h.channels.Create(r.Context(), channels.CreateInput{ShortID: request.ShortID, Name: request.Name, ProviderType: request.ProviderType, Config: request.Config, RatePerSecond: request.RatePerSecond, Burst: request.Burst, MaxConcurrency: request.MaxConcurrency, TimeoutMS: request.TimeoutMS, MaxAttempts: request.MaxAttempts}, h.channelActor(r))
+	item, err := h.channels.Create(r.Context(), channels.CreateInput{AgentGroups: request.AgentGroups, ShortID: request.ShortID, Name: request.Name, ProviderType: request.ProviderType, Config: request.Config, RatePerSecond: request.RatePerSecond, Burst: request.Burst, MaxConcurrency: request.MaxConcurrency, TimeoutMS: request.TimeoutMS, MaxAttempts: request.MaxAttempts}, h.channelActor(r))
 	if err != nil {
 		h.channelError(w, r, err)
 		return
@@ -73,7 +75,7 @@ func (h *Handler) updateChannel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	item, err := h.channels.Update(r.Context(), chi.URLParam(r, "id"), channels.UpdateInput{ShortID: request.ShortID, Name: request.Name, ProviderType: request.ProviderType, Config: request.Config, ClearSecretKeys: request.ClearSecretKeys, RatePerSecond: request.RatePerSecond, Burst: request.Burst, MaxConcurrency: request.MaxConcurrency, TimeoutMS: request.TimeoutMS, MaxAttempts: request.MaxAttempts}, h.channelActor(r))
+	item, err := h.channels.Update(r.Context(), chi.URLParam(r, "id"), channels.UpdateInput{AgentGroups: request.AgentGroups, ShortID: request.ShortID, Name: request.Name, ProviderType: request.ProviderType, Config: request.Config, ClearSecretKeys: request.ClearSecretKeys, RatePerSecond: request.RatePerSecond, Burst: request.Burst, MaxConcurrency: request.MaxConcurrency, TimeoutMS: request.TimeoutMS, MaxAttempts: request.MaxAttempts}, h.channelActor(r))
 	if err != nil {
 		h.channelError(w, r, err)
 		return
@@ -156,6 +158,8 @@ func (h *Handler) channelError(w http.ResponseWriter, r *http.Request, err error
 	switch {
 	case errors.Is(err, channels.ErrShortIDInvalid):
 		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "通道短 ID 仅支持 1–64 位英文字母、数字、横线和下划线")
+	case errors.Is(err, channels.ErrVersionConflict):
+		apiError(w, r, http.StatusConflict, "CHANNEL_VERSION_CONFLICT", "通道配置已变更，请刷新后重试")
 	case errors.Is(err, channels.ErrShortIDTaken):
 		apiError(w, r, http.StatusConflict, "CHANNEL_SHORT_ID_TAKEN", "此 ID 已被使用或保留，请更换通道短 ID")
 	case errors.Is(err, channels.ErrUnpaired):

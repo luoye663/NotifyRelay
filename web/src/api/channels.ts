@@ -17,6 +17,7 @@ export interface ChannelHealth {
 }
 
 export interface Channel {
+  agent_groups?: string[];
   id: string;
   short_id: string;
   name: string;
@@ -102,6 +103,8 @@ export interface ConnectionEvent {
 }
 
 export interface DeviceStatus {
+  agent_id?: string;
+  distributed?: boolean;
   last_connected?: number;
   last_offline?: number;
   last_transport?: "tcp" | "wss";
@@ -124,8 +127,9 @@ export interface DeviceStatus {
   inner_tls?: boolean;
 }
 export interface Pairing {
-  version: 2 | 3;
-  server_spki_sha256: string;
+  version: 2 | 3 | 4;
+  master_url?: string;
+  server_spki_sha256?: string;
   address?: string;
   mode?: "tcp" | "wss" | "auto";
   wss_url?: string;

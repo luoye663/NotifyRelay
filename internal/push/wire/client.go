@@ -81,7 +81,7 @@ func login(ctx context.Context, conn net.Conn, inner bool, cred Credential, pair
 		return nil, err
 	}
 	if inner {
-		secure := tls.Client(conn, clientTLS(cred.ServerSPKI))
+		secure := tls.Client(conn, PinnedTLS(cred.ServerSPKI))
 		if err := secure.HandshakeContext(ctx); err != nil {
 			return nil, err
 		}

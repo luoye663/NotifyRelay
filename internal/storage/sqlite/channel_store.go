@@ -47,11 +47,15 @@ func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit c
 		if taken {
 			return channels.ErrShortIDTaken
 		}
+		groups, err := checkAgentGroups(ctx, tx, item)
+		if err != nil {
+			return err
+		}
 		config, err := json.Marshal(item.Config)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO channels(id,name,provider_type,provider_schema_ver,enabled,config_json,config_version,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,health_status,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, item.Name, item.ProviderType, item.ProviderSchemaVersion, boolInt(item.Enabled), string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, millis(item.CreatedAt), millis(item.UpdatedAt))
+		_, err = tx.ExecContext(ctx, `INSERT INTO channels(agent_groups,id,name,provider_type,provider_schema_ver,enabled,config_json,config_version,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,health_status,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, groups, item.ID, item.Name, item.ProviderType, item.ProviderSchemaVersion, boolInt(item.Enabled), string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, millis(item.CreatedAt), millis(item.UpdatedAt))
 		if err != nil {
 			return err
 		}
@@ -69,17 +73,26 @@ func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit c
 
 func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configChanged, shortIDChanged bool, audit channels.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		groups, err := checkAgentGroups(ctx, tx, item)
+		if err != nil {
+			return err
+		}
 		config, err := json.Marshal(item.Config)
 		if err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE channels SET name=?,config_json=?,config_version=?,rate_per_second=?,burst=?,max_concurrency=?,timeout_ms=?,max_attempts=?,health_status=?,consecutive_failures=?,blocked_until_ms=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, item.Name, string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, item.Health.ConsecutiveFailures, nullableMillis(item.Health.BlockedUntil), millis(item.UpdatedAt), item.ID)
+		// 并发保存不得把旧密文挂到同一个配置版本上。
+		expected := item.ConfigVersion
+		if configChanged {
+			expected--
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE channels SET agent_groups=?,name=?,config_json=?,config_version=?,rate_per_second=?,burst=?,max_concurrency=?,timeout_ms=?,max_attempts=?,health_status=?,consecutive_failures=?,blocked_until_ms=?,updated_at_ms=? WHERE id=? AND config_version=? AND archived_at_ms IS NULL`, groups, item.Name, string(config), item.ConfigVersion, item.RatePerSecond, item.Burst, item.MaxConcurrency, item.TimeoutMS, item.MaxAttempts, item.Health.Status, item.Health.ConsecutiveFailures, nullableMillis(item.Health.BlockedUntil), millis(item.UpdatedAt), item.ID, expected)
 		if err != nil {
 			return err
 		}
 		affected, _ := result.RowsAffected()
 		if affected == 0 {
-			return channels.ErrNotFound
+			return channels.ErrVersionConflict
 		}
 		if shortIDChanged {
 			if err := setChannelShortID(ctx, tx, item); err != nil {
@@ -311,18 +324,21 @@ func (s ChannelStore) CreateTest(ctx context.Context, item channels.TestEntry, a
 	})
 }
 
-const channelSelect = `SELECT c.id,coalesce(a.short_id,''),c.name,c.provider_type,c.provider_schema_ver,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,c.max_attempts,c.health_status,c.consecutive_failures,c.blocked_until_ms,c.last_test_at_ms,c.last_success_at_ms,c.last_error_at_ms,coalesce(c.last_error_code,''),coalesce(c.last_error_message,''),c.created_at_ms,c.updated_at_ms,c.archived_at_ms,s.cipher_version,s.nonce,s.ciphertext,s.updated_at_ms FROM channels c LEFT JOIN channel_secrets s ON s.channel_id=c.id LEFT JOIN channel_short_ids a ON a.channel_id=c.id AND a.active=1`
+const channelSelect = `SELECT c.agent_groups,c.id,coalesce(a.short_id,''),c.name,c.provider_type,c.provider_schema_ver,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,c.max_attempts,c.health_status,c.consecutive_failures,c.blocked_until_ms,c.last_test_at_ms,c.last_success_at_ms,c.last_error_at_ms,coalesce(c.last_error_code,''),coalesce(c.last_error_message,''),c.created_at_ms,c.updated_at_ms,c.archived_at_ms,s.cipher_version,s.nonce,s.ciphertext,s.updated_at_ms FROM channels c LEFT JOIN channel_secrets s ON s.channel_id=c.id LEFT JOIN channel_short_ids a ON a.channel_id=c.id AND a.active=1`
 
 func scanChannel(row scanner) (channels.Channel, error) {
 	var item channels.Channel
-	var config string
+	var config, groups string
 	var enabled int
 	var blocked, lastTest, lastSuccess, lastError, archived sql.NullInt64
 	var cipherVersion, secretUpdated sql.NullInt64
 	var nonce, ciphertext []byte
 	var created, updated int64
-	err := row.Scan(&item.ID, &item.ShortID, &item.Name, &item.ProviderType, &item.ProviderSchemaVersion, &enabled, &config, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.MaxAttempts, &item.Health.Status, &item.Health.ConsecutiveFailures, &blocked, &lastTest, &lastSuccess, &lastError, &item.Health.LastErrorCode, &item.Health.LastErrorMessage, &created, &updated, &archived, &cipherVersion, &nonce, &ciphertext, &secretUpdated)
+	err := row.Scan(&groups, &item.ID, &item.ShortID, &item.Name, &item.ProviderType, &item.ProviderSchemaVersion, &enabled, &config, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.MaxAttempts, &item.Health.Status, &item.Health.ConsecutiveFailures, &blocked, &lastTest, &lastSuccess, &lastError, &item.Health.LastErrorCode, &item.Health.LastErrorMessage, &created, &updated, &archived, &cipherVersion, &nonce, &ciphertext, &secretUpdated)
 	if err != nil {
+		return item, err
+	}
+	if err := json.Unmarshal([]byte(groups), &item.AgentGroups); err != nil {
 		return item, err
 	}
 	if err := json.Unmarshal([]byte(config), &item.Config); err != nil {
@@ -362,4 +378,22 @@ func requireDevice(ctx context.Context, tx *sql.Tx, channel string) error {
 		return channels.ErrUnpaired
 	}
 	return nil
+}
+
+func checkAgentGroups(ctx context.Context, tx *sql.Tx, item channels.Channel) (string, error) {
+	if len(item.AgentGroups) == 0 || len(item.AgentGroups) > 64 || (item.ProviderType != "notifyrelay" && len(item.AgentGroups) != 1) {
+		return "", channels.ErrInvalid
+	}
+	raw, err := json.Marshal(item.AgentGroups)
+	if err != nil {
+		return "", err
+	}
+	var count int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM agent_groups WHERE id IN (SELECT value FROM json_each(?))`, string(raw)).Scan(&count); err != nil {
+		return "", err
+	}
+	if count != len(item.AgentGroups) {
+		return "", channels.ErrInvalid
+	}
+	return string(raw), nil
 }

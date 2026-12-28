@@ -180,9 +180,9 @@ export function DeviceDialog({
               href="/settings#push-settings"
               className="font-medium text-primary underline underline-offset-4"
             >
-              系统设置 → 服务端推送端口
+              系统设置 → 原生推送
             </a>
-            中检查连接地址并启用推送。
+            中启用推送，并在节点管理中配置连接地址。
           </p>
         )}
         {status?.paired && (
@@ -210,6 +210,7 @@ export function DeviceDialog({
               {Object.entries({
                 系统: status.os,
                 客户端版本: status.version,
+                ...(status.agent_id ? { 当前节点: status.agent_id } : {}),
                 [status.online ? "当前线路" : "最近线路"]: (
                   status.transport || status.last_transport
                 )?.toUpperCase(),
@@ -260,14 +261,16 @@ export function DeviceDialog({
                 >
                   断开连接
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !status.enabled}
-                  onClick={() => setUpdating(true)}
-                >
-                  更新连接配置
-                </Button>
+                {!status.distributed && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || !status.enabled}
+                    onClick={() => setUpdating(true)}
+                  >
+                    更新连接配置
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -377,9 +380,11 @@ export function DeviceDialog({
                 </p>
               </>
             )}
-            <p className="text-xs text-muted-foreground">服务器公钥指纹</p>
+            <p className="text-xs text-muted-foreground">
+              {qr.version === 4 ? "节点目录地址" : "服务器公钥指纹"}
+            </p>
             <code className="block break-all text-xs">
-              {qr.server_spki_sha256}
+              {qr.master_url ?? qr.server_spki_sha256}
             </code>
             <p className="text-xs text-muted-foreground">
               请用客户端扫码，{new Date(qr.expires_at).toLocaleTimeString()}{" "}

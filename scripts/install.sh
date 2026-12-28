@@ -104,8 +104,26 @@ fi
 install -m 0755 "$work_dir/notifyd" "$INSTALL_DIR/notifyd.new"
 mv -f "$INSTALL_DIR/notifyd.new" "$INSTALL_DIR/notifyd"
 install -m 0644 "$work_dir/notifyrelay.service" "$UNIT_PATH"
+if [ -f "$work_dir/notifyrelay-agent.service" ]; then
+  if ! getent passwd notifyrelay-agent >/dev/null 2>&1; then
+    useradd --system --user-group --home-dir /var/lib/notifyrelay-agent --shell /usr/sbin/nologin notifyrelay-agent
+  fi
+  install -m 0644 "$work_dir/notifyrelay-agent.service" /etc/systemd/system/notifyrelay-agent.service
+  if [ ! -f "$CONFIG_DIR/agent.env" ]; then
+    install -m 0600 /dev/null "$CONFIG_DIR/agent.env"
+    printf '%s\n' 'AGENT_MASTER=unix:///run/notifyrelay/agent.sock' 'AGENT_JOIN_CODE=' > "$CONFIG_DIR/agent.env"
+  fi
+  if [ -f /var/lib/notifyrelay-agent/agent.identity ]; then
+    printf '%s\n' "Agent V2 will reuse the saved identity in /var/lib/notifyrelay-agent."
+  else
+    printf '%s\n' "For first use or a V1 upgrade, issue a new Agent V2 code in the console, configure $CONFIG_DIR/agent.env, then run systemctl enable --now notifyrelay-agent."
+  fi
+fi
 systemctl daemon-reload
 systemctl enable notifyrelay.service >/dev/null
 systemctl restart notifyrelay.service
+if [ -f "$work_dir/notifyrelay-agent.service" ]; then
+  systemctl try-restart notifyrelay-agent.service
+fi
 printf '%s\n' "NotifyRelay is installed and running on port 8080."
 printf '%s\n' "Check status with: systemctl status notifyrelay"

@@ -34,7 +34,25 @@ var (
 	ErrStaleLease = errors.New("stale delivery lease")
 )
 
+// Slot 在领取事务之前预留，避免节点离线时不断消耗任务尝试次数。
+type Slot interface {
+	ID() string
+	Release()
+	Send(context.Context, Channel, ClaimedDelivery) (providers.SendResult, int64, bool)
+	Commit(Completion)
+}
+type Dispatcher interface {
+	SyncChannels([]Channel)
+	Reserve(group string, limit int, channel string, wake func()) []Slot
+}
+type remoteStore interface {
+	cycleStore
+	ExpirePending(context.Context, string, time.Time) (time.Time, error)
+}
+
 type Channel struct {
+	ConfigVersion                int64
+	AgentGroup                   string
 	ID, ProviderType, ConfigJSON string
 	Enabled                      bool
 	RatePerSecond                float64
@@ -46,6 +64,9 @@ type Channel struct {
 }
 
 type ClaimRequest struct {
+	ConfigVersion    int64
+	AgentGroup       string
+	AgentIDs         []string
 	ChannelID, Owner string
 	Limit            int
 	Now, LeaseUntil  time.Time
@@ -61,6 +82,8 @@ type groupedCycleStore interface {
 }
 
 type ClaimedDelivery struct {
+	slot                                                                                 Slot
+	durationMS                                                                           int64
 	ID, MessageID, ChannelID, Kind, ProviderType, PayloadJSON, LeaseToken, RetryPolicyID string
 	AttemptNo, MaxAttempts                                                               int
 	LeaseUntil, StartedAt                                                                time.Time
@@ -68,6 +91,7 @@ type ClaimedDelivery struct {
 }
 
 type Completion struct {
+	ProviderDurationMS                                                        *int64
 	DeliveryID, ChannelID, Kind, LeaseToken, Outcome, ErrorCode, ErrorMessage string
 	ProviderMessageID, ResponseExcerpt                                        string
 	HTTPStatus                                                                int
@@ -79,19 +103,21 @@ type Completion struct {
 }
 
 type Attempt struct {
-	ID                string     `json:"id"`
-	AttemptNo         int        `json:"attempt_no"`
-	StartedAt         time.Time  `json:"started_at"`
-	FinishedAt        *time.Time `json:"finished_at,omitempty"`
-	DurationMS        *int64     `json:"duration_ms,omitempty"`
-	Outcome           string     `json:"outcome"`
-	Retryable         *bool      `json:"retryable,omitempty"`
-	RetryAfterMS      *int64     `json:"retry_after_ms,omitempty"`
-	HTTPStatus        *int       `json:"http_status,omitempty"`
-	ProviderCode      string     `json:"provider_code,omitempty"`
-	ProviderMessageID string     `json:"provider_message_id,omitempty"`
-	ErrorMessage      string     `json:"error_message,omitempty"`
-	ResponseExcerpt   string     `json:"response_excerpt,omitempty"`
+	AgentID            string     `json:"agent_id,omitempty"`
+	ProviderDurationMS *int64     `json:"provider_duration_ms,omitempty"`
+	ID                 string     `json:"id"`
+	AttemptNo          int        `json:"attempt_no"`
+	StartedAt          time.Time  `json:"started_at"`
+	FinishedAt         *time.Time `json:"finished_at,omitempty"`
+	DurationMS         *int64     `json:"duration_ms,omitempty"`
+	Outcome            string     `json:"outcome"`
+	Retryable          *bool      `json:"retryable,omitempty"`
+	RetryAfterMS       *int64     `json:"retry_after_ms,omitempty"`
+	HTTPStatus         *int       `json:"http_status,omitempty"`
+	ProviderCode       string     `json:"provider_code,omitempty"`
+	ProviderMessageID  string     `json:"provider_message_id,omitempty"`
+	ErrorMessage       string     `json:"error_message,omitempty"`
+	ResponseExcerpt    string     `json:"response_excerpt,omitempty"`
 }
 
 type Delivery struct {
@@ -160,6 +186,8 @@ type batchCompleter interface {
 type Jitter func(time.Duration) time.Duration
 
 type Manager struct {
+	reloadMu     sync.Mutex
+	dispatcher   Dispatcher
 	store        Store
 	providers    *providers.Registry
 	secrets      *secrets.Manager
@@ -220,11 +248,16 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1)}
 }
 
+func (m *Manager) SetDispatcher(d Dispatcher)                { m.dispatcher = d }
+func (m *Manager) AgentsChanged()                            { m.wakeAll() }
 func (m *Manager) SetOnBatch(callback func(time.Time))       { m.onBatch = callback }
 func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = callback }
 func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
 
 func (m *Manager) Start(ctx context.Context) error {
+	if _, ok := m.store.(remoteStore); m.dispatcher != nil && !ok {
+		return errors.New("agent dispatch requires remote queue storage")
+	}
 	m.mu.Lock()
 	if m.running.Load() {
 		m.mu.Unlock()
@@ -256,6 +289,8 @@ func (m *Manager) Start(ctx context.Context) error {
 func (m *Manager) Ready() bool { return m.running.Load() }
 
 func (m *Manager) Reload(ctx context.Context) error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
 	channels, err := m.store.ListChannels(ctx)
 	if err != nil {
 		return err
@@ -269,6 +304,9 @@ func (m *Manager) Reload(ctx context.Context) error {
 		old.cancel()
 	}
 	m.schedulers.Wait()
+	if m.dispatcher != nil {
+		m.dispatcher.SyncChannels(channels)
+	}
 	m.runtimes = make(map[string]*runtime, len(channels))
 	for _, channel := range channels {
 		rctx, cancel := context.WithCancel(m.ctx)
@@ -431,6 +469,27 @@ func (r *runtime) run(ctx context.Context) {
 			}
 		}
 		immediate = false
+		// 被节点上线事件唤醒的通道可能根本没有任务，先检查到期时间，避免空队列占用其他通道的节点名额。
+		if r.remote() {
+			now := r.manager.clock.Now()
+			next, ok, err := r.manager.store.NextWake(ctx, r.channel.ID, now)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				r.manager.logger.Error("remote schedule failed", "error", err)
+				timer, timerC = resetTimer(timer, backoff)
+				backoff = min(5*time.Second, backoff*2)
+				continue
+			}
+			if !ok {
+				continue
+			}
+			if next.After(now) {
+				timer, timerC = resetTimer(timer, next.Sub(now))
+				continue
+			}
+		}
 		r.mu.Lock()
 		capacity := r.channel.MaxConcurrency - r.inflight
 		now := r.manager.clock.Now()
@@ -448,7 +507,27 @@ func (r *runtime) run(ctx context.Context) {
 		req := ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(lease)}
 		var items []ClaimedDelivery
 		var err error
-		if grouped, ok := r.manager.store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
+		if r.remote() {
+			slots := r.reserve(&req, r.notify)
+			store := r.manager.store.(remoteStore)
+			if len(slots) == 0 {
+				r.mu.Lock()
+				r.limiter.refund(allowed)
+				r.mu.Unlock()
+				// 无执行名额时只为过期清理设定时器。连接变化或空位释放会主动唤醒等待通道。
+				expiry, expireErr := store.ExpirePending(ctx, r.channel.ID, now)
+				if expireErr != nil {
+					r.manager.logger.Error("pending expiry failed", "error", expireErr)
+					timer, timerC = resetTimer(timer, backoff)
+					backoff = min(5*time.Second, backoff*2)
+				} else if !expiry.IsZero() {
+					timer, timerC = resetTimer(timer, max(0, expiry.Sub(now)))
+				}
+
+				continue
+			}
+			items, err = claimReserved(ctx, store, nil, req, slots)
+		} else if grouped, ok := r.manager.store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
 			items, err = grouped.GroupedCycle(ctx, nil, req)
 		} else {
 			items, err = r.manager.store.ClaimDue(ctx, req.ChannelID, req.Owner, req.Limit, req.Now, req.LeaseUntil)
@@ -555,11 +634,31 @@ func (r *runtime) observeStage(stage string, started time.Time) {
 	}
 }
 
+func (r *runtime) remote() bool {
+	return r.manager.dispatcher != nil && r.channel.ProviderType != "notifyrelay"
+}
+
 func (r *runtime) work(item ClaimedDelivery) {
 	defer r.manager.workers.Done()
 	faultinject.Point("send")
 	started := time.Now()
-	result := r.send(item)
+	var result providers.SendResult
+	if item.slot == nil {
+		result = r.send(item)
+	} else {
+		known := true
+		result, item.durationMS, known = item.slot.Send(r.manager.workCtx, r.channel, item)
+		item.slot.Release()
+		if !known {
+			// 已下发但回执丢失时保留 processing，只能由原租约超时恢复，不能立即重复发送。
+			r.mu.Lock()
+			r.inflight--
+			r.mu.Unlock()
+			r.notify()
+			r.manager.signalLeaseChange()
+			return
+		}
+	}
 	r.observeStage("send", started)
 	r.mu.Lock()
 	if r.pending == nil {
@@ -615,7 +714,7 @@ func (r *runtime) work(item ClaimedDelivery) {
 func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if store, ok := r.manager.store.(batchCompleter); ok && (len(batch) > 1 || r.channel.MaxConcurrency > 1) {
+	if store, ok := r.manager.store.(batchCompleter); ok && (r.remote() || len(batch) > 1 || r.channel.MaxConcurrency > 1) {
 		candidate := r.health
 		items := make([]Completion, len(batch))
 		for i, out := range batch {
@@ -663,6 +762,33 @@ func (r *runtime) batchCompleted(at time.Time) {
 	}
 }
 
+// 普通领取和写回补领共用同一组节点容量。按预留顺序写入尝试记录并绑定执行器。
+func (r *runtime) reserve(req *ClaimRequest, wake func()) []Slot {
+	req.AgentGroup, req.ConfigVersion = r.channel.AgentGroup, r.channel.ConfigVersion
+	slots := r.manager.dispatcher.Reserve(req.AgentGroup, req.Limit, req.ChannelID, wake)
+	req.Limit = len(slots)
+	req.AgentIDs = make([]string, len(slots))
+	for i, slot := range slots {
+		req.AgentIDs[i] = slot.ID()
+	}
+	return slots
+}
+
+func claimReserved(ctx context.Context, store cycleStore, batch []Completion, req ClaimRequest, slots []Slot) ([]ClaimedDelivery, error) {
+	items, err := store.CompleteAndClaim(ctx, batch, req)
+	if err != nil {
+		items = nil
+	}
+	for i, slot := range slots {
+		if i < len(items) {
+			items[i].slot = slot
+		} else {
+			slot.Release()
+		}
+	}
+	return items, err
+}
+
 func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch []Completion) ([]ClaimedDelivery, error) {
 	// 只复用本批仍在 inflight 中的名额。调度器只能领取剩余空位，
 	// 即使部分请求先完成，两条路径预留的并发名额也不会重叠。
@@ -680,14 +806,33 @@ func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch [
 	// 热更新或停机时取消补领，已发送的结果仍由独立的写回上下文提交。
 	cycleCtx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 	defer cancel()
-	commit := cycle.CompleteAndClaim
-	if grouped, ok := store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
-		commit = grouped.GroupedCycle
+	req := ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(r.leaseDuration())}
+	var next []ClaimedDelivery
+	var err error
+	if r.remote() {
+		// 无容量时只写回。释放本批通道名额后由调度器负责登记等待，避免空队列长期占用等待表。
+		slots := r.reserve(&req, nil)
+		if len(slots) > 0 {
+			next, err = claimReserved(cycleCtx, cycle, batch, req, slots)
+		}
+	} else if grouped, ok := store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
+		next, err = grouped.GroupedCycle(cycleCtx, batch, req)
+	} else {
+		next, err = cycle.CompleteAndClaim(cycleCtx, batch, req)
 	}
-	next, err := commit(cycleCtx, batch, ClaimRequest{ChannelID: r.channel.ID, Owner: r.manager.owner, Limit: allowed, Now: now, LeaseUntil: now.Add(r.leaseDuration())})
+	if err != nil {
+		next = nil
+	}
 	r.mu.Lock()
 	r.limiter.refund(allowed - len(next))
 	r.mu.Unlock()
+	if req.Limit == 0 {
+		return nil, store.CompleteBatch(ctx, batch)
+	}
+	if err == nil && r.manager.metrics != nil {
+		r.manager.metrics.CombinedCycles.Inc()
+		r.manager.metrics.RefillClaims.Add(float64(len(next)))
+	}
 	if err != nil && !errors.Is(err, ErrStaleLease) {
 		if r.ctx.Err() == nil {
 			r.manager.logger.Warn("claim during completion failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
@@ -701,6 +846,9 @@ func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion
 	item, result, now := out.item, out.result, out.finished
 	retryable := r.retryable(result, item.RetryPolicy)
 	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
+	if item.slot != nil {
+		completion.ProviderDurationMS = &item.durationMS
+	}
 	if result.Err != nil {
 		completion.ErrorMessage = result.Err.Error()
 	}
@@ -761,6 +909,9 @@ func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion
 
 func (r *runtime) completed(out sendOutcome, completion Completion) {
 	item, result, now := out.item, out.result, out.finished
+	if item.slot != nil {
+		item.slot.Commit(completion)
+	}
 	faultinject.Point("complete")
 	if r.manager.metrics != nil {
 		r.manager.metrics.Deliveries.WithLabelValues(r.channel.ProviderType, completion.Outcome).Inc()
@@ -809,13 +960,9 @@ func (r *runtime) loadConfig(ctx context.Context, provider providers.Provider, v
 	if r.configVersion == version && r.config != nil {
 		return r.config, providers.SendResult{}
 	}
-	var err error
-	values := map[string]string{}
-	if r.channel.CipherVersion != 0 {
-		values, err = r.manager.secrets.Decrypt(secrets.Ciphertext{Version: r.channel.CipherVersion, Nonce: r.channel.Nonce, Ciphertext: r.channel.Ciphertext}, secrets.ChannelAAD(r.channel.ID, r.channel.ProviderType))
-		if err != nil {
-			return nil, providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: errors.New("channel secret could not be decrypted")}
-		}
+	values, err := r.decodeSecrets()
+	if err != nil {
+		return nil, providers.SendResult{ProviderCode: "SECRET_DECRYPT_FAILED", Err: errors.New("channel secret could not be decrypted")}
 	}
 	config, err := provider.DecodeConfig([]byte(r.channel.ConfigJSON), values)
 	if err != nil {
@@ -1007,4 +1154,11 @@ func (s *Service) Batch(ctx context.Context, ids []string, replay bool, actor Ac
 		s.onChange(channelIDs...)
 	}
 	return created, err
+}
+
+func (r *runtime) decodeSecrets() (map[string]string, error) {
+	if r.channel.CipherVersion == 0 {
+		return map[string]string{}, nil
+	}
+	return r.manager.secrets.Decrypt(secrets.Ciphertext{Version: r.channel.CipherVersion, Nonce: r.channel.Nonce, Ciphertext: r.channel.Ciphertext}, secrets.ChannelAAD(r.channel.ID, r.channel.ProviderType))
 }

@@ -170,6 +170,9 @@ func (h *Handler) settingsView(item management.Settings) settingsView {
 	if h.push != nil {
 		view.PushBind, view.PushWSBind = h.push.Bind(), h.push.WSBind()
 		view.PushTCPListening, view.PushWSListening = h.push.Listening()
+		if h.agents != nil {
+			view.PushTCPListening, view.PushWSListening = h.agents.Listening()
+		}
 		view.PushListening = view.PushTCPListening || view.PushWSListening
 		view.PushSPKI, view.PushCertUntil = h.push.TLSIdentity()
 	}
@@ -192,15 +195,15 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := settingsView{Settings: management.Settings{
-		PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
+		AgentWSSInnerTLS: current.AgentWSSInnerTLS, PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
 		PushTransportMode: current.PushTransportMode, PushWSSURL: current.PushWSSURL,
 		PushWSSInnerTLS: current.PushWSSInnerTLS, PushWSSMaxHeartbeat: current.PushWSSMaxHeartbeat,
 	}}
 	if !decode(w, r, &item) {
 		return
 	}
-	if current.PushWSSInnerTLS && !item.PushWSSInnerTLS && !item.ConfirmWSSProxyAccess {
-		apiError(w, r, http.StatusUnprocessableEntity, "WSS_CONFIRM_REQUIRED", "关闭内层 TLS 后代理可读取和篡改消息，请明确确认")
+	if (current.PushWSSInnerTLS && !item.PushWSSInnerTLS || current.AgentWSSInnerTLS && !item.AgentWSSInnerTLS) && !item.ConfirmWSSProxyAccess {
+		apiError(w, r, http.StatusUnprocessableEntity, "WSS_CONFIRM_REQUIRED", "关闭内层 TLS 后代理可读取和篡改消息或通道凭据，请明确确认")
 		return
 	}
 	session := currentSession(r)

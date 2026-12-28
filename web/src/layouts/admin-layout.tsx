@@ -20,6 +20,7 @@ import {
   Route,
   Send,
   Smartphone,
+  Server,
   Settings,
   ShieldCheck,
   Sun,
@@ -70,6 +71,13 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: "编排",
     items: [
+      {
+        to: "/agents",
+        label: "节点管理",
+        icon: Server,
+        darkAccent: "dark:text-emerald-400",
+        darkBar: "dark:bg-emerald-400",
+      },
       {
         to: "/channels",
         label: "通知通道",

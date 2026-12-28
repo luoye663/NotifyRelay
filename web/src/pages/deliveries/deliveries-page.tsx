@@ -658,6 +658,24 @@ export function DeliveriesPage({
                               HTTP {a.http_status ?? "-"}
                             </Badge>
                           </div>
+                          {a.agent_id && (
+                            <p className="text-caption text-muted-foreground wrap-anywhere">
+                              节点 {a.agent_id}{" "}
+                              {a.provider_duration_ms != null &&
+                                a.duration_ms != null && (
+                                  <>
+                                    {" "}
+                                    · 平台 {a.provider_duration_ms} ms ·
+                                    调度与通信{" "}
+                                    {Math.max(
+                                      0,
+                                      a.duration_ms - a.provider_duration_ms,
+                                    )}{" "}
+                                    ms
+                                  </>
+                                )}
+                            </p>
+                          )}
                           {(a.provider_code || a.error_message) && (
                             <p className="text-caption text-muted-foreground">
                               {a.provider_code && (

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/luoye663/NotifyRelay/internal/agent"
 	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/buildinfo"
 	"github.com/luoye663/NotifyRelay/internal/channels"
@@ -37,6 +38,7 @@ type Config struct {
 	SetupToken   string
 }
 type Handler struct {
+	agents       *agent.Hub
 	push         *push.Service
 	auth         *auth.Service
 	channels     *channels.Service
@@ -60,6 +62,7 @@ type turnstileVerifier interface {
 	Verify(context.Context, string, string, string, string, string) (bool, error)
 }
 type Dependencies struct {
+	Agents      *agent.Hub
 	Push        *push.Service
 	Routes      *routing.Service
 	Queue       *queue.Service
@@ -75,6 +78,7 @@ type sessionKey struct{}
 func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) *Handler {
 	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config, turnstile: turnstile.New(), sseBySession: map[string]int{}, sseHeartbeat: 20 * time.Second}
 	if len(dependencies) > 0 {
+		handler.agents = dependencies[0].Agents
 		handler.push = dependencies[0].Push
 		handler.routes = dependencies[0].Routes
 		handler.queue = dependencies[0].Queue
@@ -102,6 +106,10 @@ func (h *Handler) Routes() http.Handler {
 	r.Get("/auth/login-config", h.loginConfig)
 	r.Group(func(r chi.Router) {
 		r.Use(h.requireSession)
+		if h.agents != nil {
+			r.Get("/agents", h.listAgents)
+			r.Get("/agents/performance", h.agentPerformance)
+		}
 		r.Get("/auth/me", h.me)
 		r.Get("/auth/sessions", h.sessions)
 		r.Get("/provider-types", h.providerTypes)
@@ -146,6 +154,9 @@ func (h *Handler) Routes() http.Handler {
 		}
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
+			if h.agents != nil {
+				r.Post("/agents", h.changeAgent)
+			}
 			r.Post("/auth/logout", h.logout)
 			r.Post("/auth/password", h.password)
 			r.Post("/auth/re-auth", h.reauth)

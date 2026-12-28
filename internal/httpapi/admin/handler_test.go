@@ -785,8 +785,18 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 		return resp.Data
 	}
 	value := settings(nil, 200)
-	if value["push_wss_inner_tls"] != true || value["push_transport_mode"] != "tcp" || value["push_wss_max_heartbeat"] != float64(60) {
+	if value["agent_wss_inner_tls"] != true || value["push_wss_inner_tls"] != true || value["push_transport_mode"] != "tcp" || value["push_wss_max_heartbeat"] != float64(60) {
 		t.Fatal("unsafe push defaults")
+	}
+	value["agent_wss_inner_tls"] = false
+	settings(value, 422)
+	if settings(nil, 200)["agent_wss_inner_tls"] != true {
+		t.Fatal("unconfirmed agent downgrade persisted")
+	}
+	value["confirm_wss_proxy_access"] = true
+	value = settings(value, 200)
+	if value["agent_wss_inner_tls"] != false || value["push_wss_inner_tls"] != true {
+		t.Fatal("agent policy must be independent of device policy")
 	}
 	value["push_enabled"], value["push_transport_mode"] = true, "wss"
 	settings(value, 422)
@@ -801,11 +811,11 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 	if _, ok := value["confirm_wss_proxy_access"]; ok {
 		t.Fatal("retained confirmation")
 	}
-	for _, key := range []string{"push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat"} {
+	for _, key := range []string{"agent_wss_inner_tls", "push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat"} {
 		delete(value, key)
 	}
 	saved := settings(value, 200)
-	if saved["push_transport_mode"] != "wss" || saved["push_wss_inner_tls"] != false || saved["push_wss_url"] != "wss://push.example.org/v2/push" {
+	if saved["agent_wss_inner_tls"] != false || saved["push_transport_mode"] != "wss" || saved["push_wss_inner_tls"] != false || saved["push_wss_url"] != "wss://push.example.org/v2/push" {
 		t.Fatal("older client overwrote transport policy")
 	}
 	saved["push_transport_mode"] = "auto"

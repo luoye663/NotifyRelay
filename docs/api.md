@@ -157,3 +157,52 @@ v1 在 JSON 和简化推送中保留路由键首尾空白，纯文本会去除�
 ### 查看令牌
 
 查看可恢复的令牌时，向 `POST /api/admin/v1/api-tokens/unlock` 提交管理员密码，再将短期授权放入 `X-Token-Vault-Grant` 请求头，调用 `POST /api/admin/v1/api-tokens/{id}/reveal`。授权绑定当前会话，默认有效 120 秒，可通过 `POST /api/admin/v1/api-tokens/lock` 提前锁定。
+
+## Agent 和节点目录
+
+`GET /api/admin/v1/agents` 返回 `data.groups` 和 `data.nodes`。使用管理员会话及 CSRF 令牌调用 `POST /api/admin/v1/agents`。操作参数为 `action`，创建时省略顶层 `id`，更新时传入已有 ID 和完整配置。
+
+```json
+{
+  "action": "node",
+  "node": {
+    "name": "香港 01",
+    "group_id": "default",
+    "delivery": true,
+    "push": false,
+    "priority": 10,
+    "capacity": 16,
+    "proxy": ""
+  }
+}
+```
+
+`group` 保存节点组，`group.strategy` 可设为 `capacity`（默认）或 `latency`，更新时省略保留原策略。`node` 保存独立节点，`register` 重新签发接入码，`disconnect` 断开会话，`revoke` 吊销凭据，`delete` 和 `delete_group` 分别删除节点和空组。创建独立节点和重新发码时，响应中的 `data.code` 只返回一次，`data.expires_at` 为 Unix 毫秒。
+
+内嵌节点使用 `action: "embedded"`，首次保存和后续更新都提交完整的 `node`。服务器分配固定 ID，`enabled` 默认为 `false`。停用时将同一份配置的 `enabled` 改为 `false`。无需注册，发码、吊销、断开或删除仅适用于独立节点。
+
+```json
+{
+  "action": "embedded",
+  "node": {
+    "name": "本地",
+    "enabled": true,
+    "group_id": "default",
+    "delivery": true,
+    "priority": 10,
+    "capacity": 32
+  }
+}
+```
+
+列表中的 `node_type` 为 `standalone` 或 `embedded`。独立节点的 `batching` 表示 V3 批量通信可用，`batch_frames` 和 `average_batch_size` 分别是当前会话双向批量帧数和平均每批条数，单条消息帧不计入。
+
+`GET /api/admin/v1/agents/performance?channel_id=<外部通道 ID>` 按需返回当前组的 `strategy`、首选节点 `selected` 和 `reason`。调度依据包括 `capacity`、`latency`、`cold`（样本不足）、`close`（耗时接近）、`only`（唯一空闲节点）、`busy` 和 `offline`。每个节点返回 `samples`、`provider_ms`、`rtt_ms`、`estimated_ms`，不可用的时间值为 `null`。无空闲节点时省略 `selected`。不存在或原生推送通道返回 422。
+
+更新通道期间若其他请求已提交新版配置，接口返回 `409 CHANNEL_VERSION_CONFLICT`。重新读取配置并核对需要修改的项后再提交。
+
+通道创建和编辑支持 `agent_groups` 字符串数组。创建时默认使用 `["default"]`，编辑时省略会保留原配置。外部投递指定一个组，原生通道可授权 1 至 64 个不同的组。投递尝试中的 `agent_id`、`provider_duration_ms` 和 `duration_ms` 分别表示执行节点、平台调用耗时及整次尝试耗时。
+
+系统设置中的 `agent_wss_inner_tls` 与 `push_wss_inner_tls` 分别控制主从与手机的 WSS 内层 TLS。节点同名字段传 `null` 继承，传布尔值覆盖。关闭时在设置请求或节点变更的顶层传 `confirm_wss_proxy_access: true`。节点状态中的 `effective_agent_wss_inner_tls`、`effective_push_wss_inner_tls` 为生效策略，`transport` 和 `tls_version` 为实际主从连接与内层 TLS 版本。`cached_channels` 为独立节点当前会话已确认或内嵌节点本地缓存的通道数。`data.master_fingerprint` 为主节点 Ed25519 签名公钥原始字节的 SHA-256 摘要，使用无填充 Base64URL 编码。
+
+设备通过 [HTTPS 目录](push-protocol.md#更新已绑定设备) 获取授权节点。Agent 通过 [WebSocket 会话](architecture.md#主从会话) 接收任务和回传结果。
