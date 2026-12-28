@@ -14,13 +14,14 @@ import {
   Minus,
   PanelLeft,
   Plus,
-  Send,
   Split,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
 import type { WorkspaceProps } from "./route-workspace";
-import { Library, componentType } from "./route-library";
+import { Library } from "./route-library";
+import { ChannelPicker, componentType } from "./channel-picker";
+import { useChannelIndex } from "./use-channel-index";
+import type { ListHandle } from "./virtual-list";
 import { Inspector } from "./route-inspector";
 import { graph, type Card, type Delivery } from "./route-graph";
 import {
@@ -46,10 +47,11 @@ const nodeTypes = { card: React.memo(CardNode) };
 const edgeTypes = { delivery: React.memo(DeliveryEdge) };
 
 function Board(props: WorkspaceProps) {
-  const { workspace: w, channels, templates } = props;
+  const { workspace: w, channelsById, templates } = props;
   const flow = useReactFlow<Card, Delivery>();
   const reconnecting = React.useRef<string | undefined>(undefined);
   const container = React.useRef<HTMLDivElement>(null);
+  const orderList = React.useRef<ListHandle>(null);
   const [library, setLibrary] = React.useState(
     () => !window.matchMedia("(max-width: 767px)").matches,
   );
@@ -147,12 +149,16 @@ function Board(props: WorkspaceProps) {
     },
     [flow],
   );
-  const lastWidth = React.useRef(0);
+  const lastSize = React.useRef({ width: 0, height: 0 });
   React.useEffect(() => {
     const el = container.current!;
 
     const observer = new ResizeObserver(() => {
-      if (lastWidth.current && lastWidth.current !== el.clientWidth) {
+      const { width, height } = lastSize.current;
+      if (height && height !== el.clientHeight) {
+        // 属性面板移到下方时，重新居中长图的选中节点，避免被面板覆盖。
+        fit(positions, w.focus, true);
+      } else if (width && width !== el.clientWidth) {
         // 变更侧栏宽度时保留拖放点和长图的纵向视野。
         const current = flow.getViewport();
         const visible = Object.entries(positions).every(([id, p]) => {
@@ -163,10 +169,9 @@ function Board(props: WorkspaceProps) {
               el.clientWidth - 10
           );
         });
-        if (!visible || el.clientWidth > lastWidth.current)
-          fit(positions, w.focus, true);
+        if (!visible || el.clientWidth > width) fit(positions, w.focus, true);
       }
-      lastWidth.current = el.clientWidth;
+      lastSize.current = { width: el.clientWidth, height: el.clientHeight };
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -193,7 +198,8 @@ function Board(props: WorkspaceProps) {
       setSelection(new Set([id]));
       return;
     }
-    if (!channels.some((c) => c.id === kind && !c.archived_at)) return;
+    const channel = channelsById.get(kind);
+    if (!channel || channel.archived_at) return;
     insert(addChannel(w.draft, kind, point), !point);
   }
   function arrange() {
@@ -207,28 +213,29 @@ function Board(props: WorkspaceProps) {
       w.change(w.items, next);
     fit(next);
   }
-  const available = channels.filter((c) => !c.archived_at);
+  const index = useChannelIndex(channelsById);
   return (
-    <div className="@container/board h-full">
-      <div
-        className="flex h-full flex-col @min-[46rem]/board:flex-row"
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            setMenu(undefined);
-            w.select(undefined);
-          }
-        }}
-      >
-        <div className="flex min-h-0 min-w-0 flex-1">
-          {library && (
-            <Library
-              workspace={w}
-              channels={channels}
-              add={add}
-              onRefresh={props.onRefresh}
-              locate={locate}
-            />
-          )}
+    <div
+      className="@container/board flex h-full"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          setMenu(undefined);
+          w.select(undefined);
+        }
+      }}
+    >
+      <Library
+        orderList={orderList}
+        open={library}
+        close={() => setLibrary(false)}
+        workspace={w}
+        index={index}
+        add={add}
+        onRefresh={props.onRefresh}
+        locate={locate}
+      />
+      <div className="@container/editor min-w-0 flex-1">
+        <div className="flex h-full flex-col @min-[46rem]/editor:flex-row">
           <div
             ref={container}
             className="relative min-w-0 flex-1 @container/flow"
@@ -273,7 +280,11 @@ function Board(props: WorkspaceProps) {
               }}
               onNodeClick={(e, n) => {
                 setMenu(undefined);
-                if (!e.ctrlKey && !e.metaKey && !e.shiftKey) w.select(n.id);
+                if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+                // 列表可能已经滚走，重复点击同一个选中节点也要重新定位。
+                if (n.data.index !== undefined)
+                  orderList.current?.reveal(n.data.index);
+                w.select(n.id);
               }}
               onEdgeClick={(_, e) => {
                 setMenu(undefined);
@@ -289,18 +300,18 @@ function Board(props: WorkspaceProps) {
                 setMenu({
                   left: Math.max(
                     0,
-                    Math.min(e.clientX - box.left, box.width - 202),
+                    Math.min(e.clientX - box.left, box.width - 256),
                   ),
                   top: Math.max(
                     0,
-                    Math.min(e.clientY - box.top, box.height - 252),
+                    Math.min(e.clientY - box.top, box.height - 272),
                   ),
                   point,
                 });
               }}
               onConnect={({ source, target }) => {
                 const rule = w.items.find((r) => r.id === source);
-                const ch = channels.find((c) => c.id === w.instances[target]);
+                const ch = channelsById.get(w.instances[target]);
                 if (!rule || !ch || ch.archived_at) return;
                 const { next, edge } = connect(
                   w.draft,
@@ -412,7 +423,7 @@ function Board(props: WorkspaceProps) {
             {menu && (
               <div
                 role="menu"
-                className="absolute z-20 max-h-60 w-48 max-w-full overflow-y-auto rounded-lg border bg-card p-1 shadow-lg"
+                className="absolute z-20 flex h-68 max-h-full w-64 max-w-full flex-col gap-1 rounded-lg border bg-card p-1 text-label shadow-lg"
                 style={{ left: menu.left, top: menu.top }}
               >
                 <Button
@@ -424,37 +435,24 @@ function Board(props: WorkspaceProps) {
                   <Split />
                   新建规则
                 </Button>
-                <p className="mt-1 border-t px-2 py-1.5 text-caption text-muted-foreground">
-                  {available.length ? "添加通知通道" : "没有可添加的通道"}
-                </p>
-                {available.map((c) => (
-                  <Button
-                    key={c.id}
-                    variant="ghost"
-                    size="sm"
-                    className={cn(
-                      "w-full justify-start text-foreground",
-                      !c.enabled && "text-muted-foreground",
-                    )}
-                    onClick={() => add(c.id, menu.point)}
-                  >
-                    <Send />
-                    <span className="truncate">{c.name}</span>
-                  </Button>
-                ))}
+                <ChannelPicker
+                  index={index}
+                  add={(id) => add(id, menu.point)}
+                />
               </div>
             )}
           </div>
+          <Inspector
+            {...props}
+            locate={locate}
+            copy={(id) => insert(copyChannel(w.draft, id), true)}
+            split={(id) => {
+              const next = splitChannel(w.draft, id);
+              w.commit(next);
+              fit(next.positions, id);
+            }}
+          />
         </div>
-        <Inspector
-          {...props}
-          copy={(id) => insert(copyChannel(w.draft, id), true)}
-          split={(id) => {
-            const next = splitChannel(w.draft, id);
-            w.commit(next);
-            fit(next.positions, id);
-          }}
-        />
       </div>
     </div>
   );

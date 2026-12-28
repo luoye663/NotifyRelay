@@ -1,5 +1,5 @@
 import { Trash2 } from "lucide-react";
-import type { Channel } from "@/api/channels";
+import type { ChannelSummary } from "@/api/channels";
 import type { MessageTemplate } from "@/api/templates";
 import type { RouteTarget } from "@/api/routes";
 import { Button } from "@/components/ui/button";
@@ -96,19 +96,18 @@ export function ConditionInput({
 export function TargetFields({
   target,
   idx,
-  channels,
+  channelsById,
   templates,
   locked,
   updateTarget,
 }: {
   target: RouteTarget;
   idx: number;
-  channels: Channel[];
+  channelsById: Map<string, ChannelSummary>;
   templates: MessageTemplate[];
   locked?: boolean;
   updateTarget: (patch: Partial<RouteTarget>) => void;
 }) {
-  const channelsById = new Map(channels.map((c) => [c.id, c]));
   const templatesFor = (target: RouteTarget) => {
     const ch = channelsById.get(target.channel_id);
     return templates.filter(
@@ -145,7 +144,7 @@ export function TargetFields({
               }
             >
               <option value="">选择通道</option>
-              {channels.map((ch) => (
+              {Array.from(channelsById.values(), (ch) => (
                 <option key={ch.id} value={ch.id}>
                   {ch.name}
                   {ch.short_id ? ` · ${ch.short_id}` : ""}

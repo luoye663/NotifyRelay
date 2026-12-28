@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 import type { Route, RouteCondition, RouteTarget } from "@/api/routes";
-import type { Channel } from "@/api/channels";
+import type { ChannelSummary } from "@/api/channels";
 import { useConfirm } from "@/contexts/confirm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -115,18 +115,20 @@ function RuleFields({
 
 export function Inspector({
   workspace: w,
-  channels,
+  channelsById,
+  locate,
   templates,
   onRemove,
   copy,
   split,
 }: WorkspaceProps & {
+  locate: (id: string) => void;
   copy: (id: string) => void;
   split: (id: string) => void;
 }) {
   const confirm = useConfirm();
   const focused = w.focus ?? "";
-  const channel = channels.find((c) => c.id === w.instances[focused]);
+  const channel = channelsById.get(w.instances[focused]);
   const ruleIndex = w.items.findIndex(
     (r) => r.id === w.focus || r.targets?.some((t) => edgeID(t) === w.focus),
   );
@@ -135,7 +137,7 @@ export function Inspector({
   const target = rule?.targets?.[index];
   const destinationNode = target ? w.bindings[target.id!] : focused;
   const siblings = w.groups.get(target?.channel_id ?? channel?.id ?? "") ?? [];
-  const destination = channels.find((c) => c.id === target?.channel_id);
+  const destination = target && channelsById.get(target.channel_id);
   if (!rule && !channel) return null;
   const update = (patch: Partial<Route>) =>
     w.edit(ruleIndex, { ...rule, ...patch });
@@ -149,7 +151,7 @@ export function Inspector({
     ),
   );
   const shared = new Set(links.map(({ r }) => r.id)).size > 1;
-  async function remove(ch: Channel) {
+  async function remove(ch: ChannelSummary) {
     if (
       links.length &&
       !(await confirm({
@@ -167,7 +169,7 @@ export function Inspector({
     <aside
       key={w.focus}
       aria-label="属性面板"
-      className="min-h-0 shrink-0 space-y-4 overflow-y-auto border-t bg-card p-4 text-label @min-[46rem]/board:w-72 @min-[46rem]/board:border-t-0 @min-[46rem]/board:border-l @max-[46rem]/board:max-h-[45%]"
+      className="min-h-0 shrink-0 space-y-4 overflow-y-auto border-t bg-card p-4 text-label @min-[46rem]/editor:w-72 @min-[46rem]/editor:border-t-0 @min-[46rem]/editor:border-l @max-[46rem]/editor:max-h-[45%]"
     >
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold">
@@ -187,14 +189,14 @@ export function Inspector({
           <div className="flex items-center gap-2 rounded-md bg-muted p-2 text-xs font-medium">
             <button
               className="min-w-0 cursor-pointer truncate hover:underline"
-              onClick={() => w.select(rule.id)}
+              onClick={() => locate(rule.id!)}
             >
               {rule.name}
             </button>
             <ArrowRight className="size-3.5 shrink-0" />
             <button
               className="min-w-0 cursor-pointer truncate hover:underline"
-              onClick={() => w.select(destinationNode)}
+              onClick={() => locate(destinationNode)}
             >
               {destination?.name ?? "未知通道"}
             </button>
@@ -240,7 +242,7 @@ export function Inspector({
           <TargetFields
             target={target}
             idx={index}
-            channels={channels}
+            channelsById={channelsById}
             templates={templates}
             locked
             updateTarget={(patch: Partial<RouteTarget>) =>
@@ -281,6 +283,22 @@ export function Inspector({
                     ? "已启用"
                     : "已停用"}
               </p>
+              {siblings.length > 1 && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="locate-instance">定位节点</Label>
+                  <NativeSelect
+                    id="locate-instance"
+                    value={focused}
+                    onChange={(e) => locate(e.target.value)}
+                  >
+                    {siblings.map((id) => (
+                      <option key={id} value={id}>
+                        {w.nodeLabels.get(id)}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 {!channel.archived_at && (
                   <Button
@@ -338,8 +356,7 @@ export function Inspector({
                     ? r.name
                     : w.nodeTitle(
                         w.bindings[t.id!],
-                        channels.find((c) => c.id === t.channel_id)?.name ??
-                          "未知通道",
+                        channelsById.get(t.channel_id)?.name ?? "未知通道",
                       )}{" "}
                   · {deliveryLabel(t)}
                 </span>

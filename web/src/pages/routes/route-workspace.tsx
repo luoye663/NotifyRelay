@@ -1,7 +1,7 @@
 import * as React from "react";
 import { FlaskConical, Redo2, Save, Undo2, X } from "lucide-react";
 import type { Route, RouteTarget, RouteComparison } from "@/api/routes";
-import type { Channel } from "@/api/channels";
+import type { ChannelSummary } from "@/api/channels";
 import type { MessageTemplate } from "@/api/templates";
 import { ErrorAlert } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ const Canvas = React.lazy(() => import("./route-canvas"));
 
 export interface WorkspaceProps {
   workspace: RouteWorkspace;
-  channels: Channel[];
+  channelsById: Map<string, ChannelSummary>;
   templates: MessageTemplate[];
   onRefresh: () => Promise<void>;
   onRemove: (rule: Route) => void;
@@ -85,16 +85,16 @@ export function RouteWorkspaceHistory({
 export function RouteWorkspacePanel(
   props: WorkspaceProps & { onReload: () => void },
 ) {
-  const { workspace: w, channels, templates, onReload } = props;
+  const { workspace: w, channelsById, templates, onReload } = props;
   const show = w.focus === "trial";
   const problem = w.pending >= 0 ? w.pending : w.invalidIndex;
   const [input, setInput] = React.useState(sample);
   const names = React.useMemo(
     () => ({
-      channels: new Map(channels.map((c) => [c.id, c.name])),
+      channels: channelsById,
       templates: new Map(templates.map((t) => [t.id, t.name])),
     }),
-    [channels, templates],
+    [channelsById, templates],
   );
   return (
     <div className="space-y-4">
@@ -207,7 +207,10 @@ function Results({
 }: {
   result: RouteComparison;
   items: Route[];
-  names: { channels: Map<string, string>; templates: Map<string, string> };
+  names: {
+    channels: Map<string, ChannelSummary>;
+    templates: Map<string, string>;
+  };
 }) {
   const index = (targets: RouteTarget[]) =>
     new Map(targets.map((t) => [t.channel_id + "\u0000" + t.template_id, t]));
@@ -232,7 +235,7 @@ function Results({
           return (
             <React.Fragment key={k}>
               <span className="wrap-anywhere text-foreground">
-                {names.channels.get(t.channel_id) ?? "未知通道"} ·{" "}
+                {names.channels.get(t.channel_id)?.name ?? "未知通道"} ·{" "}
                 {names.templates.get(t.template_id) ?? "未知模板"}
               </span>
               <span>{before ? deliveryLabel(before) : "无"}</span>
@@ -276,7 +279,7 @@ function Results({
               ))}
               {step.targets?.map((t, j) => (
                 <p key={j}>
-                  {names.channels.get(r.targets?.[j]?.channel_id ?? "")} ·{" "}
+                  {names.channels.get(r.targets?.[j]?.channel_id ?? "")?.name} ·{" "}
                   {targetStatus(t.status, t.first_rule)}
                 </p>
               ))}

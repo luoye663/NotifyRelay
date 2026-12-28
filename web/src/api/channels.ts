@@ -38,6 +38,11 @@ export interface Channel {
   archived_at: string | null;
 }
 
+export type ChannelSummary = Pick<
+  Channel,
+  "id" | "short_id" | "name" | "provider_type" | "enabled" | "archived_at"
+>;
+
 export interface ChannelQueueSummary {
   pending_retry_count: number;
   processing_count: number;
@@ -53,6 +58,11 @@ export interface DisableResult {
 }
 
 export const channelAPI = {
+  listSummaries: (signal?: AbortSignal) =>
+    apiRequest<{ items: ChannelSummary[] }>(
+      "/channels?view=summary",
+      signal ? { signal } : undefined,
+    ).then((r) => r.items),
   list: (signal?: AbortSignal) =>
     apiRequest<{ items: Channel[] }>(
       "/channels",

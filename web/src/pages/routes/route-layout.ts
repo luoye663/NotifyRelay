@@ -1,5 +1,5 @@
 import type { CanvasPoint, Route, RouteSet, RouteTarget } from "@/api/routes";
-import type { Channel } from "@/api/channels";
+import type { ChannelSummary } from "@/api/channels";
 import type { MessageTemplate } from "@/api/templates";
 
 import { conditionFromAPI, conditionPayload, GROUPS } from "./route-conditions";
@@ -223,7 +223,7 @@ export function toSet(
 }
 
 export function newTarget(
-  channel: Channel,
+  channel: ChannelSummary,
   templates: MessageTemplate[],
 ): RouteTarget {
   // 与直发的模板选择顺序保持一致，Fake 内置文本只用于兜底。

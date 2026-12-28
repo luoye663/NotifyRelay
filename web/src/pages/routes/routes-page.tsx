@@ -32,7 +32,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { channelAPI, type Channel } from "@/api/channels";
+import { channelAPI, type ChannelSummary } from "@/api/channels";
 import {
   routeAPI,
   type Route,
@@ -280,7 +280,7 @@ export function RoutesPage() {
   const [base, setBase] = React.useState<RouteSet>(emptySet);
   const workspace = useRouteSet(graph ? base : emptySet, setBase);
   const items = graph ? workspace.items : base.items;
-  const [channels, setChannels] = React.useState<Channel[]>([]);
+  const [channels, setChannels] = React.useState<ChannelSummary[]>([]);
   const [templates, setTemplates] = React.useState<MessageTemplate[]>([]);
   const [editing, setEditing] = React.useState(false);
   const [mobilePane, setMobilePane] = React.useState<"rules" | "test">("rules");
@@ -316,7 +316,7 @@ export function RoutesPage() {
     try {
       const [routeRes, channelItems, templateItems] = await Promise.all([
         routeAPI.list(controller.signal),
-        channelAPI.list(controller.signal),
+        channelAPI.listSummaries(controller.signal),
         templateAPI.list(controller.signal),
       ]);
       if (controller.signal.aborted) return false;
@@ -340,7 +340,7 @@ export function RoutesPage() {
     // 从新标签页配置通道或模板后，只更新组件库，保留当前草稿与读取时的版本。
     try {
       const [freshChannels, freshTemplates] = await Promise.all([
-        channelAPI.list(),
+        channelAPI.listSummaries(),
         templateAPI.list(),
       ]);
       setChannels(freshChannels);
@@ -843,7 +843,7 @@ export function RoutesPage() {
               <TabsContent value="graph" inert={loading}>
                 <RouteWorkspacePanel
                   workspace={workspace}
-                  channels={channels}
+                  channelsById={channelsById}
                   templates={templates}
                   onRefresh={refreshLibrary}
                   onRemove={handleRemove}
@@ -1165,7 +1165,7 @@ export function RoutesPage() {
                           <TargetFields
                             target={target}
                             idx={idx}
-                            channels={channels}
+                            channelsById={channelsById}
                             templates={templates}
                             updateTarget={updateTarget}
                           />

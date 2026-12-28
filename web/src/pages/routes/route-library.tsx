@@ -1,259 +1,307 @@
 import * as React from "react";
 import {
   ChevronDown,
-  ChevronUp,
-  GripVertical,
+  Maximize2,
+  Minimize2,
   Plus,
   RefreshCw,
-  Search,
-  Send,
   Split,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { Channel } from "@/api/channels";
-import { moveRule, type RouteWorkspace } from "./use-route-set";
+import type { RouteWorkspace } from "./use-route-set";
+import { ChannelPicker, componentType } from "./channel-picker";
+import type { ChannelIndex } from "./use-channel-index";
+import type { ListHandle } from "./virtual-list";
+import { RuleOrder } from "./rule-order";
 
-export const componentType = "application/x-notifyrelay-component";
-const sortType = "application/x-notifyrelay-order";
+const storageKey = "notifyrelay.routes.library";
+const defaults = { width: 256, split: 50 };
+const clamp = (n: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.round(n)));
+
+function readSize() {
+  try {
+    const size = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+    return {
+      width: Number.isFinite(size?.width)
+        ? clamp(size.width, 224, 360)
+        : defaults.width,
+      split: Number.isFinite(size?.split)
+        ? clamp(size.split, 20, 80)
+        : defaults.split,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function Divider({
+  vertical,
+  value,
+  min,
+  max,
+  change,
+}: {
+  vertical?: boolean;
+  value: number;
+  min: number;
+  max: number;
+  change: (next: number) => void;
+}) {
+  const label = vertical ? "调整组件库宽度" : "调整分区高度";
+  const reset = vertical ? defaults.width : defaults.split;
+  return (
+    <div
+      role="separator"
+      aria-label={label}
+      aria-orientation={vertical ? "vertical" : "horizontal"}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      title={label + "，双击恢复默认"}
+      tabIndex={0}
+      className={cn(
+        "group z-10 flex touch-none items-center justify-center select-none focus-visible:outline-ring",
+        vertical
+          ? "absolute inset-y-0 -right-1 w-2 cursor-col-resize @max-[46rem]/board:hidden"
+          : "h-2 cursor-row-resize",
+      )}
+      onDoubleClick={() => change(reset)}
+      onKeyDown={(e) => {
+        const keys = vertical
+          ? ["ArrowLeft", "ArrowRight"]
+          : ["ArrowUp", "ArrowDown"];
+        if (!keys.includes(e.key)) return;
+        e.preventDefault();
+        change(
+          clamp(
+            value + (e.key === keys[0] ? -1 : 1) * (vertical ? 8 : 5),
+            min,
+            max,
+          ),
+        );
+      }}
+      onPointerDown={(e) => {
+        if (e.button === 0) e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const el = e.currentTarget;
+        if (!el.hasPointerCapture(e.pointerId)) return;
+        const box = el.parentElement!.getBoundingClientRect();
+        const next = vertical
+          ? e.clientX - box.left
+          : (100 * (e.clientY - box.top - 4)) / (box.height - 8);
+        change(clamp(next, min, max));
+      }}
+    >
+      <span
+        className={cn(
+          "bg-border group-hover:bg-indigo-400 group-active:bg-indigo-500",
+          vertical ? "h-full w-px" : "h-px w-full",
+        )}
+      />
+      {!vertical && (
+        <span className="absolute h-1 w-7 rounded-full bg-muted-foreground/30 group-hover:bg-indigo-400" />
+      )}
+    </div>
+  );
+}
+
+type Section = "通知通道" | "匹配顺序";
 
 export function Library({
+  orderList,
   workspace: w,
-  channels,
+  index,
   add,
   locate,
   onRefresh,
+  open,
+  close,
 }: {
+  orderList: React.RefObject<ListHandle | null>;
   workspace: RouteWorkspace;
-  channels: Channel[];
+  index: ChannelIndex;
   add: (kind: string) => void;
   locate: (id: string) => void;
   onRefresh: () => Promise<void>;
+  open: boolean;
+  close: () => void;
 }) {
-  function locateNext(ids: string[]) {
-    const i = ids.indexOf(w.focus ?? "");
-    locate(ids[(i + 1) % ids.length]);
-  }
   const [refreshing, setRefreshing] = React.useState(false);
-  const [search, setSearch] = React.useState("");
-  const term = search.trim().toLowerCase();
-  const list = channels.filter(
-    (c) =>
-      !c.archived_at &&
-      [c.name, c.provider_type, c.short_id]
-        .join(" ")
-        .toLowerCase()
-        .includes(term),
-  );
-  const rules = w.items
-    .map((r, i) => ({ r, i }))
-    .filter(({ r }) => r.name.toLowerCase().includes(term));
-  const drag = (e: React.DragEvent, kind: string) => {
-    e.dataTransfer.effectAllowed = "copy";
-    e.dataTransfer.setData(componentType, kind);
-  };
+  const [size, setSize] = React.useState(readSize);
+  const [collapsed, setCollapsed] = React.useState<Section>();
+  const [solo, setSolo] = React.useState<Section>();
+  const sidebar = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(size));
+      } catch {
+        // 禁用本地存储时仅保留本次设置。
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [size]);
+
+  function pick(action: (id: string) => void) {
+    return (id: string) => {
+      if (
+        sidebar.current &&
+        getComputedStyle(sidebar.current).position === "absolute"
+      )
+        close();
+      action(id);
+    };
+  }
+
+  function section(name: Section, count: number, content: React.ReactNode) {
+    const expanded = solo === name || collapsed !== name;
+    const label = solo === name ? "恢复分区" : "单独展开" + name;
+    return (
+      <section
+        hidden={!!solo && solo !== name}
+        className="flex min-h-0 flex-col"
+      >
+        <div className="flex h-9 shrink-0 items-center px-2">
+          <button
+            aria-expanded={expanded}
+            aria-label={name}
+            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 font-semibold"
+            onClick={() => {
+              setSolo(undefined);
+              setCollapsed(expanded ? name : undefined);
+            }}
+          >
+            <ChevronDown
+              className={cn(
+                "size-3.5 text-muted-foreground",
+                !expanded && "-rotate-90",
+              )}
+            />
+            {name}
+            <span className="text-caption font-normal text-muted-foreground tabular-nums">
+              {count}
+            </span>
+          </button>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={label}
+            title={label}
+            onClick={() => setSolo(solo ? undefined : name)}
+          >
+            {solo ? <Minimize2 /> : <Maximize2 />}
+          </Button>
+        </div>
+        <div hidden={!expanded} className="flex min-h-0 flex-1 flex-col">
+          {content}
+        </div>
+      </section>
+    );
+  }
+  const rows = solo
+    ? "1fr"
+    : collapsed === "通知通道"
+      ? "36px 1px 1fr"
+      : collapsed === "匹配顺序"
+        ? "1fr 1px 36px"
+        : `minmax(148px,${size.split}fr) 8px minmax(148px,${100 - size.split}fr)`;
+
   return (
     <aside
+      ref={sidebar}
       aria-label="组件库"
-      className="flex h-full w-52 shrink-0 flex-col border-r bg-card text-label @max-[36rem]/board:w-36"
+      hidden={!open}
+      className="relative flex h-full max-w-[max(224px,calc(100%-300px))] shrink-0 flex-col border-r bg-card text-label @max-[46rem]/board:absolute @max-[46rem]/board:inset-y-0 @max-[46rem]/board:left-0 @max-[46rem]/board:z-30 @max-[46rem]/board:max-w-full @max-[46rem]/board:shadow-xl"
+      style={{ width: size.width }}
     >
-      <div className="space-y-3 p-3">
-        <h3 className="flex items-center justify-between font-semibold">
-          组件库
-          <div className="flex items-center gap-1">
-            <span className="text-caption font-normal text-muted-foreground @max-[36rem]/board:hidden">
-              点击或拖入
-            </span>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              className="size-5"
-              aria-label="刷新组件库"
-              title="刷新通道和模板"
-              disabled={refreshing}
-              onClick={async () => {
-                setRefreshing(true);
-                try {
-                  await onRefresh();
-                } finally {
-                  setRefreshing(false);
-                }
-              }}
-            >
-              <RefreshCw className={cn(refreshing && "animate-spin")} />
-            </Button>
-          </div>
-        </h3>
-        <div className="relative">
-          <Search className="absolute top-2 left-2 size-4 text-muted-foreground" />
-          <Input
-            aria-label="搜索规则或通道"
-            className="h-8 pl-7 text-xs"
-            placeholder="搜索规则或通道"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter") return;
-              if (rules.length) locate(rules[0].r.id!);
-              else if (list.length) {
-                const existing = w.groups.get(list[0].id) ?? [];
-                if (existing.length) locateNext(existing);
+      <div className="space-y-2 px-3 pt-2 pb-1">
+        <div className="flex items-center gap-1">
+          <h3 className="mr-auto font-semibold">组件库</h3>
+          <span className="text-caption text-muted-foreground">点击或拖入</span>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="刷新组件库"
+            title="刷新通道和模板"
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                await onRefresh();
+              } finally {
+                setRefreshing(false);
               }
             }}
-          />
+          >
+            <RefreshCw className={cn(refreshing && "animate-spin")} />
+          </Button>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="@min-[46rem]/board:hidden"
+            aria-label="关闭组件库"
+            onClick={close}
+          >
+            <X />
+          </Button>
         </div>
         <Button
           variant="outline"
           size="sm"
           draggable
-          onDragStart={(e) => drag(e, "rule")}
-          className="h-10 w-full cursor-grab justify-start border-dashed border-indigo-300 text-indigo-700 active:cursor-grabbing dark:border-indigo-500/60 dark:text-indigo-300"
-          onClick={() => add("rule")}
+          onDragStart={(e) => {
+            e.dataTransfer.effectAllowed = "copy";
+            e.dataTransfer.setData(componentType, "rule");
+          }}
+          className="h-9 w-full cursor-grab justify-start border-dashed border-indigo-300 text-indigo-700 active:cursor-grabbing dark:border-indigo-500/60 dark:text-indigo-300"
+          onClick={() => pick(add)("rule")}
         >
           <Split />
           添加规则
           <Plus className="ml-auto" />
         </Button>
       </div>
-      <h4 className="px-3 pt-1 pb-2 font-medium text-muted-foreground">
-        通知通道 · {list.length}
-      </h4>
-      <div className="min-h-14 shrink overflow-y-auto px-2 pb-2 max-h-[36%]">
-        {list.map((ch) => {
-          const ids = w.groups.get(ch.id) ?? [];
-          return (
-            <div
-              key={ch.id}
-              className={cn(
-                "flex items-center rounded-md pr-1 hover:bg-accent",
-                ids.includes(w.focus ?? "") && "bg-accent",
-              )}
-            >
-              <button
-                className="flex min-w-0 flex-1 cursor-grab items-center gap-2 p-2 text-left active:cursor-grabbing"
-                title={ch.name + " · 点击或拖入新节点"}
-                aria-label={"添加通道 " + ch.name}
-                draggable
-                onDragStart={(e) => drag(e, ch.id)}
-                onClick={() => add(ch.id)}
-              >
-                <Send
-                  className={cn(
-                    "size-3.5 shrink-0",
-                    ch.enabled
-                      ? "text-teal-600 dark:text-teal-400"
-                      : "text-muted-foreground",
-                  )}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{ch.name}</span>
-                  <span className="block truncate text-caption text-muted-foreground">
-                    {ch.provider_type}
-                    {!ch.enabled ? " · 停用" : ""}
-                  </span>
-                </span>
-                <Plus className="size-3.5 shrink-0 text-muted-foreground" />
-              </button>
-              {!!ids.length && (
-                <button
-                  title={`画布上有 ${ids.length} 个节点，点击依次定位`}
-                  aria-label={"定位通道 " + ch.name}
-                  className="min-w-6 cursor-pointer rounded border bg-card px-1 py-0.5 text-caption font-medium text-muted-foreground tabular-nums hover:text-foreground"
-                  onClick={() => locateNext(ids)}
-                >
-                  {ids.length}
-                </button>
-              )}
-            </div>
-          );
-        })}
-        {!list.length && (
-          <p className="p-2 text-xs text-muted-foreground">
-            {term ? (
-              "无匹配通道"
-            ) : (
-              <>
-                请先在{" "}
-                <a
-                  className="underline"
-                  href="/channels"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  通知通道
-                </a>{" "}
-                中创建通道。
-              </>
-            )}
-          </p>
+      <div
+        className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)]"
+        style={{ gridTemplateRows: rows }}
+      >
+        {section(
+          "通知通道",
+          index.items.length,
+          <ChannelPicker
+            index={index}
+            add={pick(add)}
+            library={{ groups: w.groups, focus: w.focus, locate: pick(locate) }}
+          />,
+        )}
+        {!solo &&
+          (collapsed ? (
+            <div className="border-t" />
+          ) : (
+            <Divider
+              value={size.split}
+              min={20}
+              max={80}
+              change={(split) => setSize({ ...size, split })}
+            />
+          ))}
+        {section(
+          "匹配顺序",
+          w.items.length,
+          <RuleOrder list={orderList} workspace={w} locate={pick(locate)} />,
         )}
       </div>
-      <h4 className="flex items-center justify-between border-t px-3 pt-3 pb-2 font-semibold">
-        匹配顺序
-        <span className="text-caption font-normal text-muted-foreground @max-[36rem]/board:hidden">
-          拖动排序
-        </span>
-      </h4>
-      <div className="min-h-14 flex-1 overflow-y-auto px-1.5">
-        {rules.map(({ r, i }) => (
-          <div
-            key={r.id}
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.effectAllowed = "move";
-              e.dataTransfer.setData(sortType, String(i));
-            }}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes(sortType)) e.preventDefault();
-            }}
-            onDrop={(e) => {
-              if (!e.dataTransfer.types.includes(sortType)) return;
-              e.preventDefault();
-              w.change(
-                moveRule(w.items, Number(e.dataTransfer.getData(sortType)), i),
-              );
-            }}
-            className={cn(
-              "group flex cursor-grab items-center gap-1 rounded-md px-1 py-1 hover:bg-accent active:cursor-grabbing",
-              w.focus === r.id && "bg-accent",
-              !r.enabled && "text-muted-foreground",
-            )}
-          >
-            <GripVertical className="size-3.5 shrink-0 text-muted-foreground" />
-            <button
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-              onClick={() => locate(r.id!)}
-              title={r.name}
-            >
-              <span className="text-caption text-muted-foreground tabular-nums">
-                {String(i + 1).padStart(2, "0")}
-              </span>
-              <span className="truncate">{r.name || "未命名规则"}</span>
-            </button>
-            <div className="flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 @max-[36rem]/board:hidden">
-              {[-1, 1].map((step) => (
-                <Button
-                  key={step}
-                  size="icon-sm"
-                  variant="ghost"
-                  className="w-5"
-                  aria-label={(step === 1 ? "下移 " : "上移 ") + r.name}
-                  disabled={!w.items[i + step]}
-                  onClick={() => w.change(moveRule(w.items, i, i + step))}
-                >
-                  {step === 1 ? <ChevronDown /> : <ChevronUp />}
-                </Button>
-              ))}
-            </div>
-          </div>
-        ))}
-        {!rules.length && (
-          <p className="p-2 text-xs text-muted-foreground">
-            {term ? "无匹配规则" : "还没有规则"}
-          </p>
-        )}
-      </div>
+      <Divider
+        vertical
+        value={size.width}
+        min={224}
+        max={360}
+        change={(width) => setSize({ ...size, width })}
+      />
     </aside>
   );
 }

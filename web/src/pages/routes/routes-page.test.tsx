@@ -7,7 +7,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { APIError } from "@/api/client";
-import { channelAPI, type Channel } from "@/api/channels";
+import { channelAPI, type ChannelSummary } from "@/api/channels";
+import * as providers from "@/api/providers";
 import { routeAPI, type Route, type RouteTarget } from "@/api/routes";
 import { templateAPI, type MessageTemplate } from "@/api/templates";
 import { ConfirmProvider } from "@/contexts/confirm";
@@ -20,7 +21,7 @@ const channel = {
   provider_type: "fake",
   enabled: true,
   archived_at: null,
-} as Channel;
+} satisfies ChannelSummary;
 const channels = [
   channel,
   { ...channel, id: "channel-system-2", name: "值班群", short_id: "" },
@@ -54,7 +55,11 @@ const rule: Route = {
   targets: [target],
 };
 
-function mountRoutes(items: Route[], shared = false) {
+function mountRoutes(
+  items: Route[],
+  shared = false,
+  summaries: ChannelSummary[] = channels,
+) {
   vi.spyOn(routeAPI, "list").mockResolvedValue({
     items,
     revision: 1,
@@ -71,7 +76,10 @@ function mountRoutes(items: Route[], shared = false) {
       ),
     },
   });
-  vi.spyOn(channelAPI, "list").mockResolvedValue(channels);
+  vi.spyOn(channelAPI, "listSummaries").mockResolvedValue(summaries);
+  vi.spyOn(providers, "listProviderTypes").mockResolvedValue([
+    { type: "fake", display_name: "模拟平台" } as providers.ProviderDefinition,
+  ]);
   vi.spyOn(templateAPI, "list").mockResolvedValue(templates);
   return render(
     <ConfirmProvider>
@@ -95,6 +103,7 @@ function selectTab(name: string) {
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.removeItem(tabKey);
+  localStorage.removeItem("notifyrelay.routes.library");
 });
 
 it("按规则独立展开和收起目标，保留同一通道的不同模板与停用状态", async () => {
@@ -320,7 +329,10 @@ it("画布调序和编辑可撤销重做，保存并切换后列表展示发布�
   const reorder = vi.spyOn(routeAPI, "reorder");
   const update = vi.spyOn(routeAPI, "update");
   await openWorkspace();
-  fireEvent.click(screen.getByRole("button", { name: "下移 生产告警" }));
+  fireEvent.keyDown(screen.getByRole("button", { name: "更多操作 生产告警" }), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "下移" }));
   fireEvent.click(
     within(screen.getByLabelText("组件库")).getByTitle("归档通知"),
   );
@@ -617,6 +629,13 @@ it("按规则拆分可一步撤销，同一通道的各节点可依次定位并�
   expect(locate).toHaveTextContent("1");
   fireEvent.click(screen.getByRole("button", { name: "重做" }));
   fireEvent.click(locate);
+  const selected = screen.getByLabelText("定位节点") as HTMLSelectElement;
+  const secondNode = selected.value;
+  fireEvent.change(selected, { target: { value: "channel:shared" } });
+  expect(screen.queryByText("汇总模板")).toBeNull();
+  fireEvent.change(screen.getByLabelText("定位节点"), {
+    target: { value: secondNode },
+  });
   const panel = within(screen.getByLabelText("属性面板"));
   expect(panel.getAllByText("告警模板")).toHaveLength(1);
   fireEvent.click(panel.getByText("汇总模板"));
@@ -634,5 +653,127 @@ it("按规则拆分可一步撤销，同一通道的各节点可依次定位并�
   expect(first).toBe("shared");
   expect(second).not.toBe(first);
   expect(third).toBe(first);
+  await screen.findByRole("button", { name: "添加规则" });
+});
+
+it("千条通道按需渲染，名称、短 ID 和平台可搜索，组合筛选跟随节点增删", async () => {
+  const extras = Array.from({ length: 998 }, (_, i) => ({
+    ...channel,
+    id: "id-" + i,
+    name: "邮件通知 " + i,
+    short_id: "mail-" + i,
+    provider_type: "smtp",
+    enabled: i !== 997,
+  }));
+  mountRoutes([rule], false, [...channels, ...extras]);
+  const library = within(await screen.findByLabelText("组件库"));
+  const list = within(library.getByLabelText("通知通道列表"));
+  expect(list.getAllByRole("listitem").length).toBeLessThan(20);
+  const search = library.getByLabelText("搜索通知通道");
+  const query = (value: string) =>
+    fireEvent.change(search, { target: { value } });
+  query("旧通道");
+  expect(await library.findByText("无匹配通道")).toBeVisible();
+  query("MAIL-997");
+  expect(
+    await list.findByRole("button", { name: "添加通道 邮件通知 997" }),
+  ).toBeVisible();
+  query("模拟平台");
+  expect(await library.findByText("2/1000 个通道")).toBeVisible();
+  fireEvent.click(library.getByRole("button", { name: "筛选通道" }));
+  fireEvent.change(library.getByLabelText("平台类型"), {
+    target: { value: "fake" },
+  });
+  fireEvent.change(library.getByLabelText("通道状态"), {
+    target: { value: "enabled" },
+  });
+  fireEvent.change(library.getByLabelText("画布使用情况"), {
+    target: { value: "unused" },
+  });
+  fireEvent.click(library.getByRole("button", { name: /完成/ }));
+  expect(library.getByText("1/1000 个通道")).toBeVisible();
+  fireEvent.click(list.getByRole("button", { name: "添加通道 值班群" }));
+  expect(library.getByText("无匹配通道")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect(list.getByRole("button", { name: "添加通道 值班群" })).toBeVisible();
+  fireEvent.click(library.getByRole("button", { name: "单独展开匹配顺序" }));
+  expect(search).not.toBeVisible();
+  fireEvent.click(library.getByRole("button", { name: "恢复分区" }));
+  expect(search).toHaveValue("模拟平台");
+  fireEvent.click(library.getByRole("button", { name: "重置" }));
+  expect(
+    await list.findByRole("button", { name: "添加通道 运维群" }),
+  ).toBeVisible();
+});
+
+it("搜索规则保持相邻项与真实位次，支持中文输入法、循环定位和指定序号", async () => {
+  const items = Array.from({ length: 200 }, (_, i) => ({
+    ...rule,
+    id: "r" + i,
+    priority: (i + 1) * 10,
+    name: (i === 0 || i === 199 ? "巡检 " : "任务 ") + (i + 1),
+    targets: [],
+  }));
+  await openWorkspace(items);
+  const list = within(screen.getByLabelText("匹配顺序列表"));
+  const search = screen.getByLabelText("搜索规则");
+  fireEvent.change(search, { target: { value: "巡检" } });
+  expect(await screen.findByText("1/2 个匹配")).toBeVisible();
+  expect(list.getByTitle("任务 2")).toBeVisible();
+  expect(list.getAllByRole("listitem").length).toBeLessThan(20);
+  fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+  expect(screen.queryByLabelText("规则名称")).toBeNull();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(screen.getByLabelText("规则名称")).toHaveValue("巡检 1");
+  fireEvent.keyDown(search, { key: "Enter", shiftKey: true });
+  expect(screen.getByLabelText("规则名称")).toHaveValue("巡检 200");
+  expect(list.getByTitle("任务 199")).toBeVisible();
+  fireEvent.change(search, { target: { value: "#128" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(screen.getByLabelText("规则名称")).toHaveValue("任务 128");
+  expect(list.getByTitle("任务 128")).toHaveAttribute("aria-current", "true");
+  fireEvent.change(search, { target: { value: "#201" } });
+  expect(await screen.findByText("无匹配规则")).toBeVisible();
+  expect(list.getByTitle("任务 128")).toBeVisible();
+  expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+});
+
+it("指定目标序号校验边界，跨行移动只记一步并保留节点坐标和绑定", async () => {
+  const apply = vi
+    .spyOn(routeAPI, "apply")
+    .mockImplementation(async (data) => ({ ...data, version: "v2" }));
+  const third = { ...rule, id: "third", name: "紧急提醒", priority: 30 };
+  await openWorkspace([rule, secondRule, third], true);
+  fireEvent.keyDown(screen.getByRole("button", { name: "更多操作 生产告警" }), {
+    key: "Enter",
+  });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "移到指定序号" }),
+  );
+  const dialog = within(await screen.findByRole("dialog"));
+  const input = dialog.getByLabelText("目标序号");
+  const move = dialog.getByRole("button", { name: "移动" });
+  for (const value of ["0", "1", "1.5", "4", ""]) {
+    fireEvent.change(input, { target: { value } });
+    expect(move).toBeDisabled();
+  }
+  fireEvent.change(input, { target: { value: "3" } });
+  fireEvent.click(move);
+  expect(
+    await screen.findByRole("button", { name: "03 生产告警" }),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect(screen.getByRole("button", { name: "01 生产告警" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "撤销" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "重做" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并生效" }));
+  const draft = apply.mock.calls[0][0];
+  expect(draft.items.map((r) => r.id)).toEqual(["two", "third", "ops"]);
+  expect(draft.layout?.rules).toEqual([
+    { x: 5, y: 100 },
+    { x: 10, y: 200 },
+    { x: 0, y: 0 },
+  ]);
+  expect(draft.layout?.target_nodes).toEqual([["n2"], ["shared"], ["shared"]]);
   await screen.findByRole("button", { name: "添加规则" });
 });

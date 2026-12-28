@@ -40,10 +40,13 @@ export type Delivery = Edge<
   "delivery"
 >;
 
-export function graph({ workspace: w, channels, templates }: WorkspaceProps) {
+export function graph({
+  workspace: w,
+  channelsById: byId,
+  templates,
+}: WorkspaceProps) {
   const nodes: Card[] = [];
   const edges: Delivery[] = [];
-  const byId = new Map(channels.map((c) => [c.id, c]));
   const templateNames = new Map(templates.map((t) => [t.id, t.name]));
   const counts = new Map<string, number>();
   const selected = new Set<string>();
