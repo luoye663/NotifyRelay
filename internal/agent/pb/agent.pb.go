@@ -49,6 +49,8 @@ const (
 	Envelope_TASK_ACK_BATCH        Envelope_Kind = 22
 	Envelope_RESULT_BATCH          Envelope_Kind = 23
 	Envelope_RESULT_ACK_BATCH      Envelope_Kind = 24
+	Envelope_UPDATE_COMMAND        Envelope_Kind = 25
+	Envelope_UPDATE_STATUS         Envelope_Kind = 26
 )
 
 // Enum value maps for Envelope_Kind.
@@ -79,6 +81,8 @@ var (
 		22: "TASK_ACK_BATCH",
 		23: "RESULT_BATCH",
 		24: "RESULT_ACK_BATCH",
+		25: "UPDATE_COMMAND",
+		26: "UPDATE_STATUS",
 	}
 	Envelope_Kind_value = map[string]int32{
 		"UNKNOWN":               0,
@@ -106,6 +110,8 @@ var (
 		"TASK_ACK_BATCH":        22,
 		"RESULT_BATCH":          23,
 		"RESULT_ACK_BATCH":      24,
+		"UPDATE_COMMAND":        25,
+		"UPDATE_STATUS":         26,
 	}
 )
 
@@ -307,6 +313,7 @@ func (x *ChannelConfig) GetSecrets() map[string]string {
 
 type Envelope struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	SelfUpdate    bool                   `protobuf:"varint,18,opt,name=self_update,json=selfUpdate,proto3" json:"self_update,omitempty"` // 在 CONFIG_ACK 中声明，旧节点不接收更新控制帧
 	Kind          Envelope_Kind          `protobuf:"varint,1,opt,name=kind,proto3,enum=notifyrelay.agent.v3.Envelope_Kind" json:"kind,omitempty"`
 	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	Version       string                 `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
@@ -356,6 +363,13 @@ func (x *Envelope) ProtoReflect() protoreflect.Message {
 // Deprecated: Use Envelope.ProtoReflect.Descriptor instead.
 func (*Envelope) Descriptor() ([]byte, []int) {
 	return file_api_agent_v3_agent_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Envelope) GetSelfUpdate() bool {
+	if x != nil {
+		return x.SelfUpdate
+	}
+	return false
 }
 
 func (x *Envelope) GetKind() Envelope_Kind {
@@ -708,8 +722,10 @@ const file_api_agent_v3_agent_proto_rawDesc = "" +
 	"\asecrets\x18\x05 \x03(\v20.notifyrelay.agent.v3.ChannelConfig.SecretsEntryR\asecrets\x1a:\n" +
 	"\fSecretsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf4\a\n" +
-	"\bEnvelope\x127\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbc\b\n" +
+	"\bEnvelope\x12\x1f\n" +
+	"\vself_update\x18\x12 \x01(\bR\n" +
+	"selfUpdate\x127\n" +
 	"\x04kind\x18\x01 \x01(\x0e2#.notifyrelay.agent.v3.Envelope.KindR\x04kind\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12\x12\n" +
@@ -731,7 +747,7 @@ const file_api_agent_v3_agent_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x10 \x01(\x04R\n" +
 	"generation\x124\n" +
-	"\x05items\x18\x11 \x03(\v2\x1e.notifyrelay.agent.v3.EnvelopeR\x05items\"\x8f\x03\n" +
+	"\x05items\x18\x11 \x03(\v2\x1e.notifyrelay.agent.v3.EnvelopeR\x05items\"\xb6\x03\n" +
 	"\x04Kind\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\t\n" +
 	"\x05HELLO\x10\x01\x12\v\n" +
@@ -765,7 +781,9 @@ const file_api_agent_v3_agent_proto_rawDesc = "" +
 	"TASK_BATCH\x10\x15\x12\x12\n" +
 	"\x0eTASK_ACK_BATCH\x10\x16\x12\x10\n" +
 	"\fRESULT_BATCH\x10\x17\x12\x14\n" +
-	"\x10RESULT_ACK_BATCH\x10\x18\"\x86\x02\n" +
+	"\x10RESULT_ACK_BATCH\x10\x18\x12\x12\n" +
+	"\x0eUPDATE_COMMAND\x10\x19\x12\x11\n" +
+	"\rUPDATE_STATUS\x10\x1a\"\x86\x02\n" +
 	"\x04Task\x12\x1f\n" +
 	"\vdelivery_id\x18\x01 \x01(\tR\n" +
 	"deliveryId\x12\x1d\n" +

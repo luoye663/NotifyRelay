@@ -29,6 +29,7 @@ env:
   GO_VERSION: "1.27.5"
   NODE_VERSION: "24"
   PNPM_VERSION: "11.5.1"
+  UPDATE_PUBLIC_KEYS: ${{ vars.UPDATE_PUBLIC_KEYS }}
   IMAGE_NAME: ghcr.io/luoye663/notifyrelay
 
 jobs:
@@ -57,8 +58,12 @@ jobs:
             echo "Releases must be started from the main branch" >&2
             exit 1
           fi
+          [[ "$UPDATE_PUBLIC_KEYS" =~ ^[A-Za-z0-9+/]{43}=([,][A-Za-z0-9+/]{43}=)*$ ]] || {
+            echo "Set UPDATE_PUBLIC_KEYS to the trusted Ed25519 public key(s)" >&2
+            exit 1
+          }
           tag="$VERSION_INPUT"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "Invalid release tag: $tag (expected vX.Y.Z)" >&2
             exit 1
           fi
@@ -156,11 +161,12 @@ jobs:
 
   binary:
     needs: validate
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
-      attestations: write
-      id-token: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -194,15 +200,51 @@ jobs:
           make build-server SERVER_OUTPUT=release/package/notifyd
           release/package/notifyd version | grep -Fx 'SQLite driver: cgo'
           cp packaging/notifyrelay.service packaging/notifyrelay-agent.service release/package/
-          tar -C release/package -czf release/notifyrelay_linux_amd64.tar.gz notifyd notifyrelay.service notifyrelay-agent.service
-          cd release
-          sha256sum notifyrelay_linux_amd64.tar.gz > SHA256SUMS
+          tar -C release/package -czf "release/notifyrelay_linux_$(go env GOARCH).tar.gz" notifyd notifyrelay.service notifyrelay-agent.service
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.arch }}
+          path: release/notifyrelay_linux_${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  sign:
+    needs: [validate, binary]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.target_sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: release
+      - run: go build -o "$RUNNER_TEMP/notifyrelease" ./cmd/notifyrelease
+      - name: Sign and verify release manifest
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          COMMIT: ${{ needs.validate.outputs.target_sha }}
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: '"$RUNNER_TEMP/notifyrelease" release'
       - name: Attest release artifacts
         if: ${{ github.event.repository.visibility == 'public' }}
         uses: actions/attest@v4
         with:
           subject-path: |
             release/notifyrelay_linux_amd64.tar.gz
+            release/notifyrelay_linux_arm64.tar.gz
+            release/update.json
+            release/update.json.sig
             release/SHA256SUMS
       - name: Upload release assets
         uses: actions/upload-artifact@v4
@@ -211,6 +253,9 @@ jobs:
           if-no-files-found: error
           path: |
             release/notifyrelay_linux_amd64.tar.gz
+            release/notifyrelay_linux_arm64.tar.gz
+            release/update.json
+            release/update.json.sig
             release/SHA256SUMS
 
   build-image:
@@ -247,6 +292,7 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ needs.validate.outputs.image_labels }}
           build-args: |
+            UPDATE_PUBLIC_KEYS=${{ env.UPDATE_PUBLIC_KEYS }}
             VERSION=${{ needs.validate.outputs.version }}
             COMMIT=${{ needs.validate.outputs.target_sha }}
             BUILD_TIME=${{ needs.validate.outputs.build_time }}
@@ -254,7 +300,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=notifyrelay-image-${{ matrix.arch }}
 
   image:
-    needs: [validate, build-image]
+    needs: [validate, build-image, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -309,7 +355,7 @@ jobs:
           push-to-registry: true
 
   release:
-    needs: [validate, binary, image]
+    needs: [validate, sign, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -328,4 +374,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             release/notifyrelay_linux_amd64.tar.gz
+            release/notifyrelay_linux_arm64.tar.gz
+            release/update.json
+            release/update.json.sig
             release/SHA256SUMS

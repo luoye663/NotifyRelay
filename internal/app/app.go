@@ -34,11 +34,13 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/update"
 )
 
 const ShutdownTimeout = 30 * time.Second
 
 type App struct {
+	updates        *update.Manager
 	agents         *agent.Hub
 	socket         string
 	push           *push.Service
@@ -116,6 +118,21 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	queueStore := storage.QueueStore{DB: db}
 	queueManager := queue.NewManager(queueStore, providerRegistry, secretManager, timeSource, generator, logger, nil)
 	eventBus := events.NewBus()
+	application.updates = update.New(filepath.Dir(db.Path))
+	report := func(id string, p update.Progress) {
+		kind := "agent.update.progress"
+		if id == "master" {
+			kind = "update.progress"
+		}
+		eventBus.Publish(events.Event{Type: kind, At: time.Now(), Data: map[string]any{"node_id": id, "progress": p}})
+		if p.Task != "" && (p.Stage == "success" || p.Stage == "failed" || p.Stage == "rolled_back") {
+			if e := (storage.AuthStore{DB: db}).RecordUpdateResult(context.Background(), id, p.Task, p.Target, p.Stage); e != nil {
+				logger.Warn("update audit failed", "error", e)
+			}
+		}
+	}
+	application.updates.OnProgress(func(p update.Progress) { report("master", p) })
+	report("master", application.updates.Status().Progress)
 	metrics := observability.NewMetrics()
 	application.metrics = metrics
 	// 主节点只管理设备和收件箱，设备监听器归属 Agent。
@@ -128,6 +145,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	if err = application.agents.Policy(runtimeSettings); err != nil {
 		return nil, err
 	}
+	application.agents.SetUpdateReporter(report)
 	queueManager.SetDispatcher(application.agents)
 	application.push.SetOnDevices(func(at time.Time) {
 		eventBus.Publish(events.Event{Type: "device.updated", At: at})
@@ -205,7 +223,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		}
 	})
 	application.server = &http.Server{
-		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Agents: application.agents, Push: application.push, Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
+		Handler:           httpapi.NewRouter(logger, timeSource, generator, application, authService, channelService, providerRegistry, templateService, config, httpapi.Dependencies{Updates: application.updates, Agents: application.agents, Push: application.push, Routes: routeService, Ingest: application.ingest, Queue: queueService, Digests: digestService, Management: managementService, Events: eventBus, Maintenance: maintenanceService, Metrics: metrics, Runtime: runtimeMonitor}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -247,6 +265,10 @@ func (a *App) Ready(ctx context.Context) bool {
 func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 	startedAt := time.Now()
 	a.logger.Info("service startup started", "component", "lifecycle", "phase", "startup")
+	ctx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
+	// 试运行阶段只做本地初始化，禁止外部投递或设备接入，失败时可安全恢复快照。
+	a.agents.Pause(true)
 	if err := a.queue.Start(ctx); err != nil {
 		return errors.Join(err, a.shutdown("queue_start_error"))
 	}
@@ -270,6 +292,20 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		}
 		defer closeLocal()
 	}
+	if update.InTrial() {
+		a.ready.Store(true)
+		ok := a.Ready(ctx)
+		a.ready.Store(false)
+		if !ok {
+			return errors.Join(errors.New("新版本启动检查失败"), listener.Close(), a.shutdown("update_not_ready"))
+		}
+		if err := update.Commit(filepath.Dir(a.db.Path)); err != nil {
+			return errors.Join(err, listener.Close(), a.shutdown("update_failed"))
+		}
+		a.updates.Committed()
+	}
+	a.agents.Pause(false)
+	go a.checkUpdates(ctx)
 	a.maintenance.Start(ctx)
 	a.runtime.Start(ctx)
 	a.ready.Store(true)
@@ -289,6 +325,10 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		}
 	case <-ctx.Done():
 		trigger = "signal"
+	case <-a.updates.Restarting():
+		trigger = "update"
+		a.agents.Pause(true)
+		cancelServe()
 	}
 	a.ready.Store(false)
 	a.push.Close()
@@ -309,7 +349,11 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 			a.logger.Info("HTTP server stopped", "component", "server")
 		}
 	}
-	return errors.Join(result, a.shutdown(trigger))
+	result = errors.Join(result, a.shutdown(trigger))
+	if result == nil && trigger == "update" {
+		return update.ErrRestart
+	}
+	return result
 }
 
 func (a *App) shutdown(trigger string) error {
@@ -342,4 +386,24 @@ func (a *App) shutdown(trigger string) error {
 		a.logger.Info("service shutdown completed", "component", "lifecycle", "phase", "shutdown", "trigger", trigger, "duration_ms", time.Since(shutdownAt).Milliseconds(), "success", a.shutdownErr == nil)
 	})
 	return a.shutdownErr
+}
+
+func (a *App) checkUpdates(ctx context.Context) {
+	if !update.Stable(a.updates.Status().Current) {
+		return
+	}
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		if s, err := a.settings(ctx); err == nil && s.UpdateInterval > 0 {
+			if e := a.updates.Check(ctx, a.agents.GlobalProxy(), false, time.Duration(s.UpdateInterval)*time.Minute); e != nil && ctx.Err() == nil {
+				a.logger.Warn("update check failed", "error", e)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

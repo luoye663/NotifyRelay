@@ -150,6 +150,7 @@ export interface SettingsData {
   completed_days: number;
   dead_days: number;
   audit_days: number;
+  update_check_interval_minutes?: number;
   runtime_sample_interval_seconds: number;
   runtime_history_retention_hours: number;
   max_pending_deliveries: number;

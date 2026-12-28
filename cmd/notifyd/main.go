@@ -27,12 +27,17 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/update"
 )
 
 func main() {
+	update.TrialWatchdog()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := execute(ctx, os.Args[1:], os.Stdout, os.Stderr, os.LookupEnv); err != nil {
+		if err == update.ErrRestart {
+			os.Exit(update.RestartCode)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -143,6 +148,9 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return err
 	}
+	if update.NeedsLauncher() {
+		return update.Launch(ctx, cfg.DataDir, append([]string{"serve"}, args...))
+	}
 	stopProfile, err := startHarnessCPUProfile(lookup)
 	if err != nil {
 		return err
@@ -183,7 +191,10 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 		return errors.Join(fmt.Errorf("initialize application: %w", err), listener.Close(), database.Close())
 	}
 	serveErr := application.Serve(ctx, listener)
-	return errors.Join(serveErr, database.Close())
+	if closeErr := database.Close(); closeErr != nil {
+		return errors.Join(serveErr, closeErr)
+	}
+	return serveErr
 }
 
 func startHarnessCPUProfile(lookup config.LookupEnv) (func(), error) {
@@ -288,6 +299,9 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	}, stderr)
 	if err != nil {
 		return err
+	}
+	if update.NeedsLauncher() {
+		return update.Launch(ctx, cfg.DataDir, append([]string{"agent"}, args...))
 	}
 	master, _ := lookup("AGENT_MASTER")
 	code, _ := lookup("AGENT_JOIN_CODE")

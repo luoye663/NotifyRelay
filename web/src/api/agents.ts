@@ -22,6 +22,7 @@ export interface Agent extends AgentGroup {
   push_wss_inner_tls?: boolean | null;
 }
 export interface AgentStatus extends Agent {
+  update?: import("./updates").UpdateStatus;
   effective_agent_wss_inner_tls?: boolean;
   effective_push_wss_inner_tls?: boolean;
   transport?: "unix" | "wss" | "embedded";

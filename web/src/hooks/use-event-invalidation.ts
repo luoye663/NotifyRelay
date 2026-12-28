@@ -13,6 +13,62 @@ const DEFAULT_EVENTS = [
   "system.warning",
 ] as const;
 
+// 同一标签页复用管理端事件流，避免常驻的版本提示占用额外会话连接。
+type Subscription = {
+  types: string[];
+  refresh: () => void;
+  connection: (connected: boolean) => void;
+};
+const subscriptions = new Set<Subscription>();
+let source: EventSource | undefined;
+let reconnectTimer = 0;
+let attempt = 0;
+function connect() {
+  if (source || !subscriptions.size) return;
+  const current = new EventSource("/api/admin/v1/events", {
+    withCredentials: true,
+  });
+  source = current;
+  current.onopen = () => {
+    if (source !== current) return;
+    attempt = 0;
+    subscriptions.forEach((s) => s.connection(true));
+  };
+  subscriptions.forEach((s) =>
+    s.types.forEach((type) => current.addEventListener(type, s.refresh)),
+  );
+  current.onerror = () => {
+    if (source !== current) return;
+    subscriptions.forEach((s) => s.connection(false));
+    current.close();
+    source = undefined;
+    const base = Math.min(30000, 500 * 2 ** attempt++);
+    reconnectTimer = window.setTimeout(
+      connect,
+      base * (0.8 + Math.random() * 0.4),
+    );
+  };
+}
+function subscribe(sub: Subscription) {
+  subscriptions.add(sub);
+  if (source) {
+    const current = source;
+    sub.types.forEach((type) => current.addEventListener(type, sub.refresh));
+    if (current.readyState === 1) sub.connection(true);
+  } else if (!reconnectTimer) connect();
+  return () => {
+    subscriptions.delete(sub);
+    sub.types.forEach((type) => source?.removeEventListener(type, sub.refresh));
+    if (!subscriptions.size) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = 0;
+      attempt = 0;
+      source?.close();
+      source = undefined;
+    }
+  };
+}
+
 export function useEventInvalidation(
   refresh: () => void | Promise<void>,
   options: EventInvalidationOptions = {},
@@ -29,10 +85,7 @@ export function useEventInvalidation(
     if (typeof EventSource === "undefined") return;
 
     const eventTypes = eventsKey ? eventsKey.split(",") : [...DEFAULT_EVENTS];
-    let source: EventSource | undefined;
-    let reconnectTimer = 0;
     let debounceTimer = 0;
-    let attempt = 0;
     let hasOpened = false;
     let stopped = false;
     let running = false;
@@ -77,50 +130,25 @@ export function useEventInvalidation(
       }
     };
 
-    const connect = () => {
-      if (stopped) return;
-      const current = new EventSource("/api/admin/v1/events", {
-        withCredentials: true,
-      });
-      source = current;
-      current.onopen = () => {
-        if (stopped || source !== current) return;
-        const isReconnect = hasOpened;
-        hasOpened = true;
-        setConnected(true);
-        attempt = 0;
-        if (isReconnect || refreshOnInitialOpen) {
-          invalidate(true);
+    const unsubscribe = subscribe({
+      types: eventTypes,
+      refresh: () => invalidate(),
+      connection: (online) => {
+        setConnected(online);
+        if (online) {
+          if (hasOpened || refreshOnInitialOpen) invalidate(true);
+          hasOpened = true;
         }
-      };
-      for (const type of eventTypes) {
-        current.addEventListener(type, () => invalidate());
-      }
-      current.onerror = () => {
-        if (stopped || source !== current) return;
-        setConnected(false);
-        current.close();
-        source = undefined;
-        window.clearTimeout(reconnectTimer);
-        const base = Math.min(30000, 500 * 2 ** attempt++);
-        reconnectTimer = window.setTimeout(
-          connect,
-          base * (0.8 + Math.random() * 0.4),
-        );
-      };
-    };
-
+      },
+    });
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    connect();
 
     return () => {
       stopped = true;
       dirty = false;
       setConnected(false);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      source?.close();
-      source = undefined;
-      window.clearTimeout(reconnectTimer);
+      unsubscribe();
       window.clearTimeout(debounceTimer);
     };
   }, [debounceMS, eventsKey, refreshOnInitialOpen]);

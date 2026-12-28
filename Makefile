@@ -5,7 +5,7 @@ COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
 BUILD_TIME ?= $(shell date -u +'%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf unknown)
 GO_METADATA = -s -w -X github.com/luoye663/NotifyRelay/internal/buildinfo.Version=$(VERSION) -X github.com/luoye663/NotifyRelay/internal/buildinfo.Commit=$(COMMIT) -X github.com/luoye663/NotifyRelay/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
-GO_LDFLAGS = $(GO_METADATA)
+GO_LDFLAGS = $(GO_METADATA) -X github.com/luoye663/NotifyRelay/internal/update.PublicKeys=$(UPDATE_PUBLIC_KEYS)
 SQLITE_DRIVER ?= cgo
 SERVER_OUTPUT ?= dist/notifyd
 ifeq ($(SQLITE_DRIVER),cgo)
@@ -84,7 +84,7 @@ run-web: ## Start the Vite development server
 	NOTIFYRELAY_API_TARGET=http://127.0.0.1:26548 pnpm --dir=web run dev
 
 docker-build: ## Build the production container
-	docker build --build-arg VERSION='$(VERSION)' --build-arg COMMIT='$(COMMIT)' --build-arg BUILD_TIME='$(BUILD_TIME)' -t notifyrelay:dev .
+	docker build --build-arg VERSION='$(VERSION)' --build-arg COMMIT='$(COMMIT)' --build-arg BUILD_TIME='$(BUILD_TIME)' --build-arg UPDATE_PUBLIC_KEYS='$(UPDATE_PUBLIC_KEYS)' -t notifyrelay:dev .
 
 clean: ## Remove generated artifacts
 	rm -rf dist web/coverage

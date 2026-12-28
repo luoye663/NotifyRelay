@@ -1,4 +1,7 @@
 import * as React from "react";
+import { flushSync } from "react-dom";
+import { useUpdates } from "@/hooks/use-updates";
+import { UpdateDialog } from "@/components/shared/update-dialog";
 import * as Drawer from "@radix-ui/react-dialog";
 import { DirtyContext, useNavigationGuard } from "@/hooks/use-unsaved-changes";
 import { NavLink, Outlet, useLocation } from "react-router";
@@ -322,6 +325,15 @@ function SidebarNav({
 
 export function AdminLayout() {
   const { setDirty, canLogout } = useNavigationGuard();
+  const reloadAfterUpdate = React.useCallback(() => {
+    // 直到确认可以重载才解除离开提醒。重启失败或回退时仍需保护未保存的编辑。
+    flushSync(() => setDirty(false));
+    window.location.reload();
+  }, [setDirty]);
+  const [showUpdate, setShowUpdate] = React.useState(false);
+  const { status: update, refresh: refreshUpdate } = useUpdates();
+  const attention = update?.available || update?.stage === "ready";
+  const ready = update?.stage === "ready";
   const menuRef = React.useRef<HTMLButtonElement>(null);
   const { user, buildInfo, logout } = useAuth();
   const { mode, label: themeLabel, cycleMode } = useTheme();
@@ -414,18 +426,27 @@ export function AdminLayout() {
           <TooltipTrigger asChild>
             <button
               type="button"
-              tabIndex={isCollapsed || buildMeta.badge ? 0 : -1}
+              onClick={() => {
+                setMobileOpen(false);
+                setShowUpdate(true);
+              }}
+              title={attention ? "有可用更新" : "查看系统更新"}
+              aria-haspopup="dialog"
               aria-label={
                 buildMeta.badge
-                  ? `本地实例，版本 ${buildMeta.badge}`
+                  ? `本地实例，版本 ${buildMeta.badge}` +
+                    (attention ? "，有可用更新" : "")
                   : "本地实例"
               }
               className={cn(
-                "nr-instance flex w-full cursor-default items-center overflow-hidden rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "nr-instance flex w-full cursor-pointer items-center overflow-hidden rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 isCollapsed && "hover:bg-gray-100 dark:hover:bg-card/60",
               )}
             >
               <span className="relative flex size-2 shrink-0">
+                {isCollapsed && attention && (
+                  <span className="absolute -top-2 -right-2 size-2 rounded-full bg-red-500" />
+                )}
                 <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-400 opacity-50 motion-reduce:animate-none" />
                 <span className="relative size-2 rounded-full bg-emerald-600 dark:bg-emerald-500" />
               </span>
@@ -437,14 +458,28 @@ export function AdminLayout() {
                   {buildMeta.badge && (
                     <span
                       data-testid="sidebar-version"
-                      className="max-w-30 shrink-0 truncate rounded bg-muted/80 px-1.5 py-0.5 font-mono text-xs font-medium text-muted-foreground ring-1 ring-border/70"
+                      className="relative max-w-30 shrink-0 rounded bg-muted/80 px-1.5 py-0.5 font-mono text-xs font-medium text-muted-foreground ring-1 ring-border/70"
                     >
-                      {buildMeta.badge}
+                      <span className="block truncate">{buildMeta.badge}</span>
+                      {attention && (
+                        <span
+                          className="absolute right-0 -top-0.5 size-2 rounded-full bg-red-500 ring-2 ring-sidebar"
+                          aria-hidden="true"
+                        />
+                      )}
                     </span>
                   )}
                 </span>
                 <span className="mt-0.5 block text-caption text-muted-foreground">
-                  管理会话可用
+                  {ready
+                    ? "校验完成，等待重启"
+                    : update?.stage === "downloading"
+                      ? "正在下载更新"
+                      : update?.available
+                        ? "发现新版本 " + update.latest_version
+                        : update?.stage === "rolled_back"
+                          ? "更新已回退"
+                          : "管理会话可用"}
                 </span>
               </span>
             </button>
@@ -483,6 +518,16 @@ export function AdminLayout() {
         跳到主要内容
       </a>
 
+      {showUpdate && (
+        <UpdateDialog
+          beforeRestart={canLogout}
+          reload={reloadAfterUpdate}
+          close={() => {
+            setShowUpdate(false);
+            void refreshUpdate();
+          }}
+        />
+      )}
       {/* Desktop Sidebar */}
       <aside
         aria-label="主导航"

@@ -80,6 +80,17 @@ func (s AuthStore) RecordAudit(ctx context.Context, audit auth.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error { return insertAudit(ctx, tx, audit) })
 }
 
+// 节点重连和主服务重启都会重新上报末次更新结果，以实例和任务去重。
+func (s AuthStore) RecordUpdateResult(ctx context.Context, instance, task, version, stage string) error {
+	if task == "" || len(task) > 128 || len(version) > 64 || (stage != "success" && stage != "rolled_back" && stage != "failed") {
+		return nil
+	}
+	id := fmt.Sprintf("update-%x", sha256.Sum256([]byte(instance+"\x00"+task+"\x00"+stage)))
+	_, err := s.DB.Write.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,action,resource_type,resource_id,summary_json,created_at_ms)
+ VALUES(?,'system',?,'instance',?,json_object('task',?,'version',?),?) ON CONFLICT(id) DO NOTHING`, id, "update."+stage, instance, task, version, time.Now().UnixMilli())
+	return err
+}
+
 func (s AuthStore) LoginSuccess(ctx context.Context, userID string, session auth.Session, vault *auth.TokenVault, audit auth.Audit, now time.Time) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE admin_users SET failed_login_count=0,locked_until_ms=NULL,last_login_at_ms=?,updated_at_ms=? WHERE id=?`, millis(now), millis(now), userID); err != nil {

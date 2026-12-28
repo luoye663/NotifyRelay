@@ -141,6 +141,8 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages/batch \
 
 ## 管理接口
 
+[在线更新 API 与 SSE 事件](web-update.md#管理-api-与进度事件)涵盖主服务和独立节点的版本检查、下载、取消与重启。
+
 > **面向自动化运维与二次开发**：`/api/admin/v1` 使用同源会话 Cookie 鉴权，写操作需携带 `X-CSRF-Token`，敏感维护与备份操作还需一次性 `X-Reauth-Token`；分页直接使用响应返回的游标。完整定义见 [OpenAPI](../api/openapi.yaml)。
 
 <details>

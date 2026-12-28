@@ -31,6 +31,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 	"github.com/luoye663/NotifyRelay/internal/turnstile"
+	"github.com/luoye663/NotifyRelay/internal/update"
 )
 
 type Config struct {
@@ -38,6 +39,7 @@ type Config struct {
 	SetupToken   string
 }
 type Handler struct {
+	updates      *update.Manager
 	agents       *agent.Hub
 	push         *push.Service
 	auth         *auth.Service
@@ -62,6 +64,7 @@ type turnstileVerifier interface {
 	Verify(context.Context, string, string, string, string, string) (bool, error)
 }
 type Dependencies struct {
+	Updates     *update.Manager
 	Agents      *agent.Hub
 	Push        *push.Service
 	Routes      *routing.Service
@@ -78,6 +81,7 @@ type sessionKey struct{}
 func New(service *auth.Service, channelService *channels.Service, providerRegistry *providers.Registry, templateService *templates.Service, config Config, dependencies ...Dependencies) *Handler {
 	handler := &Handler{auth: service, channels: channelService, providers: providerRegistry, templates: templateService, config: config, turnstile: turnstile.New(), sseBySession: map[string]int{}, sseHeartbeat: 20 * time.Second}
 	if len(dependencies) > 0 {
+		handler.updates = dependencies[0].Updates
 		handler.agents = dependencies[0].Agents
 		handler.push = dependencies[0].Push
 		handler.routes = dependencies[0].Routes
@@ -107,8 +111,12 @@ func (h *Handler) Routes() http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(h.requireSession)
 		if h.agents != nil {
+			r.Get("/agents/{id}/update", h.agentUpdate)
 			r.Get("/agents", h.listAgents)
 			r.Get("/agents/performance", h.agentPerformance)
+		}
+		if h.updates != nil {
+			r.Get("/updates", h.updateStatus)
 		}
 		r.Get("/auth/me", h.me)
 		r.Get("/auth/sessions", h.sessions)
@@ -155,7 +163,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(h.requireMutation)
 			if h.agents != nil {
+				r.Post("/agents/{id}/update/{action}", h.agentUpdate)
 				r.Post("/agents", h.changeAgent)
+			}
+			if h.updates != nil {
+				r.Post("/updates/{action}", h.changeUpdate)
 			}
 			r.Post("/auth/logout", h.logout)
 			r.Post("/auth/password", h.password)

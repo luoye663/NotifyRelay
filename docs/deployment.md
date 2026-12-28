@@ -8,7 +8,7 @@
 |---|---|
 | 单机快速启动（推荐） | [快速部署（Docker Compose）](#快速部署docker-compose) · [Linux 安装脚本](#linux-安装脚本systemd) |
 | 配置域名与 HTTPS 访问 | [反向代理（Nginx）](#反向代理nginx) |
-| 进程隔离或非 Compose 安装 | [同机双进程](#同机双进程docker-compose) · [Docker 命令行](#docker-命令行) · [手动二进制](#手动安装二进制linux-amd64) |
+| 进程隔离或非 Compose 安装 | [同机双进程](#同机双进程docker-compose) · [Docker 命令行](#docker-命令行) · [手动二进制](#手动安装二进制linux-amd64-和-arm64) |
 | 按需扩展（可选） | [独立部署 Agent（多机/异地）](#独立部署-agent) · [原生推送端口（手机 App）](#原生推送端口) · [进阶选项](#进阶选项) |
 
 > **从旧版升级？** 请先阅读 [V3 升级与通信安全](agents.md#v3-升级与通信安全)，并保留原配置、数据卷与密钥。**内嵌节点默认关闭**，从无 Agent 的旧版升级后需在控制台启用内嵌节点或接入独立 Agent。
@@ -163,7 +163,7 @@ server {
 
 ### Linux 安装脚本（systemd）
 
-适用于 Linux `amd64`。脚本会自动校验发布包、创建专用用户与目录、生成初始化令牌（显示在终端并写入 `/etc/notifyrelay/notifyrelay.env`）并启动 systemd 服务。
+适用于 Linux `amd64` 和 `arm64`。脚本会自动校验发布包、创建专用用户与目录、生成初始化令牌（显示在终端并写入 `/etc/notifyrelay/notifyrelay.env`）并启动 systemd 服务。
 
 > **安全提示**：首次安装默认监听 `0.0.0.0:8080`，请先限制端口访问。若使用同机反向代理，可将配置文件中的 `APP_BIND` 改为 `127.0.0.1:8080` 并重启服务。
 
@@ -277,21 +277,22 @@ docker run -d --name notifyrelay-agent --restart unless-stopped --read-only \
 
 </details>
 
-### 手动安装二进制（Linux amd64）
+### 手动安装二进制（Linux amd64 和 arm64）
 
 不使用 Docker 或安装脚本时，可从 [GitHub Releases](https://github.com/luoye663/NotifyRelay/releases) 手动下载发布包并配置 systemd。
 
 <details>
 <summary>展开手动安装步骤</summary>
 
-1. 下载并校验 `notifyd`（替换示例版本号）：
+1. 下载并校验 `notifyd`（替换示例版本号和架构）：
 
 ```bash
 version=v1.2.3
-curl -fLO "https://github.com/luoye663/NotifyRelay/releases/download/${version}/notifyrelay_linux_amd64.tar.gz"
+arch=amd64  # ARM64 主机使用 arm64
+curl -fLO "https://github.com/luoye663/NotifyRelay/releases/download/${version}/notifyrelay_linux_${arch}.tar.gz"
 curl -fLO "https://github.com/luoye663/NotifyRelay/releases/download/${version}/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf notifyrelay_linux_amd64.tar.gz
+tar -xzf notifyrelay_linux_${arch}.tar.gz
 sudo install -m 0755 notifyd /usr/local/bin/notifyd
 notifyd version
 ```
@@ -369,7 +370,7 @@ docker compose -f compose.agent.yaml ps
 <details>
 <summary>使用远端二进制（前台运行 / systemd 托管）</summary>
 
-先按[手动安装二进制](#手动安装二进制linux-amd64)的第 1 步下载并校验同版本的 `notifyd`（跳过面板服务安装），再按需选择以下方式：
+先按[手动安装二进制](#手动安装二进制linux-amd64-和-arm64)的第 1 步下载并校验同版本的 `notifyd`（跳过面板服务安装），再按需选择以下方式：
 
 **前台运行**（输入接入码时只粘贴等号右侧的值）：
 

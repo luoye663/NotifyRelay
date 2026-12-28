@@ -1,4 +1,5 @@
 import * as React from "react";
+import { UpdateDialog } from "@/components/shared/update-dialog";
 import { Plus, RefreshCw, Server } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -76,6 +77,10 @@ function editNode(n: Agent): Agent {
   };
 }
 export function AgentsPage() {
+  const [updating, setUpdating] = React.useState<{
+    id: string;
+    name: string;
+  }>();
   const [data, setData] = React.useState<Fleet>({ groups: [], nodes: [] });
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [error, setError] = React.useState("");
@@ -188,6 +193,15 @@ export function AgentsPage() {
   const proxy = draft?.proxy ?? "";
   return (
     <div className="space-y-5">
+      {updating && (
+        <UpdateDialog
+          {...updating}
+          close={() => {
+            setUpdating(undefined);
+            void load();
+          }}
+        />
+      )}
       <PageHeader
         title="节点管理"
         description="管理内嵌节点和独立 Agent，按组分配外部投递和手机接入。"
@@ -369,6 +383,36 @@ export function AgentsPage() {
                               .filter(Boolean)
                               .join(" · ")}
                           </p>
+                          {n.online && n.update?.available && (
+                            <button
+                              type="button"
+                              className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded text-xs font-medium text-foreground hover:underline"
+                              onClick={() =>
+                                setUpdating({ id: n.id, name: n.name })
+                              }
+                            >
+                              <span
+                                className="size-1.5 rounded-full bg-red-500"
+                                aria-hidden="true"
+                              />
+                              {n.update.disabled
+                                ? "需手动更新"
+                                : n.update.stage === "ready"
+                                  ? "等待重启"
+                                  : n.update.stage === "downloading"
+                                    ? "下载中 " +
+                                      Math.floor(
+                                        (n.update.downloaded_bytes * 100) /
+                                          Math.max(n.update.total_bytes, 1),
+                                      ) +
+                                      "%"
+                                    : n.update.stage === "draining"
+                                      ? "正在等待投递完成"
+                                      : n.update.error
+                                        ? "更新失败"
+                                        : "有更新 " + n.update.latest_version}
+                            </button>
+                          )}
                         </td>
                         <td className="px-4 text-right md:py-3 md:text-left">
                           <span

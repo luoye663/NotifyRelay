@@ -221,6 +221,7 @@ func (l *link) authenticate(ctx context.Context, id identity, local bool, pin, v
 	if err != nil {
 		return err
 	}
+	l.challenge = proof
 	auth.Signature = ed25519.Sign(id.Key, proof)
 	if p.Enroll {
 		auth.JoinProof = joinProof(id.JoinHash, proof)
@@ -270,7 +271,8 @@ func (h *Hub) accept(ctx context.Context, l *link, local bool) (*peer, error) {
 	if err != nil || !ed25519.Verify(m.Data, proof, m.Signature) {
 		return nil, ErrInput
 	}
-	p := &peer{link: l, version: m.Version, local: local, inner: inner, results: make(map[string]*pendingTask), sent: make(map[string]sentConfig)}
+	l.challenge = proof
+	p := &peer{link: l, updateKey: m.Data, version: m.Version, local: local, inner: inner, results: make(map[string]*pendingTask), sent: make(map[string]sentConfig)}
 	return p, h.activate(ctx, p, n.ID, m, proof)
 }
 

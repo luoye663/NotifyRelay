@@ -23,6 +23,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/update"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -53,15 +54,16 @@ type Node struct {
 }
 
 type Status struct {
-	Batching         bool    `json:"batching"`
-	BatchFrames      uint64  `json:"batch_frames"`
-	AverageBatchSize float64 `json:"average_batch_size"`
-	EffectiveAgent   bool    `json:"effective_agent_wss_inner_tls"`
-	EffectivePush    bool    `json:"effective_push_wss_inner_tls"`
-	Transport        string  `json:"transport,omitempty"`
-	TLSVersion       string  `json:"tls_version,omitempty"`
-	Cached           int     `json:"cached_channels"`
-	Devices          int     `json:"devices"`
+	Update           *update.Status `json:"update,omitempty"`
+	Batching         bool           `json:"batching"`
+	BatchFrames      uint64         `json:"batch_frames"`
+	AverageBatchSize float64        `json:"average_batch_size"`
+	EffectiveAgent   bool           `json:"effective_agent_wss_inner_tls"`
+	EffectivePush    bool           `json:"effective_push_wss_inner_tls"`
+	Transport        string         `json:"transport,omitempty"`
+	TLSVersion       string         `json:"tls_version,omitempty"`
+	Cached           int            `json:"cached_channels"`
+	Devices          int            `json:"devices"`
 	Node
 	Registered  bool   `json:"registered"`
 	Online      bool   `json:"online"`
@@ -83,6 +85,8 @@ type Overview struct {
 }
 
 type Hub struct {
+	reportUpdate          func(string, update.Progress)
+	paused                bool
 	groups                map[string]Group
 	history               map[string]*routeHistory
 	choices               *prometheus.CounterVec
@@ -477,6 +481,10 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 			n.Online = p.ready
 			n.Inflight = p.used
 			n.Version = p.version
+			if p.embedded == nil {
+				u := h.updateLocked(p)
+				n.Update = &u
+			}
 			n.RTT = p.rtt.Load()
 			n.Error = p.failure
 		}

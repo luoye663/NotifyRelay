@@ -23,6 +23,7 @@ const maxFrame = 8 << 20
 const authFrame = 4096
 
 type link struct {
+	challenge []byte
 	context.Context
 	cancel        context.CancelFunc
 	conn          *websocket.Conn

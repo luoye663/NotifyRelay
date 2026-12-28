@@ -75,6 +75,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 | 文档 | 适合何时阅读 |
 |---|---|
 | [配置参考](docs/configuration.md) | 环境变量、Compose 参数、系统设置、出站代理与 Turnstile |
+| [Web 在线更新](docs/web-update.md) | 主服务与独立节点升级、签名配置、版本保留及自动回退 |
 | [运维指南](docs/operations.md) | 健康检查、升级停机、备份恢复、磁盘保护与 Prometheus 监控 |
 | [节点管理](docs/agents.md) | 多出口节点分组、主备切换、调度策略与 Agent V3 通信安全 |
 

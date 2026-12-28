@@ -47,7 +47,10 @@ message Envelope {
     TASK_ACK_BATCH = 22;
     RESULT_BATCH = 23;
     RESULT_ACK_BATCH = 24;
+    UPDATE_COMMAND = 25;
+    UPDATE_STATUS = 26;
   }
+  bool self_update = 18; // 在 CONFIG_ACK 中声明，旧节点不接收更新控制帧
   Kind kind = 1;
   string id = 2;
   string version = 3;

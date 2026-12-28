@@ -26,7 +26,9 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 
 ## 升级与停机
 
-1. **升级前备份**：核对 [V3 升级与通信安全](agents.md#v3-升级与通信安全)，执行[在线备份](#在线备份)并确认匹配的 `master.key` 可用（二进制部署先用 `sha256sum -c SHA256SUMS` 校验）。
+已安装含发布公钥的正式版时，点击侧栏版本号[在线更新主服务](web-update.md)，再从节点管理逐台升级独立 Agent。基础镜像或安装程序与实际运行版本可能不同，维护数据库时请使用与运行版本匹配的 `notifyd`。首次接入、升级基础镜像或服务单元时按以下流程操作。
+
+1. **升级前备份**：核对 [V3 升级与通信安全](agents.md#v3-升级与通信安全)，执行[在线备份](#在线备份)并确认匹配的 `master.key` 可用（二进制部署先用 `sha256sum --check --ignore-missing SHA256SUMS` 校验）。
 2. **同步更新主节点与独立 Agent**（保留环境文件和数据目录）：
    - **Docker Compose**：默认 `latest` 直接拉取；若已[固定镜像版本](deployment.md#固定镜像版本可选)，先统一修改各处 `.env` 的 `NOTIFYRELAY_VERSION`。主节点执行 `docker compose pull && docker compose up -d`，远端 Agent 执行 `docker compose -f compose.agent.yaml pull && docker compose -f compose.agent.yaml up -d agent`。
    - **systemd**：主节点通过[安装脚本](deployment.md#linux-安装脚本systemd)指定 `--version` 原地升级；远端按[独立部署步骤](deployment.md#独立部署-agent)更新二进制并执行 `sudo systemctl daemon-reload && sudo systemctl restart notifyrelay-agent`。

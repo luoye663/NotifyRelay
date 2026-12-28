@@ -2,7 +2,12 @@
 set -eu
 
 REPOSITORY="luoye663/NotifyRelay"
-ARCHIVE="notifyrelay_linux_amd64.tar.gz"
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) printf '%s\n' "error: supported architectures are amd64 and arm64" >&2; exit 1 ;;
+esac
+ARCHIVE="notifyrelay_linux_$arch.tar.gz"
 INSTALL_DIR="/usr/local/bin"
 CONFIG_DIR="/etc/notifyrelay"
 DATA_DIR="/var/lib/notifyrelay"
@@ -35,8 +40,8 @@ if [ "$(id -u)" -ne 0 ]; then
   printf '%s\n' "error: run this installer as root" >&2
   exit 1
 fi
-if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then
-  printf '%s\n' "error: the binary installer supports Linux amd64 only" >&2
+if [ "$(uname -s)" != "Linux" ]; then
+  printf '%s\n' "error: the binary installer supports Linux only" >&2
   exit 1
 fi
 if [ "$VERSION" != "latest" ] && ! printf '%s\n' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
