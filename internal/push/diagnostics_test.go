@@ -44,7 +44,7 @@ func TestAuthenticationInterruptedBeforeProof(t *testing.T) {
 			t.Fatal(err)
 		}
 		events := s.events.forDevice(cred.DeviceID)
-		if len(events) == 0 || events[0].Stage != "auth" || events[0].Result != kind || events[0].Trace != traceID(nonce) || events[0].Verified {
+		if len(events) == 0 || events[0].Stage != "auth" || events[0].Result != kind || events[0].Trace != wire.TraceID(nonce) || events[0].Verified {
 			t.Fatalf("events=%+v", events)
 		}
 	}

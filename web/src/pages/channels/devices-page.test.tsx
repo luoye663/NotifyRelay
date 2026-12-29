@@ -108,15 +108,15 @@ it("distinguishes queued tests from device confirmation and keeps enablement exp
   await act(async () => {
     fireEvent.click(screen.getByText("测试发送"));
   });
-  expect(screen.getByText(/已入箱，等待手机确认/)).toBeTruthy();
+  expect(screen.getByText(/已入箱，等待设备确认/)).toBeTruthy();
   await act(async () => {
     await vi.advanceTimersByTimeAsync(2100);
   });
-  expect(screen.getByText(/手机已接收/)).toBeTruthy();
+  expect(screen.getByText(/设备已接收/)).toBeTruthy();
   await act(async () => {
     await vi.advanceTimersByTimeAsync(5000);
   });
-  expect(screen.getByText(/手机已读/)).toBeTruthy();
+  expect(screen.getByText(/设备已读/)).toBeTruthy();
   expect(delivery).toHaveBeenCalledTimes(3);
   expect(action).toHaveBeenCalledOnce();
   await act(async () => {

@@ -154,3 +154,51 @@ it("keeps a signed route update while paired and expires it even offline", async
   });
   expect(screen.queryByTitle("连接配置更新二维码")).toBeNull();
 });
+
+it("copies only the V4 pairing payload on request and removes the action at expiry", async () => {
+  vi.useFakeTimers();
+  const payload = {
+    version: 4 as const,
+    master_url: "https://example.org",
+    device_id: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    expires_at: Date.now() + 2000,
+    secret: "private-seed",
+  };
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal(
+    "navigator",
+    Object.create(navigator, { clipboard: { value: { writeText } } }),
+  );
+  try {
+    vi.spyOn(deviceAPI, "status").mockResolvedValue({
+      ...status,
+      pair_until: payload.expires_at,
+    });
+    vi.spyOn(managementAPI, "reauth").mockResolvedValue({
+      token: "reauth",
+      expires_in_seconds: 60,
+    });
+    vi.spyOn(deviceAPI, "pair").mockResolvedValue(payload);
+    await act(async () => {
+      render(<DeviceDialog channel={channel} onClose={vi.fn()} />);
+    });
+    fireEvent.change(screen.getByLabelText("管理员密码"), {
+      target: { value: "password" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText("生成配对码"));
+    });
+    expect(writeText).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByText("复制配对码"));
+    });
+    expect(writeText).toHaveBeenCalledWith(JSON.stringify(payload));
+    expect(document.body.textContent).not.toContain(payload.secret);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(screen.queryByText("复制配对码")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

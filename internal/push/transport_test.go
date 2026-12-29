@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
@@ -220,5 +221,32 @@ func TestRouteUpdateVector(t *testing.T) {
 	payload, err := json.Marshal(v.Data)
 	if err != nil || encoding.EncodeToString(payload) != v.Code.Payload || encoding.EncodeToString(routeMAC(key, payload)) != v.Code.MAC {
 		t.Fatal("route update incompatible with Android")
+	}
+}
+
+func TestExtensionOrigins(t *testing.T) {
+	db, keys := fixture(t, 1)
+	s, _ := startServer(t, db, keys)
+	proxy := startWSSProxy(t, s, true)
+	chrome := "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+	firefox := "moz-extension://ab12cd34-1234-5678-9abc-0123456789ab"
+	for _, tc := range []struct {
+		origins []string
+		allow   bool
+	}{
+		{nil, true}, {[]string{chrome}, true}, {[]string{firefox}, true},
+		{[]string{chrome, "https://evil.example"}, false},
+		{[]string{"https://evil.example"}, false}, {[]string{"null"}, false},
+		{[]string{chrome + ".example"}, false}, {[]string{firefox + "/fake"}, false},
+		{[]string{"chrome-extension://test"}, false},
+	} {
+		ws, res, err := websocket.Dial(t.Context(), s.routes.WSSURL, &websocket.DialOptions{
+			HTTPClient: proxy.Client(), HTTPHeader: http.Header{"Origin": tc.origins}, Subprotocols: []string{"nrp2.tls"}})
+		if err == nil {
+			ws.CloseNow()
+		}
+		if (err == nil) != tc.allow || (!tc.allow && (res == nil || res.StatusCode != http.StatusForbidden)) {
+			t.Errorf("origin %q: %v, response %v", tc.origins, err, res)
+		}
 	}
 }

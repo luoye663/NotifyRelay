@@ -6,7 +6,7 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Smartphone,
+  MonitorSmartphone,
   ChevronRight,
   Radio,
 } from "lucide-react";
@@ -152,7 +152,7 @@ export function DevicesPage() {
     <div className="space-y-5">
       <PageHeader
         title="客户端"
-        description="管理手机绑定，检查消息接收与连接状态。"
+        description="管理手机和浏览器绑定，检查消息接收与连接状态。"
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => void load()}>
@@ -260,9 +260,9 @@ export function DevicesPage() {
             </div>
             {visible.length === 0 ? (
               <div className="py-14 text-center text-sm text-muted-foreground">
-                <Smartphone className="mx-auto mb-3 size-7" />
+                <MonitorSmartphone className="mx-auto mb-3 size-7" />
                 {rows.length === 0
-                  ? "添加客户端后，用手机扫码配对并发送测试通知。"
+                  ? "添加客户端后，完成配对并发送测试通知。"
                   : "没有匹配的设备"}
               </div>
             ) : (
@@ -306,7 +306,7 @@ export function DevicesPage() {
                             )?.toUpperCase(),
                           ]
                             .filter(Boolean)
-                            .join(" · ") || "点击扫码配对"}
+                            .join(" · ") || "点击配对"}
                         </div>
                         {row.paired && (
                           <div className="flex justify-between text-xs text-muted-foreground">
@@ -324,7 +324,7 @@ export function DevicesPage() {
                     <thead className="bg-muted/40 text-xs text-muted-foreground">
                       <tr>
                         {[
-                          "通道 / 手机",
+                          "通道 / 设备",
                           "连接状态",
                           "业务通道",
                           "最近线路",
@@ -351,7 +351,7 @@ export function DevicesPage() {
                             <p className="truncate text-xs text-muted-foreground">
                               {[row.name, row.os, row.version]
                                 .filter(Boolean)
-                                .join(" · ") || "尚未绑定手机"}
+                                .join(" · ") || "尚未绑定设备"}
                             </p>
                           </td>
                           <td className="px-4 py-3">
@@ -392,7 +392,7 @@ export function DevicesPage() {
                                 })
                               }
                             >
-                              {row.paired ? "管理设备" : "扫码配对"}
+                              {row.paired ? "管理设备" : "配对设备"}
                               <ChevronRight className="size-4" />
                             </button>
                           </td>
@@ -434,7 +434,7 @@ export function DevicesPage() {
           <DialogHeader>
             <DialogTitle>添加客户端</DialogTitle>
             <DialogDescription>
-              为手机创建独立通知通道，扫码绑定后可先测试收件，再启用业务推送。
+              为每台手机或浏览器创建独立通道，配对后可先测试收件，再启用业务推送。
             </DialogDescription>
           </DialogHeader>
           <form className="space-y-4" onSubmit={create}>

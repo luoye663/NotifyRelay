@@ -70,7 +70,7 @@ export function GroupPicker({
       )}
       <p className="text-xs text-muted-foreground">
         {multiple
-          ? "手机只能连接已授权组内的推送节点。"
+          ? "客户端只能连接已授权组内的推送节点。"
           : "组内节点全部离线时，任务将等待节点恢复或消息过期。"}
       </p>
     </fieldset>

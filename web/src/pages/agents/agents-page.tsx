@@ -204,7 +204,7 @@ export function AgentsPage() {
       )}
       <PageHeader
         title="节点管理"
-        description="管理内嵌节点和独立 Agent，按组分配外部投递和手机接入。"
+        description="管理内嵌节点和独立 Agent，按组分配外部投递和客户端接入。"
         actions={
           <>
             <Button
@@ -686,7 +686,7 @@ export function AgentsPage() {
                         />
                       </Label>
                       <p className="text-xs text-muted-foreground">
-                        至少填写一个手机可访问的地址，并在系统设置中开启原生推送。
+                        至少填写一个客户端可访问的地址，并在系统设置中开启原生推送。
                       </p>
                     </>
                   )}
@@ -694,7 +694,7 @@ export function AgentsPage() {
                     {(
                       [
                         ["agent_wss_inner_tls", "主节点与 Agent"],
-                        ["push_wss_inner_tls", "Agent 与手机"],
+                        ["push_wss_inner_tls", "Agent 与客户端"],
                       ] as const
                     ).map(([key, title]) => {
                       if (embedded && key === "agent_wss_inner_tls")
