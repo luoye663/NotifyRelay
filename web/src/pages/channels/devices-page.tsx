@@ -155,12 +155,11 @@ export function DevicesPage() {
         description="管理手机和浏览器绑定，检查消息接收与连接状态。"
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => void load()}>
+            <Button variant="outline" onClick={() => void load()}>
               <RefreshCw />
               刷新
             </Button>
             <Button
-              size="sm"
               onClick={() => {
                 setCreateError("");
                 setCreating(true);
