@@ -15,13 +15,16 @@
 | [NotifyRelay 客户端](#notifyrelay-客户端) `notifyrelay` | 保存后在「管理设备」中扫码配对 | 文本、Markdown，支持查看详情、打开链接或启动 Android 应用 |
 | [Server酱](https://github.com/easychen/serverchan-sdk#readme) `serverchan` | 从 [Turbo](https://sct.ftqq.com/)、[Server酱³](https://sc3.ft07.com/) 或 [Max](https://max.ft07.com/) 复制 `send_key`，按原始大小写粘贴 | 文本、Markdown。自动识别版本，³ 和 Max 可填 `tags` |
 | [PushPlus](https://www.pushplus.plus/doc/guide/api.html) `pushplus` | 填入用户或消息令牌 `token`，推送到群组时再填群组编码 `topic` | 文本、Markdown、HTML |
+| [WxPusher 极简推送](https://wxpusher.zjiecode.com/docs/spt.html) `wxpusher` | 在 WxPusher 客户端「我的 → SPT」复制个人推送令牌，填入 `spt`。每个通道填写一个令牌 | 文本、Markdown、HTML，标题用作摘要，支持原文链接 |
 | [Bark](https://github.com/Finb/Bark#readme) `bark` | 从客户端推送地址中取出 `device_key`，默认服务地址为 `https://api.day.app` | 文本，分组 `group`、铃声 `sound`、图标 `icon`、通知级别 `level`、点击链接 |
 | [PushDeer](https://github.com/easychen/pushdeer#readme) `pushdeer` | 在客户端创建并复制 `push_key`，默认服务地址为 `https://api2.pushdeer.com` | 文本、Markdown |
 | [ntfy](https://docs.ntfy.sh/publish/) `ntfy` | 默认使用 `https://ntfy.sh`，填写订阅主题 `topic`。受保护的主题可填 `access_token` | 文本、Markdown，优先级 1–5、标签 `tags`、点击链接 |
 | [Gotify](https://gotify.net/docs/pushmsg) `gotify` | 填写 `server_url`，在 Gotify 的 Apps 中创建应用，复制应用令牌 `app_token` | 文本、Markdown，优先级 0–10 |
 | [Pushover](https://pushover.net/api) `pushover` | 填写应用令牌 `app_token` 和用户或群组密钥 `user_key`，可用 `device` 指定设备 | 文本、HTML，优先级 -2 至 1、铃声 `sound`、点击链接 |
 
-Bark、ntfy、Pushover 默认使用消息的 `url` 作为点击目标，仅接受 HTTP 或 HTTPS 链接。关闭 `open_url` 可以停用跳转。优先级字段为 `priority`，标签用英文逗号分隔。
+WxPusher、Bark、ntfy、Pushover 默认附带消息的 `url`，仅接受 HTTP 或 HTTPS 链接。关闭 `open_url` 可以停用。优先级字段为 `priority`，标签用英文逗号分隔。
+
+WxPusher 的摘要最多 100 个字符，正文最多 40000 个字符且不超过 65535 个 UTF-8 字节。超长时默认截断，可将 `oversize_policy` 设为 `reject`。超过 1000 个字符的链接会被省略。投递成功表示 WxPusher 已受理，实际收件请在客户端确认。
 
 **团队协作**（`chat`）
 
@@ -72,6 +75,7 @@ Bark、ntfy、Pushover 默认使用消息的 `url` 作为点击目标，仅接�
 | `RATE_LIMITED` | 调低通道速率，核对平台配额和重试时间 |
 | `MALFORMED_RESPONSE` | 检查地址是否指向正确服务，反向代理是否返回登录页或其他非预期内容 |
 | `PAYLOAD_TOO_LARGE` | 缩短模板或消息，或将 `oversize_policy` 从 `reject` 改为 `truncate` |
+| `WXPUSHER_1001`、`WXPUSHER_TARGET_1001` | 核对 SPT 是否完整有效。长消息可尝试缩短正文，WxPusher 转换后的 HTML 也受 65535 字节限制 |
 
 ## NotifyRelay 客户端
 

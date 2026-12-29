@@ -19,7 +19,7 @@ func TestBuiltinsHaveCompleteDefinitions(t *testing.T) {
 	definitions := registry.Definitions()
 	expected := map[string]string{}
 	for category, types := range map[string][]string{
-		"push":    {"notifyrelay", "serverchan", "pushplus", "bark", "pushdeer", "ntfy", "gotify", "pushover"},
+		"push":    {"notifyrelay", "serverchan", "pushplus", "wxpusher", "bark", "pushdeer", "ntfy", "gotify", "pushover"},
 		"chat":    {"dingtalk_robot", "wecom_robot", "feishu_robot", "telegram", "slack_webhook", "discord_webhook", "teams_workflow", "google_chat_webhook"},
 		"general": {"smtp", "generic_webhook", "fake"},
 	} {
@@ -58,6 +58,7 @@ func TestRealProviderDefinitionsExposeSpecifiedFieldsAndDefaults(t *testing.T) {
 		concurrency  int
 		timeout      int
 	}{
+		{"wxpusher", []string{"spt", "open_url", "oversize_policy"}, []string{"spt"}, 1, 1, 1, 15000},
 		{"telegram", []string{"bot_token", "chat_id", "message_thread_id", "parse_mode", "disable_notification", "protect_content", "api_base_url", "oversize_policy"}, []string{"bot_token"}, .9, 1, 1, 15000},
 		{"smtp", []string{"host", "port", "security", "username", "password", "from_address", "from_name", "to", "cc", "bcc", "reply_to", "subject_prefix", "send_html"}, []string{"password"}, 5, 5, 2, 30000},
 		{"dingtalk_robot", []string{"webhook_url", "sign_secret", "message_type", "at_mobiles", "at_user_ids", "at_all", "oversize_policy"}, []string{"webhook_url", "sign_secret"}, .25, 1, 1, 15000},

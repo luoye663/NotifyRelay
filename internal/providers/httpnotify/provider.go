@@ -158,7 +158,11 @@ func (p Platform) payload(c config, m message) (fields, error) {
 	}
 	title := truncateRunes(m.title, p.titleRunes)
 	body := truncateRunes(m.body, p.bodyRunes)
-	if p.bodyBytes > 0 {
+	switch {
+	case p.bodyRunes > 0 && p.bodyBytes >= len("…") && len(body) > p.bodyBytes:
+		// 同时限制字符数和字节数时，长截断提示可能让字符数再次超限。只保留一个省略号，并去掉末尾不完整的字符。
+		body = strings.ToValidUTF8(body[:p.bodyBytes-len("…")], "") + "…"
+	case p.bodyBytes > 0:
 		body = robotutil.TruncateUTF8(body, p.bodyBytes)
 	}
 	if reject && (title != m.title || body != m.body) {

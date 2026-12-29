@@ -366,6 +366,9 @@ func TestNotificationConfigRejectsInvalidEndpointsAndCredentials(t *testing.T) {
 		config   map[string]any
 	}{
 		{"serverchan", map[string]any{"send_key": "scx-bad-key"}},
+		{"wxpusher", map[string]any{}},
+		{"wxpusher", map[string]any{"spt": "AT_wrong-type"}},
+		{"wxpusher", map[string]any{"spt": "SPT_one,SPT_two"}},
 		{"gotify", map[string]any{"server_url": "https://push.example.com?token=private", "app_token": "token"}},
 		{"bark", map[string]any{"server_url": "https://user:pass@push.example.com", "device_key": "key"}},
 		{"ntfy", map[string]any{"topic": "test", "priority": 2.5}},

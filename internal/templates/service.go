@@ -474,7 +474,7 @@ func outputLimit(provider string) int {
 		return 30000
 	case "generic_webhook":
 		return 256 << 10
-	case "smtp", "notifyrelay", "slack_webhook", "pushplus", "serverchan", "pushdeer", "gotify":
+	case "smtp", "notifyrelay", "slack_webhook", "pushplus", "wxpusher", "serverchan", "pushdeer", "gotify":
 		// 这些通道在 Render 中按平台的字符数或原文字节数校验。中文或 JSON 转义后的预览可能超过 64 KiB。
 		return HardOutputBytes
 	default:
