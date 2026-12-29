@@ -4,10 +4,9 @@ import { useUpdates } from "@/hooks/use-updates";
 import { UpdateDialog } from "@/components/shared/update-dialog";
 import * as Drawer from "@radix-ui/react-dialog";
 import { DirtyContext, useNavigationGuard } from "@/hooks/use-unsaved-changes";
-import { NavLink, Outlet, useLocation } from "react-router";
+import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { trackingViews } from "@/pages/messages/tracking-views";
 import {
-  Activity,
-  ArchiveX,
   Boxes,
   FileClock,
   FileText,
@@ -49,7 +48,6 @@ interface NavItem {
   icon: LucideIcon;
   darkAccent: string;
   darkBar: string;
-  end?: boolean;
 }
 
 interface NavGroup {
@@ -67,7 +65,6 @@ const NAV_GROUPS: NavGroup[] = [
         icon: Gauge,
         darkAccent: "dark:text-blue-400",
         darkBar: "dark:bg-blue-400",
-        end: true,
       },
     ],
   },
@@ -123,24 +120,10 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       {
         to: "/messages",
-        label: "消息记录",
+        label: "消息追踪",
         icon: MessageSquareText,
         darkAccent: "dark:text-blue-400",
         darkBar: "dark:bg-blue-400",
-      },
-      {
-        to: "/deliveries",
-        label: "投递任务",
-        icon: Activity,
-        darkAccent: "dark:text-emerald-400",
-        darkBar: "dark:bg-emerald-400",
-      },
-      {
-        to: "/dead-letters",
-        label: "死信任务",
-        icon: ArchiveX,
-        darkAccent: "dark:text-rose-400",
-        darkBar: "dark:bg-rose-400",
       },
       {
         to: "/digests",
@@ -289,9 +272,9 @@ function SidebarNav({
                   }}
                 >
                   <TooltipTrigger asChild>
-                    <NavLink
+                    <Link
                       to={item.to}
-                      end={item.end}
+                      aria-current={isActive ? "page" : undefined}
                       className={cn(
                         "group grid grid-cols-[min(2.25rem,100%)_1fr] items-center overflow-hidden rounded-md py-1.5 text-label font-medium transition-colors",
                         isActive
@@ -308,7 +291,7 @@ function SidebarNav({
                         )}
                       />
                       <span className="nr-sidebar-label">{item.label}</span>
-                    </NavLink>
+                    </Link>
                   </TooltipTrigger>
                   {collapsed && (
                     <TooltipContent side="right">{item.label}</TooltipContent>
@@ -348,13 +331,18 @@ export function AdminLayout() {
     [buildInfo],
   );
 
+  // 三个页签保留原有深链接，共用导航高亮和页面实例，切换时只重建当前列表。
+  const pathname = location.pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  const sectionPath = trackingViews.some(({ path }) => path === pathname)
+    ? "/messages"
+    : pathname;
   const currentItem = React.useMemo(() => {
-    const exact = ALL_ITEMS.find((item) => item.to === location.pathname);
+    const exact = ALL_ITEMS.find((item) => item.to === sectionPath);
     if (exact) return exact;
     return ALL_ITEMS.find(
-      (item) => item.to !== "/" && location.pathname.startsWith(`${item.to}/`),
+      (item) => item.to !== "/" && sectionPath.startsWith(`${item.to}/`),
     );
-  }, [location.pathname]);
+  }, [sectionPath]);
 
   const currentSection =
     currentItem?.label ??
@@ -685,7 +673,7 @@ export function AdminLayout() {
           tabIndex={-1}
           className="w-full flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 @max-[18rem]/shell:px-2"
         >
-          <div key={location.pathname} className="nr-page-enter">
+          <div key={sectionPath} className="nr-page-enter">
             <RouteErrorBoundary resetKey={location.pathname}>
               <React.Suspense fallback={<RouteFallback />}>
                 <DirtyContext.Provider value={setDirty}>

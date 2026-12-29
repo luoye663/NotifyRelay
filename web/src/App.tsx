@@ -21,22 +21,30 @@ import { SetupPage } from "@/pages/auth/setup-page";
 import { DevicesPage } from "@/pages/channels/devices-page";
 import { ChannelsPage } from "@/pages/channels/channels-page";
 import { DashboardPage } from "@/pages/dashboard/dashboard-page";
-import { DeliveriesPage } from "@/pages/deliveries/deliveries-page";
 import { DigestsPage } from "@/pages/digests/digests-page";
-import { MessagesPage } from "@/pages/messages/messages-page";
+import { trackingViews } from "@/pages/messages/tracking-views";
 import { NotFoundPage } from "@/pages/not-found-page";
 import { RoutesPage } from "@/pages/routes/routes-page";
 import { SettingsPage } from "@/pages/settings/settings-page";
 import { TemplatesPage } from "@/pages/templates/templates-page";
 
-const TokensPage = React.lazy(async () => {
-  try {
-    return { default: (await import("@/pages/tokens/tokens-page")).TokensPage };
-  } catch (cause) {
-    // 已打开的控制台可能仍引用旧版分块，交给路由错误页提示用户手动刷新。
-    throw new Error("页面资源加载失败，请刷新页面后重试。", { cause });
-  }
-});
+function pageLoadFailure(cause: unknown): never {
+  // 已打开的控制台可能仍引用旧版分块，交给路由错误页提示用户手动刷新。
+  throw new Error("页面资源加载失败，请刷新页面后重试。", { cause });
+}
+
+const TokensPage = React.lazy(async () => ({
+  default: (await import("@/pages/tokens/tokens-page").catch(pageLoadFailure))
+    .TokensPage,
+}));
+
+const MessageTrackingPage = React.lazy(async () => ({
+  default: (
+    await import("@/pages/messages/message-tracking-page").catch(
+      pageLoadFailure,
+    )
+  ).MessageTrackingPage,
+}));
 
 function AppGate() {
   const auth = useAuth();
@@ -108,12 +116,13 @@ const router = createBrowserRouter(
       <Route path="templates" element={<TemplatesPage />} />
       <Route path="routes" element={<RoutesPage />} />
       <Route path="tokens" element={<TokensPage />} />
-      <Route path="messages" element={<MessagesPage />} />
-      <Route path="deliveries" element={<DeliveriesPage initialMode="all" />} />
-      <Route
-        path="dead-letters"
-        element={<DeliveriesPage initialMode="dead" />}
-      />
+      {trackingViews.map(({ path }) => (
+        <Route
+          key={path}
+          path={path}
+          element={<MessageTrackingPage view={path} />}
+        />
+      ))}
       <Route path="digests" element={<DigestsPage />} />
       <Route path="settings" element={<SettingsPage />} />
       <Route path="audit" element={<AuditPage />} />

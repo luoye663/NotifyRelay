@@ -1,5 +1,6 @@
 import { RecordID, ShortID } from "@/components/shared/record-id";
 import { MessageTrace } from "./message-trace";
+import { MessageDeliveries } from "./message-deliveries";
 import { useLiveRecords } from "@/hooks/use-live-records";
 import { useRecordQuery } from "@/hooks/use-record-query";
 import { RecordFilters, RecordPager } from "@/components/shared/record-filters";
@@ -7,9 +8,13 @@ import * as React from "react";
 import { Link, useSearchParams } from "react-router";
 import { ArrowUpRight, MessageSquareText } from "lucide-react";
 import { toast } from "sonner";
-import { managementAPI, type MessageItem } from "@/api/management";
+import {
+  managementAPI,
+  type DeliverySummary,
+  type MessageItem,
+} from "@/api/management";
 import { useConfirm } from "@/contexts/confirm";
-import { formatDate, truncateText } from "@/lib/format";
+import { displayStatus, formatDate, truncateText } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,15 +25,43 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  EmptyState,
-  ErrorAlert,
-  PageHeader,
-} from "@/components/shared/page-header";
+import { EmptyState, ErrorAlert } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 const ID_LINK_CLASS =
   "group inline-flex max-w-full items-center gap-1 font-mono text-indigo-600 underline-offset-4 transition-colors hover:text-indigo-700 hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-blue-400 dark:hover:text-blue-300";
+
+const deliveryStates: (keyof DeliverySummary)[] = [
+  "dead",
+  "retry",
+  "processing",
+  "pending",
+  "succeeded",
+  "cancelled",
+  "skipped",
+];
+
+function MessageResult({ item }: { item: MessageItem }) {
+  const summary = item.delivery_summary;
+  const states =
+    summary && deliveryStates.filter((state) => summary[state] > 0);
+  // 未匹配路由、仅进入摘要桶的消息没有直接投递，保留接入状态。
+  if (!summary || !states?.length) return <StatusBadge status={item.status} />;
+  return (
+    <div
+      title={`消息状态 · ${displayStatus(item.status)}`}
+      className="flex w-max max-w-[min(100%,13rem)] flex-wrap gap-1"
+    >
+      {states.map((state) => (
+        <StatusBadge
+          key={state}
+          status={state}
+          label={`${displayStatus(state)} ${summary[state]}`}
+        />
+      ))}
+    </div>
+  );
+}
 
 export function MessagesPage() {
   const [searchParams] = useSearchParams();
@@ -120,11 +153,6 @@ export function MessagesPage() {
 
   return (
     <section className="space-y-6">
-      <PageHeader
-        title="消息记录"
-        description="检查接入消息如何进入路由，以及最终产生的投递与摘要目标。"
-      />
-
       <RecordFilters records={records} />
 
       <ErrorAlert message={error || detailError} />
@@ -162,7 +190,7 @@ export function MessagesPage() {
                   调用者 IP
                 </th>
                 <th data-cell="state" className="px-4 py-2.5 font-medium">
-                  状态
+                  投递结果
                 </th>
                 <th data-cell="time" className="px-4 py-2.5 font-medium">
                   接入时间
@@ -226,7 +254,7 @@ export function MessagesPage() {
                     {item.caller_ip || "-"}
                   </td>
                   <td data-cell="state" className="px-4 py-3">
-                    <StatusBadge status={item.status} />
+                    <MessageResult item={item} />
                   </td>
                   <td
                     data-cell="time"
@@ -280,7 +308,7 @@ export function MessagesPage() {
 
               <div className="@container mt-3 space-y-4">
                 <ErrorAlert message={detailError} />
-                <div className="rounded-lg border border-border bg-muted/30 p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-foreground">
+                <div className="max-h-48 overflow-y-auto rounded-lg border border-border bg-muted/30 p-3.5 text-sm leading-relaxed whitespace-pre-wrap text-foreground">
                   {selected.content}
                 </div>
 
@@ -334,7 +362,15 @@ export function MessagesPage() {
                 {detailLoading ? (
                   <Skeleton className="h-20 w-full" />
                 ) : (
-                  <MessageTrace message={selected} />
+                  <>
+                    <MessageDeliveries
+                      key={selected.id}
+                      message={selected}
+                      refresh={refresh}
+                      disabled={!!detailError}
+                    />
+                    <MessageTrace message={selected} />
+                  </>
                 )}
 
                 {!detailLoading &&

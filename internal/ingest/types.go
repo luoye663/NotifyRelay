@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
+	"github.com/luoye663/NotifyRelay/internal/domain"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 )
 
@@ -115,15 +116,7 @@ type PreparedCommand struct {
 	Err      error
 }
 
-type DeliverySummary struct {
-	Pending    int `json:"pending"`
-	Processing int `json:"processing"`
-	Retry      int `json:"retry"`
-	Succeeded  int `json:"succeeded"`
-	Dead       int `json:"dead"`
-	Cancelled  int `json:"cancelled"`
-	Skipped    int `json:"skipped"`
-}
+type DeliverySummary = domain.DeliverySummary
 
 type MessageStatus struct {
 	MessageID         string          `json:"message_id"`

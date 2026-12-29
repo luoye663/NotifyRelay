@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/luoye663/NotifyRelay/internal/domain"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/operations"
@@ -66,7 +67,13 @@ func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptio
 		where, args = append(where, `(m.created_at_ms<? OR (m.created_at_ms=? AND m.id<?))`), append(args, opts.Cursor.TimeMS, opts.Cursor.TimeMS, opts.Cursor.ID)
 	}
 	args = append(args, opts.Limit+1)
-	rows, err := s.DB.Read.QueryContext(ctx, query+` WHERE `+strings.Join(where, ` AND `)+` ORDER BY m.created_at_ms DESC,m.id DESC LIMIT ?`, args...)
+	// 同一个只读快照内先翻页再汇总，避免投递写回时消息状态和任务计数错位。
+	tx, err := s.DB.Read.BeginTx(ctx, nil)
+	if err != nil {
+		return management.Page[management.Message]{}, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, query+` WHERE `+strings.Join(where, ` AND `)+` ORDER BY m.created_at_ms DESC,m.id DESC LIMIT ?`, args...)
 	if err != nil {
 		return management.Page[management.Message]{}, err
 	}
@@ -88,7 +95,42 @@ func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptio
 		page.Items = items[:opts.Limit]
 		page.NextCursor = management.EncodeCursor(management.Cursor{TimeMS: last.CreatedAt.UnixMilli(), ID: last.ID})
 	}
+	if err := loadDeliverySummaries(ctx, tx, page.Items); err != nil {
+		return management.Page[management.Message]{}, err
+	}
 	return page, nil
+}
+
+func loadDeliverySummaries(ctx context.Context, tx *sql.Tx, items []management.Message) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]any, len(items))
+	byID := make(map[string]*domain.DeliverySummary, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+		items[i].DeliverySummary = &domain.DeliverySummary{}
+		byID[items[i].ID] = items[i].DeliverySummary
+	}
+	// 只统计当前页直接关联的任务。摘要输出属于新的消息，不能计入每条原始消息。
+	rows, err := tx.QueryContext(ctx, `SELECT message_id,
+		sum(status='pending'), sum(status='processing'), sum(status='retry'), sum(status='succeeded'),
+		sum(status='dead'), sum(status='cancelled'), sum(status='skipped')
+		FROM deliveries WHERE message_id IN (`+valueRows("?", len(ids))+`) GROUP BY message_id`, ids...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var counts domain.DeliverySummary
+		if err := rows.Scan(&id, &counts.Pending, &counts.Processing, &counts.Retry, &counts.Succeeded,
+			&counts.Dead, &counts.Cancelled, &counts.Skipped); err != nil {
+			return err
+		}
+		*byID[id] = counts
+	}
+	return rows.Err()
 }
 
 func safeFTS(value string) (string, error) {

@@ -5,6 +5,16 @@ export interface Page<T> {
   next_cursor?: string;
 }
 
+export interface DeliverySummary {
+  pending: number;
+  processing: number;
+  retry: number;
+  succeeded: number;
+  dead: number;
+  cancelled: number;
+  skipped: number;
+}
+
 export interface MessageItem {
   token_name: string;
   caller_ip: string;
@@ -23,9 +33,13 @@ export interface MessageItem {
   matched_rules: string[] | null;
   created_at: string;
   updated_at: string;
+  delivery_summary?: DeliverySummary;
   deliveries?: Array<{
     id: string;
     channel_name: string;
+    provider_type: string;
+    attempt_count: number;
+    max_attempts: number;
     status: string;
     created_at_ms?: number;
     completed_at_ms?: number;
