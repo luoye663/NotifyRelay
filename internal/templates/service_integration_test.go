@@ -68,11 +68,15 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 	if err := db.Read.QueryRowContext(ctx, `SELECT version,body_template FROM message_templates WHERE id='builtin.telegram.markdown-v2'`).Scan(&telegramVersion, &telegramBody); err != nil || telegramVersion != 2 || strings.Contains(telegramBody, `\n`) || !strings.Contains(telegramBody, "\n") {
 		t.Fatalf("telegram default version=%d body=%q err=%v", telegramVersion, telegramBody, err)
 	}
+	// 原版本的内置模板名来自旧数据库，用户克隆后自行修改的名称和正文应原样保存。
+	if _, err := db.Write.ExecContext(ctx, `UPDATE message_templates SET name='旧版模板' WHERE id='builtin.generic.json'`); err != nil {
+		t.Fatal(err)
+	}
 	clone, err := service.Clone(ctx, "builtin.generic.json", templates.Actor{ID: "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if clone.IsBuiltin || clone.Version != 1 {
+	if clone.IsBuiltin || clone.Version != 1 || clone.Name != "Generic JSON copy" {
 		t.Fatalf("clone=%+v", clone)
 	}
 	input := templates.Input{Name: clone.Name, ProviderType: clone.ProviderType, Draft: templates.Draft{Format: clone.Format, BodyTemplate: clone.BodyTemplate, ExtraTemplateFields: clone.ExtraTemplateFields}}
@@ -83,12 +87,13 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 	if unchanged.Version != 1 {
 		t.Fatalf("no-op version=%d", unchanged.Version)
 	}
+	input.Name = "自定义模板"
 	input.Draft.BodyTemplate = `{"changed":true}`
 	updated, err := service.Update(ctx, clone.ID, input, templates.Actor{ID: "admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Version != 2 {
+	if updated.Version != 2 || updated.Name != input.Name || updated.BodyTemplate != input.Draft.BodyTemplate {
 		t.Fatalf("updated version=%d", updated.Version)
 	}
 	if err := service.Archive(ctx, clone.ID, templates.Actor{ID: "admin"}); err != nil {

@@ -102,6 +102,7 @@ type PreviewResult struct {
 	ByteLength      int    `json:"byte_length"`
 	Truncated       bool   `json:"truncated"`
 	Warning         string `json:"warning,omitempty"`
+	WarningLimit    int    `json:"warning_limit,omitempty"`
 }
 
 func NewService(store Store, registry *providers.Registry, engine *Engine, timeSource clock.Clock, generator ids.Generator) *Service {
@@ -208,8 +209,8 @@ func (s *Service) Clone(ctx context.Context, id string, actor Actor) (View, erro
 		return View{}, err
 	}
 	now := s.clock.Now()
+	source.Name = strings.TrimSpace(templateName(source) + " copy")
 	source.ID = newID
-	source.Name = strings.TrimSpace(source.Name + " 副本")
 	source.Version = 1
 	source.IsBuiltin = false
 	source.Enabled = true
@@ -307,6 +308,7 @@ func (s *Service) Preview(ctx context.Context, providerType string, draft Draft,
 	}
 	result := PreviewResult{Payload: payload.Value, CharacterLength: utf8.RuneCount(raw), ByteLength: len(raw)}
 	if len(raw) > limit*8/10 {
+		result.WarningLimit = limit
 		result.Warning = fmt.Sprintf("payload uses more than 80%% of the %d byte provider limit", limit)
 	}
 	return result, nil
@@ -441,8 +443,25 @@ func (s *Service) views(ctx context.Context, items []Template) ([]View, error) {
 	}
 	return result, nil
 }
+
+// 旧数据库的内置模板可能仍保留中文名称。按固定 ID 展示当前名称，保留历史正文和用户副本。
+var builtinNames = func() map[string]string {
+	names := make(map[string]string)
+	for _, item := range DefaultTemplates(time.Time{}) {
+		names[item.ID] = item.Name
+	}
+	return names
+}()
+
+func templateName(item Template) string {
+	if name, ok := builtinNames[item.ID]; item.IsBuiltin && ok {
+		return name
+	}
+	return item.Name
+}
+
 func view(item Template, references, deletionReferences int) View {
-	return View{ID: item.ID, Name: item.Name, ProviderType: item.ProviderType, Format: item.Draft.Format, SubjectTemplate: item.Draft.SubjectTemplate, TitleTemplate: item.Draft.TitleTemplate, BodyTemplate: item.Draft.BodyTemplate, ExtraTemplateFields: item.Draft.ExtraTemplateFields, VariableDefinitions: item.Draft.VariableDefinitions, Version: item.Version, Enabled: item.Enabled, IsBuiltin: item.IsBuiltin, ReferenceCount: references, DeletionReferenceCount: deletionReferences, CanDelete: !item.IsBuiltin && item.ArchivedAt != nil && deletionReferences == 0, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ArchivedAt: item.ArchivedAt}
+	return View{ID: item.ID, Name: templateName(item), ProviderType: item.ProviderType, Format: item.Draft.Format, SubjectTemplate: item.Draft.SubjectTemplate, TitleTemplate: item.Draft.TitleTemplate, BodyTemplate: item.Draft.BodyTemplate, ExtraTemplateFields: item.Draft.ExtraTemplateFields, VariableDefinitions: item.Draft.VariableDefinitions, Version: item.Version, Enabled: item.Enabled, IsBuiltin: item.IsBuiltin, ReferenceCount: references, DeletionReferenceCount: deletionReferences, CanDelete: !item.IsBuiltin && item.ArchivedAt != nil && deletionReferences == 0, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt, ArchivedAt: item.ArchivedAt}
 }
 func equalTemplate(a, b Template) bool {
 	left, _ := json.Marshal(struct {
