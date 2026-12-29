@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { RecordID, ShortID } from "@/components/shared/record-id";
 import { useLiveRecords } from "@/hooks/use-live-records";
 import { useRecordQuery } from "@/hooks/use-record-query";
@@ -32,6 +33,7 @@ const ID_LINK_CLASS =
   "group inline-flex max-w-full items-center gap-1 font-mono text-indigo-600 underline-offset-4 transition-colors hover:text-indigo-700 hover:underline focus-visible:rounded-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring dark:text-blue-400 dark:hover:text-blue-300";
 
 export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
+  useLocale();
   const confirm = useConfirm();
 
   const [items, setItems] = React.useState<Delivery[]>([]);
@@ -70,7 +72,11 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
         );
       } catch (reason) {
         if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "无法加载投递任务");
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : tr("deliveries.cannotLoadDeliveries"),
+        );
       } finally {
         if (listControllerRef.current === controller) {
           listControllerRef.current = undefined;
@@ -89,7 +95,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
     openDetail,
     closeDetail,
     refresh,
-  } = useLiveRecords("投递记录", load, deliveryAPI.get);
+  } = useLiveRecords(tr("deliveries.deliveryHistory"), load, deliveryAPI.get);
   const [replays, setReplays] = React.useState<string[]>([]);
   const visibleItems = React.useRef(items);
   visibleItems.current = items;
@@ -125,9 +131,19 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
   const runBatch = async (action: "replay" | "cancel") => {
     if (!checked.length) return;
     const ok = await confirm({
-      title: action === "replay" ? "批量重放死信" : "批量取消死信",
-      description: `确认${action === "replay" ? "重放" : "取消"}所选 ${checked.length} 条死信？`,
-      confirmText: action === "replay" ? "重放所选" : "取消所选",
+      title:
+        action === "replay"
+          ? tr("deliveries.replayDeadLetters")
+          : tr("deliveries.cancelDeadLetters"),
+      description: tr("deliveries.theSelectedDeadLetters", {
+        value1:
+          action === "replay" ? tr("deliveries.replay") : tr("common.cancel"),
+        value2: checked.length,
+      }),
+      confirmText:
+        action === "replay"
+          ? tr("deliveries.replaySelected")
+          : tr("deliveries.cancelSelected"),
       destructive: action === "cancel",
     });
     if (!ok) return;
@@ -141,20 +157,24 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
           ),
         )
       ) {
-        toast.error("死信列表已变化，请重新核对所选任务");
+        toast.error(tr("deliveries.deadLettersChangedReviewTheSelection"));
         return;
       }
       const result = await deliveryAPI.batch(checked, action);
       if (action === "replay") setReplays(result.delivery_ids);
       toast.success(
         action === "replay"
-          ? `已重放 ${checked.length} 条死信`
-          : `已取消 ${checked.length} 条死信`,
+          ? tr("deliveries.replayedDeadLetters", { value1: checked.length })
+          : tr("deliveries.cancelledDeadLetters", { value1: checked.length }),
       );
       setChecked([]);
       await load(false);
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "批量操作失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("deliveries.bulkActionFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -171,7 +191,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
           role="status"
           className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-3 text-xs"
         >
-          <span>新建重放任务</span>
+          <span>{tr("deliveries.newReplay")}</span>
           {replays.map((id, i) => (
             <Link
               key={id}
@@ -179,11 +199,11 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
               className="text-primary underline"
               title={id}
             >
-              查看任务 {i + 1} · {id.slice(-6)}
+              {tr("deliveries.viewJob")} {i + 1} · {id.slice(-6)}
             </Link>
           ))}
           <Button size="sm" variant="ghost" onClick={() => setReplays([])}>
-            收起
+            {tr("deliveries.collapse")}
           </Button>
         </div>
       )}
@@ -204,7 +224,8 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
       {mode === "dead" && checked.length > 0 && (
         <div className="flex flex-wrap gap-2 items-center justify-between rounded-lg border border-border bg-card px-4 py-2.5">
           <span className="text-xs text-muted-foreground tabular-nums">
-            已选择 {checked.length} 条死信
+            {tr("deliveries.selected")}{" "}
+            {tr("deliveries.deadLetters", { count: checked.length })}
           </span>
           <div className="flex items-center gap-2">
             <Button
@@ -214,7 +235,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
               onClick={() => void runBatch("replay")}
             >
               <RotateCcw className="size-3.5" />
-              重放所选
+              {tr("deliveries.replaySelected")}
             </Button>
             <Button
               variant="destructive"
@@ -223,7 +244,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
               onClick={() => void runBatch("cancel")}
             >
               <XCircle className="size-3.5" />
-              取消所选
+              {tr("deliveries.cancelSelected")}
             </Button>
           </div>
         </div>
@@ -238,8 +259,8 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
       ) : items.length === 0 ? (
         <EmptyState
           icon={<Activity className="size-4" />}
-          title="暂无投递任务"
-          description="当前筛选条件下没有找到投递记录。"
+          title={tr("deliveries.noDeliveries")}
+          description={tr("deliveries.noDeliveriesMatchTheseFilters")}
         />
       ) : (
         <div className="nr-list">
@@ -250,25 +271,25 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
                   <th data-cell="select" className="w-10 px-3 py-2.5" />
                 )}
                 <th data-cell="headline" className="px-4 py-2.5 font-medium">
-                  通道与提供方
+                  {tr("deliveries.channelAndProvider")}
                 </th>
                 <th data-cell="state" className="px-4 py-2.5 font-medium">
-                  状态
+                  {tr("agents.status")}
                 </th>
                 <th data-cell="result" className="px-4 py-2.5 font-medium">
-                  最近结果
+                  {tr("deliveries.lastResult")}
                 </th>
                 <th data-cell="time" className="px-4 py-2.5 font-medium">
-                  关键时间
+                  {tr("deliveries.keyTimes")}
                 </th>
                 <th data-cell="identity" className="px-4 py-2.5 font-medium">
-                  消息 ID
+                  {tr("common.messageId")}
                 </th>
                 <th
                   data-cell="actions"
                   className="px-4 py-2.5 text-right font-medium"
                 >
-                  操作
+                  {tr("common.action")}
                 </th>
               </tr>
             </thead>
@@ -301,7 +322,9 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <Checkbox
-                          aria-label={`选择 ${item.id}`}
+                          aria-label={tr("deliveries.select", {
+                            value1: item.id,
+                          })}
                           checked={checked.includes(item.id)}
                           onCheckedChange={(c) =>
                             setChecked((prev) =>
@@ -342,7 +365,9 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
                         to={`/messages?detail=${encodeURIComponent(item.message_id)}`}
                         onClick={(e) => e.stopPropagation()}
                         onKeyDown={(e) => e.stopPropagation()}
-                        title={`查看消息 ${item.message_id} 详情`}
+                        title={tr("deliveries.viewMessage", {
+                          value1: item.message_id,
+                        })}
                         className={ID_LINK_CLASS}
                       >
                         <ShortID value={item.message_id} />
@@ -379,7 +404,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
             <>
               <DialogHeader>
                 <p className="text-caption font-medium text-muted-foreground">
-                  投递详情
+                  {tr("channels.deliveryDetails")}
                 </p>
                 <DialogTitle>{selected.channel_name}</DialogTitle>
                 <RecordID value={selected.id} />
@@ -400,9 +425,11 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
             <div className="space-y-4 py-2">
               <DialogHeader>
                 <p className="text-caption font-medium text-muted-foreground">
-                  投递详情
+                  {tr("channels.deliveryDetails")}
                 </p>
-                <DialogTitle>正在加载投递详情...</DialogTitle>
+                <DialogTitle>
+                  {tr("deliveries.loadingDeliveryDetails")}
+                </DialogTitle>
                 {detailId && (
                   <code className="text-xs text-muted-foreground">
                     {detailId}

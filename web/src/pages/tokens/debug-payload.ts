@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 export type ApiVersion = "v1" | "v2";
 
 export interface DebugMessage {
@@ -55,9 +56,9 @@ export function parseMetadata(text: string) {
 
 export function simpleError(params: URLSearchParams) {
   if ([...params.keys()].some((key) => !simpleKeys.has(key)))
-    return "简化推送只支持 title、content、route_key 和 group_key";
+    return tr("tokens.simplePushSupportsOnlyTitleContent");
   if (new Set(params.keys()).size !== params.size)
-    return "简化推送不能重复传入同一参数";
+    return tr("tokens.duplicateSimplePushParametersAreNot");
   return "";
 }
 
@@ -242,14 +243,14 @@ export function mergeRequiredPayload(
 export function targetError(message: DebugMessage) {
   const direct = !!message.channel_ids?.length;
   if (direct && message.route_key?.trim() && !message.target_mode)
-    return "同时指定路由键和通道时，请选择 direct 或 both";
+    return tr("tokens.selectDirectOrBothWhenSpecifying");
   if (direct && message.target_mode === "routes")
-    return "routes 模式不能指定直发通道";
+    return tr("tokens.routesModeCannotSpecifyDirectChannels");
   if (
     !direct &&
     (message.target_mode === "direct" || message.target_mode === "both")
   )
-    return "direct 或 both 模式必须选择通道";
+    return tr("tokens.directOrBothRequiresAChannel");
   return "";
 }
 
@@ -263,24 +264,24 @@ export function jsonError(
   try {
     body = JSON.parse(payload);
   } catch {
-    return "JSON 正文格式不正确";
+    return tr("tokens.invalidJsonBody");
   }
-  if (!isObject(body)) return "JSON 正文必须是对象";
+  if (!isObject(body)) return tr("tokens.jsonBodyMustBeAnObject");
   if (
     batch &&
     (version === "v1" || body.atomic !== undefined) &&
     body.atomic !== true
   )
-    return "批量请求的 atomic 必须为 true";
+    return tr("tokens.batchAtomicMustBeTrue");
   const messages = batch ? body.messages : [body];
   if (!Array.isArray(messages) || !messages.length || messages.length > 500)
-    return "批量请求须包含 1–500 条消息";
+    return tr("tokens.aBatchMustContainMessages");
   for (const [index, message] of messages.entries()) {
-    const prefix = batch ? `第 ${index + 1} 条消息 · ` : "";
+    const prefix = batch ? tr("tokens.message", { value1: index + 1 }) : "";
     if (typeof message?.content !== "string" || !message.content)
-      return prefix + "正文 content 必填";
+      return prefix + tr("tokens.fieldContentIsRequired");
     if (new TextEncoder().encode(message.content).length > 65536)
-      return prefix + "正文超过 64 KiB";
+      return prefix + tr("tokens.bodyExceedsKib");
     if (
       !batch &&
       headerKey.trim() &&
@@ -288,7 +289,7 @@ export function jsonError(
       message.idempotency_key.trim() &&
       message.idempotency_key.trim() !== headerKey.trim()
     )
-      return "请求头 Idempotency-Key 和正文 idempotency_key 须一致";
+      return tr("tokens.idempotencyKeyHeaderMustMatchIdempotency");
     if (version === "v2" && editableMessage(message, version)) {
       const error = targetError(message);
       if (error) return prefix + error;

@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import * as React from "react";
 import { toast } from "sonner";
 import { deliveryAPI, type Delivery } from "@/api/tokens-deliveries-digests";
@@ -16,12 +17,18 @@ export function useDeliveryActions(
   ) => {
     if (action === "cancel" || action === "replay") {
       const ok = await confirm({
-        title: action === "cancel" ? "取消投递" : "重放投递",
+        title:
+          action === "cancel"
+            ? tr("deliveries.cancelDelivery")
+            : tr("deliveries.replayDelivery"),
         description:
           action === "cancel"
-            ? "确认取消此投递？处理中任务的旧 Worker 结果将被忽略。"
-            : "确认创建一个新的重放投递？",
-        confirmText: action === "cancel" ? "取消投递" : "创建重放",
+            ? tr("deliveries.cancelThisDeliveryResultsFromWorkers")
+            : tr("deliveries.createANewReplayDelivery"),
+        confirmText:
+          action === "cancel"
+            ? tr("deliveries.cancelDelivery")
+            : tr("deliveries.createReplay"),
         destructive: action === "cancel",
       });
       if (!ok) return;
@@ -31,14 +38,18 @@ export function useDeliveryActions(
       const result = await deliveryAPI.action(item.id, action);
       toast.success(
         action === "retry-now"
-          ? "已触发立即重试"
+          ? tr("deliveries.immediateRetryRequested")
           : action === "replay"
-            ? "已创建重放投递"
-            : "已取消投递",
+            ? tr("deliveries.replayCreated")
+            : tr("deliveries.deliveryCancelled"),
       );
       await onSuccess(result.delivery_id);
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "操作失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.operationFailed"),
+      );
       await onError();
     } finally {
       setBusy(false);
@@ -57,7 +68,7 @@ export function useDeliveryActions(
             disabled={busy}
             onClick={() => void runAction(item, "retry-now")}
           >
-            立即重试
+            {tr("deliveries.retryNow")}
           </Button>
         )}
         {item.status === "dead" && (
@@ -67,7 +78,7 @@ export function useDeliveryActions(
             disabled={busy}
             onClick={() => void runAction(item, "replay")}
           >
-            重放
+            {tr("deliveries.replay")}
           </Button>
         )}
         <Button
@@ -76,7 +87,7 @@ export function useDeliveryActions(
           disabled={busy}
           onClick={() => void runAction(item, "cancel")}
         >
-          取消
+          {tr("common.cancel")}
         </Button>
       </div>
     );

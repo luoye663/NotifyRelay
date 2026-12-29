@@ -1,3 +1,4 @@
+import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
 import {
   ChevronDown,
@@ -41,6 +42,7 @@ function FieldLabel({
   children: string;
   required?: boolean;
 }) {
+  useLocale();
   return (
     <Label
       htmlFor={`debug-${name}`}
@@ -50,7 +52,11 @@ function FieldLabel({
       <code className="text-caption font-normal text-muted-foreground">
         {name}
       </code>
-      {required && <span className="text-caption text-destructive">必填</span>}
+      {required && (
+        <span className="text-caption text-destructive">
+          {tr("templates.required")}
+        </span>
+      )}
     </Label>
   );
 }
@@ -62,6 +68,7 @@ export function ShowAllFields({
   onClick: () => void;
   hint: string;
 }) {
+  useLocale();
   return (
     <button
       type="button"
@@ -69,7 +76,9 @@ export function ShowAllFields({
       className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-ring/40 bg-ring/5 px-3 py-2.5 text-left text-xs transition-colors hover:border-ring hover:bg-ring/10 focus-visible:outline-ring"
     >
       <SlidersHorizontal className="size-4 shrink-0 text-ring" />
-      <span className="shrink-0 font-medium text-ring">切换到全部字段</span>
+      <span className="shrink-0 font-medium text-ring">
+        {tr("tokens.switchToAllFields")}
+      </span>
       <span className="min-w-0 text-muted-foreground">{hint}</span>
       <ChevronRight className="ml-auto size-4 shrink-0 text-ring" />
     </button>
@@ -87,6 +96,7 @@ export function MoreFields({
   hidden: boolean;
   children: React.ReactNode;
 }) {
+  useLocale();
   return (
     <details
       hidden={hidden}
@@ -94,13 +104,13 @@ export function MoreFields({
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs font-medium">
         <ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" />
-        <span className="shrink-0">更多选填字段</span>
+        <span className="shrink-0">{tr("tokens.moreOptionalFields")}</span>
         <span className="truncate font-normal text-muted-foreground">
           {hint}
         </span>
         {count > 0 && (
           <span className="ml-auto shrink-0 text-muted-foreground">
-            已填 {count}
+            {tr("tokens.filled")} {count}
           </span>
         )}
       </summary>
@@ -140,6 +150,7 @@ export function RequestFields({
   setDraft,
   onChange,
 }: RequestFieldsProps) {
+  useLocale();
   const [index, setIndex] = React.useState(0);
   const parsed = React.useMemo(
     () => readDebugPayload(payload, simple, batch, version),
@@ -151,12 +162,12 @@ export function RequestFields({
         role="alert"
         className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm dark:border-amber-700 dark:bg-amber-950/40"
       >
-        <p className="font-medium">表单同步已暂停</p>
+        <p className="font-medium">{tr("tokens.formSyncPaused")}</p>
         <p className="mt-1 text-xs leading-5">
           {simple
-            ? "请检查原始参数中是否有重复或未知字段。"
-            : "请检查 JSON 结构、字段类型和 API 版本。含超大整数的正文请直接编辑 JSON。"}
-          原文已保留，修正后自动恢复。
+            ? tr("tokens.checkRawParametersForDuplicatesOr")
+            : tr("tokens.checkJsonStructureFieldTypesAnd")}
+          {tr("tokens.rawInputPreservedSyncResumesAfter")}
         </p>
       </div>
     );
@@ -247,7 +258,7 @@ export function RequestFields({
         value={message[name] ?? ""}
         onChange={(e) => setField(name, e.target.value)}
       >
-        <option value="">默认（{fallback}）</option>
+        <option value="">{tr("tokens.default", { value: fallback })}</option>
         {options.map((option) => (
           <option key={option}>{option}</option>
         ))}
@@ -271,12 +282,17 @@ export function RequestFields({
     </div>
   );
   return (
-    <section aria-label="请求字段" className="min-w-0 space-y-3">
+    <section
+      aria-label={tr("tokens.requestFields")}
+      className="min-w-0 space-y-3"
+    >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">
-          请求字段{" "}
+          {tr("tokens.requestFields")}{" "}
           <span className="ml-1 text-caption font-normal text-muted-foreground">
-            {requiredOnly ? "路由键可留空" : "未标必填的字段可留空"}
+            {requiredOnly
+              ? tr("tokens.routeKeyIsOptional")
+              : tr("tokens.unmarkedFieldsAreOptional")}
           </span>
         </h3>
         <Button
@@ -288,14 +304,14 @@ export function RequestFields({
             write({});
           }}
         >
-          {batch ? "清空本条" : "清空字段"}
+          {batch ? tr("tokens.clearMessage") : tr("tokens.clearFields")}
         </Button>
       </div>
       {batch && (
         <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <FieldLabel name="messages" required>
-              消息列表
+              {tr("tokens.messageList")}
             </FieldLabel>
             {(!requiredOnly || version === "v1") && (
               <label className="inline-flex items-center gap-1.5 text-muted-foreground">
@@ -319,8 +335,8 @@ export function RequestFields({
                   }
                 />
                 {version === "v1"
-                  ? "atomic: true（必填）"
-                  : "显式传入 atomic: true"}
+                  ? tr("tokens.atomicTrueRequired")
+                  : tr("tokens.sendAtomicTrueExplicitly")}
               </label>
             )}
           </div>
@@ -328,14 +344,15 @@ export function RequestFields({
             <div className="min-w-0 flex-1">
               <NativeSelect
                 id="debug-messages"
-                aria-label="选择批次中的消息"
+                aria-label={tr("tokens.selectAMessageInThisBatch")}
                 disabled={invalidMetadata}
                 value={selected}
                 onChange={(e) => select(Number(e.target.value))}
               >
                 {messages.map((item, i) => (
                   <option key={i} value={i}>
-                    第 {i + 1} / {messages.length} 条
+                    {tr("tokens.no")} {i + 1} / {messages.length}{" "}
+                    {tr("channels.events")}
                     {!requiredOnly && item.title && ` · ${item.title}`}
                   </option>
                 ))}
@@ -358,14 +375,14 @@ export function RequestFields({
               }}
             >
               <ListPlus />
-              新增消息
+              {tr("tokens.addMessage")}
             </Button>
             <Button
               type="button"
               size="icon"
               variant="ghost"
-              aria-label="删除当前消息"
-              title="删除当前消息"
+              aria-label={tr("tokens.deleteCurrentMessage")}
+              title={tr("tokens.deleteCurrentMessage")}
               disabled={invalidMetadata || messages.length === 1}
               onClick={() => {
                 select(Math.min(selected, messages.length - 2));
@@ -391,13 +408,22 @@ export function RequestFields({
           requiredOnly ? undefined : "grid min-w-0 gap-3 sm:grid-cols-2"
         }
       >
-        {!requiredOnly && textField("title", "标题", "例如，部署完成")}
-        {textField("route_key", "路由键", "留空使用令牌默认值")}
+        {!requiredOnly &&
+          textField(
+            "title",
+            tr("routes.title"),
+            tr("tokens.eGDeploymentComplete"),
+          )}
+        {textField(
+          "route_key",
+          tr("common.routeKey"),
+          tr("tokens.useTokenDefaultIfBlank"),
+        )}
       </div>
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
           <FieldLabel name="content" required>
-            正文
+            {tr("templates.body2")}
           </FieldLabel>
           <span
             className={
@@ -406,13 +432,13 @@ export function RequestFields({
                 : "text-caption tabular-nums text-muted-foreground"
             }
           >
-            {contentBytes.toLocaleString()} / 65,536 字节
+            {contentBytes.toLocaleString(language())} {tr("tokens.bytes")}
           </span>
         </div>
         <Textarea
           required
           id="debug-content"
-          placeholder="填写通知正文"
+          placeholder={tr("tokens.enterMessageBody")}
           value={message.content ?? ""}
           onChange={(e) => setField("content", e.target.value)}
           aria-invalid={contentBytes > 65536}
@@ -420,7 +446,7 @@ export function RequestFields({
       </div>
       {simple &&
         !requiredOnly &&
-        textField("group_key", "分组键", "例如，host-1/cpu")}
+        textField("group_key", tr("tokens.groupKey"), tr("tokens.eGHostCpu"))}
       {!simple && (
         <>
           <DirectChannelPicker
@@ -434,31 +460,35 @@ export function RequestFields({
           <MoreFields
             hidden={requiredOnly}
             count={extraCount}
-            hint="格式、级别、来源、分组、标签与定时等"
+            hint={tr("tokens.formatLevelSourceGroupingTagsAnd")}
           >
             {selectField(
               "content_format",
-              "正文格式",
+              tr("tokens.bodyFormat"),
               ["text", "markdown"],
               "text",
             )}
             {selectField(
               "level",
-              "级别",
+              tr("common.level"),
               ["debug", "info", "success", "warning", "error", "critical"],
               "info",
             )}
-            {textField("source", "来源", "例如，monitor")}
-            {textField("group_key", "分组键", "例如，host-1/cpu")}
+            {textField("source", tr("common.source"), tr("tokens.eGMonitor"))}
+            {textField(
+              "group_key",
+              tr("tokens.groupKey"),
+              tr("tokens.eGHostCpu"),
+            )}
             <div className="sm:col-span-2">
-              {textField("url", "链接", "https://example.com")}
+              {textField("url", tr("templates.link"), "https://example.com")}
             </div>
             <div className="space-y-1.5">
-              <FieldLabel name="tags">标签</FieldLabel>
+              <FieldLabel name="tags">{tr("messages.tags")}</FieldLabel>
               <Input
                 id="debug-tags"
                 value={draft.tags ?? message.tags?.join(", ") ?? ""}
-                placeholder="用逗号分隔，例如 prod, api"
+                placeholder={tr("tokens.commaSeparatedEGProdApi")}
                 onChange={(e) => {
                   const tags = e.target.value;
                   setDraft({ ...draft, tags });
@@ -470,9 +500,13 @@ export function RequestFields({
                 }}
               />
             </div>
-            {textField("idempotency_key", "幂等键", "同一令牌下的唯一键")}
+            {textField(
+              "idempotency_key",
+              tr("tokens.idempotencyKey"),
+              tr("tokens.uniqueForThisToken"),
+            )}
             <div className="space-y-1.5 sm:col-span-2">
-              <FieldLabel name="metadata">元数据</FieldLabel>
+              <FieldLabel name="metadata">{tr("tokens.metadata")}</FieldLabel>
               <Textarea
                 id="debug-metadata"
                 spellCheck={false}
@@ -492,14 +526,14 @@ export function RequestFields({
               />
               {invalidMetadata && (
                 <p className="text-xs text-destructive">
-                  请输入有效的 JSON 对象，包含超大整数时请直接编辑 JSON 正文。
+                  {tr("tokens.enterAValidJsonObjectFor")}
                 </p>
               )}
             </div>
-            {timeField("scheduled_at", "定时发送")}
-            {timeField("expires_at", "过期时间")}
+            {timeField("scheduled_at", tr("tokens.scheduleDelivery"))}
+            {timeField("expires_at", tr("tokens.expiresAt"))}
             <p className="text-caption text-muted-foreground sm:col-span-2">
-              按本地时间选择，自动转为 UTC。过期时间须晚于发送时间。
+              {tr("tokens.selectLocalTimeForConversionTo")}
             </p>
           </MoreFields>
         </>
@@ -509,10 +543,10 @@ export function RequestFields({
           onClick={onShowAll}
           hint={
             message.title || extraCount || message.channel_ids?.length
-              ? "本次不发送选填项"
+              ? tr("tokens.optionalFieldsExcluded")
               : simple
-                ? "标题、分组键"
-                : "标题、直发通道、级别等"
+                ? tr("tokens.titleGroupKey")
+                : tr("tokens.titleDirectChannelsLevelAndMore")
           }
         />
       )}

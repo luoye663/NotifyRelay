@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import type { Channel } from "@/api/channels";
 import type { APIToken } from "@/api/tokens-deliveries-digests";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,6 +24,7 @@ export function DirectChannelPicker({
   message: DebugMessage;
   onChange: (message: DebugMessage) => void;
 }) {
+  useLocale();
   const ids = message.channel_ids ?? [];
   const available = channels.filter((ch) => !ch.archived_at);
   const matches = (ch: Channel, id: string) =>
@@ -50,30 +52,31 @@ export function DirectChannelPicker({
   const modeRequired =
     version === "v2" && ids.length > 0 && !!message.route_key?.trim();
   const mode = !ids.length
-    ? "按路由投递"
+    ? tr("tokens.routeDelivery")
     : applyRoutes
-      ? "直发并应用路由"
-      : "仅直发";
+      ? tr("tokens.directAndRouted")
+      : tr("tokens.directOnly");
   // 必填模式按路由投递。列出完整草稿里暂不生效的通道，方便核对收件目标。
   if (summaryOnly) {
     if (!ids.length) return null;
     return (
       <div className="space-y-1 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs">
         <p className="font-medium text-amber-700 dark:text-amber-400">
-          本次按路由投递，不直发到以下 {ids.length} 个通道
+          {tr("tokens.usingRoutesTheseChannelsWillNot")}{" "}
+          {tr("agents.channels", { count: ids.length })}
         </p>
         <ul
-          aria-label="本次不直发的通道"
+          aria-label={tr("tokens.excludedDirectChannels")}
           className="max-h-36 divide-y divide-border overflow-y-auto"
         >
           {ids.map((id, index) => {
             const channel = channels.find((ch) => matches(ch, id));
             const status = !channel
-              ? "未识别的通道"
+              ? tr("tokens.unrecognizedChannel")
               : channel.archived_at
-                ? "已归档"
+                ? tr("channels.archived")
                 : !channel.enabled
-                  ? "已停用"
+                  ? tr("agents.disabled")
                   : "";
             return (
               <li
@@ -84,7 +87,9 @@ export function DirectChannelPicker({
                   {channel?.name}
                   {status && (
                     <span className="text-amber-700 dark:text-amber-400">
-                      {channel ? `（${status}）` : status}
+                      {channel
+                        ? tr("common.inParentheses", { text: status })
+                        : status}
                     </span>
                   )}
                 </span>
@@ -99,7 +104,8 @@ export function DirectChannelPicker({
   return (
     <fieldset className="min-w-0 space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
       <legend className="px-1 font-medium">
-        投递目标 · {conflict ? "待确认" : mode}
+        {tr("tokens.deliveryTargets")}{" "}
+        {conflict ? tr("tokens.unconfirmed") : mode}
       </legend>
       {conflict && (
         <div
@@ -113,13 +119,16 @@ export function DirectChannelPicker({
             size="sm"
             onClick={() => update(ids, false)}
           >
-            {ids.length ? "仅直发" : "按路由投递"}
+            {ids.length ? tr("tokens.directOnly") : tr("tokens.routeDelivery")}
           </Button>
         </div>
       )}
       <p className="text-muted-foreground">
-        {token ? `当前令牌「${token.name}」。` : "粘贴令牌后可查看授权。"}
-        勾选后填写 <code>channel_ids</code>，不选则走路由。
+        {token
+          ? tr("tokens.currentToken", { value1: token.name })
+          : tr("tokens.pasteATokenToViewPermissions")}
+        {tr("tokens.selectToSet")} <code>channel_ids</code>
+        {tr("tokens.leaveUncheckedToUseRoutes")}
       </p>
       <div className="grid max-h-36 gap-2 overflow-y-auto sm:grid-cols-2">
         {available.map((ch) => {
@@ -128,7 +137,11 @@ export function DirectChannelPicker({
             token &&
             (!token.scopes.includes("messages:send:direct") ||
               !token.allowed_channel_ids?.includes(ch.id));
-          const reason = !ch.enabled ? "已停用" : denied ? "未授权" : "";
+          const reason = !ch.enabled
+            ? tr("agents.disabled")
+            : denied
+              ? tr("tokens.unauthorized")
+              : "";
           return (
             <label
               key={ch.id}
@@ -147,7 +160,7 @@ export function DirectChannelPicker({
               />
               <span className="min-w-0 break-all">
                 {ch.name}
-                {reason && `（${reason}）`}
+                {reason && tr("common.inParentheses", { text: reason })}
                 <code className="ml-2 text-muted-foreground">
                   {ch.short_id || ch.id}
                 </code>
@@ -155,15 +168,16 @@ export function DirectChannelPicker({
             </label>
           );
         })}
-        {!available.length && <span>暂无可用通道</span>}
+        {!available.length && <span>{tr("tokens.noAvailableChannels")}</span>}
       </div>
       {unknown.length > 0 && (
         <p
           role="alert"
           className="break-all text-amber-700 dark:text-amber-400"
         >
-          无法识别的通道 ID {unknown.join("、")}，请在正文中改用有效的短 ID
-          或系统 ID。
+          {tr("tokens.unrecognizedChannelId")}{" "}
+          {unknown.join(tr("common.listSeparator"))}
+          {tr("tokens.enterAValidShortOrSystem")}
         </p>
       )}
       {ids.length > 0 && (
@@ -177,16 +191,20 @@ export function DirectChannelPicker({
               !token.scopes.includes("messages:send:routes-and-direct")
             }
           />
-          同时应用路由
+          {tr("tokens.alsoApplyRoutes")}
           <code className="text-caption text-muted-foreground">
             {version === "v2"
-              ? `target_mode: ${message.target_mode ?? (conflict ? "未设置" : "direct（默认）")}`
+              ? `target_mode: ${message.target_mode ?? (conflict ? tr("tokens.notSet") : tr("tokens.directDefault"))}`
               : "also_apply_routes"}
           </code>
-          {modeRequired && <span className="text-destructive">模式必填</span>}
+          {modeRequired && (
+            <span className="text-destructive">
+              {tr("tokens.modeRequired")}
+            </span>
+          )}
           {token &&
             !token.scopes.includes("messages:send:routes-and-direct") &&
-            " · 令牌未授权"}
+            tr("tokens.tokenLacksPermission")}
         </label>
       )}
     </fieldset>
