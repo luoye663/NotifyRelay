@@ -16,11 +16,83 @@ const status: api.UpdateStatus = {
   downloaded_bytes: 100,
   speed_bytes_per_second: 0,
 };
+const checked: api.UpdateStatus = {
+  ...status,
+  stage: "idle",
+  task_id: undefined,
+  target_version: undefined,
+  checked_at: 1780000000000,
+  notes: "新增通知设置",
+};
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+it("有更新时在顶部直接显示新旧版本并展开更新内容", async () => {
+  vi.spyOn(api, "updates").mockResolvedValue(checked);
+  render(<UpdateDialog close={vi.fn()} />);
+  const summary = await screen.findByRole("status", { name: "系统更新状态" });
+  expect(summary).toHaveTextContent("发现新版本 v1.1.0");
+  expect(summary).toHaveTextContent("当前版本 v1.0.0");
+  expect(screen.getByText("新增通知设置")).toBeVisible();
+  expect(screen.getByText("下载更新")).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "更新内容" }));
+  expect(screen.queryByText("新增通知设置")).toBeNull();
+});
+
+it("已是最新版本时折叠发布说明，检查失败后明确区分上次成功的结果", async () => {
+  const latest = { ...checked, current_version: "v1.1.0", available: false };
+  const invoke = vi.spyOn(api, "updates").mockResolvedValue(latest);
+  render(<UpdateDialog close={vi.fn()} />);
+  const summary = await screen.findByRole("status", { name: "系统更新状态" });
+  expect(summary).toHaveTextContent("已是最新版本");
+  expect(screen.queryByText("新增通知设置")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "此版本更新内容" }));
+  expect(screen.getByText("新增通知设置")).toBeVisible();
+
+  invoke.mockResolvedValue({ ...latest, check_error: "连接超时" });
+  fireEvent.click(screen.getByText("检查更新"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("连接超时");
+  expect(summary).toHaveTextContent("检查更新失败");
+  expect(summary).toHaveTextContent("上次检查结果 · 最新正式版 v1.1.0");
+  expect(summary).not.toHaveTextContent("已是最新版本");
+  expect(screen.getByText("新增通知设置")).toBeVisible();
+});
+
+it("尚未检查时不误报最新，手动检查期间立即反馈进度", async () => {
+  const invoke = vi.spyOn(api, "updates").mockResolvedValue({
+    ...checked,
+    checked_at: undefined,
+    latest_version: undefined,
+    available: false,
+  });
+  render(<UpdateDialog close={vi.fn()} />);
+  expect(await screen.findByText("尚未检查更新")).toBeVisible();
+  invoke.mockResolvedValue(checked);
+  fireEvent.click(screen.getByText("检查更新"));
+  expect(screen.getByText("正在检查更新…")).toBeVisible();
+  expect(screen.getByText("检查更新")).toBeDisabled();
+  expect(await screen.findByText("发现新版本")).toBeVisible();
+  expect(screen.getByText("新增通知设置")).toBeVisible();
+});
+
+it("待重启时优先显示已校验的目标版本，确认后直接聚焦密码框", async () => {
+  vi.spyOn(api, "updates").mockResolvedValue({
+    ...status,
+    latest_version: "v1.2.0",
+    checking: true,
+    notes: "另一个版本的说明",
+  });
+  render(<UpdateDialog close={vi.fn()} />);
+  const summary = await screen.findByRole("status", { name: "系统更新状态" });
+  expect(summary).toHaveTextContent("更新已就绪，等待重启");
+  expect(summary).toHaveTextContent("v1.1.0");
+  expect(screen.queryByText("另一个版本的说明")).toBeNull();
+  fireEvent.click(screen.getByText("立即重启"));
+  expect(screen.getByLabelText("管理员密码")).toHaveFocus();
+});
+
 it("校验完成后仍需显式确认，重启只针对选中的节点", async () => {
   const invoke = vi.spyOn(api, "updates").mockResolvedValue(status);
   vi.spyOn(managementAPI, "reauth").mockResolvedValue({
@@ -58,6 +130,9 @@ it("发布内容仅允许安全链接，后台下载无需打开弹窗", async (
   const close = vi.fn();
   render(<UpdateDialog close={close} />);
   expect(await screen.findByText("42%")).toBeTruthy();
+  expect(
+    screen.getByRole("status", { name: "系统更新状态" }),
+  ).toHaveTextContent("正在下载 v1.1.0");
   expect(document.querySelector("img")).toBeNull();
   expect(screen.getByText("安全").getAttribute("href")).toBe(
     "https://example.org",

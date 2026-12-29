@@ -209,7 +209,6 @@ export function AgentsPage() {
           <>
             <Button
               variant="outline"
-              size="sm"
               onClick={() => {
                 setError("");
                 void load();
@@ -220,14 +219,12 @@ export function AgentsPage() {
             </Button>
             <Button
               variant="outline"
-              size="sm"
               onClick={() => edit({ name: "", proxy: "", id: "" })}
             >
               新建组
             </Button>
             <Button
               variant="outline"
-              size="sm"
               onClick={() =>
                 edit(
                   local
@@ -243,7 +240,7 @@ export function AgentsPage() {
             >
               内嵌节点
             </Button>
-            <Button size="sm" onClick={() => edit(empty)}>
+            <Button onClick={() => edit(empty)}>
               <Plus />
               添加节点
             </Button>
