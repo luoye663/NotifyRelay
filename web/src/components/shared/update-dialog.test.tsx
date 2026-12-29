@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import * as api from "@/api/updates";
 import { managementAPI } from "@/api/management";
 import { UpdateDialog } from "./update-dialog";
@@ -67,6 +67,62 @@ it("发布内容仅允许安全链接，后台下载无需打开弹窗", async (
   expect(close).toHaveBeenCalled();
   expect(invoke).toHaveBeenCalledTimes(1);
 });
+it("后台自检失败后重新打开弹窗，完整显示过程和失败原因，重试后仅显示新任务", async () => {
+  const steps: api.UpdateStep[] = [
+    { stage: "verifying", at: 1000, result: "success" },
+    { stage: "downloading", at: 2000, result: "success" },
+    { stage: "checksum", at: 3000, result: "success" },
+    { stage: "extracting", at: 4000, result: "success" },
+    { stage: "version_check", at: 5000, result: "running" },
+  ];
+  const timeline = { task_id: "one", target_version: "v1.1.0", steps };
+  const invoke = vi.spyOn(api, "updates").mockResolvedValue({
+    ...status,
+    stage: "version_check",
+    timeline,
+  });
+  const first = render(<UpdateDialog close={vi.fn()} />);
+  expect(await screen.findByText("取消下载")).toBeEnabled();
+  expect(screen.queryByText("下载更新")).toBeNull();
+  first.unmount();
+
+  const error = "当前 CPU 不支持更新程序所需的指令集（SIGILL）";
+  invoke.mockResolvedValue({
+    ...status,
+    stage: "failed",
+    error,
+    notes: "新版本说明",
+    timeline: {
+      ...timeline,
+      steps: [...steps.slice(0, -1), { ...steps[4], result: "failed", error }],
+    },
+  });
+  render(<UpdateDialog close={vi.fn()} />);
+  const process = await screen.findByRole("region", { name: "更新过程" });
+  expect(screen.getByText("新版本说明")).toBeInTheDocument();
+  const rows = within(process).getAllByRole("listitem");
+  expect(rows).toHaveLength(5);
+  expect(rows[0]).toHaveTextContent("验证发布签名");
+  expect(rows[4]).toHaveTextContent("验证程序版本");
+  expect(screen.getByRole("alert")).toHaveTextContent(error);
+
+  invoke.mockResolvedValue({
+    ...status,
+    stage: "downloading",
+    task_id: "two",
+    downloaded_bytes: 30,
+    timeline: {
+      ...timeline,
+      task_id: "two",
+      steps: [steps[0], { ...steps[1], result: "running" }],
+    },
+  });
+  fireEvent.click(screen.getByText("下载更新"));
+  expect(await screen.findByText("30%")).toBeInTheDocument();
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it.each([true, false])(
   "等待五秒后探测主服务，只有目标版本就绪才解除离开提醒并重载（回退 %s）",
   async (rollback) => {

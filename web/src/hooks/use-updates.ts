@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { updates, type UpdateStatus } from "@/api/updates";
+import { downloadStages, updates, type UpdateStatus } from "@/api/updates";
 import { useEventInvalidation } from "./use-event-invalidation";
 
 export function useUpdates(id?: string) {
@@ -22,14 +22,9 @@ export function useUpdates(id?: string) {
     events: [id ? "agent.update.progress" : "update.progress"],
     refreshOnInitialOpen: false,
   });
-  const active = [
-    "verifying",
-    "downloading",
-    "checksum",
-    "extracting",
-    "draining",
-    "restarting",
-  ].includes(status?.stage ?? "");
+  const active = [...downloadStages, "draining", "restarting"].includes(
+    status?.stage ?? "",
+  );
   useEffect(() => {
     void refresh();
   }, [refresh]);

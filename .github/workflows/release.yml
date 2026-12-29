@@ -27,8 +27,6 @@ permissions:
 
 env:
   GO_VERSION: "1.27.5"
-  NODE_VERSION: "24"
-  PNPM_VERSION: "11.5.1"
   UPDATE_PUBLIC_KEYS: ${{ vars.UPDATE_PUBLIC_KEYS }}
   IMAGE_NAME: ghcr.io/luoye663/notifyrelay
 
@@ -175,36 +173,26 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.validate.outputs.target_sha }}
-      - uses: actions/setup-go@v6
+      - uses: docker/setup-buildx-action@v4
+      # 使用镜像的构建阶段，避免 Runner 升级改变静态链接的 C 运行库和 CPU 要求。
+      - name: Export release binary
+        uses: docker/build-push-action@v7
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-      - uses: pnpm/action-setup@v4
-        with:
-          version: ${{ env.PNPM_VERSION }}
-          run_install: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - name: Build frontend
-        run: |
-          pnpm --version
-          pnpm --dir=web install --frozen-lockfile
-          pnpm --dir=web run build
+          context: .
+          target: release-binary
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=local,dest=release/package
+          build-args: |
+            UPDATE_PUBLIC_KEYS=${{ env.UPDATE_PUBLIC_KEYS }}
+            VERSION=${{ needs.validate.outputs.version }}
+            COMMIT=${{ needs.validate.outputs.target_sha }}
+            BUILD_TIME=${{ needs.validate.outputs.build_time }}
+          cache-from: type=gha,scope=notifyrelay-image-${{ matrix.arch }}
       - name: Build release archive
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
-          COMMIT: ${{ needs.validate.outputs.target_sha }}
-          BUILD_TIME: ${{ needs.validate.outputs.build_time }}
         run: |
           set -euo pipefail
-          mkdir -p release/package
-          make build-server SERVER_OUTPUT=release/package/notifyd
-          release/package/notifyd version | grep -Fx 'SQLite driver: cgo'
           cp packaging/notifyrelay.service packaging/notifyrelay-agent.service release/package/
-          tar -C release/package -czf "release/notifyrelay_linux_$(go env GOARCH).tar.gz" notifyd notifyrelay.service notifyrelay-agent.service
+          tar -C release/package -czf "release/notifyrelay_linux_${{ matrix.arch }}.tar.gz" notifyd notifyrelay.service notifyrelay-agent.service
       - uses: actions/upload-artifact@v4
         with:
           name: archive-${{ matrix.arch }}

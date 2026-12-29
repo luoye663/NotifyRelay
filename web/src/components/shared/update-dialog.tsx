@@ -2,13 +2,20 @@ import * as React from "react";
 import {
   ArrowRight,
   CircleCheck,
+  CircleMinus,
+  CircleX,
   Download,
   ExternalLink,
   Loader2,
   RotateCw,
   ShieldCheck,
 } from "lucide-react";
-import { updates, type Action, type UpdateStatus } from "@/api/updates";
+import {
+  downloadStages,
+  updates,
+  type Action,
+  type UpdateStatus,
+} from "@/api/updates";
 import { managementAPI } from "@/api/management";
 import { apiRequest, APIError } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -26,15 +33,17 @@ import { useUpdates } from "@/hooks/use-updates";
 
 const stages: Record<string, string> = {
   verifying: "验证发布签名",
-  downloading: "正在下载安装包",
+  downloading: "下载安装包",
   checksum: "校验 SHA-256",
-  extracting: "解压并验证程序",
+  extracting: "解压并校验程序",
+  version_check: "验证程序版本",
   ready: "校验通过，等待重启",
   draining: "等待在途任务完成",
-  restarting: "正在重启",
+  restarting: "重启服务",
   success: "更新成功",
   rolled_back: "已回退到上一个版本",
   failed: "更新失败",
+  cancelled: "已取消更新",
 };
 
 // Release 正文来自外部，只解析常用 Markdown 标题、列表、强调、行内代码和 HTTPS 链接。
@@ -216,6 +225,7 @@ export function UpdateDialog({
     if (!s || busy) return;
     setBusy(true);
     setError("");
+    if (action === "download") setConfirming(false);
     try {
       const token =
         action === "restart"
@@ -241,17 +251,27 @@ export function UpdateDialog({
     }
   }
   const stage = s?.stage ?? "";
-  const downloading = [
-    "verifying",
-    "downloading",
-    "checksum",
-    "extracting",
-  ].includes(stage);
+  const downloading = downloadStages.includes(stage);
   const ready = stage === "ready";
   const stale = !!id && ready && s?.target_version !== s?.latest_version;
   const target = downloading || ready ? s?.target_version : s?.latest_version;
   const reconnecting =
     !!rebootNode && s?.current_version !== rebootNode && !s?.error;
+  // 旧节点可能只上报当前阶段；过程记录不完整时仍显示原有进度和错误。
+  const timeline =
+    s?.timeline?.steps?.length &&
+    s.timeline.steps.every(
+      (step) =>
+        Object.hasOwn(results, step.result) &&
+        Number.isFinite(new Date(step.at).getTime()),
+    )
+      ? s.timeline
+      : undefined;
+  const alert =
+    error ||
+    (!reconnecting && loadError) ||
+    (s?.error !== timeline?.steps.at(-1)?.error && s?.error) ||
+    s?.check_error;
   return (
     <Dialog
       open
@@ -316,8 +336,12 @@ export function UpdateDialog({
                     {s.notes && <ReleaseNotes body={s.notes} />}
                   </section>
                 )}
-                {(stages[stage] || reconnecting) && (
-                  <Progress status={s} restarting={reconnecting} />
+                {(timeline || stages[stage] || reconnecting) && (
+                  <Progress
+                    status={s}
+                    timeline={timeline}
+                    restarting={reconnecting}
+                  />
                 )}
                 {!id && (
                   <p className="text-xs text-muted-foreground">
@@ -359,12 +383,9 @@ export function UpdateDialog({
             {!s && !loadError && (
               <Loader2 className="my-6 size-5 animate-spin" />
             )}
-            {(error ||
-              (!reconnecting && loadError) ||
-              s?.error ||
-              s?.check_error) && (
+            {alert && (
               <p className="mt-3 text-sm text-destructive" role="alert">
-                {error || loadError || s?.error || s?.check_error}
+                {alert}
               </p>
             )}
             <DialogFooter>
@@ -447,11 +468,78 @@ function Version({ label, value }: { label: string; value: string }) {
     </div>
   );
 }
+
+const stepTime = new Intl.DateTimeFormat("zh-CN", {
+  timeStyle: "medium",
+  hourCycle: "h23",
+});
+
+const results = {
+  success: [CircleCheck, "已完成", "text-emerald-600 dark:text-emerald-400"],
+  running: [Loader2, "进行中", "animate-spin text-primary"],
+  failed: [CircleX, "失败", "text-destructive"],
+  cancelled: [CircleMinus, "已取消", "text-muted-foreground"],
+  rolled_back: [RotateCw, "已回退", "text-amber-600 dark:text-amber-400"],
+} as const;
+
+function UpdateTimeline({
+  timeline,
+}: {
+  timeline: NonNullable<UpdateStatus["timeline"]>;
+}) {
+  return (
+    <section aria-label="更新过程">
+      <h3 className="flex items-center justify-between text-sm font-medium">
+        更新过程
+        <span className="font-mono text-xs text-muted-foreground">
+          {timeline.target_version}
+        </span>
+      </h3>
+      <ol className="mt-2 space-y-2 rounded-lg border bg-muted/30 p-3">
+        {timeline.steps.map((step, i) => {
+          const [Icon, label, color] = results[step.result];
+          const last = i === timeline.steps.length - 1;
+          return (
+            <li key={i} className="flex items-start gap-2 text-sm">
+              <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${color}`} />
+              <time
+                className="shrink-0 pt-0.5 font-mono text-xs whitespace-nowrap text-muted-foreground"
+                title={formatDate(step.at)}
+              >
+                {stepTime.format(step.at)}
+              </time>
+              <div className="min-w-0">
+                <span className="sr-only">{label}</span>
+                {step.stage === "ready" && !last
+                  ? "校验通过"
+                  : (stages[step.stage] ?? step.stage)}
+                {step.result === "cancelled" &&
+                  step.stage !== "cancelled" &&
+                  "（已取消）"}
+                {step.error && (
+                  <p
+                    role={last ? "alert" : undefined}
+                    className="mt-1 text-xs text-destructive"
+                  >
+                    {step.error}
+                  </p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
 function Progress({
   status: s,
+  timeline,
   restarting,
 }: {
   status: UpdateStatus;
+  timeline?: UpdateStatus["timeline"];
   restarting: boolean;
 }) {
   const percent = s.total_bytes
@@ -459,17 +547,17 @@ function Progress({
     : 0;
   return (
     <div className="space-y-2" role="status">
-      <div className="flex items-center gap-2 text-sm font-medium">
-        {s.stage === "ready" ? (
-          <ShieldCheck className="size-4 text-emerald-600" />
-        ) : s.stage === "success" ? (
-          <CircleCheck className="size-4 text-emerald-600" />
-        ) : null}
-        {restarting ? "节点正在重启，等待重新连接…" : stages[s.stage]}
-        {s.stage === "downloading" && (
-          <span className="ml-auto tabular-nums">{percent}%</span>
-        )}
-      </div>
+      {timeline && <UpdateTimeline timeline={timeline} />}
+      {(!timeline || restarting || s.stage === "draining") && (
+        <div className="flex items-center gap-2 text-sm font-medium">
+          {s.stage === "ready" ? (
+            <ShieldCheck className="size-4 text-emerald-600" />
+          ) : s.stage === "success" ? (
+            <CircleCheck className="size-4 text-emerald-600" />
+          ) : null}
+          {restarting ? "节点正在重启，等待重新连接…" : stages[s.stage]}
+        </div>
+      )}
       {s.stage === "downloading" && (
         <>
           <progress
@@ -479,6 +567,7 @@ function Progress({
             aria-label="下载进度"
           />
           <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
+            <span>{percent}%</span>
             <span>
               {formatBytes(s.downloaded_bytes)} / {formatBytes(s.total_bytes)}
             </span>

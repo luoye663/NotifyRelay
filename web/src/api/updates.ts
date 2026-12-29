@@ -1,10 +1,22 @@
 import { apiRequest } from "./client";
+export interface UpdateStep {
+  stage: string;
+  at: number;
+  result: "running" | "success" | "failed" | "cancelled" | "rolled_back";
+  error?: string;
+}
+
 export interface UpdateStatus {
   current_version: string;
   base_version: string;
   latest_version?: string;
   target_version?: string;
   task_id?: string;
+  timeline?: {
+    task_id: string;
+    target_version: string;
+    steps: UpdateStep[];
+  };
   platform: string;
   available: boolean;
   notes?: string;
@@ -20,6 +32,15 @@ export interface UpdateStatus {
   total_bytes: number;
   speed_bytes_per_second: number;
 }
+
+export const downloadStages = [
+  "verifying",
+  "downloading",
+  "checksum",
+  "extracting",
+  "version_check",
+];
+
 export type Action = "check" | "download" | "cancel" | "restart";
 export function updates(
   id?: string,

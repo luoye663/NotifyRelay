@@ -439,7 +439,7 @@ export function AdminLayout() {
                   : "本地实例"
               }
               className={cn(
-                "nr-instance flex w-full cursor-pointer items-center overflow-hidden rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "nr-instance flex w-full cursor-pointer items-center overflow-x-clip rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 isCollapsed && "hover:bg-gray-100 dark:hover:bg-card/60",
               )}
             >
