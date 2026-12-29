@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { FlaskConical } from "lucide-react";
 import { routeAPI, type Route, type RoutePreview } from "@/api/routes";
@@ -29,6 +30,7 @@ type DialogProps = {
 };
 
 export function RouteTestDialog(props: DialogProps) {
+  useLocale();
   const { rules } = props;
   const [draft, setDraft] = React.useState<SimulationDraft>(() =>
     toForm(sample),
@@ -45,14 +47,14 @@ export function RouteTestDialog(props: DialogProps) {
       <DialogTrigger asChild>
         <Button variant="outline">
           <FlaskConical />
-          模拟路由
+          {tr("routes.simulateRouting")}
         </Button>
       </DialogTrigger>
       <DialogContent className="flex h-[min(90dvh,48rem)] max-w-2xl flex-col gap-4 overflow-hidden">
         <DialogHeader>
-          <DialogTitle>模拟路由</DialogTitle>
+          <DialogTitle>{tr("routes.simulateRouting")}</DialogTitle>
           <DialogDescription>
-            用模拟消息按优先级检查已生效的规则。
+            {tr("routes.checkActiveRulesByPriorityWith")}
           </DialogDescription>
         </DialogHeader>
         <ErrorAlert message={simulation.error?.message} />
@@ -80,14 +82,16 @@ function ListResults({
   message: SimulationMessage;
   result: RoutePreview;
 }) {
+  useLocale();
   const byId = new Map(rules.map((r) => [r.id, r]));
   return (
     <div className="space-y-3 text-sm">
       <p className="rounded-md bg-muted p-2 font-medium tabular-nums">
-        命中 {result.matched_ids.length} 条规则 · 预计投递{" "}
-        {result.targets?.length ?? 0} 个目标
+        {tr("routes.matches")} {result.matched_ids.length}{" "}
+        {tr("routes.rulesExpectedDeliveries")} {result.targets?.length ?? 0}{" "}
+        {tr("routes.targets")}
       </p>
-      {result.rules.length === 0 && <p>当前没有启用的规则</p>}
+      {result.rules.length === 0 && <p>{tr("routes.noEnabledRules")}</p>}
       <ol className="divide-y">
         {result.rules.map((rule, index) => {
           const source = byId.get(rule.rule_id);
@@ -98,10 +102,10 @@ function ListResults({
                   {index + 1}. {rule.name}
                 </span>
                 <Badge variant={rule.matched ? "success" : "neutral"}>
-                  {rule.matched ? "已命中" : "未命中"}
+                  {rule.matched ? tr("routes.matched") : tr("routes.unmatched")}
                 </Badge>
                 {rule.matched && source?.stop_on_match && (
-                  <span className="text-xs">命中后停止匹配</span>
+                  <span className="text-xs">{tr("routes.stopAfterMatch")}</span>
                 )}
               </div>
               <SimulationConditions
@@ -113,16 +117,20 @@ function ListResults({
           );
         })}
       </ol>
-      <h3 className="font-semibold">最终投递目标（已去重）</h3>
+      <h3 className="font-semibold">
+        {tr("routes.finalDeliveryTargetsDeduplicated")}
+      </h3>
       {result.targets?.length ? (
         result.targets.map((t) => (
           <p key={t.channel_id + ":" + t.template_id}>
             {channelName(t.channel_id)} · {templateName(t.template_id)} ·{" "}
-            {t.delivery_mode === "digest" ? "摘要" : "即时"}
+            {t.delivery_mode === "digest"
+              ? tr("audit.summary")
+              : tr("routes.immediate")}
           </p>
         ))
       ) : (
-        <p>没有可用的投递目标</p>
+        <p>{tr("routes.noAvailableDeliveryTargets")}</p>
       )}
     </div>
   );

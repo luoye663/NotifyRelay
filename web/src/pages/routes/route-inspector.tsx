@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import {
   ArrowRight,
   Copy,
@@ -15,7 +16,7 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ConditionInput, TargetFields } from "./route-fields";
-import { conditionFromAPI, GROUPS } from "./route-conditions";
+import { conditionFromAPI, conditionGroups } from "./route-conditions";
 import { edgeID, reconnect } from "./route-layout";
 import { deliveryLabel, targetStatus } from "./route-labels";
 import type { WorkspaceProps } from "./route-workspace";
@@ -27,10 +28,11 @@ function RuleFields({
   rule: Route;
   update: (patch: Partial<Route>) => void;
 }) {
+  useLocale();
   return (
     <>
       <div className="space-y-1.5">
-        <Label htmlFor="canvas-rule-name">规则名称</Label>
+        <Label htmlFor="canvas-rule-name">{tr("routes.ruleName")}</Label>
         <Input
           id="canvas-rule-name"
           maxLength={128}
@@ -39,27 +41,27 @@ function RuleFields({
         />
       </div>
       <label className="flex items-center justify-between">
-        启用规则
+        {tr("routes.enableRule")}
         <Switch
           checked={rule.enabled}
           onCheckedChange={(enabled) => update({ enabled })}
         />
       </label>
       <label className="flex items-center justify-between">
-        命中后停止匹配
+        {tr("routes.stopAfterMatch")}
         <Switch
           checked={rule.stop_on_match}
           onCheckedChange={(stop_on_match) => update({ stop_on_match })}
         />
       </label>
       <div className="space-y-2 border-t pt-4">
-        <h4 className="font-semibold">匹配条件</h4>
-        {!GROUPS.some(([key]) => rule.match[key]?.length) && (
+        <h4 className="font-semibold">{tr("routes.conditions")}</h4>
+        {!conditionGroups().some(([key]) => rule.match[key]?.length) && (
           <p className="text-xs text-amber-700 dark:text-amber-400">
-            未设置条件，启用后匹配所有消息。
+            {tr("routes.noConditionsMatchesAllMessagesWhen")}
           </p>
         )}
-        {GROUPS.map(([key, title, desc]) => {
+        {conditionGroups().map(([key, title, desc]) => {
           const conditions = rule.match[key] ?? [];
           const change = (next: RouteCondition[]) =>
             update({ match: { ...rule.match, [key]: next } });
@@ -70,7 +72,7 @@ function RuleFields({
                 <Button
                   size="sm"
                   variant="ghost"
-                  aria-label={"添加条件 · " + title}
+                  aria-label={tr("routes.addCondition") + title}
                   onClick={() =>
                     change([
                       ...conditions,
@@ -79,7 +81,7 @@ function RuleFields({
                   }
                 >
                   <Plus />
-                  条件
+                  {tr("routes.condition")}
                 </Button>
               </div>
               {conditions.map((c, i) => (
@@ -125,6 +127,7 @@ export function Inspector({
   copy: (id: string) => void;
   split: (id: string) => void;
 }) {
+  useLocale();
   const focused = w.focus ?? "";
   const channel = channelsById.get(w.instances[focused]);
   const ruleIndex = w.items.findIndex(
@@ -148,17 +151,21 @@ export function Inspector({
   return (
     <aside
       key={w.focus}
-      aria-label="属性面板"
+      aria-label={tr("routes.propertiesPanel")}
       className="min-h-0 shrink-0 space-y-4 overflow-y-auto border-t bg-card p-4 text-label @min-[46rem]/editor:w-72 @min-[46rem]/editor:border-t-0 @min-[46rem]/editor:border-l @max-[46rem]/editor:max-h-[45%]"
     >
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold">
-          {target ? "投递设置" : channel ? "通道属性" : "规则属性"}
+          {target
+            ? tr("routes.deliverySettings")
+            : channel
+              ? tr("routes.channelProperties")
+              : tr("routes.ruleProperties")}
         </h3>
         <Button
           size="icon-sm"
           variant="ghost"
-          aria-label="关闭属性"
+          aria-label={tr("routes.closeProperties")}
           onClick={() => w.select(undefined)}
         >
           <X />
@@ -178,12 +185,14 @@ export function Inspector({
               className="min-w-0 cursor-pointer truncate hover:underline"
               onClick={() => locate(destinationNode)}
             >
-              {destination?.name ?? "未知通道"}
+              {destination?.name ?? tr("routes.unknownChannel")}
             </button>
           </div>
           {siblings.length > 1 && (
             <div className="space-y-1.5">
-              <Label htmlFor="route-instance">连接到节点</Label>
+              <Label htmlFor="route-instance">
+                {tr("routes.connectToNode")}
+              </Label>
               <NativeSelect
                 id="route-instance"
                 value={destinationNode}
@@ -193,27 +202,30 @@ export function Inspector({
               >
                 {siblings.map((id) => (
                   <option key={id} value={id}>
-                    {w.nodeTitle(id, destination?.name ?? "未知通道")}
+                    {w.nodeTitle(
+                      id,
+                      destination?.name ?? tr("routes.unknownChannel"),
+                    )}
                   </option>
                 ))}
               </NativeSelect>
               <p className="text-caption text-muted-foreground">
-                也可拖动线末端的圆点，改接同一通道的其他节点。
+                {tr("routes.dragTheEndOfAConnection")}
               </p>
             </div>
           )}
           {!target.template_id && (
             <p className="text-xs text-amber-700 dark:text-amber-400">
-              待配置，请选择同类型的已启用模板。也可以先到{" "}
+              {tr("routes.chooseAnEnabledTemplateOfThe")}{" "}
               <a
                 className="underline"
                 href="/templates"
                 target="_blank"
                 rel="noreferrer"
               >
-                消息模板
+                {tr("common.templates")}
               </a>{" "}
-              创建，再刷新组件库。
+              {tr("routes.thenRefreshTheLibrary")}
             </p>
           )}
           {target.unavailable_reason && (
@@ -237,11 +249,11 @@ export function Inspector({
             className="flex"
             size="sm"
             variant="destructive-outline"
-            title="删除连线 (Del)"
+            title={tr("routes.deleteConnectionDel")}
             onClick={onRemove}
           >
             <Unlink />
-            删除连线
+            {tr("routes.deleteConnection")}
           </Button>
         </>
       ) : (
@@ -259,14 +271,16 @@ export function Inspector({
               <p className="text-xs text-muted-foreground">
                 {channel.provider_type} ·{" "}
                 {channel.archived_at
-                  ? "已归档"
+                  ? tr("channels.archived")
                   : channel.enabled
-                    ? "已启用"
-                    : "已停用"}
+                    ? tr("channels.enabled")
+                    : tr("agents.disabled")}
               </p>
               {siblings.length > 1 && (
                 <div className="space-y-1.5">
-                  <Label htmlFor="locate-instance">定位节点</Label>
+                  <Label htmlFor="locate-instance">
+                    {tr("routes.locateNode")}
+                  </Label>
                   <NativeSelect
                     id="locate-instance"
                     value={focused}
@@ -288,7 +302,7 @@ export function Inspector({
                     onClick={() => copy(focused)}
                   >
                     <Copy />
-                    复制节点
+                    {tr("routes.duplicateNode")}
                   </Button>
                 )}
                 <Button asChild variant="outline" size="sm">
@@ -297,7 +311,9 @@ export function Inspector({
                     rel="noopener noreferrer"
                     href={`/channels?${channel.archived_at ? "detail" : "edit"}=${encodeURIComponent(channel.id)}`}
                   >
-                    {channel.archived_at ? "查看详情" : "配置通道"}
+                    {channel.archived_at
+                      ? tr("routes.viewDetails")
+                      : tr("routes.configureChannel")}
                     <ExternalLink />
                   </a>
                 </Button>
@@ -310,7 +326,7 @@ export function Inspector({
                   onClick={() => split(focused)}
                 >
                   <Split />
-                  按规则拆分
+                  {tr("routes.splitByRule")}
                 </Button>
               )}
             </div>
@@ -319,11 +335,11 @@ export function Inspector({
           )}
           <div className="space-y-1 border-t pt-4">
             <h4 className="mb-2 font-semibold">
-              {channel ? "关联规则" : "投递连线"}
+              {channel ? tr("routes.relatedRules") : tr("routes.deliveryLinks")}
             </h4>
             {links.length === 0 && (
               <p className="text-xs text-muted-foreground">
-                从规则右侧圆点拖到通道左侧即可连接。
+                {tr("routes.dragFromTheRightPortOf")}
               </p>
             )}
             {links.map(({ r, t }) => (
@@ -337,13 +353,14 @@ export function Inspector({
                     ? r.name
                     : w.nodeTitle(
                         w.bindings[t.id!],
-                        channelsById.get(t.channel_id)?.name ?? "未知通道",
+                        channelsById.get(t.channel_id)?.name ??
+                          tr("routes.unknownChannel"),
                       )}{" "}
                   · {deliveryLabel(t)}
                 </span>
                 <span className="block truncate text-muted-foreground">
                   {templates.find((tpl) => tpl.id === t.template_id)?.name ??
-                    "待配置"}
+                    tr("routes.needsSetup")}
                 </span>
               </button>
             ))}
@@ -351,11 +368,15 @@ export function Inspector({
           <Button
             size="sm"
             variant="destructive-outline"
-            title={channel ? "从画布移除 (Del)" : "删除规则 (Del)"}
+            title={
+              channel
+                ? tr("routes.removeFromCanvasDel")
+                : tr("routes.deleteRuleDel")
+            }
             onClick={onRemove}
           >
             <Trash2 />
-            {channel ? "从画布移除" : "删除规则"}
+            {channel ? tr("routes.removeFromCanvas") : tr("routes.deleteRule")}
           </Button>
         </>
       )}

@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import {
   Background,
@@ -50,6 +51,7 @@ const nodeTypes = { card: React.memo(CardNode) };
 const edgeTypes = { delivery: React.memo(DeliveryEdge) };
 
 function Board(props: WorkspaceProps) {
+  useLocale();
   const { workspace: w, channelsById, templates } = props;
   const flow = useReactFlow<Card, Delivery>();
   const reconnecting = React.useRef<string | undefined>(undefined);
@@ -333,8 +335,8 @@ function Board(props: WorkspaceProps) {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                title="切换组件库"
-                aria-label="切换组件库"
+                title={tr("routes.toggleLibrary")}
+                aria-label={tr("routes.toggleLibrary")}
                 aria-pressed={library}
                 onClick={() => setLibrary(!library)}
               >
@@ -348,42 +350,45 @@ function Board(props: WorkspaceProps) {
                 onClick={arrange}
               >
                 <LayoutGrid />
-                自动布局
+                {tr("routes.autoLayout")}
               </Button>
             </div>
             {w.selection.size > 1 && (
               <div className="absolute top-14 right-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center justify-end gap-1 rounded-lg border bg-card p-1 shadow-xs @min-[30rem]/flow:top-3">
                 <span className="px-2 text-xs tabular-nums" role="status">
-                  已选中 {w.selection.size} 个节点
+                  {tr("routes.selected")} {w.selection.size}{" "}
+                  {tr("routes.nodes")}
                 </span>
                 <Button
                   size="sm"
                   variant="destructive-outline"
                   className="h-7"
-                  title="删除选中 (Del)"
+                  title={tr("routes.deleteSelectionDel")}
                   onClick={remove}
                 >
                   <Trash2 />
-                  删除选中
+                  {tr("routes.deleteSelection")}
                 </Button>
                 <Button
                   size="sm"
                   variant="ghost"
                   className="h-7"
-                  title="取消选择 (Esc)"
+                  title={tr("routes.deselectEsc")}
                   onClick={() => w.select()}
                 >
-                  取消选择
+                  {tr("routes.deselect")}
                 </Button>
               </div>
             )}
             {!nodes.length && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-sm text-muted-foreground">
-                <p className="font-semibold text-foreground">从一条规则开始</p>
+                <p className="font-semibold text-foreground">
+                  {tr("routes.startWithARule")}
+                </p>
                 <p className="max-w-64 text-xs leading-5">
-                  拖入规则和通知通道，连接两侧圆点。
+                  {tr("routes.dragRulesAndChannelsOntoThe")}
                   <br />
-                  点击连线设置模板和投递方式。
+                  {tr("routes.clickAConnectionToSetIts")}
                 </p>
                 <Button
                   variant="outline"
@@ -392,7 +397,7 @@ function Board(props: WorkspaceProps) {
                   onClick={() => add("rule")}
                 >
                   <Plus />
-                  添加第一条规则
+                  {tr("routes.addFirstRule")}
                 </Button>
               </div>
             )}
@@ -400,7 +405,7 @@ function Board(props: WorkspaceProps) {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label="缩小"
+                aria-label={tr("routes.zoomOut")}
                 onClick={() => void flow.zoomOut()}
               >
                 <Minus />
@@ -408,7 +413,7 @@ function Board(props: WorkspaceProps) {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label="放大"
+                aria-label={tr("routes.zoomIn")}
                 onClick={() => void flow.zoomIn()}
               >
                 <Plus />
@@ -416,8 +421,8 @@ function Board(props: WorkspaceProps) {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label="适应画布"
-                title="适应画布"
+                aria-label={tr("routes.fitToView")}
+                title={tr("routes.fitToView")}
                 onClick={() =>
                   void flow.fitView({ padding: 0.12, maxZoom: 1.2 })
                 }
@@ -426,8 +431,7 @@ function Board(props: WorkspaceProps) {
               </Button>
             </div>
             <span className="pointer-events-none absolute right-4 bottom-6 hidden rounded bg-card/90 px-2 py-1 text-caption text-muted-foreground @min-[38rem]/flow:block">
-              Shift 框选 · Ctrl/⌘ 多选 · Del 删除 · Esc 取消 · 右键添加 ·
-              拖动圆点连线
+              {tr("routes.shiftToBoxSelectCtrlTo")}
             </span>
             {menu && (
               <div
@@ -442,7 +446,7 @@ function Board(props: WorkspaceProps) {
                   onClick={() => add("rule", menu.point)}
                 >
                   <Split />
-                  新建规则
+                  {tr("routes.newRule")}
                 </Button>
                 <ChannelPicker
                   index={index}

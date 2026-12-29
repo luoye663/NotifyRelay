@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { FlaskConical, Redo2, Save, Undo2, X } from "lucide-react";
 import type { Route, RouteTarget, RouteComparison } from "@/api/routes";
@@ -32,6 +33,7 @@ export function RouteWorkspaceActions({
 }: {
   workspace: RouteWorkspace;
 }) {
+  useLocale();
   const show = w.focus === "trial";
   return (
     <>
@@ -41,11 +43,11 @@ export function RouteWorkspaceActions({
         onClick={() => w.select(show ? undefined : "trial")}
       >
         <FlaskConical className="hidden sm:block" />
-        模拟路由
+        {tr("routes.simulateRouting")}
       </Button>
       <Button onClick={() => void w.save()} disabled={!w.canSave}>
         <Save className="hidden sm:block" />
-        {w.saving ? "保存中…" : "保存并生效"}
+        {w.saving ? tr("routes.saving") : tr("routes.saveAndApply")}
       </Button>
     </>
   );
@@ -56,6 +58,7 @@ export function RouteWorkspaceHistory({
 }: {
   workspace: RouteWorkspace;
 }) {
+  useLocale();
   return (
     <div className="flex items-center justify-end gap-1">
       <Button
@@ -63,22 +66,22 @@ export function RouteWorkspaceHistory({
         size="sm"
         className="max-sm:w-8 max-sm:px-0"
         onClick={w.undo}
-        title="撤销 (Ctrl/⌘+Z)"
+        title={tr("routes.undoCtrlZ")}
         disabled={!w.canUndo || w.saving}
       >
         <Undo2 />
-        <span className="max-sm:sr-only">撤销</span>
+        <span className="max-sm:sr-only">{tr("routes.undo")}</span>
       </Button>
       <Button
         variant="ghost"
         size="sm"
         className="max-sm:w-8 max-sm:px-0"
         onClick={w.redo}
-        title="重做 (Ctrl/⌘+Shift+Z 或 Ctrl+Y)"
+        title={tr("routes.redoCtrlShiftZOrCtrl")}
         disabled={!w.canRedo || w.saving}
       >
         <Redo2 />
-        <span className="max-sm:sr-only">重做</span>
+        <span className="max-sm:sr-only">{tr("routes.redo")}</span>
       </Button>
     </div>
   );
@@ -87,6 +90,7 @@ export function RouteWorkspaceHistory({
 export function RouteWorkspacePanel(
   props: WorkspaceProps & { onReload: () => void },
 ) {
+  useLocale();
   const { workspace: w, channelsById, templates, onReload } = props;
   const show = w.focus === "trial";
   const problem = w.pending >= 0 ? w.pending : w.invalidIndex;
@@ -101,10 +105,10 @@ export function RouteWorkspacePanel(
     <div className="space-y-4">
       {w.conflict && (
         <ErrorAlert
-          message="路由配置已变更，当前草稿已保留。重新加载将替换当前草稿。"
+          message={tr("routes.routingChangedYourDraftIsPreserved")}
           action={
             <Button size="sm" variant="outline" onClick={onReload}>
-              重新加载
+              {tr("auth.reload")}
             </Button>
           }
         />
@@ -112,7 +116,9 @@ export function RouteWorkspacePanel(
       <ErrorAlert
         message={
           w.pending >= 0
-            ? `第 ${w.pending + 1} 条规则有待配置的连线，请选择可用模板。`
+            ? tr("routes.ruleHasIncompleteConnectionsChooseAn", {
+                value1: w.pending + 1,
+              })
             : w.error
         }
         action={
@@ -127,7 +133,9 @@ export function RouteWorkspacePanel(
                 w.select(j >= 0 ? edgeID(r.targets![j]) : r.id);
               }}
             >
-              {w.pending >= 0 ? "配置连线" : "编辑规则"}
+              {w.pending >= 0
+                ? tr("routes.configureConnection")
+                : tr("routes.editRule")}
             </Button>
           )
         }
@@ -147,7 +155,7 @@ export function RouteWorkspacePanel(
             <React.Suspense
               fallback={
                 <p className="p-4 text-sm text-muted-foreground">
-                  正在加载画布…
+                  {tr("routes.loadingCanvas")}
                 </p>
               }
             >
@@ -172,6 +180,7 @@ function WorkspaceSimulation({
   workspace: RouteWorkspace;
   names: SimulationNames;
 }) {
+  useLocale();
   // 收起面板后仍保留消息和编辑模式，逐字编辑也无需重绘画布。
   const [draft, setDraft] = React.useState<SimulationDraft>(() =>
     toForm(sample),
@@ -179,15 +188,17 @@ function WorkspaceSimulation({
   if (w.focus !== "trial") return null;
   return (
     <aside
-      aria-label="模拟路由"
+      aria-label={tr("routes.simulateRouting")}
       className="flex h-[max(28rem,66dvh)] min-w-0 flex-col gap-3 overflow-hidden border-b bg-card p-4 xl:order-2 xl:h-[max(32rem,calc(100dvh-16rem))] xl:border-b-0 xl:border-l"
     >
       <div className="shrink-0 space-y-1">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold">模拟路由</h2>
+          <h2 className="text-sm font-semibold">
+            {tr("routes.simulateRouting")}
+          </h2>
           <Button
             size="icon-sm"
-            aria-label="收起模拟路由"
+            aria-label={tr("routes.collapseSimulation")}
             variant="ghost"
             onClick={() => w.select()}
           >
@@ -195,7 +206,7 @@ function WorkspaceSimulation({
           </Button>
         </div>
         <p className="text-caption text-muted-foreground">
-          用同一条模拟消息对比已生效规则和当前草稿。
+          {tr("routes.compareLiveRulesAndTheDraft")}
         </p>
       </div>
       <SimulationEditor
@@ -228,6 +239,7 @@ function Results({
   names: SimulationNames;
   message: SimulationMessage;
 }) {
+  useLocale();
   const index = (targets: RouteTarget[]) =>
     new Map(targets.map((t) => [t.channel_id + "\u0000" + t.template_id, t]));
   const current = index(result.current.targets);
@@ -236,15 +248,22 @@ function Results({
   return (
     <div className="space-y-3 text-label">
       <p className="rounded-md bg-muted p-2 font-medium tabular-nums">
-        草稿命中{" "}
-        {result.draft.rules.filter((r) => r.status === "matched").length} 条规则
-        · 预计投递 {draft.size} 个目标
+        {tr("routes.draftMatches")}{" "}
+        {result.draft.rules.filter((r) => r.status === "matched").length}{" "}
+        {tr("routes.rulesExpectedDeliveries")} {draft.size}{" "}
+        {tr("routes.targets")}
       </p>
-      <h3 className="font-semibold">投递目标对比</h3>
+      <h3 className="font-semibold">{tr("routes.compareTargets")}</h3>
       <div className="grid grid-cols-[minmax(0,1fr)_5rem_5rem] gap-2 text-caption text-muted-foreground">
-        <span>通道 · 模板</span>
-        <span>已生效 ({current.size})</span>
-        <span>草稿 ({draft.size})</span>
+        <span>{tr("routes.channelTemplate")}</span>
+        <span>
+          {tr("routes.live")}
+          {current.size})
+        </span>
+        <span>
+          {tr("routes.draft")}
+          {draft.size})
+        </span>
         {keys.map((k) => {
           const before = current.get(k),
             after = draft.get(k),
@@ -252,10 +271,13 @@ function Results({
           return (
             <React.Fragment key={k}>
               <span className="wrap-anywhere text-foreground">
-                {names.channels.get(t.channel_id)?.name ?? "未知通道"} ·{" "}
-                {names.templates.get(t.template_id) ?? "未知模板"}
+                {names.channels.get(t.channel_id)?.name ??
+                  tr("routes.unknownChannel")}{" "}
+                ·{" "}
+                {names.templates.get(t.template_id) ??
+                  tr("routes.unknownTemplate")}
               </span>
-              <span>{before ? deliveryLabel(before) : "无"}</span>
+              <span>{before ? deliveryLabel(before) : tr("routes.none")}</span>
               <span
                 className={cn(
                   !after
@@ -265,16 +287,20 @@ function Results({
                         "font-medium text-emerald-700 dark:text-emerald-400",
                 )}
               >
-                {after ? deliveryLabel(after) : "已移除"}
+                {after ? deliveryLabel(after) : tr("routes.removed")}
               </span>
             </React.Fragment>
           );
         })}
       </div>
       {!draft.size && (
-        <p className="text-amber-700 dark:text-amber-400">草稿没有可投递目标</p>
+        <p className="text-amber-700 dark:text-amber-400">
+          {tr("routes.noDeliverableTargetsInThisDraft")}
+        </p>
       )}
-      <h3 className="border-t pt-3 font-semibold">草稿匹配过程</h3>
+      <h3 className="border-t pt-3 font-semibold">
+        {tr("routes.draftEvaluation")}
+      </h3>
       {result.draft.rules.map((step, i) => {
         const r = items[i]!;
         return (
@@ -295,7 +321,7 @@ function Results({
                 </p>
               ))}
               {step.status === "matched" && !step.targets?.length && (
-                <p>无投递目标</p>
+                <p>{tr("routes.noTargets")}</p>
               )}
             </div>
           </details>

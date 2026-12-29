@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import * as React from "react";
 import { toast } from "sonner";
 import {
@@ -60,9 +61,10 @@ export function useRouteSet(
   const nextID = React.useRef(0);
   const draft = history.present;
   const { items, positions } = draft;
+  const nodeLabel = tr("routes.node");
   const grouped = React.useMemo(
-    () => groupNodes(draft.instances),
-    [draft.instances],
+    () => groupNodes(draft.instances, nodeLabel),
+    [draft.instances, nodeLabel],
   );
   const dirty = history.past.length > 0;
   const pending = items.findIndex((r) =>
@@ -165,11 +167,11 @@ export function useRouteSet(
   }
   function addRule(point?: CanvasPoint) {
     let n = 1;
-    while (items.some((r) => r.name === "新规则 " + n)) n++;
+    while (items.some((r) => r.name === tr("routes.newRule2") + n)) n++;
     const id = "draft:" + ++nextID.current;
     const rule: Route = {
       id,
-      name: "新规则 " + n,
+      name: tr("routes.newRule2") + n,
       priority: (items.at(-1)?.priority ?? 0) + 10,
       enabled: false,
       stop_on_match: false,
@@ -197,7 +199,7 @@ export function useRouteSet(
       const res = await routeAPI.apply(payload());
       onSaved(res);
       reset();
-      toast.success("整组路由已生效");
+      toast.success(tr("routes.routingRulesApplied"));
       return true;
     } catch (reason) {
       if (
@@ -206,7 +208,11 @@ export function useRouteSet(
       )
         setConflict(true);
       else
-        setSaveError(reason instanceof Error ? reason : new Error("操作失败"));
+        setSaveError(
+          reason instanceof Error
+            ? reason
+            : new Error(tr("channels.operationFailed")),
+        );
       return false;
     } finally {
       setSaving(false);

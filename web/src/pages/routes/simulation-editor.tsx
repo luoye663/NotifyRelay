@@ -1,3 +1,5 @@
+import { groupLabel } from "./route-conditions";
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { ChevronDown, Plus, RotateCcw, X } from "lucide-react";
 import type { Route, RouteCondition, RoutePreview } from "@/api/routes";
@@ -23,23 +25,47 @@ import {
 } from "./route-sample";
 
 const levels = {
-  debug: "调试",
-  info: "信息",
-  success: "成功",
-  warning: "警告",
-  error: "错误",
-  critical: "严重",
+  get debug() {
+    return tr("common.debug");
+  },
+  get info() {
+    return tr("common.info");
+  },
+  get success() {
+    return tr("common.success");
+  },
+  get warning() {
+    return tr("common.warning");
+  },
+  get error() {
+    return tr("routes.error");
+  },
+  get critical() {
+    return tr("common.critical");
+  },
 };
 
-const fields = [
-  ["route_key", "路由键", "按业务或通知场景分流，例如 operations。"],
-  ["level", "消息级别", "表示消息的重要程度。"],
-  ["source", "消息来源", "产生消息的系统，例如 monitor 或 CI。"],
-  ["tags", "标签", "用回车或逗号添加。「包含」会匹配完整标签。"],
-  ["title", "消息标题", "通知标题，可用于匹配关键词。"],
-  ["content", "消息正文", "通知的具体内容，可用于匹配文本。"],
-] as const;
-const sampleJSON = JSON.stringify(sample, null, 2);
+const simulationFields = () =>
+  [
+    ["route_key", tr("common.routeKey"), tr("routes.routeByBusinessAreaOrUse")],
+    ["level", tr("routes.messageLevel"), tr("routes.messageImportance")],
+    [
+      "source",
+      tr("routes.messageSource"),
+      tr("routes.systemGeneratingThisMessageEG"),
+    ],
+    ["tags", tr("messages.tags"), tr("routes.pressEnterOrCommaToAdd")],
+    [
+      "title",
+      tr("routes.messageTitle"),
+      tr("routes.notificationTitleForKeywordMatching"),
+    ],
+    [
+      "content",
+      tr("routes.messageBody"),
+      tr("routes.notificationContentForTextMatching"),
+    ],
+  ] as const;
 
 function conditionText(c: RouteCondition) {
   return [fieldLabel(c.field), operationLabel(c.op), conditionValue(c.value)]
@@ -54,6 +80,7 @@ function References({
   label: string;
   entries?: Reference[];
 }) {
+  useLocale();
   const [open, setOpen] = React.useState(false);
   if (!entries?.length) return null;
   return (
@@ -61,21 +88,24 @@ function References({
       <button
         type="button"
         className="ml-auto inline-flex cursor-pointer items-center gap-0.5 text-caption text-indigo-600 hover:underline dark:text-indigo-400"
-        aria-label={`${label}，${entries.length} 条规则引用`}
+        aria-label={tr("routes.referencedByRules", {
+          value1: label,
+          value2: entries.length,
+        })}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        {entries.length} 条规则引用
+        {tr("routes.ruleReferences", { count: entries.length })}
         <ChevronDown className={open ? "size-3 rotate-180" : "size-3"} />
       </button>
       {open && (
         <ul className="max-h-40 w-full space-y-2 overflow-y-auto rounded-md bg-muted p-2 text-caption wrap-anywhere">
           {entries.map(({ name, conditions }, i) => (
             <li key={i}>
-              <p className="font-medium">{name}</p>
+              <p className="font-medium">{name || tr("routes.untitledRule")}</p>
               {conditions.map((c, j) => (
                 <p className="text-muted-foreground" key={j}>
-                  {c.group} · {conditionText(c)}
+                  {groupLabel(c.group)} · {conditionText(c)}
                 </p>
               ))}
             </li>
@@ -89,6 +119,7 @@ function References({
 type FieldsProps = { draft: FormDraft; change: (value: FormDraft) => void };
 
 function Tags({ draft, change, id }: FieldsProps & { id: string }) {
+  useLocale();
   const tags = draft.message.tags ?? [];
   function update(next: string[], tag = "") {
     change({ ...draft, tag, message: { ...draft.message, tags: next } });
@@ -111,7 +142,7 @@ function Tags({ draft, change, id }: FieldsProps & { id: string }) {
           <button
             type="button"
             className="cursor-pointer text-muted-foreground hover:text-foreground"
-            aria-label={`移除标签 ${tag}`}
+            aria-label={tr("routes.removeTag", { value1: tag })}
             onClick={() =>
               update(
                 tags.filter((_, j) => j !== i),
@@ -127,7 +158,7 @@ function Tags({ draft, change, id }: FieldsProps & { id: string }) {
         id={id}
         aria-describedby={id + "-hint"}
         className="h-6 w-20 min-w-0 flex-1 px-1.5 text-label outline-none"
-        placeholder="添加标签"
+        placeholder={tr("routes.addTag")}
         value={draft.tag}
         onChange={(e) => {
           const value = e.target.value;
@@ -155,22 +186,27 @@ function Metadata({
   paths,
   entries,
 }: FieldsProps & { paths: string[]; entries?: Reference[] }) {
+  useLocale();
   const { rows } = draft;
   return (
     <div className="space-y-2 border-t pt-3">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-label font-medium">自定义元数据</span>
+        <span className="text-label font-medium">
+          {tr("routes.customMetadata")}
+        </span>
         <code className="text-caption text-muted-foreground">metadata</code>
-        <References label="自定义元数据" entries={entries} />
+        <References label={tr("routes.customMetadata")} entries={entries} />
       </div>
       <details className="group space-y-2 text-caption">
         <summary className="flex cursor-pointer items-center gap-1 text-muted-foreground">
           <ChevronDown className="size-3.5 shrink-0 -rotate-90 group-open:rotate-0" />
-          补充服务名称、区域等信息{rows && `（${rows.length} 项）`}
+          {tr("routes.addServiceNameRegionAndOther")}
+          {rows && tr("routes.items", { value1: rows.length })}
         </summary>
         {paths.length > 0 && (
           <p className="max-h-24 overflow-y-auto wrap-anywhere text-muted-foreground">
-            规则引用的路径有 {paths.join("、")}
+            {tr("routes.pathsReferencedByRules")}{" "}
+            {paths.join(tr("common.listSeparator"))}
           </p>
         )}
         {rows ? (
@@ -189,16 +225,16 @@ function Metadata({
                   className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-1"
                 >
                   <Input
-                    aria-label={`元数据路径 ${i + 1}`}
+                    aria-label={tr("routes.metadataPath2", { value1: i + 1 })}
                     className="h-8 px-2 font-mono text-xs"
                     placeholder="service.name"
                     value={path}
                     onChange={(e) => edit({ path: e.target.value, value })}
                   />
                   <Input
-                    aria-label={`元数据值 ${i + 1}`}
+                    aria-label={tr("routes.metadataValue", { value1: i + 1 })}
                     className="h-8 px-2 text-xs read-only:bg-muted"
-                    placeholder="例如 api"
+                    placeholder={tr("routes.eGApi")}
                     value={editable ? value : JSON.stringify(value)}
                     readOnly={!editable}
                     onChange={(e) => edit({ path, value: e.target.value })}
@@ -206,7 +242,7 @@ function Metadata({
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={`删除元数据 ${i + 1}`}
+                    aria-label={tr("routes.deleteMetadata", { value1: i + 1 })}
                     onClick={() =>
                       change({ ...draft, rows: rows.filter((_, j) => j !== i) })
                     }
@@ -223,14 +259,14 @@ function Metadata({
                 change({ ...draft, rows: [...rows, { path: "", value: "" }] })
               }
             >
-              <Plus /> 添加元数据
+              <Plus /> {tr("routes.addMetadata")}
             </Button>
             <p className="text-muted-foreground">
-              用点分隔路径，例如 service.name。数值、数组等请在 JSON 中编辑。
+              {tr("routes.separatePathSegmentsWithDotsE")}
             </p>
           </>
         ) : (
-          <p>当前键名含有点或空格，请在 JSON 中编辑元数据。</p>
+          <p>{tr("routes.keysContainDotsOrSpacesEdit")}</p>
         )}
       </details>
     </div>
@@ -238,6 +274,7 @@ function Metadata({
 }
 
 function Fields({ draft, change, rules }: FieldsProps & { rules: Route[] }) {
+  useLocale();
   const prefix = React.useId();
   const { fields: refs, paths } = React.useMemo(
     () => fieldReferences(rules),
@@ -246,7 +283,7 @@ function Fields({ draft, change, rules }: FieldsProps & { rules: Route[] }) {
   const { message } = draft;
   return (
     <div className="grid min-w-0 gap-3 @min-[32rem]/simulation:grid-cols-2">
-      {fields.map(([key, label, description]) => {
+      {simulationFields().map(([key, label, description]) => {
         const id = prefix + key;
         const attrs = {
           id,
@@ -273,7 +310,7 @@ function Fields({ draft, change, rules }: FieldsProps & { rules: Route[] }) {
             </div>
             {key === "level" ? (
               <NativeSelect {...attrs} className="h-8 text-label">
-                <option value="">未填写</option>
+                <option value="">{tr("routes.notSet")}</option>
                 {message.level && !Object.hasOwn(levels, message.level) && (
                   <option>{message.level}</option>
                 )}
@@ -323,11 +360,13 @@ export function SimulationEditor<T>({
   disabled?: boolean;
   results: (result: T, message: SimulationMessage) => React.ReactNode;
 }) {
+  useLocale();
   const confirm = useConfirm();
   const { busy, result, split } = simulation;
-  const { message, error } = React.useMemo(() => readMessage(draft), [draft]);
+  const { message, error } = readMessage(draft);
   const json =
     draft.mode === "json" ? draft.text : JSON.stringify(message, null, 2);
+  const sampleJSON = JSON.stringify(sample, null, 2);
   const modified =
     json !== sampleJSON ||
     (draft.mode === "form" && draft.rows?.some((row) => !row.path));
@@ -346,9 +385,9 @@ export function SimulationEditor<T>({
   async function restore() {
     if (
       await confirm({
-        title: "恢复示例消息？",
-        description: "当前模拟消息将被示例覆盖，模拟结果会一并清除。",
-        confirmText: "恢复示例",
+        title: tr("routes.restoreSampleMessage"),
+        description: tr("routes.theSampleWillReplaceTheCurrent"),
+        confirmText: tr("routes.restoreSample"),
       })
     ) {
       change(
@@ -360,13 +399,13 @@ export function SimulationEditor<T>({
   }
   return (
     <section
-      aria-label="模拟消息"
+      aria-label={tr("routes.simulationMessage")}
       className="@container/simulation flex min-h-0 flex-1 flex-col gap-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-1">
         <div
           role="group"
-          aria-label="模拟消息输入方式"
+          aria-label={tr("routes.simulationInputMode")}
           className="inline-flex rounded-lg border bg-muted/70 p-0.5"
         >
           {(["form", "json"] as const).map((mode) => (
@@ -385,7 +424,7 @@ export function SimulationEditor<T>({
                   );
               }}
             >
-              {mode === "form" ? "表单" : "JSON"}
+              {mode === "form" ? tr("routes.form") : "JSON"}
             </button>
           ))}
         </div>
@@ -396,7 +435,7 @@ export function SimulationEditor<T>({
           onClick={restore}
         >
           <RotateCcw />
-          恢复示例
+          {tr("routes.restoreSample")}
         </Button>
       </div>
       <div
@@ -407,7 +446,7 @@ export function SimulationEditor<T>({
           <Fields rules={rules} draft={draft} change={change} />
         ) : (
           <Textarea
-            aria-label="模拟消息 JSON"
+            aria-label={tr("routes.simulationJson")}
             aria-invalid={!!error}
             className="h-full min-h-0 resize-none overscroll-contain font-mono text-xs"
             spellCheck={false}
@@ -418,12 +457,14 @@ export function SimulationEditor<T>({
       </div>
       {split && (
         <section
-          aria-label="模拟结果"
+          aria-label={tr("routes.simulationResults")}
           aria-live="polite"
           className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain border-t pt-3"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">模拟结果</h3>
+            <h3 className="text-sm font-semibold">
+              {tr("routes.simulationResults")}
+            </h3>
             <Button
               size="sm"
               variant="ghost"
@@ -431,14 +472,18 @@ export function SimulationEditor<T>({
               disabled={busy}
               onClick={simulation.clear}
             >
-              {result ? "清除结果" : "收起结果"}
+              {result
+                ? tr("routes.clearResults")
+                : tr("routes.collapseResults")}
             </Button>
           </div>
           {result && message ? (
             results(result, message)
           ) : (
             <p className="text-label text-muted-foreground">
-              {busy ? "正在模拟…" : "消息已修改，请重新模拟"}
+              {busy
+                ? tr("routes.simulating")
+                : tr("routes.messageChangedSimulateAgain")}
             </p>
           )}
           {validation}
@@ -448,7 +493,7 @@ export function SimulationEditor<T>({
         {!split && validation}
         <div className="flex flex-wrap items-center justify-between gap-1">
           <span className="text-caption text-muted-foreground">
-            不会发送真实通知
+            {tr("routes.noNotificationsWillBeSent")}
           </span>
           <Button
             size="sm"
@@ -458,7 +503,7 @@ export function SimulationEditor<T>({
               void simulation.run(message);
             }}
           >
-            {busy ? "模拟中…" : "开始模拟"}
+            {busy ? tr("routes.simulating2") : tr("routes.runSimulation")}
           </Button>
         </div>
       </div>
@@ -475,6 +520,7 @@ export function SimulationConditions({
   conditions?: RoutePreview["rules"][number]["conditions"];
   message: SimulationMessage;
 }) {
+  useLocale();
   const expected = rule ? ruleConditions(rule) : [];
   return conditions?.map((condition, i) => {
     // 后端按全部、任一、均不满足的顺序返回判定。列表数据发生变化时避免拼上错误的期望值。
@@ -484,12 +530,12 @@ export function SimulationConditions({
       <div key={i} className="space-y-0.5 py-1 text-caption wrap-anywhere">
         <p>
           {same
-            ? item.group + " · " + conditionText(item)
+            ? groupLabel(item.group) + " · " + conditionText(item)
             : conditionText(condition)}
         </p>
         <p className="text-muted-foreground">
-          实际值 {messageValue(message, condition.field)} ·{" "}
-          {condition.matched ? "符合" : "不符合"}
+          {tr("routes.actualValue")} {messageValue(message, condition.field)} ·{" "}
+          {condition.matched ? tr("routes.pass") : tr("routes.fail")}
         </p>
       </div>
     );

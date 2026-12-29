@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import * as React from "react";
 import { toast } from "sonner";
 import { useConfirm } from "@/contexts/confirm";
@@ -10,25 +11,36 @@ function removalPrompt(
 ) {
   if (rules.length + channels.length > 1) {
     return {
-      title: "删除选中节点",
-      description: `将删除 ${rules.length} 条规则、${channels.length} 个通道节点，同时断开 ${links} 条连线。通知通道配置会保留，保存前可一次撤销。`,
-      confirmText: "删除",
+      title: tr("routes.deleteSelectedNodes"),
+      description: tr("routes.removeRulesAndChannelNodesAnd", {
+        value1: rules.length,
+        value2: channels.length,
+        value3: links,
+      }),
+      confirmText: tr("agents.delete"),
     };
   }
   if (rules.length) {
     return {
-      title: "删除路由规则",
-      description: `将删除规则“${rules[0].name || "未命名规则"}”，同时断开 ${links} 条连线。保留通道节点，保存前可撤销。`,
-      confirmText: "删除",
+      title: tr("routes.deleteRoutingRule"),
+      description: tr("routes.deleteAndDisconnectLinksChannelNodes", {
+        value1: rules[0].name || tr("routes.untitledRule"),
+        value2: links,
+      }),
+      confirmText: tr("agents.delete"),
     };
   }
   if (channels.length && links) {
     const id = channels[0];
-    const name = channelsById.get(w.instances[id])?.name ?? "未知通道";
+    const name =
+      channelsById.get(w.instances[id])?.name ?? tr("routes.unknownChannel");
     return {
-      title: "从画布移除通道？",
-      description: `将移除节点“${w.nodeTitle(id, name)}”，同时断开 ${links} 条连线。其他节点和通知通道配置会保留，保存前可撤销。`,
-      confirmText: "移除",
+      title: tr("routes.removeChannelFromCanvas"),
+      description: tr("routes.removeNodeAndDisconnectLinksOther", {
+        value1: w.nodeTitle(id, name),
+        value2: links,
+      }),
+      confirmText: tr("common.remove"),
     };
   }
 }
@@ -70,7 +82,11 @@ export function useCanvasCommands(
     w.commit(result.next);
     w.select();
     const count = result.rules.length + result.channels.length;
-    toast.success(count ? `已从画布移除 ${count} 个节点` : "已断开连线");
+    toast.success(
+      count
+        ? tr("routes.removedNodesFromCanvas", { value1: count })
+        : tr("routes.linkDisconnected"),
+    );
   }
 
   React.useEffect(() => {

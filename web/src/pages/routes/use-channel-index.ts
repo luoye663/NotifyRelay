@@ -1,16 +1,17 @@
 import * as React from "react";
 import type { ChannelSummary } from "@/api/channels";
-import { listProviderTypes } from "@/api/providers";
+import { translatedOr, useLocale } from "@/i18n";
+import { listProviderTypes, type ProviderDefinition } from "@/api/providers";
 
 export function useChannelIndex(channels: Map<string, ChannelSummary>) {
-  const [labels, setLabels] = React.useState(new Map<string, string>());
+  const [data, setData] = React.useState<ProviderDefinition[]>([]);
+  const locale = useLocale();
   React.useEffect(() => {
     let active = true;
     // 平台名称只用于展示和搜索，加载失败时仍可用平台类型查找。
     listProviderTypes()
       .then((items) => {
-        if (active)
-          setLabels(new Map(items.map((p) => [p.type, p.display_name])));
+        if (active) setData(items);
       })
       .catch(() => {});
     return () => {
@@ -18,6 +19,17 @@ export function useChannelIndex(channels: Map<string, ChannelSummary>) {
     };
   }, []);
   return React.useMemo(() => {
+    const labels = new Map(
+      data.map((p) => [
+        p.type,
+        translatedOr(
+          "provider." + p.type + ".display_name",
+          p.display_name,
+          undefined,
+          locale,
+        ),
+      ]),
+    );
     const platforms = new Map<string, string>();
     const items = [];
     for (const ch of channels.values()) {
@@ -30,7 +42,7 @@ export function useChannelIndex(channels: Map<string, ChannelSummary>) {
       items.push({ ...ch, platform, text });
     }
     return { platforms, items };
-  }, [channels, labels]);
+  }, [channels, data, locale]);
 }
 
 export type ChannelIndex = ReturnType<typeof useChannelIndex>;

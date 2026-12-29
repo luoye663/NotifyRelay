@@ -1,6 +1,8 @@
+import { useTemplates } from "@/i18n/metadata";
+import { useLocale, tr } from "@/i18n";
 import { ConditionInput, TargetFields } from "./route-fields";
 import {
-  GROUPS,
+  conditionGroups,
   type ConditionDraft,
   type MatchGroup,
   conditionValue,
@@ -106,7 +108,7 @@ const COLLAPSED_TARGET_LIMIT = 3;
 
 function blankRoute(): RouteDraft {
   return {
-    name: "新路由",
+    name: tr("routes.newRoute"),
     priority: 100,
     enabled: true,
     stop_on_match: false,
@@ -117,7 +119,7 @@ function blankRoute(): RouteDraft {
 
 function blankMessage(): MessageDraft {
   return {
-    title: "CPU 使用率过高",
+    title: tr("routes.highCpuUsage"),
     content: "95%",
     level: "critical",
     source: "monitor",
@@ -152,13 +154,16 @@ function nestedMetadata(rows: MetadataRow[]) {
 }
 
 function ConditionSummary({ match }: { match: Route["match"] }) {
-  if (!GROUPS.some(([group]) => match[group]?.length)) {
-    return <p className="text-muted-foreground">匹配所有消息</p>;
+  useLocale();
+  if (!conditionGroups().some(([group]) => match[group]?.length)) {
+    return (
+      <p className="text-muted-foreground">{tr("routes.matchAllMessages")}</p>
+    );
   }
 
   return (
     <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2 md:grid-cols-[max-content_minmax(0,1fr)] @max-[18rem]/shell:grid-cols-1">
-      {GROUPS.map(([group, label]) => {
+      {conditionGroups().map(([group, label]) => {
         const conditions = match[group];
         if (!conditions?.length) return null;
         return (
@@ -196,6 +201,7 @@ function TargetSummary({
   channelName: (id: string) => string;
   templateName: (id: string) => string;
 }) {
+  useLocale();
   const [expanded, setExpanded] = React.useState(false);
   const listId = React.useId();
   const visible = expanded ? targets : targets.slice(0, COLLAPSED_TARGET_LIMIT);
@@ -204,10 +210,11 @@ function TargetSummary({
   return (
     <div className="grid grid-cols-[minmax(5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-2 @max-[18rem]/shell:grid-cols-1 md:self-stretch md:border-l md:border-border md:pl-5">
       <p className="font-medium whitespace-nowrap text-muted-foreground tabular-nums">
-        投递目标 ({targets.length})
+        {tr("routes.deliveryTargets")}
+        {targets.length})
       </p>
       {targets.length === 0 ? (
-        <p className="text-muted-foreground">未添加投递目标</p>
+        <p className="text-muted-foreground">{tr("routes.noTargetsAdded")}</p>
       ) : (
         <div>
           <ul id={listId} className="space-y-1">
@@ -226,13 +233,17 @@ function TargetSummary({
                 {templateName(target.template_id)}
                 <span className="whitespace-nowrap">
                   {" · "}
-                  {target.delivery_mode === "digest" ? "摘要" : "即时"}
+                  {target.delivery_mode === "digest"
+                    ? tr("audit.summary")
+                    : tr("routes.immediate")}
                 </span>
                 {target.enabled && target.unavailable_reason && (
-                  <span>（不可用）</span>
+                  <span>{tr("routes.unavailable2")}</span>
                 )}
                 {!target.enabled && (
-                  <span className="whitespace-nowrap">（已停用）</span>
+                  <span className="whitespace-nowrap">
+                    {tr("routes.disabled")}
+                  </span>
                 )}
               </li>
             ))}
@@ -247,7 +258,9 @@ function TargetSummary({
               aria-controls={listId}
               onClick={() => setExpanded((open) => !open)}
             >
-              {expanded ? "收起" : `展开其余 ${remaining} 个`}
+              {expanded
+                ? tr("deliveries.collapse")
+                : tr("routes.showMore", { value1: remaining })}
               {expanded ? <ChevronUp /> : <ChevronDown />}
             </Button>
           )}
@@ -272,6 +285,7 @@ function initialTab(): RouteTab {
 }
 
 export function RoutesPage() {
+  useLocale();
   const confirm = useConfirm();
   const workspaceScope = React.useRef<HTMLElement>(null);
 
@@ -282,7 +296,8 @@ export function RoutesPage() {
   const workspace = useRouteSet(graph ? base : emptySet, setBase);
   const items = graph ? workspace.items : base.items;
   const [channels, setChannels] = React.useState<ChannelSummary[]>([]);
-  const [templates, setTemplates] = React.useState<MessageTemplate[]>([]);
+  const [templateData, setTemplates] = React.useState<MessageTemplate[]>([]);
+  const templates = useTemplates(templateData);
   const [editing, setEditing] = React.useState(false);
   const [mobilePane, setMobilePane] = React.useState<"rules" | "test">("rules");
   const [loading, setLoading] = React.useState(true);
@@ -327,7 +342,11 @@ export function RoutesPage() {
       return true;
     } catch (reason) {
       if (controller.signal.aborted) return false;
-      setError(reason instanceof Error ? reason.message : "无法加载路由规则");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("routes.cannotLoadRoutingRules"),
+      );
       return false;
     } finally {
       if (loadControllerRef.current === controller) {
@@ -347,9 +366,13 @@ export function RoutesPage() {
       setChannels(freshChannels);
       setTemplates(freshTemplates);
       workspace.simulation.clear();
-      toast.success("通道和模板已刷新");
+      toast.success(tr("routes.channelsAndTemplatesRefreshed"));
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "组件库刷新失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("routes.cannotRefreshLibrary"),
+      );
     }
   }
 
@@ -358,7 +381,11 @@ export function RoutesPage() {
       const res = await routeAPI.list();
       setBase(res);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "无法加载路由规则");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("routes.cannotLoadRoutingRules"),
+      );
     }
   }, []);
 
@@ -403,24 +430,24 @@ export function RoutesPage() {
   );
 
   const validateDraft = React.useCallback((): string => {
-    if (!draft.name.trim()) return "请填写路由名称";
-    for (const [group] of GROUPS) {
+    if (!draft.name.trim()) return tr("routes.enterARouteName");
+    for (const [group] of conditionGroups()) {
       for (const c of draft.match[group]) {
-        if (!c.field.trim()) return "请为每个条件选择字段";
+        if (!c.field.trim()) return tr("routes.chooseAFieldForEachCondition");
         if (c.op !== "exists" && !c.value.trim()) {
-          return "请填写每个条件的匹配值";
+          return tr("routes.enterAValueForEachCondition");
         }
       }
     }
     for (const target of draft.targets) {
       if (!target.channel_id || !target.template_id) {
-        return "请为每个投递目标选择通道和模板";
+        return tr("routes.selectAChannelAndTemplateFor");
       }
       if (
         target.delivery_mode === "digest" &&
         (!target.aggregate_window_ms || !target.aggregate_max_items)
       ) {
-        return "请补全摘要投递的窗口和最大条数";
+        return tr("routes.completeTheDigestWindowAndMaximum");
       }
     }
     return "";
@@ -454,7 +481,9 @@ export function RoutesPage() {
         if (seq === previewSeqRef.current && !controller.signal.aborted) {
           setPreview(null);
           setPreviewError(
-            reason instanceof Error ? reason.message : "预览失败",
+            reason instanceof Error
+              ? reason.message
+              : tr("routes.previewFailed"),
           );
         }
       } finally {
@@ -553,11 +582,16 @@ export function RoutesPage() {
     try {
       if (payload.id) await routeAPI.update(payload.id, payload);
       else await routeAPI.create(payload);
-      toast.success(payload.id ? "路由规则已更新" : "路由规则已创建");
+      toast.success(
+        payload.id
+          ? tr("routes.routingRuleUpdated")
+          : tr("routes.routingRuleCreated"),
+      );
       setEditing(false);
       await reloadRoutes();
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "保存失败";
+      const msg =
+        reason instanceof Error ? reason.message : tr("channels.saveFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -568,9 +602,11 @@ export function RoutesPage() {
   const handleRemove = async (item: Route) => {
     if (!item.id) return;
     const ok = await confirm({
-      title: "删除路由规则",
-      description: `确认删除路由规则“${item.name}”？此操作不可恢复。`,
-      confirmText: "删除",
+      title: tr("routes.deleteRoutingRule"),
+      description: tr("routes.deleteRoutingRuleThisCannotBe", {
+        value1: item.name,
+      }),
+      confirmText: tr("agents.delete"),
       destructive: true,
     });
     if (!ok) return;
@@ -578,10 +614,11 @@ export function RoutesPage() {
     setError("");
     try {
       await routeAPI.remove(item.id);
-      toast.success("路由规则已删除");
+      toast.success(tr("routes.routingRuleDeleted"));
       await reloadRoutes();
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "删除失败";
+      const msg =
+        reason instanceof Error ? reason.message : tr("routes.deleteFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -603,11 +640,12 @@ export function RoutesPage() {
     setError("");
     try {
       await routeAPI.reorder(nextItems.map((i) => i.id!).filter(Boolean));
-      toast.success("路由顺序已更新");
+      toast.success(tr("routes.routeOrderUpdated"));
       await reloadRoutes();
     } catch (reason) {
       setBase({ ...base, items: prevItems });
-      const msg = reason instanceof Error ? reason.message : "排序失败";
+      const msg =
+        reason instanceof Error ? reason.message : tr("routes.reorderFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -624,8 +662,10 @@ export function RoutesPage() {
     [templates],
   );
 
-  const channelName = (id: string) => channelsById.get(id)?.name ?? "未知通道";
-  const templateName = (id: string) => templateNames.get(id) ?? "未知模板";
+  const channelName = (id: string) =>
+    channelsById.get(id)?.name ?? tr("routes.unknownChannel");
+  const templateName = (id: string) =>
+    templateNames.get(id) ?? tr("routes.unknownTemplate");
 
   const previewRule = preview?.rules[0] ?? null;
 
@@ -633,12 +673,12 @@ export function RoutesPage() {
     return items.length === 0 ? (
       <EmptyState
         icon={<RouteIcon className="size-4" />}
-        title="暂无路由规则"
-        description="创建路由规则以决定消息应投递到哪些通知通道与模板。"
+        title={tr("routes.noRoutingRules")}
+        description={tr("routes.createARuleToChooseNotification")}
         action={
           <Button size="sm" onClick={() => openEditor()}>
             <Plus />
-            新建路由
+            {tr("routes.newRoute2")}
           </Button>
         }
       />
@@ -665,11 +705,13 @@ export function RoutesPage() {
               </div>
               <LifecycleBadge
                 state={item.enabled ? "enabled" : "disabled"}
-                label={item.enabled ? "已启用" : "已停用"}
+                label={
+                  item.enabled ? tr("channels.enabled") : tr("agents.disabled")
+                }
               />
               {item.stop_on_match && (
                 <Badge variant="outline" className="font-mono">
-                  命中后停止
+                  {tr("routes.stopOnMatch2")}
                 </Badge>
               )}
             </div>
@@ -687,8 +729,8 @@ export function RoutesPage() {
               <Button
                 variant="ghost"
                 size="icon-sm"
-                title="上移"
-                aria-label="上移"
+                title={tr("routes.moveUp")}
+                aria-label={tr("routes.moveUp")}
                 disabled={busy || index === 0}
                 onClick={() => void handleMove(index, -1)}
               >
@@ -697,8 +739,8 @@ export function RoutesPage() {
               <Button
                 variant="ghost"
                 size="icon-sm"
-                title="下移"
-                aria-label="下移"
+                title={tr("routes.moveDown")}
+                aria-label={tr("routes.moveDown")}
                 disabled={busy || index === items.length - 1}
                 onClick={() => void handleMove(index, 1)}
               >
@@ -711,7 +753,7 @@ export function RoutesPage() {
                 onClick={() => openEditor(item)}
               >
                 <Pencil className="size-3.5" />
-                编辑
+                {tr("agents.edit")}
               </Button>
               <Button
                 variant="destructive-outline"
@@ -719,7 +761,7 @@ export function RoutesPage() {
                 disabled={busy}
                 onClick={() => void handleRemove(item)}
               >
-                删除
+                {tr("agents.delete")}
               </Button>
             </div>
           </article>
@@ -735,13 +777,19 @@ export function RoutesPage() {
       aria-busy={loading || busy || workspace.saving}
     >
       <PageHeader
-        title={!editing ? "路由规则" : draft.id ? "编辑路由" : "新建路由"}
+        title={
+          !editing
+            ? tr("common.routes")
+            : draft.id
+              ? tr("routes.editRoute")
+              : tr("routes.newRoute2")
+        }
         description={
           editing
-            ? "配置匹配条件与投递目标，在右侧草稿测试台实时验证命中结果。"
+            ? tr("routes.configureConditionsAndTargetsCheckThe")
             : graph
-              ? "通知编排支持多次拖入同一通道。从规则右侧连到通道，点击连线设置投递方式。左侧列表决定匹配顺序。"
-              : "按优先级匹配消息，为每个目标选择通道、模板和投递方式。指定通道直发时默认跳过路由。"
+              ? tr("routes.addMultipleInstancesOfAChannel")
+              : tr("routes.matchMessagesByPrioritySetA")
         }
         actions={
           editing ? (
@@ -751,12 +799,12 @@ export function RoutesPage() {
               onClick={() => void closeEditor()}
             >
               <ArrowLeft />
-              返回列表
+              {tr("channels.backToList")}
             </Button>
           ) : loading ? (
             <Loader2
               className="size-4 animate-spin text-muted-foreground"
-              aria-label="正在加载路由规则"
+              aria-label={tr("routes.loadingRoutingRules")}
             />
           ) : !base.version ? null : graph ? (
             <RouteWorkspaceActions workspace={workspace} />
@@ -769,7 +817,7 @@ export function RoutesPage() {
               />
               <Button disabled={busy} onClick={() => openEditor()}>
                 <Plus />
-                新建路由
+                {tr("routes.newRoute2")}
               </Button>
             </>
           )
@@ -780,7 +828,7 @@ export function RoutesPage() {
         action={
           !base.version && (
             <Button size="sm" variant="outline" onClick={() => void load()}>
-              重试
+              {tr("common.retry")}
             </Button>
           )
         }
@@ -793,18 +841,18 @@ export function RoutesPage() {
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-3">
-              <TabsList aria-label="路由展示模式">
+              <TabsList aria-label={tr("routes.routingView")}>
                 <TabsTrigger
                   value="graph"
-                  title="通知编排"
+                  title={tr("routes.notificationRouting")}
                   disabled={switchingDisabled}
                 >
                   <Workflow />
-                  可视化模式
+                  {tr("routes.canvas")}
                 </TabsTrigger>
                 <TabsTrigger value="list" disabled={switchingDisabled}>
                   <List />
-                  列表模式
+                  {tr("routes.list")}
                 </TabsTrigger>
               </TabsList>
               {base.version && (
@@ -815,11 +863,11 @@ export function RoutesPage() {
                     workspace.dirty && "max-sm:sr-only",
                   )}
                 >
-                  {items.length} 条规则
+                  {tr("routes.rules2", { count: items.length })}
                 </span>
               )}
               {graph && workspace.dirty && (
-                <Badge variant="warning">未保存</Badge>
+                <Badge variant="warning">{tr("routes.unsaved")}</Badge>
               )}
             </div>
             {graph && base.version && !loading && (
@@ -854,19 +902,23 @@ export function RoutesPage() {
           <AlertDialog open={confirmSwitch} onOpenChange={setConfirmSwitch}>
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle>切换到列表模式？</AlertDialogTitle>
+                <AlertDialogTitle>
+                  {tr("routes.switchToListView")}
+                </AlertDialogTitle>
                 <AlertDialogDescription>
                   {workspace.conflict
-                    ? "路由配置已变更。放弃修改后将加载最新配置。"
+                    ? tr("routes.routingChangedDiscardChangesToLoad")
                     : workspace.pending >= 0
-                      ? "画布中有待配置的连线，请选择模板后再保存。"
-                      : "画布有未保存的修改。保存后，整组路由将立即生效。"}
+                      ? tr("routes.someConnectionsNeedATemplateChoose")
+                      : tr("routes.theCanvasHasUnsavedChangesSaving")}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>继续编辑</AlertDialogCancel>
+                <AlertDialogCancel>
+                  {tr("common.keepEditing")}
+                </AlertDialogCancel>
                 <AlertDialogAction destructive onClick={() => void showList()}>
-                  放弃修改
+                  {tr("common.discardChanges")}
                 </AlertDialogAction>
                 <AlertDialogAction
                   disabled={!workspace.canSave}
@@ -874,7 +926,7 @@ export function RoutesPage() {
                     if (await workspace.save()) selectTab("list");
                   }}
                 >
-                  保存并切换
+                  {tr("routes.saveAndSwitch")}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
@@ -893,7 +945,7 @@ export function RoutesPage() {
                   : "text-muted-foreground",
               )}
             >
-              规则配置
+              {tr("routes.ruleConfiguration")}
             </button>
             <button
               type="button"
@@ -905,7 +957,7 @@ export function RoutesPage() {
                   : "text-muted-foreground",
               )}
             >
-              草稿测试台
+              {tr("routes.draftPreview")}
             </button>
           </div>
 
@@ -924,16 +976,18 @@ export function RoutesPage() {
                     <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-caption font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
                       1
                     </span>
-                    <CardTitle>基本设置</CardTitle>
+                    <CardTitle>{tr("routes.basics")}</CardTitle>
                   </div>
                   <CardDescription>
-                    设置路由名称、执行顺序和启用状态。优先级数字越小越先执行。
+                    {tr("routes.setTheNameExecutionOrderAnd")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
-                      <Label htmlFor="route-name">路由名称 *</Label>
+                      <Label htmlFor="route-name">
+                        {tr("routes.routeName")}
+                      </Label>
                       <Input
                         id="route-name"
                         maxLength={128}
@@ -944,7 +998,9 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label htmlFor="route-priority">优先级</Label>
+                      <Label htmlFor="route-priority">
+                        {tr("agents.priority")}
+                      </Label>
                       <Input
                         id="route-priority"
                         type="number"
@@ -967,7 +1023,7 @@ export function RoutesPage() {
                           setDraft((p) => ({ ...p, enabled: c === true }))
                         }
                       />
-                      启用路由
+                      {tr("routes.enableRoute")}
                     </label>
                     <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
                       <Checkbox
@@ -979,7 +1035,7 @@ export function RoutesPage() {
                           }))
                         }
                       />
-                      命中后停止后续规则
+                      {tr("routes.stopProcessingRulesAfterAMatch")}
                     </label>
                   </div>
                 </CardContent>
@@ -992,15 +1048,14 @@ export function RoutesPage() {
                     <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-caption font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
                       2
                     </span>
-                    <CardTitle>匹配条件</CardTitle>
+                    <CardTitle>{tr("routes.conditions")}</CardTitle>
                   </div>
                   <CardDescription>
-                    三组条件共同判断消息是否命中：全部满足 AND 任一满足 AND
-                    均不满足。
+                    {tr("routes.allThreeGroupsMustPassMatch")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  {GROUPS.map(([group, title, desc]) => (
+                  {conditionGroups().map(([group, title, desc]) => (
                     <div
                       key={group}
                       className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3.5"
@@ -1032,13 +1087,13 @@ export function RoutesPage() {
                           }
                         >
                           <Plus className="size-3.5" />
-                          条件
+                          {tr("routes.condition")}
                         </Button>
                       </div>
 
                       {draft.match[group].length === 0 ? (
                         <p className="text-caption text-muted-foreground">
-                          未添加条件
+                          {tr("routes.noConditions")}
                         </p>
                       ) : (
                         <div className="space-y-2">
@@ -1085,10 +1140,10 @@ export function RoutesPage() {
                       <span className="flex size-5 items-center justify-center rounded-full bg-zinc-900 font-mono text-caption font-semibold text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950">
                         3
                       </span>
-                      <CardTitle>投递目标</CardTitle>
+                      <CardTitle>{tr("routes.deliveryTargets2")}</CardTitle>
                     </div>
                     <CardDescription className="mt-1">
-                      选择路由命中后使用的通知通道、消息模板与投递方式。
+                      {tr("routes.chooseChannelsTemplatesAndDeliveryModes")}
                     </CardDescription>
                   </div>
                   <Button
@@ -1114,13 +1169,13 @@ export function RoutesPage() {
                     }
                   >
                     <Plus className="size-3.5" />
-                    添加目标
+                    {tr("routes.addTarget")}
                   </Button>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   {draft.targets.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      未添加投递目标
+                      {tr("routes.noTargetsAdded")}
                     </p>
                   ) : (
                     draft.targets.map((target, idx) => {
@@ -1138,13 +1193,14 @@ export function RoutesPage() {
                         >
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-semibold text-foreground tabular-nums">
-                              目标 <span className="font-mono">#{idx + 1}</span>
+                              {tr("routes.target")}{" "}
+                              <span className="font-mono">#{idx + 1}</span>
                             </span>
                             <Button
                               type="button"
                               variant="ghost"
                               size="icon-sm"
-                              aria-label="删除投递目标"
+                              aria-label={tr("routes.removeTarget")}
                               onClick={() =>
                                 setDraft((p) => ({
                                   ...p,
@@ -1179,11 +1235,11 @@ export function RoutesPage() {
                   disabled={busy}
                   onClick={() => void closeEditor()}
                 >
-                  取消
+                  {tr("common.cancel")}
                 </Button>
                 <Button type="submit" disabled={busy}>
                   {busy ? <Loader2 className="animate-spin" /> : <Save />}
-                  {busy ? "保存中..." : "保存路由"}
+                  {busy ? tr("channels.saving") : tr("routes.saveRoute")}
                 </Button>
               </div>
             </form>
@@ -1199,24 +1255,26 @@ export function RoutesPage() {
                 <CardHeader className="flex flex-row items-start justify-between gap-2">
                   <div>
                     <p className="text-caption font-medium text-muted-foreground">
-                      路由调试
+                      {tr("routes.testRoute")}
                     </p>
-                    <CardTitle className="mt-0.5">草稿测试台</CardTitle>
+                    <CardTitle className="mt-0.5">
+                      {tr("routes.draftPreview")}
+                    </CardTitle>
                     <CardDescription>
-                      测试消息仅用于实时预览，不会随路由保存。
+                      {tr("routes.testMessagesAreUsedForLive")}
                     </CardDescription>
                   </div>
                   {previewLoading && (
                     <Badge variant="info">
                       <Loader2 className="size-3 animate-spin" />
-                      更新中
+                      {tr("routes.updating")}
                     </Badge>
                   )}
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <Label>标题</Label>
+                      <Label>{tr("routes.title")}</Label>
                       <Input
                         className="h-8 text-xs"
                         value={message.title}
@@ -1226,7 +1284,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label>级别</Label>
+                      <Label>{tr("common.level")}</Label>
                       <NativeSelect
                         className="h-8 text-xs"
                         value={message.level}
@@ -1242,7 +1300,7 @@ export function RoutesPage() {
                       </NativeSelect>
                     </div>
                     <div className="space-y-1">
-                      <Label>来源</Label>
+                      <Label>{tr("common.source")}</Label>
                       <Input
                         className="h-8 text-xs"
                         value={message.source}
@@ -1255,7 +1313,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label>路由键</Label>
+                      <Label>{tr("common.routeKey")}</Label>
                       <Input
                         className="h-8 font-mono text-xs"
                         value={message.route_key}
@@ -1268,7 +1326,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="col-span-2 space-y-1">
-                      <Label>内容</Label>
+                      <Label>{tr("routes.content")}</Label>
                       <Textarea
                         className="min-h-[60px] text-xs"
                         value={message.content}
@@ -1281,7 +1339,7 @@ export function RoutesPage() {
                       />
                     </div>
                     <div className="col-span-2 space-y-1">
-                      <Label>标签（逗号分隔）</Label>
+                      <Label>{tr("routes.tagsCommaSeparated")}</Label>
                       <Input
                         className="h-8 font-mono text-xs"
                         value={message.tags}
@@ -1295,12 +1353,14 @@ export function RoutesPage() {
                   {/* Metadata rows */}
                   <div className="space-y-2 border-t border-border pt-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold">测试元数据</span>
+                      <span className="text-xs font-semibold">
+                        {tr("routes.testMetadata")}
+                      </span>
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        aria-label="添加元数据"
+                        aria-label={tr("routes.addMetadata")}
                         onClick={() =>
                           setMetadataRows((r) => [
                             ...r,
@@ -1332,7 +1392,7 @@ export function RoutesPage() {
                         />
                         <Input
                           className="h-8 font-mono text-xs"
-                          placeholder="值"
+                          placeholder={tr("common.value")}
                           value={row.value}
                           onChange={(e) =>
                             setMetadataRows((rows) =>
@@ -1366,12 +1426,16 @@ export function RoutesPage() {
                     className="space-y-2.5 border-t border-border pt-3 wrap-anywhere"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold">匹配结果</span>
+                      <span className="text-xs font-semibold">
+                        {tr("routes.matchResult")}
+                      </span>
                       {previewRule && (
                         <Badge
                           variant={previewRule.matched ? "success" : "neutral"}
                         >
-                          {previewRule.matched ? "已命中" : "未命中"}
+                          {previewRule.matched
+                            ? tr("routes.matched")
+                            : tr("routes.unmatched")}
                         </Badge>
                       )}
                     </div>
@@ -1387,18 +1451,20 @@ export function RoutesPage() {
                               {fieldLabel(c.field)} {operationLabel(c.op)}
                             </span>
                             <Badge variant={c.matched ? "success" : "danger"}>
-                              {c.matched ? "匹配" : "不匹配"}
+                              {c.matched
+                                ? tr("routes.match")
+                                : tr("routes.noMatch")}
                             </Badge>
                           </div>
                         ))}
 
                         <div className="pt-1">
                           <p className="mb-1.5 text-caption font-semibold text-muted-foreground">
-                            最终目标
+                            {tr("routes.finalTargets")}
                           </p>
                           {(preview?.targets ?? []).length === 0 ? (
                             <p className="text-xs text-muted-foreground">
-                              无启用目标
+                              {tr("routes.noEnabledTargets")}
                             </p>
                           ) : (
                             <div className="space-y-1.5">
@@ -1413,8 +1479,8 @@ export function RoutesPage() {
                                   <span className="text-muted-foreground">
                                     {templateName(t.template_id)} ·{" "}
                                     {t.delivery_mode === "digest"
-                                      ? "摘要"
-                                      : "即时"}
+                                      ? tr("audit.summary")
+                                      : tr("routes.immediate")}
                                   </span>
                                 </div>
                               ))}
@@ -1424,24 +1490,24 @@ export function RoutesPage() {
                       </div>
                     ) : !previewError ? (
                       <p className="text-xs text-muted-foreground">
-                        等待可预览的路由配置
+                        {tr("routes.waitingForAValidPreviewConfiguration")}
                       </p>
                     ) : null}
                   </div>
 
                   <details className="rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
                     <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
-                      查看只读 JSON
+                      {tr("routes.viewReadOnlyJson")}
                     </summary>
                     <div className="mt-2 space-y-2">
                       <p className="text-caption font-medium text-muted-foreground">
-                        路由规则
+                        {tr("common.routes")}
                       </p>
                       <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-caption text-zinc-100">
                         {JSON.stringify(routePayload(), null, 2)}
                       </pre>
                       <p className="text-caption font-medium text-muted-foreground">
-                        测试消息
+                        {tr("routes.testMessage")}
                       </p>
                       <pre className="max-h-40 overflow-auto rounded bg-zinc-950 p-2 font-mono text-caption text-zinc-100">
                         {JSON.stringify(messagePayload(), null, 2)}

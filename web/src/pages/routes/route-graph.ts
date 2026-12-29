@@ -1,8 +1,9 @@
+import { tr } from "@/i18n";
 import type { Edge, Node } from "@xyflow/react";
 import {
   conditionValue,
   fieldLabel,
-  GROUPS,
+  matchGroups,
   operationLabel,
 } from "./route-conditions";
 import { deliveryLabel, ruleStatus, targetStatus } from "./route-labels";
@@ -65,28 +66,30 @@ export function graph({
   w.items.forEach((r, index) => {
     const trace = result?.draft.rules[index];
     const targets = r.targets ?? [];
-    const conditions = GROUPS.flatMap(([key]) => r.match[key] ?? []);
+    const conditions = matchGroups.flatMap((key) => r.match[key] ?? []);
     const first = conditions[0];
     const detail = first
       ? [
           fieldLabel(first.field),
           operationLabel(first.op),
           conditionValue(first.value),
-          conditions.length > 1 ? "等 " + conditions.length + " 项" : "",
+          conditions.length > 1
+            ? tr("routes.conditionCount", { number: conditions.length })
+            : "",
         ].join(" ")
-      : "匹配所有消息";
+      : tr("routes.matchAllMessages");
     node(r.id!, ruleWidth, {
       index,
-      title: r.name || "未命名规则",
+      title: r.name || tr("routes.untitledRule"),
       detail,
       status: trace
         ? ruleStatus(trace)
         : !r.enabled
-          ? "已停用"
+          ? tr("agents.disabled")
           : r.stop_on_match
-            ? "命中即停"
-            : "已启用",
-      info: targets.length + " 条连线",
+            ? tr("routes.stopOnMatch")
+            : tr("channels.enabled"),
+      info: tr("routes.links", { count: targets.length }),
       active: trace?.status === "matched",
       muted: trace ? trace.status !== "matched" : !r.enabled,
       invalid: w.invalidIndex === index || targets.some((t) => !t.template_id),
@@ -114,16 +117,20 @@ export function graph({
             ? t.unavailable_reason
             : "";
       const label = !t.template_id
-        ? "待配置"
+        ? tr("routes.needsSetup")
         : step
           ? targetStatus(step.status, step.first_rule)
           : !t.enabled
-            ? "已停用"
+            ? tr("agents.disabled")
             : unavailable
               ? targetStatus(unavailable)
               : deliveryLabel(t);
-      const template = templateNames.get(t.template_id) ?? "待配置";
-      const destination = w.nodeTitle(target, ch?.name ?? "未知通道");
+      const template =
+        templateNames.get(t.template_id) ?? tr("routes.needsSetup");
+      const destination = w.nodeTitle(
+        target,
+        ch?.name ?? tr("routes.unknownChannel"),
+      );
       const summary = `${r.name} → ${destination} · ${template} · ${label}`;
       const focused = w.focus === id;
       const edge: Delivery = {
@@ -180,13 +187,13 @@ export function graph({
         .filter(Boolean)
         .join(" · "),
       status: ch.archived_at
-        ? "已归档"
+        ? tr("channels.archived")
         : !ch.enabled
-          ? "已停用"
+          ? tr("agents.disabled")
           : active
-            ? "已选中"
-            : "已启用",
-      info: (counts.get(key) ?? 0) + " 条规则",
+            ? tr("routes.selected")
+            : tr("channels.enabled"),
+      info: tr("routes.rules", { count: counts.get(key) ?? 0 }),
       archived: !!ch.archived_at,
       active,
       muted: !ch.enabled || !!ch.archived_at || (!!result && !active),
