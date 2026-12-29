@@ -68,17 +68,17 @@ func New(dir string) *Manager {
 	root := filepath.Join(dir, "updates")
 	switch {
 	case !Stable(s.Current):
-		s.Disabled = "开发版本不支持在线安装"
+		s.Disabled = "Online installation is unavailable in development builds"
 	case !Stable(s.Base) || len(keys()) == 0:
-		s.Disabled = "需先安装含更新公钥的官方版本"
+		s.Disabled = "Install an official release containing the update public key first"
 	case runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64":
-		s.Disabled = "当前平台不支持在线安装"
+		s.Disabled = "Online installation is unavailable on this platform"
 	case !executableVolume(root):
-		s.Disabled = "更新目录不可写或禁止执行程序"
+		s.Disabled = "Update directory is not writable or does not allow execution"
 	default:
 		j, err := load(root)
 		if err != nil {
-			s.Disabled = "更新状态文件不可读"
+			s.Disabled = "Cannot read update state"
 			break
 		}
 		if j.Result != "" {
@@ -88,7 +88,7 @@ func New(dir string) *Manager {
 			s.Progress = p
 			// 旧格式或轮换后已失去信任的暂存包不能继续显示为“校验通过”。
 			if _, err := verified(filepath.Join(root, "staging"), p.Target); err != nil {
-				s.Stage, s.Error = "failed", "暂存更新校验失败，请重新下载"
+				s.Stage, s.Error = "failed", "Staged update verification failed. Download again"
 				_ = os.RemoveAll(filepath.Join(root, "staging"))
 			} else if j.Result == "failed" && j.Task == p.Task {
 				s.Error = j.Reason
@@ -111,7 +111,7 @@ func staged(dir string) (Progress, error) {
 	var p Progress
 	raw, e := os.ReadFile(filepath.Join(dir, "ready.json"))
 	if e != nil || json.Unmarshal(raw, &p) != nil || p.Stage != "ready" || !Stable(p.Target) || p.Task == "" {
-		return p, errors.New("没有可用更新")
+		return p, errors.New("No update available")
 	}
 	return p, nil
 }
@@ -210,7 +210,7 @@ func checkLatest(ctx context.Context, c *http.Client, etag string) (*release, st
 	b, e := readSmall(r.Body, 1<<20)
 	var v release
 	if e != nil || json.Unmarshal(b, &v) != nil || v.Draft || v.Prerelease || !Stable(v.Tag) {
-		return nil, "", errors.New("无法解析 GitHub 正式版本")
+		return nil, "", errors.New("Cannot parse GitHub release")
 	}
 	if _, err := time.Parse(time.RFC3339, v.Published); err != nil {
 		v.Published = ""
@@ -226,13 +226,13 @@ func (m *Manager) Action(action, target, task, proxy string) error {
 		return errors.New(s.Disabled)
 	}
 	if s.Stage == "restarting" {
-		return errors.New("正在重启")
+		return errors.New("Restarting")
 	}
 	dir := filepath.Join(m.dir, "staging")
 	switch action {
 	case "cancel":
 		if task == "" || task != s.Task || target != s.Target {
-			return errors.New("更新任务已变更")
+			return errors.New("Update task changed")
 		}
 		if m.cancel != nil {
 			m.cancel()
@@ -244,13 +244,13 @@ func (m *Manager) Action(action, target, task, proxy string) error {
 		s.Progress = Progress{Stage: "idle"}
 	case "download":
 		if !Newer(target, s.Current) {
-			return errors.New("目标版本无效")
+			return errors.New("Invalid target version")
 		}
 		if m.cancel != nil || s.Stage == "ready" {
 			if s.Target == target {
 				return nil
 			}
-			return errors.New("请先取消之前的更新任务")
+			return errors.New("Cancel the previous update first")
 		}
 		if task == "" {
 			task = rand.Text()
@@ -261,7 +261,7 @@ func (m *Manager) Action(action, target, task, proxy string) error {
 		go m.download(ctx, dir, target, proxy)
 	case "restart":
 		if s.Stage != "ready" || s.Task != task || s.Target != target || !Newer(target, s.Current) {
-			return errors.New("请重新确认待安装版本")
+			return errors.New("Confirm the version to install again")
 		}
 		if _, e := verified(dir, target); e != nil {
 			s.Stage, s.Error = "failed", e.Error()
@@ -274,7 +274,7 @@ func (m *Manager) Action(action, target, task, proxy string) error {
 		close(m.restart)
 		return nil
 	default:
-		return errors.New("不支持的更新操作")
+		return errors.New("Unsupported update action")
 	}
 	m.changed()
 	return nil
@@ -308,7 +308,7 @@ func (m *Manager) finishDownload(ctx context.Context, dir string, e error) {
 		case context.Canceled:
 			p = Progress{Stage: "idle"}
 		case context.DeadlineExceeded:
-			p.Stage, p.Error = "failed", "下载超时"
+			p.Stage, p.Error = "failed", "Download timed out"
 		default:
 			p.Stage, p.Error = "failed", e.Error()
 		}
@@ -353,7 +353,7 @@ func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *
 	}
 	disk := (operations.OSProbe{}).Probe(ctx, probePath)
 	if disk.Err != nil || disk.FreeBytes < uint64(a.Size+maxBinary+2*(disk.DatabaseBytes+disk.WALBytes)) {
-		return errors.New("磁盘空间不足，需预留解压和备份空间")
+		return errors.New("Insufficient space for extraction and backup")
 	}
 	for name, b := range map[string][]byte{"update.json": body, "update.json.sig": sig} {
 		f, e := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -372,7 +372,7 @@ func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *
 	}
 	defer r.Body.Close()
 	if r.ContentLength >= 0 && r.ContentLength != a.Size {
-		return errors.New("文件大小与签名清单不符")
+		return errors.New("File size differs from signed manifest")
 	}
 	f, e := os.CreateTemp(dir, "archive-")
 	if e != nil {
@@ -402,12 +402,12 @@ func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *
 			if err == io.EOF {
 				break
 			}
-			return errors.New("安装包下载中断")
+			return errors.New("Package download interrupted")
 		}
 	}
 	m.progress("checksum", n, a.Size, 0)
 	if _, end := r.Body.Read(buf[:1]); n != a.Size || end != io.EOF || hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
-		return errors.New("安装包 SHA-256 校验失败")
+		return errors.New("Package SHA-256 verification failed")
 	}
 	m.progress("extracting", n, a.Size, 0)
 	if _, e = f.Seek(0, io.SeekStart); e != nil {
@@ -434,27 +434,27 @@ func checkVersion(ctx context.Context, bin, target string) error {
 		var exit *exec.ExitError
 		switch {
 		case errors.Is(check.Err(), context.DeadlineExceeded):
-			return errors.New("程序版本自检超时")
+			return errors.New("Version self-check timed out")
 		case errors.Is(err, os.ErrPermission):
-			return errors.New("更新程序没有执行权限，请检查数据目录权限和挂载选项")
+			return errors.New("Cannot execute the update. Check directory permissions and mount options")
 		case errors.Is(err, syscall.ENOEXEC):
-			return fmt.Errorf("更新程序格式或架构不匹配，当前平台为 %s/%s", runtime.GOOS, runtime.GOARCH)
+			return fmt.Errorf("Wrong executable format or architecture for %s/%s", runtime.GOOS, runtime.GOARCH)
 		case errors.As(err, &exit):
 			// 通过签名和摘要校验的同架构程序仍可能依赖主机不支持的 CPU 指令。
 			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signal() == syscall.SIGILL {
-				return errors.New("当前 CPU 不支持更新程序所需的指令集（SIGILL），请使用兼容的安装包或镜像")
+				return errors.New("Unsupported CPU instruction (SIGILL). Use a compatible package or image")
 			}
-			return fmt.Errorf("更新程序自检异常退出（%s）", exit.ProcessState)
+			return fmt.Errorf("Update self-check exited unexpectedly (%s)", exit.ProcessState)
 		default:
-			return fmt.Errorf("无法启动更新程序：%w", err)
+			return fmt.Errorf("Cannot start update: %w", err)
 		}
 	}
 	line, _, ok := strings.Cut(string(out), "\n")
 	if !ok || line != "notifyd "+target {
 		if actual, found := strings.CutPrefix(line, "notifyd "); found && Stable(actual) && actual != target {
-			return fmt.Errorf("更新程序版本不匹配，预期 %s，实际 %s", target, actual)
+			return fmt.Errorf("Update version mismatch. Expected %s, got %s", target, actual)
 		}
-		return fmt.Errorf("更新程序版本输出无效，预期 notifyd %s", target)
+		return fmt.Errorf("Invalid version output. Expected notifyd %s", target)
 	}
 	return nil
 }

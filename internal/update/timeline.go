@@ -115,7 +115,7 @@ func (m *Manager) restoreTimeline() {
 	case "failed", "running":
 		s.Progress = Progress{Task: t.Task, Target: t.Target, Stage: "failed", Error: last.Error}
 		if last.Result == "running" {
-			s.Error = "更新过程因服务重启中断，请重新下载"
+			s.Error = "Service restart interrupted the update. Download again"
 		}
 	default:
 		return

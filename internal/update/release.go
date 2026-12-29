@@ -104,7 +104,7 @@ func Verify(body, sig []byte, version string) (Asset, error) {
 	trusted := keys()
 	signatures := strings.Fields(string(sig))
 	if len(signatures) == 0 || len(signatures) > MaxSigningKeys || len(trusted) == 0 {
-		return Asset{}, errors.New("缺少可信的发布签名")
+		return Asset{}, errors.New("Missing trusted release signature")
 	}
 	var m Manifest
 	var signer string
@@ -112,7 +112,7 @@ func Verify(body, sig []byte, version string) (Asset, error) {
 	for i, encoded := range signatures {
 		b, err := base64.StdEncoding.Strict().DecodeString(encoded)
 		if err != nil || len(b) != mldsa.MLDSA65SignatureSize {
-			return Asset{}, errors.New("发布签名格式错误")
+			return Asset{}, errors.New("Invalid release signature format")
 		}
 		if signer == "" {
 			for id, key := range trusted {
@@ -124,11 +124,11 @@ func Verify(body, sig []byte, version string) (Asset, error) {
 		}
 	}
 	if signer == "" {
-		return Asset{}, errors.New("发布签名验证失败")
+		return Asset{}, errors.New("Release signature verification failed")
 	}
 	if json.Unmarshal(body, &m) != nil || m.Schema != ManifestSchema || m.Algorithm != SignatureAlgorithm ||
 		len(m.KeyIDs) != len(signatures) || m.KeyIDs[index] != signer || !Stable(version) || m.Version != version {
-		return Asset{}, errors.New("发布清单版本或签名信息错误")
+		return Asset{}, errors.New("Invalid release manifest version or signature information")
 	}
 	var asset Asset
 	for _, a := range m.Assets {
@@ -136,12 +136,12 @@ func Verify(body, sig []byte, version string) (Asset, error) {
 			continue
 		}
 		if asset.Size != 0 || a.Filename != Archive(runtime.GOARCH) || a.Size <= 0 || a.Size > maxArchive || len(a.SHA256) != 64 || len(a.BinarySHA256) != 64 {
-			return Asset{}, errors.New("安装包清单不合法")
+			return Asset{}, errors.New("Invalid package manifest")
 		}
 		asset = a
 	}
 	if asset.Size == 0 {
-		return Asset{}, errors.New("没有适用于当前架构的安装包")
+		return Asset{}, errors.New("No package available for this architecture")
 	}
 	return asset, nil
 }
@@ -151,7 +151,7 @@ func client(proxy string) (*http.Client, error) {
 	if proxy != "" {
 		u, e := url.Parse(proxy)
 		if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
-			return nil, errors.New("出站代理配置无效")
+			return nil, errors.New("Invalid outbound proxy configuration")
 		}
 		p.ProxyURL = u
 	}
@@ -191,11 +191,11 @@ func get(ctx context.Context, c *http.Client, target, etag string) (*http.Respon
 	}
 	r, e := c.Do(req)
 	if e != nil {
-		return nil, errors.New("无法访问 GitHub，请检查网络和代理")
+		return nil, errors.New("Cannot reach GitHub. Check the network and proxy")
 	}
 	if r.StatusCode != 200 && !(r.StatusCode == 304 && etag != "") {
 		r.Body.Close()
-		return nil, fmt.Errorf("GitHub 返回 HTTP %d", r.StatusCode)
+		return nil, fmt.Errorf("GitHub returned HTTP %d", r.StatusCode)
 	}
 	return r, nil
 }
@@ -203,7 +203,7 @@ func get(ctx context.Context, c *http.Client, target, etag string) (*http.Respon
 func readSmall(r io.Reader, max int64) ([]byte, error) {
 	data, e := io.ReadAll(io.LimitReader(r, max+1))
 	if e != nil || int64(len(data)) > max {
-		return nil, errors.New("更新文件读取失败或超出大小限制")
+		return nil, errors.New("Cannot read update file or size limit exceeded")
 	}
 	return data, nil
 }
@@ -225,7 +225,7 @@ func checksum(path string) (string, error) {
 	defer f.Close()
 	stat, e := f.Stat()
 	if e != nil || !stat.Mode().IsRegular() || stat.Size() > maxBinary {
-		return "", errors.New("程序文件无效")
+		return "", errors.New("Invalid executable")
 	}
 	h := sha256.New()
 	if _, e = io.Copy(h, io.LimitReader(f, maxBinary+1)); e != nil {
@@ -252,12 +252,12 @@ func unpack(r io.Reader, dir string, a Asset) error {
 			return e
 		}
 		if h.Typeflag != tar.TypeReg || seen[h.Name] || h.Size < 1 || h.Size > maxBinary {
-			return errors.New("压缩包条目不合法")
+			return errors.New("Invalid archive entry")
 		}
 		seen[h.Name] = true
 		if h.Name != "notifyd" {
 			if (h.Name != "notifyrelay.service" && h.Name != "notifyrelay-agent.service") || h.Size > 64<<10 {
-				return errors.New("压缩包包含未知文件")
+				return errors.New("Unknown file in archive")
 			}
 			continue
 		}
@@ -271,11 +271,11 @@ func unpack(r io.Reader, dir string, a Asset) error {
 			return e
 		}
 		if hex.EncodeToString(sum.Sum(nil)) != a.BinarySHA256 {
-			return errors.New("程序 SHA-256 校验失败")
+			return errors.New("Executable SHA-256 verification failed")
 		}
 	}
 	if !seen["notifyd"] {
-		return errors.New("安装包缺少 notifyd")
+		return errors.New("Archive does not contain notifyd")
 	}
 	return nil
 }

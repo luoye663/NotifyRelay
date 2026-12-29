@@ -79,7 +79,7 @@ func loadIdentity(dir, code string) (identity, error) {
 		switch disk.Version {
 		case 0:
 			if !strings.HasPrefix(code, "v4.") {
-				return id, errors.New("旧版 Agent 身份已失效，请在节点管理重新发码并配置 V4 AGENT_JOIN_CODE")
+				return id, errors.New("This agent identity has expired. Issue a new code in Agents and configure a V4 AGENT_JOIN_CODE")
 			}
 		case 4:
 			key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), disk.Seed)
