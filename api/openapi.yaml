@@ -972,7 +972,11 @@ paths:
   /api/admin/v1/messages:
     get:
       operationId: listMessages
-      description: Each message includes token_name (the saved token display name) and caller_ip (IPv4 or IPv6), both strings. Unavailable values are empty strings.
+      description: >
+        Each message includes token_name (the saved token display name) and caller_ip (IPv4 or IPv6),
+        both strings. Unavailable values are empty strings. The delivery_summary field follows
+        DeliverySummary and counts directly associated tasks by current status, including replays
+        as separate tasks. Messages with no direct deliveries have zero counts.
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }

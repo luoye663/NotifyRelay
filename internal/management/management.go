@@ -17,6 +17,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/config"
+	"github.com/luoye663/NotifyRelay/internal/domain"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
@@ -94,6 +95,9 @@ type Message struct {
 	Deliveries    any              `json:"deliveries,omitempty"`
 	Attempts      []map[string]any `json:"attempts,omitempty"`
 	DigestTargets any              `json:"digest_targets,omitempty"`
+
+	// 仅列表返回汇总，详情直接提供逐条投递与尝试记录。
+	DeliverySummary *domain.DeliverySummary `json:"delivery_summary,omitempty"`
 }
 
 type AuditLog struct {

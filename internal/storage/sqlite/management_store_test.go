@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/domain"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/queue"
@@ -48,6 +49,45 @@ func TestManagementMessagesCursorFTSAndCancel(t *testing.T) {
 	var audits int
 	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE action='message.cancel'`).Scan(&audits); err != nil || audits != 1 {
 		t.Fatalf("audits = %d, %v", audits, err)
+	}
+}
+
+func TestManagementMessageDeliverySummaries(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "a", "original", "normal", true, 3, now)
+	seedQueueDelivery(t, db, "b", "retrying", "normal", true, 3, now.Add(-time.Minute))
+	seedAdditionalDelivery(t, db, "a", "other", "normal", 3, now.Add(-2*time.Minute), nil)
+	_, err := db.Write.Exec(`
+		UPDATE deliveries SET status='dead',attempt_count=3 WHERE id='original';
+		UPDATE deliveries SET message_id='message-original',status='retry',attempt_count=2 WHERE id='retrying';
+		UPDATE messages SET status='aggregated' WHERE id='message-retrying';
+		INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,
+			channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,
+			created_at_ms,updated_at_ms,replay_of_delivery_id)
+			VALUES('replay','message-original','a','a','fake',1,'succeeded','{}','hash',3,1,1,1,'original')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := ManagementStore{DB: db}
+	first, err := store.Messages(t.Context(), management.ListOptions{Limit: 2})
+	if err != nil || len(first.Items) != 2 || first.NextCursor == "" {
+		t.Fatalf("first page = %+v, %v", first, err)
+	}
+	want := domain.DeliverySummary{Dead: 1, Retry: 1, Succeeded: 1}
+	if got := first.Items[0].DeliverySummary; got == nil || *got != want {
+		t.Fatalf("multi-channel and replay summary = %+v, want %+v", got, want)
+	}
+	if got := first.Items[1].DeliverySummary; got == nil || *got != (domain.DeliverySummary{}) {
+		t.Fatalf("digest-only summary = %+v", got)
+	}
+	cursor, err := management.DecodeCursor(first.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := store.Messages(t.Context(), management.ListOptions{Limit: 2, Cursor: cursor})
+	if err != nil || len(next.Items) != 1 || next.Items[0].DeliverySummary == nil || *next.Items[0].DeliverySummary != (domain.DeliverySummary{Pending: 1}) {
+		t.Fatalf("next page = %+v, %v", next, err)
 	}
 }
 

@@ -43,7 +43,7 @@ const fields: Record<Query["kind"], Field[]> = {
     },
     {
       key: "status",
-      label: "状态",
+      label: "消息状态",
       options: [
         "accepted",
         "routed",
@@ -68,7 +68,7 @@ const fields: Record<Query["kind"], Field[]> = {
     messageID,
     {
       key: "status",
-      label: "状态",
+      label: "投递状态",
       options: [
         "backlog",
         "succeeded_or_dead",
