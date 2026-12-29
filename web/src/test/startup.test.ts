@@ -15,6 +15,7 @@ function loadPage(path: string) {
   const fetch = vi.fn().mockResolvedValue(new Response("export {}"));
   runInNewContext(startup, {
     document,
+    navigator,
     location: { href: url.href, origin: url.origin, replace },
     history: { state: { idx: 1 }, replaceState },
     fetch,

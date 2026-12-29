@@ -1,4 +1,5 @@
-const dateFormatter = new Intl.DateTimeFormat(undefined, {
+import { tr, dateFormat } from "@/i18n";
+const dateFormatter = dateFormat({
   dateStyle: "medium",
   timeStyle: "medium",
 });
@@ -43,41 +44,111 @@ export function millisFromDatetimeLocal(value: string) {
 }
 
 const statusLabels: Record<string, string> = {
-  external: "外部 API",
-  internal: "系统内部",
-  backlog: "待处理",
-  succeeded_or_dead: "成功或死信",
-  admin: "管理员",
-  system: "系统",
-  api_token: "API 令牌",
-  running: "投递中",
-  permanent_failure: "永久失败",
-  abandoned: "已中断",
-  accepted: "已接收",
-  aggregated: "已汇总",
-  cancelled: "已取消",
-  completed: "已完成",
-  critical: "严重",
-  dead: "死信",
-  debug: "调试",
-  degraded: "降级",
-  error: "异常",
-  failed: "失败",
-  flushed: "已输出",
-  healthy: "正常",
-  info: "信息",
-  no_route: "未匹配路由",
-  open: "开放",
-  partial: "部分完成",
-  pending: "等待中",
-  processing: "处理中",
-  retry: "等待重试",
-  routed: "已路由",
-  skipped: "已跳过",
-  succeeded: "成功",
-  success: "成功",
-  unknown: "未知",
-  warning: "警告",
+  get external() {
+    return tr("common.externalApi");
+  },
+  get internal() {
+    return tr("common.internal");
+  },
+  get backlog() {
+    return tr("common.backlog");
+  },
+  get succeeded_or_dead() {
+    return tr("common.succeededOrDead");
+  },
+  get admin() {
+    return tr("common.administrator");
+  },
+  get system() {
+    return tr("common.system");
+  },
+  get api_token() {
+    return tr("common.apiToken");
+  },
+  get running() {
+    return tr("common.delivering");
+  },
+  get permanent_failure() {
+    return tr("common.permanentFailure");
+  },
+  get abandoned() {
+    return tr("common.abandoned");
+  },
+  get accepted() {
+    return tr("common.accepted");
+  },
+  get aggregated() {
+    return tr("common.aggregated");
+  },
+  get cancelled() {
+    return tr("common.cancelled");
+  },
+  get completed() {
+    return tr("common.completed");
+  },
+  get critical() {
+    return tr("common.critical");
+  },
+  get dead() {
+    return tr("common.deadLetter");
+  },
+  get debug() {
+    return tr("common.debug");
+  },
+  get degraded() {
+    return tr("common.degraded");
+  },
+  get error() {
+    return tr("common.error");
+  },
+  get failed() {
+    return tr("common.failed");
+  },
+  get flushed() {
+    return tr("common.flushed");
+  },
+  get healthy() {
+    return tr("common.healthy");
+  },
+  get info() {
+    return tr("common.info");
+  },
+  get no_route() {
+    return tr("common.noMatchingRoute");
+  },
+  get open() {
+    return tr("common.open");
+  },
+  get partial() {
+    return tr("common.partiallyComplete");
+  },
+  get pending() {
+    return tr("common.pending");
+  },
+  get processing() {
+    return tr("common.processing");
+  },
+  get retry() {
+    return tr("common.awaitingRetry");
+  },
+  get routed() {
+    return tr("common.routed");
+  },
+  get skipped() {
+    return tr("common.skipped");
+  },
+  get succeeded() {
+    return tr("common.success");
+  },
+  get success() {
+    return tr("common.success");
+  },
+  get unknown() {
+    return tr("common.unknown");
+  },
+  get warning() {
+    return tr("common.warning");
+  },
 };
 
 export function displayStatus(value: string) {
@@ -139,7 +210,7 @@ function trimNumber(value: number, maxDecimals = 2) {
 
 export function formatRatePerSecond(rps: number): string {
   if (!Number.isFinite(rps) || rps <= 0) return "-";
-  return `${trimNumber(rps, 2)} 次/秒`;
+  return tr("common.s2", { value1: trimNumber(rps, 2) });
 }
 
 export function shortRateInterval(rps: number): string {
@@ -148,8 +219,8 @@ export function shortRateInterval(rps: number): string {
   const isExactSeconds =
     Math.abs(secondsPerMsg - Math.round(secondsPerMsg)) < 0.01;
   return isExactSeconds
-    ? `每 ${Math.round(secondsPerMsg)} 秒 1 次`
-    : `约每 ${trimNumber(secondsPerMsg, 1)} 秒 1 次`;
+    ? tr("common.onceEveryS", { value1: Math.round(secondsPerMsg) })
+    : tr("common.aboutOnceEveryS", { value1: trimNumber(secondsPerMsg, 1) });
 }
 
 export function describeRatePerSecond(rps: number): string {
@@ -159,13 +230,16 @@ export function describeRatePerSecond(rps: number): string {
     const perMinute = rps * 60;
     const isExactMin = Math.abs(perMinute - Math.round(perMinute)) < 0.05;
     const minLabel = isExactMin
-      ? `${Math.round(perMinute)} 次/分`
-      : `约 ${trimNumber(perMinute, 1)} 次/分`;
-    return `${secLabel}（${minLabel}）`;
+      ? tr("common.min", { value1: Math.round(perMinute) })
+      : tr("common.aboutMin", { value1: trimNumber(perMinute, 1) });
+    return secLabel + tr("common.inParentheses", { text: minLabel });
   }
   const perMinute = rps * 60;
   if (perMinute <= 600) {
-    return `每秒 ${trimNumber(rps, 2)} 次（${Math.round(perMinute)} 次/分）`;
+    return tr("common.sMin", {
+      value1: trimNumber(rps, 2),
+      value2: Math.round(perMinute),
+    });
   }
-  return `每秒 ${trimNumber(rps, 2)} 次`;
+  return tr("common.s3", { value1: trimNumber(rps, 2) });
 }

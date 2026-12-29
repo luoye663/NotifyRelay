@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import type { FormField, FormSchema } from "@/api/providers";
 import {
@@ -54,10 +55,11 @@ export const DynamicForm = React.forwardRef<
   },
   ref,
 ) {
+  useLocale();
   const formId = React.useId();
-  const [localErrors, setLocalErrors] = React.useState<Record<string, string>>(
-    {},
-  );
+  const [localErrors, setLocalErrors] = React.useState<
+    Record<string, () => string>
+  >({});
 
   React.useEffect(() => {
     let changed = false;
@@ -89,7 +91,7 @@ export const DynamicForm = React.forwardRef<
   );
 
   const validate = React.useCallback(() => {
-    const nextErrors: Record<string, string> = {};
+    const nextErrors: Record<string, () => string> = {};
     for (const section of schema.sections) {
       for (const field of section.fields) {
         if (!isVisible(field)) continue;
@@ -101,7 +103,7 @@ export const DynamicForm = React.forwardRef<
           setSecrets[field.key] &&
           !clearSecretKeys.includes(field.key);
         if (field.required && empty && !keptSecret) {
-          nextErrors[field.key] = "此字段为必填项";
+          nextErrors[field.key] = () => tr("common.thisFieldIsRequired");
           continue;
         }
         if (empty) continue;
@@ -109,7 +111,7 @@ export const DynamicForm = React.forwardRef<
           try {
             JSON.parse(String(fieldVal));
           } catch {
-            nextErrors[field.key] = "JSON 不合法";
+            nextErrors[field.key] = () => tr("common.invalidJson");
           }
         }
         if (field.type === "url") {
@@ -121,10 +123,10 @@ export const DynamicForm = React.forwardRef<
                 parsed.protocol.slice(0, -1),
               )
             ) {
-              nextErrors[field.key] = "URL 协议不受支持";
+              nextErrors[field.key] = () => tr("common.unsupportedUrlScheme");
             }
           } catch {
-            nextErrors[field.key] = "URL 不合法";
+            nextErrors[field.key] = () => tr("common.invalidUrl");
           }
         }
         if (field.type === "number") {
@@ -133,13 +135,15 @@ export const DynamicForm = React.forwardRef<
             field.validation?.min !== undefined &&
             num < field.validation.min
           ) {
-            nextErrors[field.key] = `不能小于 ${field.validation.min}`;
+            nextErrors[field.key] = () =>
+              tr("common.minimumValueIs", { value1: field.validation?.min });
           }
           if (
             field.validation?.max !== undefined &&
             num > field.validation.max
           ) {
-            nextErrors[field.key] = `不能大于 ${field.validation.max}`;
+            nextErrors[field.key] = () =>
+              tr("common.maximumValueIs", { value1: field.validation?.max });
           }
         }
       }
@@ -187,7 +191,8 @@ export const DynamicForm = React.forwardRef<
               {section.fields.map((field) => {
                 if (!isVisible(field)) return null;
                 const id = `${formId}-${section.key}-${field.key}`;
-                const err = errors[field.key] || localErrors[field.key] || "";
+                const err =
+                  errors[field.key] || localErrors[field.key]?.() || "";
                 const isWide = WIDE_FIELD_TYPES.has(field.type);
 
                 return (
@@ -326,7 +331,9 @@ export const DynamicForm = React.forwardRef<
                         type="text"
                         // 保留正在输入的分隔符，避免规范化数组后逗号立即消失。
                         defaultValue={stringValues(field.key).join(", ")}
-                        placeholder={field.placeholder ?? "使用逗号分隔"}
+                        placeholder={
+                          field.placeholder ?? tr("common.separateWithCommas")
+                        }
                         aria-invalid={Boolean(err)}
                         onChange={(e) =>
                           setValue(
@@ -350,8 +357,8 @@ export const DynamicForm = React.forwardRef<
                       <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs">
                         <span className="text-muted-foreground">
                           {clearSecretKeys.includes(field.key)
-                            ? "保存后清除当前密钥"
-                            : "已安全保存，留空保持不变"}
+                            ? tr("common.clearTheCurrentSecretOnSave")
+                            : tr("common.storedSecurelyLeaveBlankToKeep")}
                         </span>
                         <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-foreground">
                           <Checkbox
@@ -360,7 +367,7 @@ export const DynamicForm = React.forwardRef<
                               onToggleSecretClear?.(field.key, checked === true)
                             }
                           />
-                          清除
+                          {tr("common.clear")}
                         </label>
                       </div>
                     )}

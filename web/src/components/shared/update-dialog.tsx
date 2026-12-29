@@ -1,3 +1,4 @@
+import { useLocale, tr, dateFormat, diagnosticText } from "@/i18n";
 import * as React from "react";
 import {
   ArrowRight,
@@ -37,18 +38,42 @@ import { cn } from "@/lib/utils";
 import { useUpdates } from "@/hooks/use-updates";
 
 const stages: Record<string, string> = {
-  verifying: "验证发布签名",
-  downloading: "下载安装包",
-  checksum: "校验 SHA-256",
-  extracting: "解压并校验程序",
-  version_check: "验证程序版本",
-  ready: "校验通过，等待重启",
-  draining: "等待在途任务完成",
-  restarting: "重启服务",
-  success: "更新成功",
-  rolled_back: "已回退到上一个版本",
-  failed: "更新失败",
-  cancelled: "已取消更新",
+  get verifying() {
+    return tr("common.verifyReleaseSignature");
+  },
+  get downloading() {
+    return tr("common.downloadPackage");
+  },
+  get checksum() {
+    return tr("common.verifySha");
+  },
+  get extracting() {
+    return tr("common.extractAndVerifyExecutable");
+  },
+  get version_check() {
+    return tr("common.verifyVersion");
+  },
+  get ready() {
+    return tr("common.verifiedAwaitingRestart");
+  },
+  get draining() {
+    return tr("common.waitForActiveJobs");
+  },
+  get restarting() {
+    return tr("common.restartService");
+  },
+  get success() {
+    return tr("common.updateSuccessful");
+  },
+  get rolled_back() {
+    return tr("common.rolledBackToPreviousVersion");
+  },
+  get failed() {
+    return tr("common.updateFailed");
+  },
+  get cancelled() {
+    return tr("common.updateCancelled");
+  },
 };
 
 const summaryStyles = {
@@ -69,20 +94,26 @@ function updateSummary(
 ): [LucideIcon, string, keyof typeof summaryStyles, string?] {
   // 后台检查可能与安装同时进行，优先显示正在操作的版本和阶段。
   if (s.stage === "ready")
-    return [ShieldCheck, "更新已就绪，等待重启", "success"];
+    return [ShieldCheck, tr("common.updateReadyRestartToApply"), "success"];
   if (runningStages.includes(s.stage))
     return [
       Loader2,
-      s.stage === "downloading" ? "正在下载" : stages[s.stage],
+      s.stage === "downloading" ? tr("common.downloading") : stages[s.stage],
       "info",
       s.target_version,
     ];
-  if (checking) return [Loader2, "正在检查更新…", "info"];
-  if (checkFailed) return [TriangleAlert, "检查更新失败", "warning"];
+  if (checking) return [Loader2, tr("common.checkingForUpdates"), "info"];
+  if (checkFailed)
+    return [TriangleAlert, tr("common.updateCheckFailed"), "warning"];
   if (s.available)
-    return [ArrowUpCircle, "发现新版本", "info", s.latest_version];
-  if (s.checked_at) return [CircleCheck, "已是最新版本", "success"];
-  return [CircleMinus, "尚未检查更新", "neutral"];
+    return [
+      ArrowUpCircle,
+      tr("common.newVersionAvailable"),
+      "info",
+      s.latest_version,
+    ];
+  if (s.checked_at) return [CircleCheck, tr("common.upToDate"), "success"];
+  return [CircleMinus, tr("common.updatesNotCheckedYet"), "neutral"];
 }
 
 function SystemUpdateSummary({
@@ -94,6 +125,7 @@ function SystemUpdateSummary({
   checking: boolean;
   checkFailed: boolean;
 }) {
+  useLocale();
   const [Icon, title, tone, version] = updateSummary(s, checking, checkFailed);
   return (
     <div
@@ -102,7 +134,7 @@ function SystemUpdateSummary({
         summaryStyles[tone],
       )}
     >
-      <div role="status" aria-label="系统更新状态">
+      <div role="status" aria-label={tr("common.systemUpdateStatus")}>
         <h3 className="flex items-start gap-2 text-section font-semibold">
           <Icon
             aria-hidden
@@ -123,23 +155,30 @@ function SystemUpdateSummary({
         </h3>
         <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 pl-7 text-caption text-muted-foreground @max-[17rem]:pl-0">
           <span>
-            当前版本 <span className="font-mono">{s.current_version}</span>
+            {tr("common.currentVersion")}{" "}
+            <span className="font-mono">{s.current_version}</span>
           </span>
           {s.stage === "ready" && s.target_version && (
             <span>
-              目标版本 <span className="font-mono">{s.target_version}</span>
+              {tr("common.targetVersion")}{" "}
+              <span className="font-mono">{s.target_version}</span>
             </span>
           )}
           {!!s.checked_at && (
             <span>
-              {checkFailed ? "上次成功检查 " : "上次检查 "}
+              {checkFailed
+                ? tr("common.lastSuccessfulCheck")
+                : tr("common.lastChecked")}
               {formatDate(s.checked_at)}
             </span>
           )}
         </div>
         {tone === "warning" && s.latest_version && (
           <p className="mt-1 pl-7 text-label">
-            上次检查结果 · {s.available ? "发现新版本" : "最新正式版"}{" "}
+            {tr("common.lastCheck")}{" "}
+            {s.available
+              ? tr("common.newVersionAvailable")
+              : tr("common.latestStableRelease")}{" "}
             <span className="font-mono">{s.latest_version}</span>
           </p>
         )}
@@ -150,6 +189,7 @@ function SystemUpdateSummary({
 }
 
 function ReleaseDetails({ status: s }: { status: UpdateStatus }) {
+  useLocale();
   const [expanded, setExpanded] = React.useState(s.available);
   if (!s.latest_version) return null;
   const meta = [
@@ -168,7 +208,9 @@ function ReleaseDetails({ status: s }: { status: UpdateStatus }) {
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >
-            {s.available ? "更新内容" : "此版本更新内容"}
+            {s.available
+              ? tr("common.releaseNotes")
+              : tr("common.changesInThisRelease")}
             <ChevronDown
               aria-hidden
               className={cn(
@@ -178,7 +220,9 @@ function ReleaseDetails({ status: s }: { status: UpdateStatus }) {
             />
           </button>
         ) : (
-          <h3 className="text-sm font-medium">发布信息</h3>
+          <h3 className="text-sm font-medium">
+            {tr("common.releaseInformation")}
+          </h3>
         )}
         <a
           className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
@@ -269,6 +313,7 @@ function RestartWait({
   close: () => void;
   reload?: () => void;
 }) {
+  useLocale();
   const [seconds, setSeconds] = React.useState(5);
   const [failure, setFailure] = React.useState("");
   const [retry, setRetry] = React.useState(0);
@@ -281,7 +326,7 @@ function RestartWait({
       const elapsed = Math.floor((Date.now() - start) / 1000);
       setSeconds(Math.max(0, 5 - elapsed));
       if (elapsed >= 120) {
-        setFailure("服务尚未就绪，请检查服务日志或继续等待。");
+        setFailure(tr("common.serviceNotReadyCheckLogsOr"));
         return;
       }
       if (elapsed >= 5) {
@@ -308,8 +353,8 @@ function RestartWait({
                 (status.stage === "ready" && status.error))
             ) {
               setFailure(
-                (status.error ?? "更新失败") +
-                  "，当前运行 " +
+                diagnosticText(status.error ?? tr("common.updateFailed")) +
+                  tr("common.running") +
                   status.current_version,
               );
               return;
@@ -336,13 +381,15 @@ function RestartWait({
       <p className="text-sm font-medium">
         {failure ||
           (seconds
-            ? "服务正在重启，" + seconds + " 秒后检查连接"
-            : "正在等待服务就绪…")}
+            ? tr("common.restartingServiceCheckingConnectionIn") +
+              seconds +
+              tr("common.s")
+            : tr("common.waitingForService"))}
       </p>
       {failure && (
         <div className="mt-4 flex justify-center gap-2">
           <Button variant="outline" onClick={close}>
-            关闭
+            {tr("common.close")}
           </Button>
           <Button
             onClick={() => {
@@ -350,7 +397,7 @@ function RestartWait({
               setRetry((x) => x + 1);
             }}
           >
-            继续等待
+            {tr("common.keepWaiting")}
           </Button>
         </div>
       )}
@@ -372,6 +419,7 @@ export function UpdateDialog({
   beforeRestart,
   reload,
 }: Props) {
+  useLocale();
   const { status: s, error: loadError, refresh } = useUpdates(id);
   const [pending, setPending] = React.useState<Action>();
   const [password, setPassword] = React.useState("");
@@ -459,7 +507,9 @@ export function UpdateDialog({
         <DialogHeader
           className={id ? undefined : "shrink-0 px-5 pt-4 pr-12 pb-4"}
         >
-          <DialogTitle>{id ? "更新节点 · " + name : "系统更新"}</DialogTitle>
+          <DialogTitle>
+            {id ? tr("common.updateAgent") + name : tr("common.systemUpdate")}
+          </DialogTitle>
           <DialogDescription
             className={
               id
@@ -468,8 +518,8 @@ export function UpdateDialog({
             }
           >
             {id
-              ? "节点自行下载主服务当前运行的正式版。"
-              : "更新主服务和内嵌节点，独立节点可在节点管理中分别更新。"}
+              ? tr("common.theAgentDownloadsTheStableVersion")
+              : tr("common.updatesTheServerAndEmbeddedAgent")}
           </DialogDescription>
         </DialogHeader>
         {waiting ? (
@@ -507,7 +557,7 @@ export function UpdateDialog({
               >
                 {alert && (
                   <p className="text-sm text-destructive" role="alert">
-                    {alert}
+                    {diagnosticText(alert)}
                   </p>
                 )}
                 {!s && !loadError && (
@@ -517,42 +567,50 @@ export function UpdateDialog({
                   <>
                     {id && (
                       <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/30 p-3">
-                        <Version label="当前版本" value={s.current_version} />
+                        <Version
+                          label={tr("common.currentVersion")}
+                          value={s.current_version}
+                        />
                         {target && (
                           <>
                             <ArrowRight className="size-4 text-muted-foreground" />
-                            <Version label="目标版本" value={target} />
+                            <Version
+                              label={tr("common.targetVersion")}
+                              value={target}
+                            />
                           </>
                         )}
                         <div className="ml-auto text-right text-xs leading-5 text-muted-foreground">
                           {s.platform}
                           <br />
-                          内置 {s.base_version}
+                          {tr("common.bundled")} {s.base_version}
                         </div>
                       </div>
                     )}
                     {s.disabled && (
                       <p className="text-sm text-muted-foreground">
-                        {s.disabled}
+                        {diagnosticText(s.disabled)}
                       </p>
                     )}
                     {stale && (
                       <p className="text-sm">
-                        主服务版本已变化，请清除暂存包并重新下载。
+                        {tr("common.serverVersionChangedClearTheStaged")}
                       </p>
                     )}
                     {ready && !stale && !reconnecting && confirming && (
                       <div className="space-y-2">
                         <p className="text-sm">
                           {id
-                            ? "节点将暂停新任务，等待在途投递完成后重启，现有设备将断线重连。"
-                            : "服务将短暂停机，自动备份数据库并重启。请确认已单独保管主密钥。"}
+                            ? tr("common.theAgentWillPauseNewJobs")
+                            : tr("common.theServiceWillBrieflyStopBack")}
                         </p>
                         <Input
                           type="password"
                           autoFocus
-                          aria-label="管理员密码"
-                          placeholder="输入管理员密码确认重启"
+                          aria-label={tr("common.administratorPassword")}
+                          placeholder={tr(
+                            "common.enterAdministratorPasswordToConfirmRestart",
+                          )}
                           autoComplete="current-password"
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
@@ -573,7 +631,7 @@ export function UpdateDialog({
                     )}
                     {!id && (
                       <p className="text-caption text-muted-foreground">
-                        {s.platform} · 内置{" "}
+                        {s.platform} {tr("common.bundled2")}{" "}
                         <span className="font-mono">{s.base_version}</span>
                       </p>
                     )}
@@ -597,7 +655,7 @@ export function UpdateDialog({
                   onClick={() => act("check")}
                 >
                   <RotateCw />
-                  检查更新
+                  {tr("common.checkForUpdates")}
                 </Button>
               )}
               {(downloading || ready) && !confirming && !reconnecting && (
@@ -606,7 +664,9 @@ export function UpdateDialog({
                   disabled={busy}
                   onClick={() => act("cancel")}
                 >
-                  {ready ? "清除暂存包" : "取消下载"}
+                  {ready
+                    ? tr("common.clearStagedPackage")
+                    : tr("common.cancelDownload")}
                 </Button>
               )}
               {ready && !stale && !reconnecting ? (
@@ -623,7 +683,9 @@ export function UpdateDialog({
                         : close
                     }
                   >
-                    {confirming ? "取消" : "稍后重启"}
+                    {confirming
+                      ? tr("common.cancel")
+                      : tr("common.restartLater")}
                   </Button>
                   <Button
                     disabled={busy || (confirming && !password)}
@@ -632,11 +694,17 @@ export function UpdateDialog({
                     }
                   >
                     <RotateCw />
-                    {confirming ? "确认重启" : id ? "重启节点" : "立即重启"}
+                    {confirming
+                      ? tr("common.confirmRestart")
+                      : id
+                        ? tr("common.restartAgent")
+                        : tr("common.restartNow")}
                   </Button>
                 </>
               ) : downloading ? (
-                <Button onClick={close}>后台下载</Button>
+                <Button onClick={close}>
+                  {tr("common.downloadInBackground")}
+                </Button>
               ) : s?.available &&
                 !s.disabled &&
                 !stale &&
@@ -647,10 +715,10 @@ export function UpdateDialog({
                   onClick={() => act("download")}
                 >
                   <Download />
-                  下载更新
+                  {tr("common.downloadUpdate")}
                 </Button>
               ) : (
-                <Button onClick={close}>关闭</Button>
+                <Button onClick={close}>{tr("common.close")}</Button>
               )}
             </DialogFooter>
           </>
@@ -668,17 +736,25 @@ function Version({ label, value }: { label: string; value: string }) {
   );
 }
 
-const stepTime = new Intl.DateTimeFormat("zh-CN", {
+const stepTime = dateFormat({
   timeStyle: "medium",
   hourCycle: "h23",
 });
 
 const results = {
-  success: [CircleCheck, "已完成", "text-emerald-600 dark:text-emerald-400"],
-  running: [Loader2, "进行中", "animate-spin text-primary"],
-  failed: [CircleX, "失败", "text-destructive"],
-  cancelled: [CircleMinus, "已取消", "text-muted-foreground"],
-  rolled_back: [RotateCw, "已回退", "text-amber-600 dark:text-amber-400"],
+  success: [
+    CircleCheck,
+    "common.completed",
+    "text-emerald-600 dark:text-emerald-400",
+  ],
+  running: [Loader2, "common.inProgress", "animate-spin text-primary"],
+  failed: [CircleX, "common.failed", "text-destructive"],
+  cancelled: [CircleMinus, "common.cancelled", "text-muted-foreground"],
+  rolled_back: [
+    RotateCw,
+    "common.rolledBack",
+    "text-amber-600 dark:text-amber-400",
+  ],
 } as const;
 
 function UpdateTimeline({
@@ -686,10 +762,11 @@ function UpdateTimeline({
 }: {
   timeline: NonNullable<UpdateStatus["timeline"]>;
 }) {
+  useLocale();
   return (
-    <section aria-label="更新过程">
+    <section aria-label={tr("common.updateHistory")}>
       <h3 className="flex flex-wrap items-center justify-between gap-x-2 text-sm font-medium">
-        更新过程
+        {tr("common.updateHistory")}
         <span className="font-mono text-xs text-muted-foreground">
           {timeline.target_version}
         </span>
@@ -711,19 +788,19 @@ function UpdateTimeline({
                 {stepTime.format(step.at)}
               </time>
               <div className="min-w-0">
-                <span className="sr-only">{label}</span>
+                <span className="sr-only">{tr(label)}</span>
                 {step.stage === "ready" && !last
-                  ? "校验通过"
+                  ? tr("common.verified")
                   : (stages[step.stage] ?? step.stage)}
                 {step.result === "cancelled" &&
                   step.stage !== "cancelled" &&
-                  "（已取消）"}
+                  tr("common.cancelled2")}
                 {step.error && (
                   <p
                     role={last ? "alert" : undefined}
                     className="mt-1 text-xs text-destructive"
                   >
-                    {step.error}
+                    {diagnosticText(step.error)}
                   </p>
                 )}
               </div>
@@ -744,6 +821,7 @@ function Progress({
   timeline?: UpdateStatus["timeline"];
   restarting: boolean;
 }) {
+  useLocale();
   return (
     <div className="space-y-2" role="status">
       {timeline && <UpdateTimeline timeline={timeline} />}
@@ -754,7 +832,9 @@ function Progress({
           ) : s.stage === "success" ? (
             <CircleCheck className="size-4 text-emerald-600" />
           ) : null}
-          {restarting ? "节点正在重启，等待重新连接…" : stages[s.stage]}
+          {restarting
+            ? tr("common.agentRestartingWaitingForReconnection")
+            : stages[s.stage]}
         </div>
       )}
       {s.stage === "downloading" && <DownloadProgress status={s} />}
@@ -763,6 +843,7 @@ function Progress({
 }
 
 function DownloadProgress({ status: s }: { status: UpdateStatus }) {
+  useLocale();
   const percent = s.total_bytes
     ? Math.min(100, Math.floor((s.downloaded_bytes * 100) / s.total_bytes))
     : 0;
@@ -772,7 +853,7 @@ function DownloadProgress({ status: s }: { status: UpdateStatus }) {
         className="block h-2 w-full accent-indigo-600 dark:accent-blue-400"
         value={percent}
         max={100}
-        aria-label="下载进度"
+        aria-label={tr("common.downloadProgress")}
       />
       <div className="flex flex-wrap justify-between gap-x-2 text-xs tabular-nums text-muted-foreground">
         <span>{percent}%</span>

@@ -17,8 +17,30 @@
   const message = panel.querySelector("p");
   const button = panel.querySelector("button");
 
+  // 入口包加载失败时无法使用应用的翻译资源。
+  let mode;
+  try {
+    mode = localStorage.getItem("notifyrelay.language");
+  } catch {
+    // 存储不可用时跟随浏览器。
+  }
+  const preferred =
+    mode === "zh-CN" || mode === "en"
+      ? mode
+      : (navigator.languages?.length
+          ? navigator.languages
+          : [navigator.language]
+        ).find((tag) => /^(zh|en)([-_]|$)/i.test(tag));
+  const chinese = /^zh/i.test(preferred ?? "");
+  if (chinese) {
+    document.documentElement.lang = "zh-CN";
+    document.title = "NotifyRelay 控制台";
+    message.textContent = "页面资源加载失败，请重新加载。";
+    button.textContent = "重新加载";
+  }
+
   async function retry() {
-    message.textContent = "正在重新加载页面…";
+    message.textContent = chinese ? "正在重新加载页面…" : "Reloading page…";
     button.hidden = true;
     try {
       // 只刷新 HTML 仍可能命中脚本地址下缓存的错误响应。读完响应再导航，让浏览器更新缓存。

@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { flushSync } from "react-dom";
 import { useUpdates } from "@/hooks/use-updates";
@@ -30,6 +31,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useAuth, type BuildInfo } from "@/contexts/auth";
+import { LanguagePicker } from "@/components/shared/language-picker";
 import { useTheme } from "@/contexts/theme";
 import { useLoadingIndicator } from "@/hooks/use-loading-indicator";
 import { RouteErrorBoundary } from "@/components/shared/route-error-boundary";
@@ -57,11 +59,15 @@ interface NavGroup {
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    label: "工作台",
+    get label() {
+      return tr("common.workspace");
+    },
     items: [
       {
         to: "/",
-        label: "概览",
+        get label() {
+          return tr("common.overview");
+        },
         icon: Gauge,
         darkAccent: "dark:text-blue-400",
         darkBar: "dark:bg-blue-400",
@@ -69,46 +75,60 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: "编排",
+    get label() {
+      return tr("common.orchestration");
+    },
     items: [
       {
         to: "/agents",
-        label: "节点管理",
+        get label() {
+          return tr("common.agents");
+        },
         icon: Server,
         darkAccent: "dark:text-emerald-400",
         darkBar: "dark:bg-emerald-400",
       },
       {
         to: "/channels",
-        label: "通知通道",
+        get label() {
+          return tr("common.channels");
+        },
         icon: Send,
         darkAccent: "dark:text-sky-400",
         darkBar: "dark:bg-sky-400",
       },
       {
         to: "/devices",
-        label: "客户端",
+        get label() {
+          return tr("common.devices");
+        },
         icon: Smartphone,
         darkAccent: "dark:text-teal-400",
         darkBar: "dark:bg-teal-400",
       },
       {
         to: "/templates",
-        label: "消息模板",
+        get label() {
+          return tr("common.templates");
+        },
         icon: FileText,
         darkAccent: "dark:text-indigo-400",
         darkBar: "dark:bg-indigo-400",
       },
       {
         to: "/routes",
-        label: "路由规则",
+        get label() {
+          return tr("common.routes");
+        },
         icon: Route,
         darkAccent: "dark:text-violet-400",
         darkBar: "dark:bg-violet-400",
       },
       {
         to: "/tokens",
-        label: "访问令牌",
+        get label() {
+          return tr("common.tokens");
+        },
         icon: ShieldCheck,
         darkAccent: "dark:text-amber-400",
         darkBar: "dark:bg-amber-400",
@@ -116,18 +136,24 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: "运行记录",
+    get label() {
+      return tr("common.activity");
+    },
     items: [
       {
         to: "/messages",
-        label: "消息追踪",
+        get label() {
+          return tr("common.messages");
+        },
         icon: MessageSquareText,
         darkAccent: "dark:text-blue-400",
         darkBar: "dark:bg-blue-400",
       },
       {
         to: "/digests",
-        label: "摘要桶",
+        get label() {
+          return tr("common.digestBuckets");
+        },
         icon: Boxes,
         darkAccent: "dark:text-purple-400",
         darkBar: "dark:bg-purple-400",
@@ -135,18 +161,24 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: "系统",
+    get label() {
+      return tr("common.system");
+    },
     items: [
       {
         to: "/settings",
-        label: "系统设置",
+        get label() {
+          return tr("common.settings");
+        },
         icon: Settings,
         darkAccent: "dark:text-slate-300",
         darkBar: "dark:bg-slate-300",
       },
       {
         to: "/audit",
-        label: "审计日志",
+        get label() {
+          return tr("common.audit");
+        },
         icon: FileClock,
         darkAccent: "dark:text-slate-300",
         darkBar: "dark:bg-slate-300",
@@ -175,10 +207,11 @@ function formatBuildMeta(buildInfo: BuildInfo | null) {
 }
 
 function RouteFallback() {
+  useLocale();
   return (
     <div className="flex h-64 items-center justify-center text-xs text-muted-foreground">
       <Loader2 className="mr-2 size-4 animate-spin" />
-      加载模块中...
+      {tr("common.loadingModule")}
     </div>
   );
 }
@@ -190,6 +223,7 @@ function SidebarNav({
   collapsed: boolean;
   currentItem?: NavItem;
 }) {
+  useLocale();
   const { pathname } = useLocation();
   const listRef = React.useRef<HTMLDivElement>(null);
   const indicatorRef = React.useRef<HTMLDivElement>(null);
@@ -226,7 +260,7 @@ function SidebarNav({
 
   return (
     <nav
-      aria-label="管理端导航"
+      aria-label={tr("common.adminNavigation")}
       className="flex-1 overflow-x-hidden overflow-y-auto px-2.5 py-4"
     >
       <div ref={listRef} className="relative flex flex-col gap-5">
@@ -307,6 +341,7 @@ function SidebarNav({
 }
 
 export function AdminLayout() {
+  useLocale();
   const { setDirty, canLogout } = useNavigationGuard();
   const reloadAfterUpdate = React.useCallback(() => {
     // 直到确认可以重载才解除离开提醒。重启失败或回退时仍需保护未保存的编辑。
@@ -346,7 +381,9 @@ export function AdminLayout() {
 
   const currentSection =
     currentItem?.label ??
-    (location.pathname === "/account" ? "账号安全" : "控制台");
+    (location.pathname === "/account"
+      ? tr("common.accountSecurity")
+      : tr("common.console"));
 
   React.useEffect(() => {
     document.title = `${currentSection} · NotifyRelay`;
@@ -389,8 +426,16 @@ export function AdminLayout() {
           size="icon-sm"
           className="hidden shrink-0 lg:inline-flex"
           aria-expanded={!isCollapsed}
-          title={isCollapsed ? "展开导航" : "收起导航"}
-          aria-label={isCollapsed ? "展开导航" : "收起导航"}
+          title={
+            isCollapsed
+              ? tr("common.expandNavigation")
+              : tr("common.collapseNavigation")
+          }
+          aria-label={
+            isCollapsed
+              ? tr("common.expandNavigation")
+              : tr("common.collapseNavigation")
+          }
           onClick={() => setCollapsed((prev) => !prev)}
         >
           {isCollapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
@@ -399,8 +444,8 @@ export function AdminLayout() {
           variant="ghost"
           size="icon-sm"
           className="lg:hidden"
-          title="关闭导航"
-          aria-label="关闭导航"
+          title={tr("common.closeNavigation")}
+          aria-label={tr("common.closeNavigation")}
           onClick={() => setMobileOpen(false)}
         >
           <X />
@@ -418,13 +463,18 @@ export function AdminLayout() {
                 setMobileOpen(false);
                 setShowUpdate(true);
               }}
-              title={attention ? "有可用更新" : "查看系统更新"}
+              title={
+                attention
+                  ? tr("common.updateAvailable")
+                  : tr("common.viewSystemUpdate")
+              }
               aria-haspopup="dialog"
               aria-label={
                 buildMeta.badge
-                  ? `本地实例，版本 ${buildMeta.badge}` +
-                    (attention ? "，有可用更新" : "")
-                  : "本地实例"
+                  ? tr("common.localInstanceVersion", {
+                      value1: buildMeta.badge,
+                    }) + (attention ? tr("common.updateAvailable2") : "")
+                  : tr("common.localInstance")
               }
               className={cn(
                 "nr-instance flex w-full cursor-pointer items-center overflow-x-clip rounded-md pr-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -441,7 +491,7 @@ export function AdminLayout() {
               <span className="nr-sidebar-label ml-2.5 min-w-0 flex-1 leading-tight">
                 <span className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground">
-                    本地实例
+                    {tr("common.localInstance")}
                   </span>
                   {buildMeta.badge && (
                     <span
@@ -460,34 +510,40 @@ export function AdminLayout() {
                 </span>
                 <span className="mt-0.5 block text-caption text-muted-foreground">
                   {ready
-                    ? "校验完成，等待重启"
+                    ? tr("common.verifiedAwaitingRestart2")
                     : update?.stage === "downloading"
-                      ? "正在下载更新"
+                      ? tr("common.downloadingUpdate")
                       : update?.available
-                        ? "发现新版本 " + update.latest_version
+                        ? tr("common.newVersionAvailable2") +
+                          update.latest_version
                         : update?.stage === "rolled_back"
-                          ? "更新已回退"
-                          : "管理会话可用"}
+                          ? tr("common.updateRolledBack")
+                          : tr("common.adminSessionActive")}
                 </span>
               </span>
             </button>
           </TooltipTrigger>
           {(isCollapsed || buildMeta.badge) && (
             <TooltipContent side="right" className="space-y-0.5 py-1.5">
-              {isCollapsed && <p className="font-medium">本地实例</p>}
+              {isCollapsed && (
+                <p className="font-medium">{tr("common.localInstance")}</p>
+              )}
               {buildMeta.version && (
                 <p className="font-mono text-caption">
-                  版本：{buildMeta.version}
+                  {tr("common.version")}
+                  {buildMeta.version}
                 </p>
               )}
               {buildMeta.shortCommit && (
                 <p className="font-mono text-caption">
-                  提交：{buildMeta.shortCommit}
+                  {tr("common.commit")}
+                  {buildMeta.shortCommit}
                 </p>
               )}
               {buildMeta.buildTime && (
                 <p className="font-mono text-caption">
-                  构建：{buildMeta.buildTime}
+                  {tr("common.build")}
+                  {buildMeta.buildTime}
                 </p>
               )}
             </TooltipContent>
@@ -503,7 +559,7 @@ export function AdminLayout() {
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-xs focus:text-primary-foreground"
       >
-        跳到主要内容
+        {tr("common.skipToMainContent")}
       </a>
 
       {showUpdate && (
@@ -518,7 +574,7 @@ export function AdminLayout() {
       )}
       {/* Desktop Sidebar */}
       <aside
-        aria-label="主导航"
+        aria-label={tr("common.mainNavigation")}
         data-collapsed={collapsed}
         className={cn(
           "nr-sidebar sticky top-0 hidden h-screen shrink-0 border-r border-border bg-sidebar lg:block",
@@ -543,7 +599,9 @@ export function AdminLayout() {
             }}
             className="fixed inset-y-0 left-0 z-50 w-64 max-w-full border-r border-border bg-sidebar shadow-xl"
           >
-            <Drawer.Title className="sr-only">主导航</Drawer.Title>
+            <Drawer.Title className="sr-only">
+              {tr("common.mainNavigation")}
+            </Drawer.Title>
             {renderNavContent(false)}
           </Drawer.Content>
         </Drawer.Portal>
@@ -565,8 +623,8 @@ export function AdminLayout() {
               size="icon-sm"
               className="lg:hidden"
               ref={menuRef}
-              title="打开导航"
-              aria-label="打开导航"
+              title={tr("common.openNavigation")}
+              aria-label={tr("common.openNavigation")}
               aria-expanded={mobileOpen}
               onClick={() => setMobileOpen(true)}
             >
@@ -574,7 +632,7 @@ export function AdminLayout() {
             </Button>
             <div className="flex items-center gap-2 text-sm @max-[18rem]/shell:sr-only">
               <span className="hidden text-muted-foreground sm:inline">
-                工作区
+                {tr("common.workspace2")}
               </span>
               <span className="hidden text-border sm:inline">/</span>
               <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
@@ -602,7 +660,9 @@ export function AdminLayout() {
                 >
                   <Loader2 className="size-3 animate-spin" aria-hidden="true" />
                   <span className="hidden sm:inline">
-                    {statusPhase === "slow" ? "网络较慢，正在加载…" : "加载中…"}
+                    {statusPhase === "slow"
+                      ? tr("common.slowConnectionLoading")
+                      : tr("common.loading")}
                   </span>
                 </span>
               )}
@@ -610,6 +670,7 @@ export function AdminLayout() {
           </div>
 
           <div className="flex items-center gap-1.5 @max-[18rem]/shell:gap-1">
+            <LanguagePicker />
             <Button
               variant="ghost"
               size="icon-sm"
@@ -623,8 +684,8 @@ export function AdminLayout() {
             <div className="flex items-center gap-2 rounded-md border border-border bg-card py-1 pr-1 pl-2">
               <NavLink
                 to="/account"
-                aria-label="账号安全"
-                title="账号安全"
+                aria-label={tr("common.accountSecurity")}
+                title={tr("common.accountSecurity")}
                 className="flex min-h-6 items-center gap-2 hover:underline"
               >
                 <span
@@ -641,8 +702,8 @@ export function AdminLayout() {
                 variant="ghost"
                 size="icon-sm"
                 className="size-6 text-muted-foreground hover:text-red-600 dark:hover:text-rose-400"
-                title="退出登录"
-                aria-label="退出登录"
+                title={tr("common.signOut")}
+                aria-label={tr("common.signOut")}
                 onClick={async () => {
                   if (await canLogout()) await logout();
                 }}

@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import {
   AlertDialog,
@@ -23,6 +24,7 @@ type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
 const ConfirmContext = React.createContext<ConfirmFn | null>(null);
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
+  useLocale();
   const [state, setState] = React.useState<{
     open: boolean;
     options: ConfirmOptions;
@@ -61,13 +63,13 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => handleClose(false)}>
-              {state.options.cancelText ?? "取消"}
+              {state.options.cancelText ?? tr("common.cancel")}
             </AlertDialogCancel>
             <AlertDialogAction
               destructive={state.options.destructive}
               onClick={() => handleClose(true)}
             >
-              {state.options.confirmText ?? "确认"}
+              {state.options.confirmText ?? tr("common.confirm")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

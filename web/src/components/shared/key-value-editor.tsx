@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,7 @@ export function KeyValueEditor({
   value,
   onChange,
   keyPlaceholder = "Header-Name",
-  valuePlaceholder = "值",
+  valuePlaceholder = tr("common.value"),
 }: {
   id?: string;
   value: Record<string, string>;
@@ -22,6 +23,7 @@ export function KeyValueEditor({
   keyPlaceholder?: string;
   valuePlaceholder?: string;
 }) {
+  useLocale();
   const nextIdRef = React.useRef(1);
   const [rows, setRows] = React.useState<Row[]>(() =>
     Object.entries(value).map(([k, v]) => ({
@@ -87,7 +89,7 @@ export function KeyValueEditor({
         >
           <Input
             value={row.key}
-            aria-label={`第 ${index + 1} 行键`}
+            aria-label={tr("common.rowKey", { value1: index + 1 })}
             aria-invalid={duplicateKeys.has(row.key.trim())}
             placeholder={keyPlaceholder}
             className="font-mono text-xs"
@@ -100,7 +102,7 @@ export function KeyValueEditor({
           />
           <Input
             value={row.value}
-            aria-label={`第 ${index + 1} 行值`}
+            aria-label={tr("common.rowValue", { value1: index + 1 })}
             placeholder={valuePlaceholder}
             className="font-mono text-xs"
             onChange={(e) => {
@@ -114,7 +116,9 @@ export function KeyValueEditor({
             type="button"
             variant="ghost"
             size="icon"
-            aria-label={`删除第 ${index + 1} 行键值对`}
+            aria-label={tr("common.deleteKeyValuePairInRow", {
+              value1: index + 1,
+            })}
             onClick={() => emitRows(rows.filter((item) => item.id !== row.id))}
           >
             <Trash2 className="size-3.5" />
@@ -123,7 +127,8 @@ export function KeyValueEditor({
       ))}
       {duplicateKeys.size > 0 && (
         <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
-          键不能重复：{Array.from(duplicateKeys).join("、")}
+          {tr("common.duplicateKey")}
+          {Array.from(duplicateKeys).join(tr("common.listSeparator"))}
         </p>
       )}
       <Button
@@ -138,7 +143,7 @@ export function KeyValueEditor({
         }
       >
         <Plus className="size-3.5" />
-        添加键值对
+        {tr("common.addKeyValuePair")}
       </Button>
     </div>
   );

@@ -1,5 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 
+if (typeof navigator !== "undefined") {
+  Object.defineProperty(navigator, "languages", {
+    configurable: true,
+    value: ["zh-CN"],
+  });
+}
+
 if (typeof window !== "undefined" && !window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {
     writable: true,

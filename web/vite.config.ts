@@ -15,6 +15,19 @@ export default defineConfig({
   },
   build: {
     chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("/src/i18n/") && id.endsWith(".json"))
+            return "translations";
+          if (
+            id.includes("/node_modules/i18next/") ||
+            id.includes("/node_modules/react-i18next/")
+          )
+            return "i18next";
+        },
+      },
+    },
   },
   server: {
     proxy: {

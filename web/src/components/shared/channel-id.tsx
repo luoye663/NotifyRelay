@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { Copy } from "lucide-react";
 import { toast } from "sonner";
 import type { Channel } from "@/api/channels";
@@ -10,16 +11,17 @@ export function ChannelID({
   channel: Pick<Channel, "id" | "short_id" | "name">;
   system?: boolean;
 }) {
+  useLocale();
   const short = !system && channel.short_id;
   const value = short || channel.id;
-  const label = short ? "短 ID" : "系统 ID";
+  const label = short ? tr("common.shortId") : tr("common.systemId");
 
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);
-      toast.success(`${label} 已复制`);
+      toast.success(tr("common.copied", { value1: label }));
     } catch {
-      toast.error("剪贴板不可用，请选中 ID 手动复制");
+      toast.error(tr("common.clipboardUnavailableSelectAndCopyThe"));
     }
   };
 
@@ -34,8 +36,11 @@ export function ChannelID({
         variant="ghost"
         size="icon-sm"
         className="size-6 shrink-0"
-        aria-label={`复制 ${channel.name} 的${label}`}
-        title={`复制${label}`}
+        aria-label={tr("common.copyFor", {
+          value1: channel.name,
+          value2: label,
+        })}
+        title={tr("common.copy", { value1: label })}
         onClick={() => void copy()}
       >
         <Copy />

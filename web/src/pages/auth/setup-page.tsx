@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ export function SetupPage({
   requiresToken: boolean;
   onSubmit: (username: string, password: string, setupToken: string) => void;
 }) {
+  useLocale();
   const [username, setUsername] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirmation, setConfirmation] = React.useState("");
@@ -35,16 +37,20 @@ export function SetupPage({
     >
       <div className="space-y-1">
         <p className="text-caption font-medium text-muted-foreground">
-          首次运行
+          {tr("auth.firstRun")}
         </p>
-        <h2 className="text-lg font-semibold">初始化 NotifyRelay</h2>
-        <p className="text-xs text-muted-foreground">创建首个管理员账户。</p>
+        <h2 className="text-lg font-semibold">{tr("auth.setUpNotifyrelay")}</h2>
+        <p className="text-xs text-muted-foreground">
+          {tr("auth.createYourFirstAdministratorAccount")}
+        </p>
       </div>
 
       <ErrorAlert message={error} />
 
       <div className="space-y-1.5">
-        <Label htmlFor="setup-username">管理员用户名</Label>
+        <Label htmlFor="setup-username">
+          {tr("auth.administratorUsername")}
+        </Label>
         <Input
           id="setup-username"
           name="username"
@@ -57,7 +63,7 @@ export function SetupPage({
       </div>
 
       <div className="space-y-1.5">
-        <Label htmlFor="setup-password">密码</Label>
+        <Label htmlFor="setup-password">{tr("auth.password")}</Label>
         <Input
           id="setup-password"
           name="password"
@@ -69,11 +75,13 @@ export function SetupPage({
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <p className="text-caption text-muted-foreground">12 至 128 个字符</p>
+        <p className="text-caption text-muted-foreground">
+          {tr("auth.toCharacters")}
+        </p>
       </div>
 
       <div className="space-y-1.5">
-        <Label htmlFor="setup-confirm">确认密码</Label>
+        <Label htmlFor="setup-confirm">{tr("auth.confirmPassword")}</Label>
         <Input
           id="setup-confirm"
           name="confirmation"
@@ -88,14 +96,14 @@ export function SetupPage({
         />
         {mismatch && (
           <p className="text-xs text-rose-600 dark:text-rose-400">
-            两次输入的密码不一致
+            {tr("auth.passwordsDoNotMatch")}
           </p>
         )}
       </div>
 
       {requiresToken && (
         <div className="space-y-1.5">
-          <Label htmlFor="setup-token">初始化令牌</Label>
+          <Label htmlFor="setup-token">{tr("auth.setupToken")}</Label>
           <Input
             id="setup-token"
             name="setup-token"
@@ -115,7 +123,7 @@ export function SetupPage({
         disabled={busy || password !== confirmation}
       >
         {busy && <Loader2 className="size-4 animate-spin" />}
-        {busy ? "正在初始化..." : "创建管理员"}
+        {busy ? tr("auth.settingUp") : tr("auth.createAdministrator")}
       </Button>
     </form>
   );

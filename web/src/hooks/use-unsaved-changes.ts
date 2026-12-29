@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import * as React from "react";
 import { useBlocker } from "react-router";
 import { useConfirm } from "@/contexts/confirm";
@@ -8,10 +9,18 @@ export const DirtyContext = React.createContext<(dirty: boolean) => void>(
 );
 
 const discardPrompt = {
-  title: "放弃未保存的修改？",
-  description: "离开后，本次修改将丢失。",
-  confirmText: "放弃修改",
-  cancelText: "继续编辑",
+  get title() {
+    return tr("common.discardUnsavedChanges");
+  },
+  get description() {
+    return tr("common.leavingWillDiscardYourChanges");
+  },
+  get confirmText() {
+    return tr("common.discardChanges");
+  },
+  get cancelText() {
+    return tr("common.keepEditing");
+  },
   destructive: true,
 };
 

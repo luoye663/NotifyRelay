@@ -1,11 +1,32 @@
+import { tr, translatedOr, diagnosticText } from "@/i18n";
 export interface Envelope<T> {
   data: T;
   request_id: string;
 }
 
+interface Issue {
+  reason?: string;
+  params?: Record<string, string>;
+}
 interface ErrorEnvelope {
-  error?: { code?: string; message?: string; details?: Record<string, string> };
+  error?: Issue & {
+    code?: string;
+    message?: string;
+    details?: Record<string, string>;
+    field_errors?: Record<string, Issue>;
+  };
   request_id?: string;
+}
+
+function issueText(issue: ErrorEnvelope["error"], code: string, raw: string) {
+  const fallback =
+    code === "UPDATE_CONFLICT" || code === "AGENT_UNAVAILABLE"
+      ? diagnosticText(raw)
+      : raw;
+  const message = translatedOr("error." + code, fallback, issue?.params);
+  return issue?.reason
+    ? translatedOr("error." + issue.reason, message, issue.params)
+    : message;
 }
 
 export class APIError extends Error {
@@ -20,13 +41,36 @@ export class APIError extends Error {
     code = "REQUEST_FAILED",
     status = 0,
     details?: Record<string, string>,
+    readonly issue?: ErrorEnvelope["error"],
   ) {
+    message = issueText(issue, code, message);
     super(requestID ? `${message} (Request ID: ${requestID})` : message);
     this.name = "APIError";
     this.code = code;
     this.requestID = requestID;
     this.status = status;
     this.details = details;
+  }
+
+  localizedMessage() {
+    if (!this.issue?.message) return this.message;
+    const message = issueText(this.issue, this.code, this.issue.message);
+    return this.requestID
+      ? message + " (Request ID: " + this.requestID + ")"
+      : message;
+  }
+
+  get fieldErrors() {
+    return Object.fromEntries(
+      Object.entries(this.issue?.field_errors ?? {}).map(([field, issue]) => [
+        field,
+        translatedOr(
+          "error." + issue.reason,
+          this.details?.[field] ?? "",
+          issue.params,
+        ),
+      ]),
+    );
   }
 }
 
@@ -107,7 +151,7 @@ export async function apiRequest<T>(
       body = (await response.json()) as Envelope<T> & ErrorEnvelope;
     } catch {
       throw new APIError(
-        "服务器返回了无法解析的响应",
+        tr("common.serverReturnedAnUnreadableResponse"),
         response.headers.get("X-Request-ID") ?? "",
         "INVALID_RESPONSE",
         response.status,
@@ -121,19 +165,28 @@ export async function apiRequest<T>(
         unauthorizedHandler?.();
       }
       throw new APIError(
-        body.error?.message ?? "请求失败",
+        body.error?.message ?? tr("common.requestFailed"),
         body.request_id ?? "",
         body.error?.code,
         response.status,
         body.error?.details,
+        body.error,
       );
     }
     return body.data;
   } catch (reason) {
     if (reason instanceof APIError) throw reason;
     if (controller.signal.aborted)
-      throw new APIError("请求已取消或超时", "", "REQUEST_ABORTED");
-    throw new APIError("无法连接到 NotifyRelay", "", "NETWORK_ERROR");
+      throw new APIError(
+        tr("common.requestCancelledOrTimedOut"),
+        "",
+        "REQUEST_ABORTED",
+      );
+    throw new APIError(
+      tr("common.cannotConnectToNotifyrelay"),
+      "",
+      "NETWORK_ERROR",
+    );
   } finally {
     globalThis.clearTimeout(timer);
     fetchInit.signal?.removeEventListener("abort", abort);

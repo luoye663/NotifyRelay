@@ -1,9 +1,15 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { ArrowRight, Monitor, Moon, Sun } from "lucide-react";
+import { LanguagePicker } from "@/components/shared/language-picker";
 import { useTheme } from "@/contexts/theme";
 import { Button } from "@/components/ui/button";
 
 export function AuthShell({ children }: { children: React.ReactNode }) {
+  const locale = useLocale();
+  React.useEffect(() => {
+    document.title = tr("common.pageTitle");
+  }, [locale]);
   const { mode, label, cycleMode } = useTheme();
   const ThemeIcon = mode === "light" ? Sun : mode === "dark" ? Moon : Monitor;
 
@@ -19,7 +25,8 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
         className="pointer-events-none absolute -top-32 left-1/2 h-72 w-[560px] -translate-x-1/2 rounded-full bg-blue-500/8 blur-3xl dark:bg-blue-500/12"
       />
 
-      <div className="absolute top-4 right-4 z-10">
+      <div className="absolute top-4 right-4 z-10 flex gap-2">
+        <LanguagePicker />
         <Button
           variant="outline"
           size="icon-sm"
@@ -40,17 +47,17 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
             NotifyRelay
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            自托管通知编排与投递控制台
+            {tr("auth.selfHostedNotificationRoutingAndDelivery")}
           </p>
           <div
             aria-hidden="true"
             className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-caption text-muted-foreground"
           >
-            <span>接入</span>
+            <span>{tr("auth.ingest")}</span>
             <ArrowRight className="size-3 text-muted-foreground/60" />
-            <span>路由</span>
+            <span>{tr("auth.route")}</span>
             <ArrowRight className="size-3 text-muted-foreground/60" />
-            <span>投递</span>
+            <span>{tr("agents.delivery")}</span>
           </div>
         </div>
 
