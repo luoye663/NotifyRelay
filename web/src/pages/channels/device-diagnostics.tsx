@@ -31,7 +31,7 @@ export function Diagnostics({ events }: { events: ConnectionEvent[] }) {
         连接诊断 · 最近 {events.length} 条
       </summary>
       <p className="mt-2 text-muted-foreground">
-        仅显示本次服务运行期间的记录。用手机连接日志中的短编号核对同一次连接。
+        仅显示本次服务运行期间的记录。用客户端连接日志中的短编号核对同一次连接。
       </p>
       {events.length === 0 && (
         <p className="mt-2">
@@ -46,7 +46,7 @@ export function Diagnostics({ events }: { events: ConnectionEvent[] }) {
             <p className="font-medium">
               {verified
                 ? "已验证的连接"
-                : "未验证的连接尝试 · 无法确认来自此手机"}
+                : "未验证的连接尝试 · 无法确认来自此设备"}
             </p>
             {subset.map((e, i) => (
               <div key={e.trace + e.stage + i} className="border-t pt-2">
@@ -74,11 +74,11 @@ export function Diagnostics({ events }: { events: ConnectionEvent[] }) {
 }
 
 const states = {
-  read: "手机已读",
-  received: "手机已接收",
+  read: "设备已读",
+  received: "设备已接收",
   cancelled: "已取消",
   expired: "已过期",
-  enqueued: "已入箱，等待手机确认",
+  enqueued: "已入箱，等待设备确认",
 };
 const queued: Record<string, string> = {
   pending: "等待投递",

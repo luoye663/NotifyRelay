@@ -1091,8 +1091,8 @@ export function SettingsPage() {
                       ],
                       [
                         "push_wss_inner_tls",
-                        "Agent 与手机",
-                        "影响手机 WSS 连接。TCP 始终使用 TLS。",
+                        "Agent 与客户端",
+                        "影响客户端 WSS 连接。TCP 始终使用 TLS。",
                       ],
                     ] as const
                   ).map(([key, title, detail]) => (

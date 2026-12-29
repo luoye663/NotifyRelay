@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Smartphone } from "lucide-react";
+import { MonitorSmartphone } from "lucide-react";
 import { Diagnostics, TestProgress } from "./device-diagnostics";
 import { toast } from "sonner";
 import {
@@ -166,7 +166,7 @@ export function DeviceDialog({
       <DialogContent className="max-h-[90dvh] gap-4 overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Smartphone className="size-4" />
+            <MonitorSmartphone className="size-4" />
             管理设备
           </DialogTitle>
           <DialogDescription>{channel.name} · NRP/2 · TLS</DialogDescription>
@@ -203,7 +203,7 @@ export function DeviceDialog({
             </div>
             {status.channel_enabled === false && (
               <p className="rounded-lg bg-muted px-3 py-2 text-xs">
-                业务通道已停用。可先测试手机收件，确认后启用通道。
+                业务通道已停用。可先测试设备收件，确认后启用通道。
               </p>
             )}
             <dl className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-xs">
@@ -387,9 +387,32 @@ export function DeviceDialog({
               {qr.master_url ?? qr.server_spki_sha256}
             </code>
             <p className="text-xs text-muted-foreground">
-              请用客户端扫码，{new Date(qr.expires_at).toLocaleTimeString()}{" "}
+              {qr.version === 4
+                ? "手机扫码或复制配对码到浏览器扩展。浏览器需要 WSS 节点。"
+                : "请用客户端扫码。"}
+              {new Date(qr.expires_at).toLocaleTimeString()}{" "}
               失效。请勿分享或截图。
             </p>
+            {qr.version === 4 && (
+              <Button
+                className="mr-2"
+                size="sm"
+                disabled={busy}
+                onClick={async () => {
+                  if (Date.now() >= qr.expires_at) return setQr(undefined);
+                  try {
+                    await navigator.clipboard.writeText(JSON.stringify(qr));
+                    toast.success(
+                      "已复制，请尽快粘贴到浏览器扩展，勿分享给他人",
+                    );
+                  } catch {
+                    toast.error("复制失败，请检查浏览器剪贴板权限");
+                  }
+                }}
+              >
+                复制配对码
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"

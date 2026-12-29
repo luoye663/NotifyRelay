@@ -67,7 +67,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 |---|---|
 | [部署指南](docs/deployment.md) | 首次快速部署、Nginx 反代、其他安装方式、独立 Agent 与手机推送端口 |
 | [快速上手](docs/getting-started.md) | 初始化管理员、创建通道、配模板与路由、发送第一条消息 |
-| [通知通道](docs/providers.md) | 各平台通道配置项、NotifyRelay 手机客户端配对、限流与重试规则 |
+| [通知通道](docs/providers.md) | 各平台通道配置项、NotifyRelay 手机与浏览器客户端配对、限流与重试规则 |
 | [API 接入](docs/api.md) | 业务推送 API（单条/批量/简化推送）、令牌权限、错误码与 OpenAPI（[openapi.yaml](api/openapi.yaml)） |
 
 ### 运维与进阶
@@ -91,7 +91,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 | [本地开发](docs/development.md) | 开发环境、构建、测试、SQLite 驱动与扩展通道 |
 | [前端开发](web/README.md) | React 控制台、开发代理和前端检查 |
 | [原生推送方案](docs/native-push-plan.md) | 架构、可靠投递、心跳与[TCP/WSS 千连接实测](docs/performance-results/wss.md) |
-| [NRP/2 协议](docs/push-protocol.md) | [TCP/WSS 接入](docs/deployment.md#原生推送端口)、Protobuf、扫码配对与 [Android 开发交接](docs/android-client.md) |
+| [NRP/2 协议](docs/push-protocol.md) | [TCP/WSS 接入](docs/deployment.md#原生推送端口)、Protobuf、[浏览器扩展](docs/push-protocol.md#桌面浏览器扩展)与 [Android 开发交接](docs/android-client.md) |
 | [性能报告](docs/performance-report.md) | 吞吐量、延迟、资源消耗与故障恢复实测 |
 | [发布流程](docs/release-workflow.md) | 版本校验、构建产物与发布操作 |
 

@@ -2,9 +2,7 @@ package push
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -66,11 +64,6 @@ func (r *recentEvents) forDevice(id string) []ConnectionEvent {
 		}
 	}
 	return result
-}
-
-func traceID(nonce []byte) string {
-	sum := sha256.Sum256(nonce)
-	return hex.EncodeToString(sum[:6])
 }
 
 func failureKind(err error) string {

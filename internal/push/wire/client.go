@@ -3,14 +3,13 @@ package wire
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"net"
-	"net/http"
-	"strings"
 	"time"
 
-	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
@@ -31,42 +30,13 @@ type Client struct {
 	net.Conn
 	In, Out Stream
 	Config  *pb.Config
+	Trace   string
 }
 
-func Dial(ctx context.Context, cred Credential, pairSalt []byte, auth *pb.Auth) (*Client, error) {
-	if cred.Mode == "wss" {
-		return DialWSS(ctx, cred, pairSalt, auth, nil)
-	}
-	d := net.Dialer{Timeout: 5 * time.Second, KeepAlive: -1}
-	conn, err := d.DialContext(ctx, "tcp", cred.Address)
-	if err != nil {
-		return nil, err
-	}
-	return login(ctx, conn, true, cred, pairSalt, auth)
-}
-
-// DialWSS 的外层由标准 HTTPS 校验证书和域名，内层独立核验配对公钥。
-func DialWSS(ctx context.Context, cred Credential, pairSalt []byte, auth *pb.Auth, client *http.Client) (*Client, error) {
-	if client == nil {
-		client = &http.Client{}
-	}
-	cfg := *client
-	cfg.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	protocol := Subprotocol(cred.InnerTLS)
-	dial, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if !strings.HasPrefix(cred.WSSURL, "wss://") {
-		return nil, ErrFrame
-	}
-	ws, _, err := websocket.Dial(dial, cred.WSSURL, &websocket.DialOptions{HTTPClient: &cfg, Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled})
-	if err != nil {
-		return nil, err
-	}
-	if ws.Subprotocol() != protocol {
-		ws.CloseNow()
-		return nil, ErrFrame
-	}
-	return login(ctx, WebSocketStream(ws), cred.InnerTLS, cred, pairSalt, auth)
+// TraceID 让两端可以核对同一次握手，不在诊断日志中保存设备 ID 或完整随机数。
+func TraceID(nonce []byte) string {
+	sum := sha256.Sum256(nonce)
+	return hex.EncodeToString(sum[:6])
 }
 
 func login(ctx context.Context, conn net.Conn, inner bool, cred Credential, pairSalt []byte, auth *pb.Auth) (*Client, error) {
@@ -93,6 +63,7 @@ func login(ctx context.Context, conn net.Conn, inner bool, cred Credential, pair
 	c := &Client{Conn: conn}
 	nonce := make([]byte, 32)
 	rand.Read(nonce)
+	c.Trace = TraceID(nonce)
 	raw, err := proto.Marshal(&pb.Hello{DeviceId: cred.DeviceID, ClientNonce: nonce, PairingSalt: pairSalt})
 	if err != nil {
 		return nil, err

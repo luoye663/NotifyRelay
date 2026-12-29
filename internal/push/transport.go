@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"sync"
 	"time"
 
@@ -261,6 +262,10 @@ func (s *Service) source(r *http.Request) string {
 	return peer.Unmap().String()
 }
 
+// 扩展的来源与节点域名不同，Firefox 还会为每次安装生成独立 UUID。
+// 仅为这两种完整来源增加例外。设备身份始终由后续 NRP/2 握手确认。
+var extensionOrigin = regexp.MustCompile(`^(chrome-extension://[a-p]{32}|moz-extension://[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+
 func (e *endpoint) upgrade(w http.ResponseWriter, req *http.Request) {
 	if req.Method != "GET" || req.RequestURI != wire.WSPath || req.ContentLength != 0 || len(req.TransferEncoding) != 0 {
 		http.NotFound(w, req)
@@ -280,7 +285,14 @@ func (e *endpoint) upgrade(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	raw := req.Context().Value(connKey{}).(*slot)
-	ws, err := websocket.Accept(w, req, &websocket.AcceptOptions{Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled})
+	opts := &websocket.AcceptOptions{Subprotocols: []string{protocol}, CompressionMode: websocket.CompressionDisabled}
+	if origins := req.Header.Values("Origin"); len(origins) > 1 {
+		http.Error(w, "invalid origin", http.StatusForbidden)
+		return
+	} else if len(origins) == 1 && extensionOrigin.MatchString(origins[0]) {
+		opts.OriginPatterns = []string{origins[0]}
+	}
+	ws, err := websocket.Accept(w, req, opts)
 	if err != nil {
 		return
 	}

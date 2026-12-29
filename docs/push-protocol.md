@@ -2,7 +2,7 @@
 
 [TLS 选型与验收目标](history/nrp2-tls/README.md) · [Protobuf 定义](../api/push/v1/push.proto) · [互操作向量](../testdata/push/v2.json) · [Android 实现指南](android-client.md) · [部署](deployment.md#原生推送端口)
 
-**安全边界**　TCP 和 WSS 内层 TLS 在手机和 Agent 之间加密。Agent 通过 Unix 套接字或 WSS 将 NRP/2 字节流转发给主节点，二者都能处理正文。设备认证和回执提交由主节点完成。请通过可信 HTTPS 控制台分发二维码，将配对码和设备状态文件按密钥保管。
+**安全边界**　TCP 和 WSS 内层 TLS 在客户端与 Agent 之间加密。Agent 通过 Unix 套接字或 WSS 将 NRP/2 字节流转发给主节点，二者都能处理正文。设备认证和回执提交由主节点完成。请通过可信 HTTPS 控制台分发二维码，将配对码和设备状态文件按密钥保管。
 
 ### 源站 TLS 连接
 
@@ -18,9 +18,17 @@
 3. 关闭压缩。应用数据仅使用二进制消息，每条最多 65,536 字节。按顺序拼接成字节流，消息与 NRP 帧及 TLS 记录边界相互独立。关闭额外的定时 WebSocket Ping，保留对控制帧的响应。
 4. 自动模式手机首次优先 TCP，连续两次网络故障切换到另一条线路。按网络类型记住首轮同步成功的线路。设备认证期间仅超时或网络不可达计入切换次数，原因未明的 EOF 在原线路重试。凭证、证书、协议和策略错误禁止触发切换。一台手机同一时刻只有一个拨号或活动会话。
 
+### 桌面浏览器扩展
+
+Chrome 和 Firefox 通过粘贴相同的 V4 JSON 配对。扩展后台在用户授权后获取 HTTPS 目录，选择 `wss` 或 `auto` 节点的 WSS 线路。浏览器无法读取 WebSocket 握手失败的 HTTP 状态码，升级失败后重连时重新获取签名目录。扩展通过 WebAssembly 在默认的 `nrp2.tls` 隧道内校验源站 TLS。
+
+推送监听器在已有同源及无 Origin 的客户端之外，接受格式正确的 Chrome 扩展 ID 和 Firefox 扩展安装 UUID 来源。来源只用于 WebSocket 升级，后续设备认证与通道授权保持一致。
+
+Chrome 扩展使用 [Service Worker 的 WebSocket 活跃窗口](https://developer.chrome.com/docs/extensions/how-to/web-platform/websockets)，空闲 20 秒提前发送普通 NRP PING。服务端协商下限保持 30 秒。Firefox 扩展按协商周期发送心跳。浏览器完全退出或系统休眠时可能离线，恢复后使用正常的补发与回执流程。
+
 ## 1. 角色与状态
 
-一个 `notifyrelay` 通道绑定一台设备。发送方复用现有消息 HTTP API，管理控制台负责生成配对码。手机只需要扫码和一条推送连接，无需登录管理端或携带业务令牌。每条连接有独立的上下行帧序号和密钥。
+一个 `notifyrelay` 通道绑定一台设备。发送方复用现有消息 HTTP API，管理控制台负责生成配对码。客户端只需要配对码和一条推送连接，无需登录管理端或携带业务令牌。每条连接有独立的上下行帧序号和密钥。
 
 ```text
 客户端                                  notifyd

@@ -221,7 +221,7 @@ func managementError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, management.ErrPushWSS):
 		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_WSS", "请检查连接模式、WSS 地址（如 wss://push.example.org/v2/push）和心跳上限（30 至 1200 秒）")
 	case errors.Is(err, management.ErrPushAddress):
-		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_ADDRESS", "请填写手机可达的推送地址，例如 push.example.org:26549，不含协议和路径")
+		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_ADDRESS", "请填写客户端可达的推送地址，例如 push.example.org:26549，不含协议和路径")
 	case errors.Is(err, push.ErrIdentity):
 		apiError(w, r, http.StatusConflict, "PUSH_TLS_FAILED", "推送证书不可用，请检查系统时间、数据库及配套主密钥。设置未保存")
 	case errors.Is(err, push.ErrListen):

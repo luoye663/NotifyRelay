@@ -132,7 +132,7 @@ func (s *Service) login(ctx context.Context, conn net.Conn, transport string, in
 		return nil, wire.ErrFrame
 	}
 	event.device = h.DeviceId
-	event.Trace = traceID(h.ClientNonce)
+	event.Trace = wire.TraceID(h.ClientNonce)
 	event.Stage = "credential"
 	channel, key, err := s.credential(ctx, &h)
 	if err != nil {
