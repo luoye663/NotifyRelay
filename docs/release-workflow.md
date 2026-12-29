@@ -30,6 +30,8 @@ gh workflow run release.yml --ref main -f version=v1.2.3 -f architecture=both
 
 工作流校验提交 SHA 后，在对应的原生 Runner 上构建镜像。AMD64 使用 `ubuntu-latest`，ARM64 使用 `ubuntu-24.04-arm`，选择 `both` 时两者并行构建。所选镜像全部推送到 GHCR 后，`image` 任务发布镜像清单。安装包和镜像任务均成功后，工作流将压缩包与校验文件附加到 GitHub Release，并自动生成版本说明。
 
+独立安装包通过 Dockerfile 的 `release-binary` 阶段导出 `notifyd`，与镜像共用 `go-build` 编译环境。CGO 静态链接的 C 运行库也会影响 CPU 兼容性。构建时执行 `notifyd version` 核对版本、提交和 SQLite 驱动，并用 `readelf -n` 检查 AMD64 程序的指令集要求为 `x86-64-baseline`。检查失败时应修正构建环境后再发布。
+
 | 产物 | 检查项 |
 |---|---|
 | `notifyrelay_linux_amd64.tar.gz`、`notifyrelay_linux_arm64.tar.gz` | 含 `notifyd` 及两种角色的 systemd 单元，`notifyd version` 显示目标版本、提交和 CGO 驱动 |

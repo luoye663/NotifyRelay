@@ -171,10 +171,7 @@ func (o Options) serve(ctx context.Context, c *websocket.Conn, identity identity
 	}
 	l.start()
 	var seq uint64
-	status := o.updates.Status()
-	statePlatform, stateBase, stateDisabled := status.Platform, status.Base, status.Disabled
-	o.updates.OnProgress(func(p update.Progress) {
-		s := update.Status{Current: buildinfo.Version, Progress: p, Platform: statePlatform, Base: stateBase, Disabled: stateDisabled}
+	o.updates.OnProgress(func(s update.Status) {
 		l.sendStatus(identity.Key, s)
 	})
 	defer o.updates.OnProgress(nil)

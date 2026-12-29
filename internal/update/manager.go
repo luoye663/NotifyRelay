@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/buildinfo"
@@ -34,6 +35,8 @@ type Progress struct {
 
 type Status struct {
 	Progress
+	Timeline *Timeline `json:"timeline,omitempty"`
+
 	Current    string `json:"current_version"`
 	Base       string `json:"base_version"`
 	Platform   string `json:"platform"`
@@ -55,7 +58,7 @@ type Manager struct {
 	etag        string
 	cancel      context.CancelFunc
 	restart     chan struct{}
-	publish     func(Progress)
+	publish     func(Status)
 	lastAttempt time.Time
 	failures    int
 }
@@ -97,7 +100,11 @@ func New(dir string) *Manager {
 	if s.Base == "" {
 		s.Base = s.Current
 	}
-	return &Manager{dir: root, status: s, restart: make(chan struct{})}
+	m := &Manager{dir: root, status: s, restart: make(chan struct{})}
+	if s.Disabled == "" {
+		m.restoreTimeline()
+	}
+	return m
 }
 
 func staged(dir string) (Progress, error) {
@@ -111,11 +118,12 @@ func staged(dir string) (Progress, error) {
 
 func (m *Manager) Status() Status { m.mu.Lock(); defer m.mu.Unlock(); return m.status }
 
-func (m *Manager) OnProgress(f func(Progress)) { m.mu.Lock(); defer m.mu.Unlock(); m.publish = f }
+func (m *Manager) OnProgress(f func(Status)) { m.mu.Lock(); defer m.mu.Unlock(); m.publish = f }
 
 func (m *Manager) changed() {
+	m.recordStep()
 	if m.publish != nil {
-		m.publish(m.status.Progress)
+		m.publish(m.status)
 	}
 }
 
@@ -145,7 +153,7 @@ func (m *Manager) Check(ctx context.Context, proxy string, manual bool, interval
 	m.status.Checking = false
 	defer func() {
 		if m.publish != nil {
-			m.publish(Progress{Stage: "checked"})
+			m.publish(Status{Progress: Progress{Stage: "checked"}})
 		}
 	}()
 	if e != nil {
@@ -256,10 +264,15 @@ func (m *Manager) Action(action, target, task, proxy string) error {
 			return errors.New("请重新确认待安装版本")
 		}
 		if _, e := verified(dir, target); e != nil {
+			s.Stage, s.Error = "failed", e.Error()
+			m.changed()
 			return e
 		}
-		s.Stage = "restarting"
+		s.Stage, s.Error = "restarting", ""
+		// 先持久化最后一个步骤，再通知服务退出。
+		m.changed()
 		close(m.restart)
+		return nil
 	default:
 		return errors.New("不支持的更新操作")
 	}
@@ -276,6 +289,10 @@ func (m *Manager) progress(stage string, n, total, speed int64) {
 
 func (m *Manager) download(ctx context.Context, dir, target, proxy string) {
 	e := m.prepare(ctx, dir, target, proxy)
+	m.finishDownload(ctx, dir, e)
+}
+
+func (m *Manager) finishDownload(ctx context.Context, dir string, e error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	defer m.cancel()
@@ -348,6 +365,7 @@ func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *
 			return e
 		}
 	}
+	m.progress("downloading", 0, a.Size, 0)
 	r, e := get(ctx, c, base+a.Filename, "")
 	if e != nil {
 		return e
@@ -367,7 +385,6 @@ func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *
 	start := time.Now()
 	last := start
 	var n int64
-	m.progress("downloading", 0, a.Size, 0)
 	buf := make([]byte, 64<<10)
 	for n < a.Size {
 		count, err := r.Body.Read(buf)
@@ -403,13 +420,41 @@ func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *
 	if e != nil {
 		return e
 	}
+	m.progress("version_check", n, a.Size, 0)
+	return checkVersion(ctx, bin, target)
+}
+
+func checkVersion(ctx context.Context, bin, target string) error {
 	check, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
 	cmd := exec.CommandContext(check, bin, "version")
 	cmd.Env = []string{}
-	out, e := cmd.Output()
-	if e != nil || !strings.HasPrefix(string(out), fmt.Sprintf("notifyd %s\n", target)) {
-		return errors.New("程序无法执行或版本不匹配")
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		switch {
+		case errors.Is(check.Err(), context.DeadlineExceeded):
+			return errors.New("程序版本自检超时")
+		case errors.Is(err, os.ErrPermission):
+			return errors.New("更新程序没有执行权限，请检查数据目录权限和挂载选项")
+		case errors.Is(err, syscall.ENOEXEC):
+			return fmt.Errorf("更新程序格式或架构不匹配，当前平台为 %s/%s", runtime.GOOS, runtime.GOARCH)
+		case errors.As(err, &exit):
+			// 通过签名和摘要校验的同架构程序仍可能依赖主机不支持的 CPU 指令。
+			if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signal() == syscall.SIGILL {
+				return errors.New("当前 CPU 不支持更新程序所需的指令集（SIGILL），请使用兼容的安装包或镜像")
+			}
+			return fmt.Errorf("更新程序自检异常退出（%s）", exit.ProcessState)
+		default:
+			return fmt.Errorf("无法启动更新程序：%w", err)
+		}
+	}
+	line, _, ok := strings.Cut(string(out), "\n")
+	if !ok || line != "notifyd "+target {
+		if actual, found := strings.CutPrefix(line, "notifyd "); found && Stable(actual) && actual != target {
+			return fmt.Errorf("更新程序版本不匹配，预期 %s，实际 %s", target, actual)
+		}
+		return fmt.Errorf("更新程序版本输出无效，预期 notifyd %s", target)
 	}
 	return nil
 }

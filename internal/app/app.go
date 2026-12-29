@@ -131,7 +131,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 			}
 		}
 	}
-	application.updates.OnProgress(func(p update.Progress) { report("master", p) })
+	application.updates.OnProgress(func(s update.Status) { report("master", s.Progress) })
 	report("master", application.updates.Status().Progress)
 	metrics := observability.NewMetrics()
 	application.metrics = metrics

@@ -27,7 +27,20 @@ RUN --mount=type=cache,id=notifyrelay-go-mod,target=/go/pkg/mod \
     --mount=type=cache,id=notifyrelay-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
     make build-server SERVER_OUTPUT=/out/notifyd \
     && cd /out && sha256sum notifyd > notifyd.sha256
+# CGO 会静态链接构建环境的 C 运行库，仅检查 GOAMD64 无法发现更高的指令集要求。
+RUN set -eu; \
+    info="$(/out/notifyd version)"; \
+    test "$(printf '%s\n' "$info" | head -n 1)" = "notifyd $VERSION"; \
+    printf '%s\n' "$info" | grep -Fx "commit: $COMMIT"; \
+    printf '%s\n' "$info" | grep -Fx 'SQLite driver: cgo'; \
+    if [ "$TARGETARCH" = amd64 ]; then \
+        LC_ALL=C readelf -n /out/notifyd | grep -E 'x86 ISA needed: x86-64-baseline$' || \
+            { echo 'Expected x86-64-baseline for linux/amd64' >&2; exit 1; }; \
+    fi
 RUN mkdir -p /out/data /out/socket
+
+FROM scratch AS release-binary
+COPY --from=go-build /out/notifyd /notifyd
 
 FROM gcr.io/distroless/static-debian12:nonroot
 ARG VERSION=dev
