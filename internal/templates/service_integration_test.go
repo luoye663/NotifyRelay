@@ -55,7 +55,7 @@ func TestSeedCloneVersionAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 24 {
+	if err := db.Read.QueryRowContext(ctx, `SELECT count(*) FROM message_templates WHERE is_builtin=1`).Scan(&count); err != nil || count != 25 {
 		t.Fatalf("built-ins=%d err=%v", count, err)
 	}
 	var digestVersion int
@@ -139,6 +139,12 @@ func TestProviderPreviewContracts(t *testing.T) {
 	}
 	if _, err := service.Preview(ctx, "fake", templates.Draft{Format: "text", BodyTemplate: strings.Repeat("x", 70<<10)}, message); err == nil || !strings.Contains(err.Error(), "provider limit") {
 		t.Fatalf("oversize error=%v", err)
+	}
+	// 正文恰好 65535 字节，封装成 JSON 后会超过默认的 64 KiB 预览限制。
+	message.Content = strings.Repeat("通", 21845)
+	wx, err := service.Preview(ctx, "wxpusher", templates.Draft{Format: "text", BodyTemplate: `{{ .Content }}`}, message)
+	if err != nil || wx.Payload.(map[string]any)["content"] != message.Content {
+		t.Fatalf("WxPusher preview rejected or truncated valid content: %v", err)
 	}
 }
 

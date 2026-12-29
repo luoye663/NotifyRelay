@@ -46,6 +46,9 @@ func TestPlatformRequests(t *testing.T) {
 			`{"title":"告警","desp":"故障 & 恢复","tags":"a|b"}`, `{"code":0}`, ""},
 		{PushPlus, fields{"topic": "ops"}, fields{"token": "private-key"}, "html", "https://www.pushplus.plus/send",
 			`{"token":"private-key","title":"告警","content":"故障 & 恢复","topic":"ops","template":"html"}`, `{"code":200,"data":"receipt1"}`, "receipt1"},
+		{WxPusher, fields{}, fields{"spt": "SPT_private-key"}, "markdown", "https://wxpusher.zjiecode.com/api/send/message/simple-push",
+			`{"spt":"SPT_private-key","summary":"告警","content":"故障 & 恢复","contentType":3,"url":"https://example.org/ops"}`,
+			`{"code":1000,"data":[{"spt":"SPT_private-key","code":1000,"messageContentId":1234567890123456789}]}`, "1234567890123456789"},
 		{Bark, fields{"server_url": host, "group": "ops", "level": "active", "sound": "bell", "icon": link}, fields{"device_key": "private-key"}, "text", host + "push",
 			`{"device_key":"private-key","title":"告警","body":"故障 & 恢复","group":"ops","level":"active","sound":"bell","url":"https://example.org/ops","icon":"https://example.org/ops"}`, `{"code":200}`, ""},
 		{PushDeer, fields{"server_url": host}, fields{"push_key": "private-key"}, "markdown", host + "message/push",
@@ -119,7 +122,7 @@ func TestPlatformRequests(t *testing.T) {
 				conf[k] = v
 			}
 			result := p.Send(t.Context(), conf, providers.RenderedPayload{Value: queued})
-			if !result.Success || result.ProviderMessageID != tc.id {
+			if !result.Success || result.ProviderMessageID != tc.id || strings.Contains(result.ResponseExcerpt, "private-") {
 				t.Fatalf("result=%+v", result)
 			}
 			after, _ := json.Marshal(queued)
@@ -142,6 +145,53 @@ func TestServerChanKeyRouting(t *testing.T) {
 	}
 }
 
+func TestWxPusherFormatAndLink(t *testing.T) {
+	p := New(providers.ProviderDefinition{}, outbound.Policy{}, WxPusher)
+	const prefix = "https://example.org/"
+	link := prefix + strings.Repeat("页", 1000-len(prefix))
+	for _, tc := range []struct {
+		format, url string
+		enabled     bool
+		want        fields
+	}{
+		{"text", link, true, fields{"content": "通知", "contentType": 1, "url": link}},
+		{"html", link, false, fields{"content": "通知", "contentType": 2}},
+		{"text", link + "1", true, fields{"content": "通知", "contentType": 1}},
+	} {
+		input := providers.RenderInput{Config: fields{"open_url": tc.enabled}, Message: templates.TemplateMessage{URL: tc.url}}
+		payload, err := p.Render(t.Context(), input, providers.CompiledTemplate{Value: providers.TemplateOutput{Body: "通知", Format: tc.format}})
+		if err != nil || !reflect.DeepEqual(payload.Value, tc.want) {
+			t.Errorf("format=%s, open_url=%t, payload=%v, err=%v", tc.format, tc.enabled, payload.Value, err)
+		}
+	}
+}
+
+func TestWxPusherCharacterAndByteLimits(t *testing.T) {
+	// 混合正文共 40000 个字符，预留省略号后，字节上限落在一个 emoji 中间。
+	mixedPrefix := strings.Repeat("a", 31486) + strings.Repeat("🚀", 8511)
+	for _, tc := range []struct {
+		title, body, wantTitle, wantBody string
+	}{
+		{strings.Repeat("告", 101), "通知", strings.Repeat("告", 99) + "…", "通知"},
+		{"", strings.Repeat("a", 40001), "", strings.Repeat("a", 39999) + "…"},
+		{"", mixedPrefix + "🚀🚀🚀", "", mixedPrefix + "…"},
+	} {
+		m := message{title: tc.title, body: tc.body, format: "text"}
+		if _, err := WxPusher.payload(config{"oversize_policy": "reject"}, m); err != tooLarge {
+			t.Fatalf("reject=%v", err)
+		}
+		b, err := WxPusher.payload(nil, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		summary, _ := b["summary"].(string)
+		body := b["content"].(string)
+		if summary != tc.wantTitle || body != tc.wantBody {
+			t.Errorf("invalid truncation: summary=%d runes, content=%d runes, %d bytes", utf8.RuneCountInString(summary), utf8.RuneCountInString(body), len(body))
+		}
+	}
+}
+
 func TestFailureClassificationAndRedaction(t *testing.T) {
 	for _, tc := range []struct {
 		platform       Platform
@@ -152,6 +202,11 @@ func TestFailureClassificationAndRedaction(t *testing.T) {
 	}{
 		{PushPlus, 200, `{"code":903,"msg":"private-value"}`, "UNAUTHORIZED", false, 0},
 		{PushPlus, 200, `{"code":500}`, "PUSHPLUS_500", true, 0},
+		{WxPusher, 200, `{"code":1001,"msg":"SPT_private-value","data":null}`, "WXPUSHER_1001", false, 0},
+		{WxPusher, 200, `{"code":1000,"data":[{"code":1001,"spt":"SPT_private-value","status":"private-value"}]}`, "WXPUSHER_TARGET_1001", false, 0},
+		{WxPusher, 200, `{"code":1000,"data":[]}`, "MALFORMED_RESPONSE", true, 0},
+		{WxPusher, 200, `{"code":1000,"data":[{}]}`, "MALFORMED_RESPONSE", true, 0},
+		{WxPusher, 200, `{"code":1000,"data":[{"code":1000},{"code":1000}]}`, "MALFORMED_RESPONSE", true, 0},
 		{PushDeer, 200, `{"code":80501}`, "PUSHDEER_80501", false, 0},
 		{ServerChan, 200, `{}`, "MALFORMED_RESPONSE", true, 0},
 		{Bark, 200, `{"code":400}`, "BARK_400", false, 0},
@@ -177,7 +232,7 @@ func TestFailureClassificationAndRedaction(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.response)
 			}}
-			c := fields{"webhook_url": "https://example.org/private-value", "server_url": "https://example.org", "send_key": "SCTprivate-value"}
+			c := fields{"webhook_url": "https://example.org/private-value", "server_url": "https://example.org", "send_key": "SCTprivate-value", "spt": "SPT_private-value"}
 			payload, err := p.Render(t.Context(), providers.RenderInput{}, providers.CompiledTemplate{Value: providers.TemplateOutput{Format: "text", Body: "test"}})
 			if err != nil {
 				t.Fatal(err)
@@ -198,6 +253,7 @@ func TestLengthLimits(t *testing.T) {
 		bytes bool
 	}{
 		{Discord, "content", 2000, false}, {Pushover, "message", 1024, false}, {Ntfy, "message", 4096, true},
+		{WxPusher, "content", 65535, true},
 		{GoogleChat, "", 32 << 10, true}, {Teams, "", 28 << 10, true}, {Bark, "", 3800, true},
 	} {
 		t.Run(tc.p.Type, func(t *testing.T) {

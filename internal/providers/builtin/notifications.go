@@ -47,6 +47,8 @@ func notificationProviders(public, selfHosted outbound.Policy) []providers.Provi
 	topic.Help = "与订阅端一致。公开服务器上请使用难以猜测的主题名。"
 	threadID := optional("thread_id", "子频道 ID", "例如 123456789012345678")
 	threadID.Validation.Pattern = "^[0-9]{1,20}$"
+	spt := secret("spt", "个人推送令牌（SPT）", "从 WxPusher 客户端「我的 → SPT」复制一个以 SPT_ 开头的令牌。")
+	spt.Validation.Pattern = "^SPT_[A-Za-z0-9_-]+$"
 	push := func(platform httpnotify.Platform, policy outbound.Policy, name, description string, connection []providers.FormField, options ...providers.FormField) providers.Provider {
 		return notification(platform, policy, providers.CategoryPush, name, description, connection, options)
 	}
@@ -64,6 +66,7 @@ func notificationProviders(public, selfHosted outbound.Policy) []providers.Provi
 			secret("token", "Token", "使用 PushPlus 用户令牌或消息令牌。"),
 			optional("topic", "群组编码", "留空发给自己"),
 		}),
+		push(httpnotify.WxPusher, public, "WxPusher", "使用 WxPusher 极简推送给自己发送消息", []providers.FormField{spt}, click),
 		push(httpnotify.Bark, selfHosted, "Bark", "向 Bark 绑定的 Apple 设备推送通知", []providers.FormField{
 			server("https://api.day.app"), secret("device_key", "设备密钥", "填写 Bark 推送地址中的设备密钥。"),
 		}, optional("group", "分组", "例如 production"), optional("sound", "铃声", "例如 alarm"), icon,

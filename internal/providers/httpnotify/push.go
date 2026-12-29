@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/luoye663/NotifyRelay/internal/providers"
 )
@@ -101,6 +102,61 @@ var PushPlus = Platform{
 		return "https://www.pushplus.plus/send"
 	},
 	parse: codeResponse("PUSHPLUS", 200),
+}
+
+var WxPusher = Platform{
+	Type: "wxpusher", bodyField: "content", Formats: []string{"text", "markdown", "html"},
+	titleRunes: 100, bodyRunes: 40000, bodyBytes: 65535,
+	render: func(_ config, m message) fields {
+		contentType := 1
+		switch m.format {
+		case "html":
+			contentType = 2
+		case "markdown":
+			contentType = 3
+		}
+		b := fields{"content": m.body, "contentType": contentType}
+		put(b, "summary", m.title)
+		// 截断链接可能改变跳转目标，超长时只发送消息本身。
+		if utf8.RuneCountInString(m.link) <= 1000 {
+			put(b, "url", m.link)
+		}
+		return b
+	},
+	prepare: func(c config, b fields, _ http.Header) string {
+		b["spt"] = c.text("spt")
+		return "https://wxpusher.zjiecode.com/api/send/message/simple-push"
+	},
+	parse: parseWxPusher,
+}
+
+func parseWxPusher(raw []byte) providers.SendResult {
+	var r struct {
+		Code *int
+		Data json.RawMessage
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Code == nil {
+		return malformed()
+	}
+	if *r.Code != 1000 {
+		return failure("WXPUSHER_"+strconv.Itoa(*r.Code), false)
+	}
+	// 顶层成功时仍可能有目标失败。每个通道只发给一个 SPT，响应中回显的令牌和状态文本不能进入投递记录。
+	var targets []struct {
+		Code             *int
+		MessageContentID int64
+	}
+	if json.Unmarshal(r.Data, &targets) != nil || len(targets) != 1 || targets[0].Code == nil {
+		return malformed()
+	}
+	target := targets[0]
+	if *target.Code != 1000 {
+		return failure("WXPUSHER_TARGET_"+strconv.Itoa(*target.Code), false)
+	}
+	if target.MessageContentID > 0 {
+		return accepted(strconv.FormatInt(target.MessageContentID, 10))
+	}
+	return accepted("")
 }
 
 var Bark = Platform{

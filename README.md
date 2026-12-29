@@ -22,7 +22,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 
 ## 核心功能
 
-- **多通道推送** — 内置 [19 种通道](docs/providers.md)，包括 NotifyRelay 客户端、Server酱、PushPlus、Bark、PushDeer、ntfy、Gotify、Pushover、Telegram、钉钉、飞书、企业微信、Slack、Discord、Microsoft Teams、Google Chat、SMTP 邮件、通用 Webhook 和本地测试。
+- **多通道推送** — 内置 [20 种通道](docs/providers.md)，包括 NotifyRelay 客户端、Server酱、PushPlus、WxPusher、Bark、PushDeer、ntfy、Gotify、Pushover、Telegram、钉钉、飞书、企业微信、Slack、Discord、Microsoft Teams、Google Chat、SMTP 邮件、通用 Webhook 和本地测试。
 - **[通知编排](docs/getting-started.md#可视化通知编排)** — 在可视化模式中拖入规则和通道，逐条连线设置模板和投递方式，用 **模拟路由** 对比草稿和已生效配置后再保存。切到列表模式可直接编辑单条规则。
 - **路由与模板** — 按来源、级别、标签和元数据灵活分发，在控制台实时预览模板、模拟路由匹配。
 - **摘要聚合** — 将时间窗口内的同类告警自动合并发送，降低告警风暴干扰。

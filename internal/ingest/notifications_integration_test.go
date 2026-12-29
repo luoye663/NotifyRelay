@@ -44,6 +44,7 @@ func TestNotificationChannelsFromSetupToDelivery(t *testing.T) {
 	inputs := map[string]map[string]any{
 		"serverchan":          {"send_key": "SCTprivate-key"},
 		"pushplus":            {"token": "private-token"},
+		"wxpusher":            {"spt": "SPT_private-token"},
 		"bark":                {"device_key": "private-device"},
 		"pushdeer":            {"push_key": "private-key"},
 		"ntfy":                {"topic": "ops", "access_token": "private-token"},
