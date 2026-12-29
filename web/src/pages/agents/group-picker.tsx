@@ -1,3 +1,5 @@
+import { useLocale, tr } from "@/i18n";
+import { groupLabel } from "@/i18n/metadata";
 import * as React from "react";
 import { agentAPI, type AgentGroup } from "@/api/agents";
 import { NativeSelect } from "@/components/ui/select";
@@ -13,6 +15,7 @@ export function GroupPicker({
   value: string[];
   change: (v: string[]) => void;
 }) {
+  useLocale();
   const [groups, setGroups] = React.useState<AgentGroup[]>([]);
   const [error, setError] = React.useState("");
   React.useEffect(() => {
@@ -34,7 +37,9 @@ export function GroupPicker({
   return (
     <fieldset className="space-y-2">
       <legend className="text-sm font-medium">
-        {multiple ? "授权推送节点组" : "执行节点组"}
+        {multiple
+          ? tr("agents.authorizedPushGroups")
+          : tr("agents.deliveryGroup")}
       </legend>
       {multiple ? (
         <div className="flex flex-wrap gap-4">
@@ -51,27 +56,27 @@ export function GroupPicker({
                   )
                 }
               />
-              {g.name}
+              {groupLabel(g)}
             </Label>
           ))}
         </div>
       ) : (
         <NativeSelect
-          aria-label="执行节点组"
+          aria-label={tr("agents.deliveryGroup")}
           value={value[0]}
           onChange={(e) => change([e.target.value])}
         >
           {groups.map((g) => (
             <option key={g.id} value={g.id}>
-              {g.name}
+              {groupLabel(g)}
             </option>
           ))}
         </NativeSelect>
       )}
       <p className="text-xs text-muted-foreground">
         {multiple
-          ? "客户端只能连接已授权组内的推送节点。"
-          : "组内节点全部离线时，任务将等待节点恢复或消息过期。"}
+          ? tr("agents.clientsCanOnlyConnectToPush")
+          : tr("agents.ifAllAgentsAreOfflineJobs")}
       </p>
     </fieldset>
   );

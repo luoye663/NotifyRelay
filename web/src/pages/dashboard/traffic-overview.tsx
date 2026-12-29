@@ -1,3 +1,4 @@
+import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
 import { Link } from "react-router";
 import { ArrowUpRight } from "lucide-react";
@@ -24,17 +25,18 @@ function TrafficChart({
   trends: DashboardTrends;
   range: RuntimeRange;
 }) {
+  useLocale();
   const [selected, setSelected] = React.useState<number>();
   const buckets = trends.buckets;
   const max = Math.max(...buckets.flatMap((b) => [b.ingest, b.deliveries]));
   if (!max)
     return (
       <p className="py-16 text-center text-sm text-muted-foreground">
-        所选时间内暂无消息或投递
+        {tr("dashboard.noMessagesOrDeliveriesInThis")}
       </p>
     );
   const labels = new Intl.DateTimeFormat(
-    undefined,
+    language(),
     range === "7d"
       ? { month: "numeric", day: "numeric", hour: "2-digit" }
       : { hour: "2-digit", minute: "2-digit" },
@@ -46,11 +48,12 @@ function TrafficChart({
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span className="flex items-center gap-1">
           <span className="size-2 rounded-sm bg-indigo-500" />
-          接入 {active.ingest.toLocaleString()}
+          {tr("auth.ingest")} {active.ingest.toLocaleString(language())}
         </span>
         <span className="flex items-center gap-1">
           <span className="size-2 rounded-sm bg-teal-500" />
-          新建投递 {active.deliveries.toLocaleString()}
+          {tr("dashboard.newDeliveries")}{" "}
+          {active.deliveries.toLocaleString(language())}
         </span>
         <span className="ml-auto text-muted-foreground">
           {labels.format(active.start_ms)} –{" "}
@@ -62,7 +65,11 @@ function TrafficChart({
           <button
             key={i}
             type="button"
-            aria-label={`${formatDate(b.start_ms)} 起，接入 ${b.ingest} 条，新建投递 ${b.deliveries} 条`}
+            aria-label={tr("dashboard.sinceReceivedDeliveriesCreated", {
+              value1: formatDate(b.start_ms),
+              value2: b.ingest,
+              value3: b.deliveries,
+            })}
             aria-pressed={i === index}
             className={cn(
               "flex min-w-0 flex-1 cursor-pointer items-end justify-evenly focus-visible:outline-2 focus-visible:outline-ring",
@@ -120,6 +127,7 @@ export function TrafficOverview({
   setRange: (range: RuntimeRange) => void;
   updated: number;
 }) {
+  useLocale();
   const total = (key: "ingest" | "no_route" | "succeeded" | "dead") =>
     trends?.buckets.reduce((sum, b) => sum + b[key], 0) ?? 0;
   const succeeded = total("succeeded");
@@ -138,39 +146,44 @@ export function TrafficOverview({
     <>
       <div
         className="grid grid-cols-1 gap-3 @min-[17rem]/dashboard:grid-cols-2 @min-[60rem]/dashboard:grid-cols-4"
-        aria-label="消息链路核心指标"
+        aria-label={tr("dashboard.messageFlowMetrics")}
       >
         {[
           {
-            title: range + " 外部接入",
-            value: trends ? total("ingest").toLocaleString() : "—",
+            title: range + tr("dashboard.externalIngestion"),
+            value: trends ? total("ingest").toLocaleString(language()) : "—",
             sub: trends
-              ? `未匹配路由 ${total("no_route").toLocaleString()} 条`
+              ? tr("dashboard.noMatchingRoute", {
+                  value1: total("no_route").toLocaleString(language()),
+                })
               : "",
             to: trends ? `/messages?origin=external&${query}` : "/messages",
           },
           {
-            title: range + " 投递成功率",
+            title: range + tr("dashboard.deliverySuccessRate"),
             value: formatRatio(succeeded, settled),
             sub: settled
-              ? `成功 ${succeeded.toLocaleString()} · 死信 ${total("dead").toLocaleString()}`
-              : "暂无成功或死信记录",
+              ? tr("dashboard.succeededDead", {
+                  value1: succeeded.toLocaleString(language()),
+                  value2: total("dead").toLocaleString(language()),
+                })
+              : tr("dashboard.noSuccessfulOrDeadDeliveries"),
             to: trends
               ? `/deliveries?status=succeeded_or_dead&${query}`
               : "/deliveries",
           },
           {
-            title: "当前待处理",
-            value: data.pending.toLocaleString(),
+            title: tr("dashboard.pendingNow"),
+            value: data.pending.toLocaleString(language()),
             sub: data.oldest_pending_at
-              ? "最早 " + formatDate(data.oldest_pending_at)
-              : "含排队、处理中和重试",
+              ? tr("dashboard.oldest") + formatDate(data.oldest_pending_at)
+              : tr("dashboard.queuedProcessingAndRetrying"),
             to: "/deliveries?status=backlog",
           },
           {
-            title: "当前死信",
-            value: (data.deliveries.dead ?? 0).toLocaleString(),
-            sub: "查看与重放失败任务",
+            title: tr("dashboard.deadLetters"),
+            value: (data.deliveries.dead ?? 0).toLocaleString(language()),
+            sub: tr("dashboard.inspectAndReplayFailures"),
             to: "/dead-letters",
             danger: !!data.deliveries.dead,
           },
@@ -201,10 +214,10 @@ export function TrafficOverview({
       <div className="grid grid-cols-1 gap-4 @min-[60rem]/dashboard:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <Card className="min-w-0">
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-            <CardTitle>接入与投递趋势</CardTitle>
+            <CardTitle>{tr("dashboard.ingestionAndDeliveryTrends")}</CardTitle>
             <div
               role="group"
-              aria-label="业务统计范围"
+              aria-label={tr("dashboard.reportingPeriod")}
               className="flex flex-wrap rounded-md border bg-muted p-0.5"
             >
               {(["1h", "6h", "24h", "7d"] as const).map((r) => (
@@ -225,11 +238,11 @@ export function TrafficOverview({
               <TrafficChart key={range} trends={trends} range={range} />
             ) : (
               <p className="py-14 text-center text-xs text-muted-foreground">
-                暂无趋势数据
+                {tr("dashboard.noTrendDataYet")}
               </p>
             )}
             <CardDescription>
-              按创建时间统计现存记录。接入仅含外部消息，投递含重放和测试。成功率为成功数除以成功与死信总数。
+              {tr("dashboard.retainedRecordsByCreationTimeIngestion")}
             </CardDescription>
             <div className="flex flex-wrap gap-3 text-xs text-primary">
               {trends && (
@@ -237,7 +250,7 @@ export function TrafficOverview({
                   to={`/messages?origin=external&status=no_route&${query}`}
                   className="hover:underline"
                 >
-                  未匹配路由 {total("no_route")}
+                  {tr("common.noMatchingRoute")} {total("no_route")}
                 </Link>
               )}
               {["pending", "processing", "retry"].map((s) => (
@@ -246,7 +259,8 @@ export function TrafficOverview({
                   className="hover:underline"
                   to={`/deliveries?status=${s}`}
                 >
-                  当前{displayStatus(s)} {data.deliveries[s] ?? 0}
+                  {tr("dashboard.current", { status: displayStatus(s) })}{" "}
+                  {data.deliveries[s] ?? 0}
                 </Link>
               ))}
             </div>
@@ -254,18 +268,18 @@ export function TrafficOverview({
         </Card>
         <Card className="min-w-0">
           <CardHeader className="flex-row flex-wrap items-center justify-between">
-            <CardTitle>最近失败与重试</CardTitle>
+            <CardTitle>{tr("dashboard.recentFailuresAndRetries")}</CardTitle>
             <Link
               className="text-xs text-primary hover:underline"
               to="/deliveries"
             >
-              全部投递 →
+              {tr("dashboard.allDeliveries")}
             </Link>
           </CardHeader>
           <CardContent className="divide-y">
             {failures.length === 0 && (
               <p className="py-14 text-center text-xs text-muted-foreground">
-                当前没有死信或等待重试的任务
+                {tr("dashboard.noDeadLettersOrPendingRetries")}
               </p>
             )}
             {failures.map((f) => (
@@ -285,7 +299,7 @@ export function TrafficOverview({
                     {f.last_error_code ? (
                       <code>{f.last_error_code}</code>
                     ) : (
-                      "投递失败"
+                      tr("channels.deliveryFailed")
                     )}
                   </span>
                   <span className="text-muted-foreground tabular-nums">
@@ -301,15 +315,20 @@ export function TrafficOverview({
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>
-            通道健康 · {channels.filter(abnormal).length} 个异常
+            {tr("dashboard.channelHealth")}{" "}
+            {tr("dashboard.issues", {
+              count: channels.filter(abnormal).length,
+            })}
           </CardTitle>
           <Link className="text-xs text-primary hover:underline" to="/channels">
-            管理通道 →
+            {tr("dashboard.manageChannels")}
           </Link>
         </CardHeader>
         <CardContent className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto @min-[36rem]/dashboard:grid-cols-2 @min-[60rem]/dashboard:grid-cols-3">
           {!channels.length && (
-            <p className="text-xs text-muted-foreground">尚未配置通道</p>
+            <p className="text-xs text-muted-foreground">
+              {tr("dashboard.noChannelsConfigured")}
+            </p>
           )}
           {channels.map((c) => (
             <Link
@@ -326,19 +345,22 @@ export function TrafficOverview({
                   {c.name}
                 </strong>
                 <span className="shrink-0">
-                  {c.enabled ? displayStatus(c.health_status) : "已禁用"}
+                  {c.enabled
+                    ? displayStatus(c.health_status)
+                    : tr("channels.disabled")}
                 </span>
               </span>
               <span className="block text-muted-foreground tabular-nums">
-                <code>{c.provider_type}</code> · 连续失败{" "}
-                {c.consecutive_failures ?? 0} 次
+                <code>{c.provider_type}</code>{" "}
+                {tr("dashboard.consecutiveFailures")}{" "}
+                {c.consecutive_failures ?? 0} {tr("channels.times")}
               </span>
               {c.last_error_code && (
                 <code className="block">{c.last_error_code}</code>
               )}
               {blocked(c) && (
                 <span className="block text-destructive">
-                  暂停至 {formatDate(c.blocked_until_ms)}
+                  {tr("dashboard.pausedUntil")} {formatDate(c.blocked_until_ms)}
                 </span>
               )}
             </Link>

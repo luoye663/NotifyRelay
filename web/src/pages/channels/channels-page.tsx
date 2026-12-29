@@ -1,3 +1,6 @@
+import { APIError } from "@/api/client";
+import { useProviders } from "@/i18n/metadata";
+import { useLocale, tr } from "@/i18n";
 import { GroupPicker } from "@/pages/agents/group-picker";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
@@ -73,6 +76,7 @@ import {
 import { HealthDot, LifecycleBadge } from "@/components/shared/status-badge";
 
 export function ChannelsPage() {
+  useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const confirm = useConfirm();
   const detailId = searchParams.get("detail");
@@ -86,10 +90,12 @@ export function ChannelsPage() {
   };
   const [device, setDevice] = React.useState<Channel>();
 
-  const [providers, setProviders] = React.useState<ProviderDefinition[]>([]);
+  const [providerData, setProviders] = React.useState<ProviderDefinition[]>([]);
+  const providers = useProviders(providerData);
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
+  const [validation, setValidation] = React.useState<APIError>();
   const [error, setError] = React.useState("");
 
   const [providerFilter, setProviderFilter] = React.useState(
@@ -191,7 +197,11 @@ export function ChannelsPage() {
       setChannels(channelList);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(reason instanceof Error ? reason.message : "无法加载通道");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.cannotLoadChannels"),
+      );
     } finally {
       if (loadControllerRef.current === controller) {
         loadControllerRef.current = undefined;
@@ -204,7 +214,11 @@ export function ChannelsPage() {
     try {
       setChannels(await channelAPI.list());
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "无法加载通道");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.cannotLoadChannels"),
+      );
     }
   }, []);
 
@@ -266,6 +280,7 @@ export function ChannelsPage() {
     setShortID("");
     setConfig({});
     setClearSecretKeys([]);
+    setValidation(undefined);
     setError("");
     setMode("form");
   };
@@ -294,6 +309,7 @@ export function ChannelsPage() {
       );
       setConfig({ ...defaults, ...item.config });
       setClearSecretKeys([]);
+      setValidation(undefined);
       setError("");
       setMode("form");
     },
@@ -316,6 +332,7 @@ export function ChannelsPage() {
     setSelectedType(nextType);
     setConfig({});
     setClearSecretKeys([]);
+    setValidation(undefined);
     const provider = providers.find((item) => item.type === nextType);
     if (provider) {
       setRatePerSecond(provider.default_rate_limit.rate_per_second);
@@ -327,6 +344,7 @@ export function ChannelsPage() {
   };
 
   const toggleClearSecret = (key: string, clear: boolean) => {
+    setValidation(undefined);
     setClearSecretKeys((prev) =>
       clear ? [...new Set([...prev, key])] : prev.filter((k) => k !== key),
     );
@@ -334,9 +352,10 @@ export function ChannelsPage() {
 
   const saveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
+    setValidation(undefined);
     if (invalidShortID) return;
     if (!selectedProvider || !name.trim() || !formRef.current?.validate()) {
-      setError("请填写通道名称并修正配置");
+      setError(tr("channels.enterAChannelNameAndCorrect"));
       return;
     }
     setBusy(true);
@@ -361,11 +380,17 @@ export function ChannelsPage() {
         const created = await channelAPI.create(payload);
         if (created.provider_type === "notifyrelay") setDevice(created);
       }
-      toast.success(editing ? "通道已更新" : "通道已创建，默认保持禁用");
+      toast.success(
+        editing
+          ? tr("channels.channelUpdated")
+          : tr("channels.channelCreatedDisabledByDefault"),
+      );
       setMode("list");
       await reloadChannels();
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "保存失败";
+      if (reason instanceof APIError) setValidation(reason);
+      const msg =
+        reason instanceof Error ? reason.message : tr("channels.saveFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -394,7 +419,9 @@ export function ChannelsPage() {
     } catch (reason) {
       if (controller.signal.aborted) return;
       setDisableError(
-        reason instanceof Error ? reason.message : "无法读取通道积压",
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.cannotReadChannelBacklog"),
       );
     } finally {
       if (disableControllerRef.current === controller) {
@@ -420,13 +447,20 @@ export function ChannelsPage() {
       const result = await channelAPI.disable(pendingDisable.id, pendingPolicy);
       toast.success(
         pendingPolicy === "cancel"
-          ? `通道已停用，取消 ${result.cancelled_count} 个待发送任务`
-          : `通道已停用，保留 ${result.retained_count} 个待发送任务`,
+          ? tr("channels.channelDisabledCancelledPendingDeliveries", {
+              value1: result.cancelled_count,
+            })
+          : tr("channels.channelDisabledKeptPendingDeliveries", {
+              value1: result.retained_count,
+            }),
       );
       setPendingDisable(null);
       await reloadChannels();
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "停用失败";
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.cannotDisableChannel");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -444,9 +478,11 @@ export function ChannelsPage() {
     }
     if (action === "archive") {
       const ok = await confirm({
-        title: "归档通道",
-        description: `归档“${item.name}”？引用该通道的目标将被禁用。`,
-        confirmText: "归档",
+        title: tr("channels.archiveChannel"),
+        description: tr("channels.archiveTargetsReferencingThisChannelWill", {
+          value1: item.name,
+        }),
+        confirmText: tr("channels.archive"),
         destructive: true,
       });
       if (!ok) return;
@@ -461,14 +497,17 @@ export function ChannelsPage() {
       }
       toast.success(
         action === "clone"
-          ? "通道已克隆"
+          ? tr("channels.channelCloned")
           : action === "archive"
-            ? "通道已归档"
-            : "通道已启用",
+            ? tr("channels.channelArchived")
+            : tr("channels.channelEnabled"),
       );
       await reloadChannels();
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "操作失败";
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.operationFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -479,17 +518,23 @@ export function ChannelsPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        title={mode === "list" ? "通知通道" : editing ? "编辑通道" : "新建通道"}
+        title={
+          mode === "list"
+            ? tr("common.channels")
+            : editing
+              ? tr("channels.editChannel")
+              : tr("channels.newChannel")
+        }
         description={
           mode === "list"
-            ? "管理外部通知提供方、密钥凭据与发送速率策略。"
-            : "配置提供方连接参数与投递限流策略。"
+            ? tr("channels.manageNotificationProvidersCredentialsAndSending")
+            : tr("channels.configureTheProviderConnectionAndDelivery")
         }
         actions={
           mode === "list" ? (
             <Button onClick={openCreate}>
               <Plus />
-              新建通道
+              {tr("channels.newChannel")}
             </Button>
           ) : (
             <Button
@@ -499,13 +544,13 @@ export function ChannelsPage() {
               }}
             >
               <ArrowLeft />
-              返回列表
+              {tr("channels.backToList")}
             </Button>
           )
         }
       />
 
-      <ErrorAlert message={error} />
+      <ErrorAlert message={validation?.localizedMessage() ?? error} />
 
       {mode === "list" ? (
         <>
@@ -514,59 +559,61 @@ export function ChannelsPage() {
             className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card p-3.5 @max-[18rem]/shell:p-2"
           >
             <div className="min-w-[160px] flex-1 space-y-1">
-              <Label htmlFor="ch-filter-provider">服务提供方</Label>
+              <Label htmlFor="ch-filter-provider">
+                {tr("common.provider")}
+              </Label>
               <NativeSelect
                 id="ch-filter-provider"
-                aria-label="通道服务提供方"
+                aria-label={tr("channels.channelProvider")}
                 value={providerFilter}
                 onChange={(e) => setProviderFilter(e.target.value)}
               >
-                <option value="">全部服务提供方</option>
+                <option value="">{tr("channels.allProviders")}</option>
                 <ProviderOptions providers={providers} />
               </NativeSelect>
             </div>
             <div className="min-w-[130px] space-y-1">
-              <Label htmlFor="ch-filter-state">状态</Label>
+              <Label htmlFor="ch-filter-state">{tr("agents.status")}</Label>
               <NativeSelect
                 id="ch-filter-state"
-                aria-label="通道状态"
+                aria-label={tr("channels.channelStatus")}
                 value={stateFilter}
                 onChange={(e) => setStateFilter(e.target.value)}
               >
-                <option value="">全部状态</option>
-                <option value="enabled">已启用</option>
-                <option value="disabled">已禁用</option>
-                <option value="archived">已归档</option>
+                <option value="">{tr("channels.allStatuses")}</option>
+                <option value="enabled">{tr("channels.enabled")}</option>
+                <option value="disabled">{tr("channels.disabled")}</option>
+                <option value="archived">{tr("channels.archived")}</option>
               </NativeSelect>
             </div>
             <div className="min-w-[130px] space-y-1">
-              <Label htmlFor="ch-filter-health">健康状态</Label>
+              <Label htmlFor="ch-filter-health">{tr("channels.health")}</Label>
               <NativeSelect
                 id="ch-filter-health"
-                aria-label="通道健康状态"
+                aria-label={tr("channels.channelHealth")}
                 value={healthFilter}
                 onChange={(e) => setHealthFilter(e.target.value)}
               >
-                <option value="">全部健康状态</option>
-                <option value="unknown">未知</option>
-                <option value="healthy">正常</option>
-                <option value="degraded">降级</option>
-                <option value="error">异常</option>
-                <option value="blocked">暂停投递</option>
+                <option value="">{tr("channels.allHealthStates")}</option>
+                <option value="unknown">{tr("common.unknown")}</option>
+                <option value="healthy">{tr("common.healthy")}</option>
+                <option value="degraded">{tr("common.degraded")}</option>
+                <option value="error">{tr("common.error")}</option>
+                <option value="blocked">{tr("channels.deliveryPaused")}</option>
               </NativeSelect>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Button type="submit" size="default">
-                筛选
+                {tr("common.filter")}
               </Button>
               {hasFilters && (
                 <Button type="button" variant="outline" onClick={clearFilters}>
-                  清除筛选
+                  {tr("channels.clearFilters")}
                 </Button>
               )}
             </div>
             <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-              {filteredChannels.length} 个通道
+              {tr("agents.channels", { count: filteredChannels.length })}
             </span>
           </form>
 
@@ -579,21 +626,21 @@ export function ChannelsPage() {
           ) : filteredChannels.length === 0 ? (
             <EmptyState
               icon={<Send className="size-4" />}
-              title="暂无匹配通道"
+              title={tr("channels.noMatchingChannels")}
               description={
                 channels.length === 0
-                  ? "创建首个通知通道以开始投递消息。"
-                  : "尝试调整筛选条件以查看更多通道。"
+                  ? tr("channels.createYourFirstChannelToStart")
+                  : tr("channels.adjustFiltersToSeeMoreChannels")
               }
               action={
                 channels.length === 0 ? (
                   <Button size="sm" onClick={openCreate}>
                     <Plus />
-                    新建通道
+                    {tr("channels.newChannel")}
                   </Button>
                 ) : (
                   <Button variant="outline" size="sm" onClick={clearFilters}>
-                    清除筛选
+                    {tr("channels.clearFilters")}
                   </Button>
                 )
               }
@@ -607,37 +654,37 @@ export function ChannelsPage() {
                       data-cell="headline"
                       className="px-4 py-2.5 font-medium"
                     >
-                      通道名称与 ID
+                      {tr("channels.channelNameAndId")}
                     </th>
                     <th
                       data-cell="provider"
                       className="w-44 px-4 py-2.5 font-medium"
                     >
-                      服务提供方
+                      {tr("common.provider")}
                     </th>
                     <th
                       data-cell="state"
                       className="w-28 px-4 py-2.5 font-medium"
                     >
-                      状态
+                      {tr("agents.status")}
                     </th>
                     <th
                       data-cell="health"
                       className="w-28 px-4 py-2.5 font-medium"
                     >
-                      健康
+                      {tr("channels.health2")}
                     </th>
                     <th
                       data-cell="rate"
                       className="w-40 px-4 py-2.5 font-medium"
                     >
-                      发送速率
+                      {tr("channels.sendRate")}
                     </th>
                     <th
                       data-cell="actions"
                       className="w-60 px-4 py-2.5 text-right font-medium"
                     >
-                      操作
+                      {tr("common.action")}
                     </th>
                   </tr>
                 </thead>
@@ -699,7 +746,7 @@ export function ChannelsPage() {
                                 className="cursor-pointer text-xs font-medium text-primary underline-offset-4 hover:underline"
                                 onClick={() => setDevice(item)}
                               >
-                                管理设备
+                                {tr("channels.manageDevice")}
                               </button>
                             )}
                           {(archived || item.provider_type !== "notifyrelay") &&
@@ -717,10 +764,10 @@ export function ChannelsPage() {
                             state={lifecycle}
                             label={
                               archived
-                                ? "已归档"
+                                ? tr("channels.archived")
                                 : item.enabled
-                                  ? "已启用"
-                                  : "已禁用"
+                                  ? tr("channels.enabled")
+                                  : tr("channels.disabled")
                             }
                           />
                         </td>
@@ -730,7 +777,9 @@ export function ChannelsPage() {
                         >
                           <button
                             type="button"
-                            aria-label={`查看 ${item.name} 的健康详情`}
+                            aria-label={tr("channels.viewHealthFor", {
+                              value1: item.name,
+                            })}
                             className="inline-flex min-h-8 cursor-pointer items-center gap-2 text-xs text-foreground underline decoration-dotted underline-offset-4 hover:text-primary"
                             onClick={() => showHealth(item.id)}
                           >
@@ -747,8 +796,11 @@ export function ChannelsPage() {
                           </p>
                           <p className="mt-0.5 text-caption text-muted-foreground">
                             {intervalHint
-                              ? `${intervalHint} · 突发 ${item.burst}`
-                              : `突发 ${item.burst}`}
+                              ? tr("channels.burst", {
+                                  value1: intervalHint,
+                                  value2: item.burst,
+                                })
+                              : tr("channels.burst2", { value1: item.burst })}
                           </p>
                         </td>
                         <td data-cell="actions" className="px-4 py-3.5">
@@ -760,7 +812,7 @@ export function ChannelsPage() {
                               onClick={() => openEdit(item)}
                             >
                               <Pencil className="size-3.5" />
-                              编辑
+                              {tr("agents.edit")}
                             </Button>
                             <Button
                               variant="outline"
@@ -769,14 +821,19 @@ export function ChannelsPage() {
                               onClick={() => void runAction(item, "test")}
                             >
                               <FlaskConical className="size-3.5" />
-                              测试
+                              {tr("channels.test")}
                             </Button>
                             <div className="flex w-9 shrink-0 justify-center">
                               {!archived && (
                                 <Switch
                                   checked={item.enabled}
                                   disabled={busy}
-                                  aria-label={`${item.enabled ? "禁用" : "启用"}通道 ${item.name}`}
+                                  aria-label={tr("channels.channel", {
+                                    value1: item.enabled
+                                      ? tr("channels.disable")
+                                      : tr("channels.enable"),
+                                    value2: item.name,
+                                  })}
                                   onCheckedChange={() =>
                                     void runAction(
                                       item,
@@ -791,7 +848,7 @@ export function ChannelsPage() {
                                 <Button
                                   variant="ghost"
                                   size="icon-sm"
-                                  aria-label="更多操作"
+                                  aria-label={tr("channels.moreActions")}
                                 >
                                   <MoreHorizontal />
                                 </Button>
@@ -802,7 +859,7 @@ export function ChannelsPage() {
                                   onClick={() => void runAction(item, "clone")}
                                 >
                                   <Copy />
-                                  克隆通道
+                                  {tr("channels.cloneChannel")}
                                 </DropdownMenuItem>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem
@@ -813,7 +870,7 @@ export function ChannelsPage() {
                                   }
                                 >
                                   <Archive />
-                                  归档通道
+                                  {tr("channels.archiveChannel")}
                                 </DropdownMenuItem>
                               </DropdownMenuContent>
                             </DropdownMenu>
@@ -831,29 +888,35 @@ export function ChannelsPage() {
         <form onSubmit={saveChannel} noValidate className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle>基础信息</CardTitle>
-              <CardDescription>命名通道并选择目标通知服务商</CardDescription>
+              <CardTitle>{tr("channels.basics")}</CardTitle>
+              <CardDescription>
+                {tr("channels.nameTheChannelAndChooseA")}
+              </CardDescription>
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="channel-name">通道名称 *</Label>
+                <Label htmlFor="channel-name">
+                  {tr("channels.channelName")}
+                </Label>
                 <Input
                   id="channel-name"
                   maxLength={128}
                   value={name}
-                  placeholder="例如：生产告警飞书群"
+                  placeholder={tr("channels.eGProductionAlerts")}
                   onChange={(e) => setName(e.target.value)}
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="channel-provider">服务提供方 *</Label>
+                <Label htmlFor="channel-provider">
+                  {tr("channels.provider")}
+                </Label>
                 <NativeSelect
                   id="channel-provider"
                   value={selectedType}
                   disabled={loading || Boolean(editing)}
                   onChange={(e) => handleProviderChange(e.target.value)}
                 >
-                  <option value="">选择服务提供方</option>
+                  <option value="">{tr("channels.chooseAProvider")}</option>
                   <ProviderOptions providers={providers} />
                 </NativeSelect>
                 {selectedProvider && (
@@ -871,12 +934,14 @@ export function ChannelsPage() {
                 change={setGroups}
               />
               <div className="space-y-1.5 md:col-span-2">
-                <Label htmlFor="channel-short-id">通道短 ID（可选）</Label>
+                <Label htmlFor="channel-short-id">
+                  {tr("channels.channelShortIdOptional")}
+                </Label>
                 <Input
                   id="channel-short-id"
                   className="font-mono"
                   value={shortID}
-                  placeholder="例如 ops-wecom"
+                  placeholder={tr("channels.eGOpsWecom")}
                   autoCapitalize="none"
                   spellCheck={false}
                   aria-invalid={invalidShortID}
@@ -891,8 +956,8 @@ export function ChannelsPage() {
                     invalidShortID && "text-rose-600 dark:text-rose-400",
                   )}
                 >
-                  用于 <code>channel_ids</code> 直发。留空使用系统生成的
-                  ID。支持 1–64 位英文字母、数字、横线和下划线，区分大小写。
+                  {tr("channels.useFor")} <code>channel_ids</code>{" "}
+                  {tr("channels.directDeliveryLeaveBlankForA")}
                 </p>
                 {editing && <ChannelID channel={editing} system />}
                 {editing?.short_id && shortID !== editing.short_id && (
@@ -900,8 +965,9 @@ export function ChannelsPage() {
                     role="alert"
                     className="break-all text-xs text-amber-700 dark:text-amber-400"
                   >
-                    保存后旧短 ID <code>{editing.short_id}</code>{" "}
-                    将失效，只有此通道可恢复使用。请同步更新调用脚本。
+                    {tr("channels.afterSavingTheOldId")}{" "}
+                    <code>{editing.short_id}</code>{" "}
+                    {tr("channels.willStopWorkingOnlyThisChannel")}
                   </p>
                 )}
               </div>
@@ -915,7 +981,11 @@ export function ChannelsPage() {
                 ref={formRef}
                 schema={selectedProvider.form}
                 value={config}
-                onChange={setConfig}
+                errors={validation?.fieldErrors}
+                onChange={(next) => {
+                  setValidation(undefined);
+                  setConfig(next);
+                }}
                 setSecrets={setSecrets}
                 clearSecretKeys={clearSecretKeys}
                 onToggleSecretClear={toggleClearSecret}
@@ -923,14 +993,16 @@ export function ChannelsPage() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>投递策略</CardTitle>
+                  <CardTitle>{tr("channels.deliveryPolicy")}</CardTitle>
                   <CardDescription>
-                    控制此通道的发送速率、并发度、请求超时和最大尝试次数。
+                    {tr("channels.setRateConcurrencyTimeoutAndMaximum")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="ch-rps">发送速率（次/秒）</Label>
+                    <Label htmlFor="ch-rps">
+                      {tr("channels.sendRatePerSecond")}
+                    </Label>
                     <Input
                       id="ch-rps"
                       type="number"
@@ -943,12 +1015,16 @@ export function ChannelsPage() {
                     />
                     <p className="text-caption text-muted-foreground tabular-nums">
                       {ratePerSecond > 0
-                        ? `支持小数（如 0.25 表示每 4 秒 1 次）· 当前：${describeRatePerSecond(ratePerSecond)}`
-                        : "支持小数，例如 0.25 表示每 4 秒 1 次"}
+                        ? tr("channels.decimalsAllowedMeansOnceEverySeconds", {
+                            value1: describeRatePerSecond(ratePerSecond),
+                          })
+                        : tr("channels.decimalsAllowedForExampleMeansOnce")}
                     </p>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="ch-burst">突发额度</Label>
+                    <Label htmlFor="ch-burst">
+                      {tr("channels.burstLimit")}
+                    </Label>
                     <Input
                       id="ch-burst"
                       type="number"
@@ -960,7 +1036,9 @@ export function ChannelsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="ch-concurrency">最大并发</Label>
+                    <Label htmlFor="ch-concurrency">
+                      {tr("channels.maxConcurrency")}
+                    </Label>
                     <Input
                       id="ch-concurrency"
                       type="number"
@@ -975,7 +1053,9 @@ export function ChannelsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="ch-timeout">请求超时（毫秒）</Label>
+                    <Label htmlFor="ch-timeout">
+                      {tr("channels.timeoutMs")}
+                    </Label>
                     <Input
                       id="ch-timeout"
                       type="number"
@@ -989,7 +1069,9 @@ export function ChannelsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="ch-attempts">最大尝试次数</Label>
+                    <Label htmlFor="ch-attempts">
+                      {tr("channels.maxAttempts")}
+                    </Label>
                     <Input
                       id="ch-attempts"
                       type="number"
@@ -1015,14 +1097,14 @@ export function ChannelsPage() {
                 if (await canDiscard()) setMode("list");
               }}
             >
-              取消
+              {tr("common.cancel")}
             </Button>
             <Button
               type="submit"
               disabled={busy || !selectedProvider || invalidShortID}
             >
               {busy ? <Loader2 className="animate-spin" /> : <Save />}
-              {busy ? "保存中..." : "保存通道"}
+              {busy ? tr("channels.saving") : tr("channels.saveChannel")}
             </Button>
           </div>
         </form>
@@ -1057,11 +1139,13 @@ export function ChannelsPage() {
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <p className="text-caption font-medium text-muted-foreground">
-              投递控制
+              {tr("channels.deliveryControls")}
             </p>
-            <DialogTitle>停用 {pendingDisable?.name}</DialogTitle>
+            <DialogTitle>
+              {tr("channels.disable2")} {pendingDisable?.name}
+            </DialogTitle>
             <DialogDescription>
-              确认停用后对当前队列中待发送任务的处理策略。
+              {tr("channels.chooseWhatHappensToQueuedJobs")}
             </DialogDescription>
           </DialogHeader>
 
@@ -1073,19 +1157,25 @@ export function ChannelsPage() {
               className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border bg-muted/30"
             >
               <div className="px-3 py-2.5 text-center">
-                <dt className="text-caption text-muted-foreground">等待发送</dt>
+                <dt className="text-caption text-muted-foreground">
+                  {tr("channels.queued")}
+                </dt>
                 <dd className="mt-1 text-lg font-semibold tabular-nums">
                   {disableLoading ? "…" : disableSummary.pending_retry_count}
                 </dd>
               </div>
               <div className="px-3 py-2.5 text-center">
-                <dt className="text-caption text-muted-foreground">正在发送</dt>
+                <dt className="text-caption text-muted-foreground">
+                  {tr("channels.sending")}
+                </dt>
                 <dd className="mt-1 text-lg font-semibold tabular-nums">
                   {disableLoading ? "…" : disableSummary.processing_count}
                 </dd>
               </div>
               <div className="px-3 py-2.5 text-center">
-                <dt className="text-caption text-muted-foreground">测试任务</dt>
+                <dt className="text-caption text-muted-foreground">
+                  {tr("channels.tests")}
+                </dt>
                 <dd className="mt-1 text-lg font-semibold tabular-nums">
                   {disableLoading ? "…" : disableSummary.test_pending_count}
                 </dd>
@@ -1094,19 +1184,19 @@ export function ChannelsPage() {
 
             <fieldset className="space-y-2">
               <legend className="text-xs font-medium text-foreground">
-                如何处理等待发送的普通任务
+                {tr("channels.howToHandleQueuedRegularDeliveries")}
               </legend>
               {(
                 [
                   {
                     value: "cancel",
-                    title: "取消待发送任务",
-                    desc: "推荐。避免恢复通道后补发已经过期的通知。",
+                    title: tr("channels.cancelQueuedJobs"),
+                    desc: tr("channels.recommendedPreventsOldAlertsFromBeing"),
                   },
                   {
                     value: "retain",
-                    title: "保留待发送任务",
-                    desc: "重新启用后，这些历史通知会继续发送。",
+                    title: tr("channels.keepQueuedJobs"),
+                    desc: tr("channels.theseNotificationsWillBeSentWhen"),
                   },
                 ] as const
               ).map((option) => (
@@ -1141,7 +1231,7 @@ export function ChannelsPage() {
 
             {disableSummary.processing_count > 0 && (
               <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                正在发送的任务不会被强制中断，将按当前结果完成。
+                {tr("channels.activeDeliveriesWillRunToCompletion")}
               </p>
             )}
 
@@ -1151,14 +1241,16 @@ export function ChannelsPage() {
                 variant="outline"
                 onClick={closeDisableDialog}
               >
-                取消
+                {tr("common.cancel")}
               </Button>
               <Button
                 type="submit"
                 variant="destructive"
                 disabled={busy || disableLoading}
               >
-                {busy ? "处理中..." : "确认停用"}
+                {busy
+                  ? tr("channels.processing")
+                  : tr("channels.confirmDisable")}
               </Button>
             </DialogFooter>
           </form>

@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -45,25 +46,72 @@ import { ErrorAlert, PageHeader } from "@/components/shared/page-header";
 import { SecretInput } from "@/components/shared/secret-input";
 
 const SECTIONS = [
-  { id: "retention-settings", label: "保留策略" },
-  { id: "login-security-settings", label: "登录安全" },
-  { id: "capacity-settings", label: "队列与存储" },
-  { id: "retry-settings", label: "重试与熔断" },
-  { id: "transport-settings", label: "通信安全" },
-  { id: "push-settings", label: "原生推送" },
-  { id: "runtime-settings", label: "运行环境" },
-  { id: "maintenance-settings", label: "维护与备份" },
+  {
+    id: "retention-settings",
+    get label() {
+      return tr("settings.retention");
+    },
+  },
+  {
+    id: "login-security-settings",
+    get label() {
+      return tr("settings.loginSecurity");
+    },
+  },
+  {
+    id: "capacity-settings",
+    get label() {
+      return tr("settings.queueAndStorage");
+    },
+  },
+  {
+    id: "retry-settings",
+    get label() {
+      return tr("settings.retriesAndCircuitBreakers");
+    },
+  },
+  {
+    id: "transport-settings",
+    get label() {
+      return tr("settings.transportSecurity");
+    },
+  },
+  {
+    id: "push-settings",
+    get label() {
+      return tr("agents.nativePush");
+    },
+  },
+  {
+    id: "runtime-settings",
+    get label() {
+      return tr("settings.runtime");
+    },
+  },
+  {
+    id: "maintenance-settings",
+    get label() {
+      return tr("settings.maintenanceAndBackups");
+    },
+  },
 ] as const;
 
 const OP_LABELS = {
-  checkpoint: "执行检查点",
-  "integrity-check": "运行完整性检查",
-  backup: "创建备份",
+  get checkpoint() {
+    return tr("settings.runCheckpoint");
+  },
+  get "integrity-check"() {
+    return tr("settings.runIntegrityCheck");
+  },
+  get backup() {
+    return tr("settings.createBackup");
+  },
 } as const;
 
 type MaintenanceOp = keyof typeof OP_LABELS;
 
 export function SettingsPage() {
+  useLocale();
   const confirm = useConfirm();
   const location = useLocation();
   const navigate = useNavigate();
@@ -102,7 +150,11 @@ export function SettingsPage() {
         initialRetryRef.current = JSON.stringify(settings.retry_policy);
       } catch (reason) {
         if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "无法加载设置");
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : tr("settings.cannotLoadSettings"),
+        );
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -187,10 +239,9 @@ export function SettingsPage() {
       JSON.stringify(model.retry_policy) !== initialRetryRef.current;
     if (retryChanged) {
       const ok = await confirm({
-        title: "保存重试策略",
-        description:
-          "重试策略仅对保存后创建的投递生效，现有任务继续使用原策略。",
-        confirmText: "保存设置",
+        title: tr("settings.saveRetryPolicy"),
+        description: tr("settings.thisPolicyAppliesToNewDeliveries"),
+        confirmText: tr("settings.saveSettings"),
       });
       if (!ok) return;
     }
@@ -202,10 +253,9 @@ export function SettingsPage() {
     if (
       disable &&
       !(await confirm({
-        title: "关闭 WSS 内层 TLS",
-        description:
-          "终止该段 TLS 的代理可以读取和修改消息、回执。关闭主节点与 Agent 之间的内层 TLS 还会暴露通道凭据。请确认代理可信。",
-        confirmText: "确认关闭",
+        title: tr("settings.disableInnerWssTls"),
+        description: tr("settings.aProxyTerminatingTlsCanRead"),
+        confirmText: tr("agents.confirmDisable"),
         destructive: true,
       }))
     )
@@ -220,9 +270,12 @@ export function SettingsPage() {
       markSaved(updated);
       setModel(updated);
       initialRetryRef.current = JSON.stringify(updated.retry_policy);
-      toast.success("系统设置已保存");
+      toast.success(tr("settings.systemSettingsSaved"));
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "设置校验失败";
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : tr("settings.settingsValidationFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -234,7 +287,7 @@ export function SettingsPage() {
     e.preventDefault();
     if (!pendingOp) return;
     if (!opPassword) {
-      setOpError("请输入管理员密码");
+      setOpError(tr("settings.enterAdministratorPassword"));
       return;
     }
     setOpBusy(true);
@@ -244,19 +297,27 @@ export function SettingsPage() {
       setOpPassword("");
       if (pendingOp === "backup") {
         const item = await managementAPI.createBackup(grant.token);
-        toast.success(`备份已创建：${item.name}`);
+        toast.success(tr("settings.backupCreated", { value1: item.name }));
         setBackups((await managementAPI.backups()).items);
       } else {
         const result = await managementAPI.maintenance(pendingOp, grant.token);
         toast.success(
           pendingOp === "checkpoint"
-            ? `检查点完成，写入 ${String(result.checkpointed_frames ?? 0)} 帧`
-            : `完整性检查：${String(result.result ?? "ok")}`,
+            ? tr("settings.checkpointCompleteWroteFrames", {
+                value1: String(result.checkpointed_frames ?? 0),
+              })
+            : tr("settings.integrityCheck", {
+                value1: String(result.result ?? "ok"),
+              }),
         );
       }
       setPendingOp(null);
     } catch (reason) {
-      setOpError(reason instanceof Error ? reason.message : "维护操作失败");
+      setOpError(
+        reason instanceof Error
+          ? reason.message
+          : tr("settings.maintenanceFailed"),
+      );
     } finally {
       setOpBusy(false);
     }
@@ -265,8 +326,8 @@ export function SettingsPage() {
   return (
     <section className="nr-settings space-y-4 pb-20 @max-[18rem]/shell:pb-28 lg:flex lg:flex-col lg:gap-4 lg:space-y-0 lg:pb-14">
       <PageHeader
-        title="系统设置"
-        description="配置数据保留周期、登录安全、存储配额、全局重试与熔断策略。"
+        title={tr("common.settings")}
+        description={tr("settings.manageRetentionLoginSecurityStorageLimits")}
       />
 
       <ErrorAlert message={error} />
@@ -281,7 +342,7 @@ export function SettingsPage() {
         <div className="grid grid-cols-1 gap-6 lg:min-h-0 lg:flex-1 lg:grid-cols-[210px_minmax(0,1fr)] lg:grid-rows-1">
           <div className="sticky top-13 z-20 bg-background py-2 lg:hidden">
             <select
-              aria-label="跳转设置分区"
+              aria-label={tr("settings.goToSettingsSection")}
               className="h-10 w-full rounded-md border bg-card px-3 text-sm"
               value={activeSection}
               onChange={(e) =>
@@ -297,11 +358,11 @@ export function SettingsPage() {
           </div>
           <aside className="hidden lg:block lg:overflow-y-auto">
             <nav
-              aria-label="设置分区"
+              aria-label={tr("settings.settingsSections")}
               className="space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
             >
               <p className="px-2.5 py-1 text-caption font-semibold text-muted-foreground">
-                设置分区
+                {tr("settings.settingsSections")}
               </p>
               {SECTIONS.map((s) => (
                 <Link
@@ -343,14 +404,16 @@ export function SettingsPage() {
                 className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
-                  <CardTitle>保留策略</CardTitle>
+                  <CardTitle>{tr("settings.retention")}</CardTitle>
                   <CardDescription>
-                    控制各类历史数据与运行时指标采样的清理周期。
+                    {tr("settings.setCleanupIntervalsForHistoricalData")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2 @3xl/settings:grid-cols-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-completed">成功/取消天数</Label>
+                    <Label htmlFor="set-completed">
+                      {tr("settings.successCancelDays")}
+                    </Label>
                     <Input
                       id="set-completed"
                       type="number"
@@ -364,7 +427,9 @@ export function SettingsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-dead">死信天数</Label>
+                    <Label htmlFor="set-dead">
+                      {tr("settings.deadLetterDays")}
+                    </Label>
                     <Input
                       id="set-dead"
                       type="number"
@@ -378,7 +443,9 @@ export function SettingsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-audit">审计天数</Label>
+                    <Label htmlFor="set-audit">
+                      {tr("settings.auditDays")}
+                    </Label>
                     <Input
                       id="set-audit"
                       type="number"
@@ -393,7 +460,7 @@ export function SettingsPage() {
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="set-update-interval">
-                      自动检查更新间隔（分钟）
+                      {tr("settings.updateChecksMinutes")}
                     </Label>
                     <Input
                       id="set-update-interval"
@@ -409,11 +476,13 @@ export function SettingsPage() {
                       }
                     />
                     <p className="text-caption text-muted-foreground">
-                      默认每 2 小时检查 GitHub 正式版。设为 0 关闭自动检查。
+                      {tr("settings.checksGithubReleasesEveryHoursBy")}
                     </p>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-sample-sec">运行指标采样秒数</Label>
+                    <Label htmlFor="set-sample-sec">
+                      {tr("settings.metricsIntervalS")}
+                    </Label>
                     <Input
                       id="set-sample-sec"
                       type="number"
@@ -431,7 +500,9 @@ export function SettingsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-sample-hours">运行指标保留小时</Label>
+                    <Label htmlFor="set-sample-hours">
+                      {tr("settings.metricsRetentionHours")}
+                    </Label>
                     <Input
                       id="set-sample-hours"
                       type="number"
@@ -457,9 +528,11 @@ export function SettingsPage() {
                 className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
-                  <CardTitle>登录安全</CardTitle>
+                  <CardTitle>{tr("settings.loginSecurity")}</CardTitle>
                   <CardDescription>
-                    为管理员登录入口启用 Cloudflare Turnstile 人机校验。
+                    {tr(
+                      "settings.enableCloudflareTurnstileVerificationForAdmin",
+                    )}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -470,7 +543,7 @@ export function SettingsPage() {
                         updateModel({ turnstile_enabled: c === true })
                       }
                     />
-                    登录时启用 Cloudflare Turnstile
+                    {tr("settings.enableCloudflareTurnstileOnSignIn")}
                   </label>
                   <div className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2">
                     <div className="space-y-1.5">
@@ -505,10 +578,10 @@ export function SettingsPage() {
                         className="text-caption text-muted-foreground"
                       >
                         {model.turnstile_clear_secret
-                          ? "保存时将清除当前密钥。"
+                          ? tr("settings.savingWillRemoveTheCurrentSecret")
                           : model.turnstile_secret_configured
-                            ? "已配置 Secret Key，留空可保留当前密钥。"
-                            : "未配置 Secret Key"}
+                            ? tr("settings.secretKeyConfiguredLeaveBlankTo")
+                            : tr("settings.noSecretKeyConfigured")}
                       </p>
                     </div>
                   </div>
@@ -520,13 +593,13 @@ export function SettingsPage() {
                           updateModel({ turnstile_clear_secret: c === true })
                         }
                       />
-                      保存时清除已保存的 Secret Key
+                      {tr("settings.clearTheStoredSecretKeyOn")}
                     </label>
                   )}
                   <div className="space-y-2 border-t border-border pt-4">
                     <div className="max-w-xs space-y-1.5">
                       <Label htmlFor="set-token-reveal-ttl">
-                        令牌查看解锁时长（秒）
+                        {tr("settings.tokenVaultUnlockTimeS")}
                       </Label>
                       <Input
                         id="set-token-reveal-ttl"
@@ -543,8 +616,7 @@ export function SettingsPage() {
                         }
                       />
                       <p className="text-caption text-muted-foreground tabular-nums">
-                        在访问令牌页验证管理员密码后可连续查看多条密钥的有效时长（默认
-                        120 秒，范围 30–900 秒，立即生效）。
+                        {tr("settings.howLongYouCanRevealTokens")}
                       </p>
                     </div>
                   </div>
@@ -557,14 +629,16 @@ export function SettingsPage() {
                 className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
-                  <CardTitle>队列与存储</CardTitle>
+                  <CardTitle>{tr("settings.queueAndStorage")}</CardTitle>
                   <CardDescription>
-                    保护单机 SQLite 数据库和磁盘空间，超出阈值时自动触发保护。
+                    {tr("settings.protectSqliteAndDiskSpaceAutomatically")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2 @3xl/settings:grid-cols-3">
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-max-pending">最大待处理投递</Label>
+                    <Label htmlFor="set-max-pending">
+                      {tr("settings.maxPendingDeliveries")}
+                    </Label>
                     <Input
                       id="set-max-pending"
                       type="number"
@@ -580,7 +654,9 @@ export function SettingsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-max-digests">最大开放摘要桶</Label>
+                    <Label htmlFor="set-max-digests">
+                      {tr("settings.maxOpenDigestBuckets")}
+                    </Label>
                     <Input
                       id="set-max-digests"
                       type="number"
@@ -596,7 +672,9 @@ export function SettingsPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-max-db">最大数据库字节</Label>
+                    <Label htmlFor="set-max-db">
+                      {tr("settings.maxDatabaseBytes")}
+                    </Label>
                     <Input
                       id="set-max-db"
                       type="number"
@@ -614,7 +692,9 @@ export function SettingsPage() {
                     </p>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-min-disk">最小磁盘可用字节</Label>
+                    <Label htmlFor="set-min-disk">
+                      {tr("settings.minFreeDiskBytes")}
+                    </Label>
                     <Input
                       id="set-min-disk"
                       type="number"
@@ -633,7 +713,7 @@ export function SettingsPage() {
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="set-min-disk-pct">
-                      最小磁盘可用百分比 (%)
+                      {tr("settings.minFreeDisk")}
                     </Label>
                     <Input
                       id="set-min-disk-pct"
@@ -655,9 +735,11 @@ export function SettingsPage() {
               {/* Retry & Circuit Breaker */}
               <Card id="retry-settings" className="scroll-mt-30 lg:scroll-mt-0">
                 <CardHeader>
-                  <CardTitle>重试与熔断</CardTitle>
+                  <CardTitle>
+                    {tr("settings.retriesAndCircuitBreakers")}
+                  </CardTitle>
                   <CardDescription>
-                    策略按投递创建时快照保存；修改后仅影响新创建的投递任务。
+                    {tr("settings.eachDeliveryKeepsItsOriginalPolicy")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-6">
@@ -666,10 +748,10 @@ export function SettingsPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h4 className="text-label font-semibold text-foreground">
-                          逐次退避（秒）
+                          {tr("settings.backoffSequenceS")}
                         </h4>
                         <p className="text-caption text-muted-foreground">
-                          超过序列长度后重复最后一项。
+                          {tr("settings.theFinalDelayRepeatsAfterThe")}
                         </p>
                       </div>
                       <Button
@@ -690,7 +772,7 @@ export function SettingsPage() {
                         }
                       >
                         <Plus className="size-3.5" />
-                        添加一次
+                        {tr("settings.addStep")}
                       </Button>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -727,7 +809,7 @@ export function SettingsPage() {
                             disabled={
                               model.retry_policy.backoff_seconds.length <= 1
                             }
-                            aria-label="移除此退避"
+                            aria-label={tr("settings.removeDelay")}
                             onClick={() =>
                               updateRetry((r) => ({
                                 ...r,
@@ -746,7 +828,7 @@ export function SettingsPage() {
 
                     <div className="grid grid-cols-1 gap-3 pt-1 @lg/settings:grid-cols-2 @3xl/settings:grid-cols-4">
                       <div className="space-y-1">
-                        <Label>随机抖动上限 (%)</Label>
+                        <Label>{tr("settings.maxJitter")}</Label>
                         <Input
                           type="number"
                           min={0}
@@ -772,7 +854,7 @@ export function SettingsPage() {
                             }))
                           }
                         />
-                        重试网络错误
+                        {tr("settings.retryNetworkErrors")}
                       </label>
                       <label className="flex cursor-pointer items-center gap-2 text-label @lg/settings:min-h-9 @lg/settings:self-end">
                         <Checkbox
@@ -784,7 +866,7 @@ export function SettingsPage() {
                             }))
                           }
                         />
-                        重试超时
+                        {tr("settings.retryTimeouts")}
                       </label>
                       <label className="flex cursor-pointer items-center gap-2 text-label @lg/settings:min-h-9 @lg/settings:self-end">
                         <Checkbox
@@ -798,7 +880,7 @@ export function SettingsPage() {
                             }))
                           }
                         />
-                        重试响应读取错误
+                        {tr("settings.retryResponseReadErrors")}
                       </label>
                     </div>
                   </div>
@@ -808,10 +890,10 @@ export function SettingsPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h4 className="text-label font-semibold text-foreground">
-                          可重试 HTTP 状态码范围
+                          {tr("settings.retryableHttpStatusRanges")}
                         </h4>
                         <p className="text-caption text-muted-foreground">
-                          400、401、403、404、422 始终视为永久失败。
+                          {tr("settings.andAlwaysCountAsPermanentFailures")}
                         </p>
                       </div>
                       <Button
@@ -833,7 +915,7 @@ export function SettingsPage() {
                         }
                       >
                         <Plus className="size-3.5" />
-                        添加范围
+                        {tr("settings.addRange")}
                       </Button>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -892,7 +974,7 @@ export function SettingsPage() {
                             />
                             <button
                               type="button"
-                              aria-label="移除此范围"
+                              aria-label={tr("settings.removeRange")}
                               onClick={() =>
                                 updateRetry((r) => ({
                                   ...r,
@@ -921,10 +1003,10 @@ export function SettingsPage() {
                             }))
                           }
                         />
-                        遵循上游 Retry-After 响应头
+                        {tr("settings.honorUpstreamRetryAfterHeader")}
                       </label>
                       <div className="space-y-1">
-                        <Label>Retry-After 上限（秒）</Label>
+                        <Label>{tr("settings.maxRetryAfterS")}</Label>
                         <Input
                           type="number"
                           min={1}
@@ -949,10 +1031,10 @@ export function SettingsPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h4 className="text-label font-semibold text-foreground">
-                          通道熔断
+                          {tr("settings.channelCircuitBreaker")}
                         </h4>
                         <p className="text-caption text-muted-foreground">
-                          连续可重试失败达到阈值后，按分级时长阻塞通道。
+                          {tr("settings.blockDeliveryInStagesWhenConsecutive")}
                         </p>
                       </div>
                       <label className="inline-flex cursor-pointer items-center gap-2 text-label font-medium">
@@ -965,11 +1047,13 @@ export function SettingsPage() {
                             }))
                           }
                         />
-                        启用熔断
+                        {tr("settings.enableCircuitBreaker")}
                       </label>
                     </div>
                     <div className="w-full max-w-48 space-y-1">
-                      <Label>连续失败阈值</Label>
+                      <Label>
+                        {tr("settings.consecutiveFailureThreshold")}
+                      </Label>
                       <Input
                         type="number"
                         min={1}
@@ -1025,7 +1109,7 @@ export function SettingsPage() {
                                 model.retry_policy.circuit_block_seconds
                                   .length <= 1
                               }
-                              aria-label="移除此熔断时长"
+                              aria-label={tr("settings.removeDuration")}
                               onClick={() =>
                                 updateRetry((r) => ({
                                   ...r,
@@ -1060,7 +1144,7 @@ export function SettingsPage() {
                         }
                       >
                         <Plus className="size-3.5" />
-                        添加熔断级别
+                        {tr("settings.addStage")}
                       </Button>
                     </div>
                   </div>
@@ -1072,13 +1156,13 @@ export function SettingsPage() {
                 className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
-                  <CardTitle>通信安全</CardTitle>
+                  <CardTitle>{tr("settings.transportSecurity")}</CardTitle>
                   <CardDescription>
-                    通过 CDN 或反向代理时，内层 TLS 可保护消息和凭据。可在{" "}
+                    {tr("settings.innerTlsProtectsMessagesAndCredentials")}{" "}
                     <Link className="text-primary underline" to="/agents">
-                      节点管理
+                      {tr("common.agents")}
                     </Link>{" "}
-                    单独覆盖。
+                    {tr("settings.forEachAgent")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="divide-y">
@@ -1086,13 +1170,13 @@ export function SettingsPage() {
                     [
                       [
                         "agent_wss_inner_tls",
-                        "主节点与 Agent",
-                        "影响远程 WSS 连接。同机 Unix 套接字使用系统权限保护。",
+                        tr("agents.serverToAgent"),
+                        tr("settings.affectsRemoteWssConnectionsLocalUnix"),
                       ],
                       [
                         "push_wss_inner_tls",
-                        "Agent 与客户端",
-                        "影响客户端 WSS 连接。TCP 始终使用 TLS。",
+                        tr("agents.agentToClient"),
+                        tr("settings.affectsClientWssConnectionsTcpAlways"),
                       ],
                     ] as const
                   ).map(([key, title, detail]) => (
@@ -1101,17 +1185,19 @@ export function SettingsPage() {
                       className="flex items-center justify-between gap-4 py-4 first:pt-0 last:pb-0"
                     >
                       <div className="space-y-1">
-                        <Label htmlFor={key}>{title} · WSS 内层 TLS</Label>
+                        <Label htmlFor={key}>
+                          {title} {tr("agents.innerWssTls")}
+                        </Label>
                         <p className="text-xs text-muted-foreground">
                           {detail}
                         </p>
                         {model[key] === false && (
                           <p className="text-xs text-destructive">
-                            仅外层加密，代理可以读取和修改
+                            {tr("settings.outerEncryptionOnlyProxiesCanRead")}
                             {key === "agent_wss_inner_tls"
-                              ? "通道凭据和消息"
-                              : "消息和回执"}
-                            。
+                              ? tr("settings.channelCredentialsAndMessages")
+                              : tr("settings.messagesAndReceipts")}
+                            {tr("common.period")}
                           </p>
                         )}
                       </div>
@@ -1125,19 +1211,21 @@ export function SettingsPage() {
                     </div>
                   ))}
                   <p className="pt-3 text-xs text-muted-foreground">
-                    保存后，安全策略发生变化的连接将自动重连。
+                    {tr("settings.connectionsAffectedByPolicyChangesReconnect")}
                   </p>
                 </CardContent>
               </Card>
               <Card id="push-settings" className="scroll-mt-30 lg:scroll-mt-0">
                 <CardHeader>
-                  <CardTitle>原生推送</CardTitle>
+                  <CardTitle>{tr("agents.nativePush")}</CardTitle>
                   <CardDescription>
-                    统一控制设备认证与消息推送。节点的公网地址和线路在{" "}
+                    {tr(
+                      "settings.manageDeviceAuthenticationAndDeliveryConfigure",
+                    )}{" "}
                     <Link to="/agents" className="text-primary underline">
-                      节点管理
-                    </Link>{" "}
-                    中配置。
+                      {tr("common.agents")}
+                    </Link>
+                    {tr("settings.text")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -1148,10 +1236,10 @@ export function SettingsPage() {
                         updateModel({ push_enabled })
                       }
                     />
-                    启用原生推送
+                    {tr("settings.enableNativePush")}
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    关闭后断开设备连接并保留绑定。重新连接后自动补发有效期内的消息。
+                    {tr("settings.disablingDisconnectsDevicesButKeepsPairings")}
                   </p>
                 </CardContent>
               </Card>
@@ -1161,15 +1249,17 @@ export function SettingsPage() {
                 className="scroll-mt-30 lg:scroll-mt-0"
               >
                 <CardHeader>
-                  <CardTitle>运行环境</CardTitle>
+                  <CardTitle>{tr("settings.runtime")}</CardTitle>
                   <CardDescription>
-                    时区、内网回调白名单策略及 HTTP 出站代理配置。
+                    {tr("settings.timeZonePrivateNetworkCallbackPolicy")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2">
                     <div className="space-y-1.5">
-                      <Label htmlFor="set-tz">默认时区</Label>
+                      <Label htmlFor="set-tz">
+                        {tr("settings.defaultTimeZone")}
+                      </Label>
                       <Input
                         id="set-tz"
                         required
@@ -1191,7 +1281,7 @@ export function SettingsPage() {
                             })
                           }
                         />
-                        允许受控私网回调
+                        {tr("settings.allowControlledPrivateNetworkCallbacks")}
                       </label>
                       <label className="inline-flex cursor-pointer items-center gap-2 text-label">
                         <Checkbox
@@ -1200,12 +1290,14 @@ export function SettingsPage() {
                             updateModel({ use_outbound_proxy: c === true })
                           }
                         />
-                        启用全局 HTTP 出站代理
+                        {tr("settings.enableGlobalOutboundHttpProxy")}
                       </label>
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="set-proxy">出站代理 URL</Label>
+                    <Label htmlFor="set-proxy">
+                      {tr("settings.outboundProxyUrl")}
+                    </Label>
                     <Input
                       id="set-proxy"
                       type="url"
@@ -1219,8 +1311,8 @@ export function SettingsPage() {
                     />
                     <p className="text-caption text-muted-foreground">
                       {model.outbound_proxy_configured
-                        ? "已配置代理"
-                        : "未配置代理"}
+                        ? tr("settings.proxyConfigured")
+                        : tr("settings.noProxyConfigured")}
                     </p>
                   </div>
                 </CardContent>
@@ -1233,9 +1325,11 @@ export function SettingsPage() {
               className="scroll-mt-30 lg:scroll-mt-0"
             >
               <CardHeader>
-                <CardTitle>维护与备份</CardTitle>
+                <CardTitle>{tr("settings.maintenanceAndBackups")}</CardTitle>
                 <CardDescription>
-                  敏感存储维护操作需要重新校验管理员密码。
+                  {tr(
+                    "settings.sensitiveStorageOperationsRequirePasswordVerification",
+                  )}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -1251,7 +1345,7 @@ export function SettingsPage() {
                     }}
                   >
                     <Gauge className="size-3.5" />
-                    执行检查点
+                    {tr("settings.runCheckpoint")}
                   </Button>
                   <Button
                     type="button"
@@ -1264,7 +1358,7 @@ export function SettingsPage() {
                     }}
                   >
                     <ScanSearch className="size-3.5" />
-                    完整性检查
+                    {tr("settings.integrityCheck2")}
                   </Button>
                   <Button
                     type="button"
@@ -1276,13 +1370,13 @@ export function SettingsPage() {
                     }}
                   >
                     <DatabaseBackup className="size-3.5" />
-                    创建备份
+                    {tr("settings.createBackup")}
                   </Button>
                 </div>
 
                 {backups.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
-                    暂无备份文件
+                    {tr("settings.noBackups")}
                   </p>
                 ) : (
                   <div className="divide-y divide-border rounded-lg border border-border">
@@ -1311,7 +1405,9 @@ export function SettingsPage() {
       {model && (
         <div className="fixed inset-x-0 bottom-0 z-20 flex items-center justify-end gap-3 border-t bg-card/95 px-4 py-3 text-xs backdrop-blur-sm lg:left-[var(--sidebar-width)] lg:px-8 @max-[18rem]/shell:flex-col @max-[18rem]/shell:gap-1 @max-[18rem]/shell:py-2">
           <span className="text-muted-foreground" role="status">
-            {dirty ? "有未保存的修改" : "设置已同步"}
+            {dirty
+              ? tr("settings.unsavedChanges")
+              : tr("settings.settingsSynced")}
           </span>
           <Button
             type="submit"
@@ -1319,7 +1415,7 @@ export function SettingsPage() {
             disabled={busy || !dirty}
           >
             {busy ? <Loader2 className="animate-spin" /> : <Save />}
-            {busy ? "保存中…" : "保存设置"}
+            {busy ? tr("routes.saving") : tr("settings.saveSettings")}
           </Button>
         </div>
       )}
@@ -1333,20 +1429,22 @@ export function SettingsPage() {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <p className="text-caption font-medium text-muted-foreground">
-              安全确认
+              {tr("settings.securityConfirmation")}
             </p>
             <DialogTitle>
-              {pendingOp ? OP_LABELS[pendingOp] : "维护操作"}
+              {pendingOp ? OP_LABELS[pendingOp] : tr("settings.maintenance")}
             </DialogTitle>
             <DialogDescription>
-              此操作会访问或修改实例存储，请重新输入管理员密码验证身份。
+              {tr("settings.thisOperationAccessesOrModifiesInstance")}
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleMaintenance} className="mt-2 space-y-4">
             <ErrorAlert message={opError} />
             <div className="space-y-1.5">
-              <Label htmlFor="reauth-pwd">管理员密码</Label>
+              <Label htmlFor="reauth-pwd">
+                {tr("common.administratorPassword")}
+              </Label>
               <Input
                 id="reauth-pwd"
                 type="password"
@@ -1363,11 +1461,11 @@ export function SettingsPage() {
                 disabled={opBusy}
                 onClick={() => setPendingOp(null)}
               >
-                取消
+                {tr("common.cancel")}
               </Button>
               <Button type="submit" disabled={opBusy || !opPassword}>
                 {opBusy && <Loader2 className="animate-spin" />}
-                {opBusy ? "执行中..." : "确认执行"}
+                {opBusy ? tr("settings.running") : tr("settings.confirmAction")}
               </Button>
             </DialogFooter>
           </form>

@@ -1,3 +1,4 @@
+import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
 import { agentAPI, type AgentPerformance } from "@/api/agents";
 import { ErrorAlert } from "@/components/shared/page-header";
@@ -11,19 +12,33 @@ import {
 } from "@/components/ui/dialog";
 
 const reasons = {
-  capacity: "按剩余容量分配",
-  latency: "预计投递耗时最短",
-  cold: "同级可用节点样本不足，按剩余容量分配",
-  close: "耗时接近，按剩余容量分配",
-  only: "当前优先级仅一个节点有空位",
-  busy: "主用节点已满，等待空位",
-  offline: "没有可用节点",
+  get capacity() {
+    return tr("agents.basedOnAvailableCapacity");
+  },
+  get latency() {
+    return tr("agents.lowestEstimatedLatency");
+  },
+  get cold() {
+    return tr("agents.insufficientSamplesAtThisPriorityUsing");
+  },
+  get close() {
+    return tr("agents.similarLatencyUsingAvailableCapacity");
+  },
+  get only() {
+    return tr("agents.onlyOneAgentAtThisPriority");
+  },
+  get busy() {
+    return tr("agents.primaryAgentsAtCapacityWaitingFor");
+  },
+  get offline() {
+    return tr("agents.noAgentsAvailable");
+  },
 };
 
 function ms(value: number | null) {
   return value == null
     ? "—"
-    : value.toLocaleString("zh-CN", { maximumFractionDigits: 1 }) + " ms";
+    : value.toLocaleString(language(), { maximumFractionDigits: 1 }) + " ms";
 }
 
 export function PerformanceDialog({
@@ -33,6 +48,7 @@ export function PerformanceDialog({
   channel: { id: string; name: string };
   close: () => void;
 }) {
+  useLocale();
   const [data, setData] = React.useState<AgentPerformance>();
   const [error, setError] = React.useState("");
   const [revision, refresh] = React.useReducer((v) => v + 1, 0);
@@ -58,30 +74,31 @@ export function PerformanceDialog({
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">
-            {channel.name} · 节点性能
+            {channel.name} {tr("agents.agentPerformance")}
           </DialogTitle>
           <DialogDescription>
-            预计耗时为主从往返时间与平台成功调用耗时的加权平均值之和。每个节点至少需要
-            5 个样本，闲置 30 分钟后失效。
+            {tr("agents.estimatedLatencyCombinesTheWeightedAverages")}
           </DialogDescription>
         </DialogHeader>
         <ErrorAlert message={error} />
         {data && (
           <>
             <p className="text-sm leading-relaxed" aria-live="polite">
-              {data.strategy === "latency" ? "延迟优先" : "容量优先"} ·{" "}
-              {reasons[data.reason]}
+              {data.strategy === "latency"
+                ? tr("agents.preferLatency")
+                : tr("agents.preferCapacity")}{" "}
+              · {reasons[data.reason]}
             </p>
             <div className="min-w-0 overflow-x-auto">
               <table className="w-full text-right text-sm tabular-nums">
                 <thead className="hidden text-xs text-muted-foreground sm:table-header-group">
                   <tr>
                     {[
-                      "节点",
-                      "平台耗时",
-                      "主从 RTT",
-                      "预计耗时",
-                      "有效样本",
+                      tr("agents.agent"),
+                      tr("agents.providerLatency"),
+                      tr("agents.serverRtt"),
+                      tr("agents.estimatedTime"),
+                      tr("agents.validSamples"),
                     ].map((title) => (
                       <th
                         key={title}
@@ -102,15 +119,15 @@ export function PerformanceDialog({
                         {n.name}
                         {n.id === data.selected && (
                           <span className="ml-2 inline-block text-xs font-medium text-primary">
-                            当前首选
+                            {tr("agents.preferredNow")}
                           </span>
                         )}
                       </td>
                       {[
-                        ["平台耗时", ms(n.provider_ms)],
-                        ["主从 RTT", ms(n.rtt_ms)],
-                        ["预计耗时", ms(n.estimated_ms)],
-                        ["有效样本", n.samples],
+                        [tr("agents.providerLatency"), ms(n.provider_ms)],
+                        [tr("agents.serverRtt"), ms(n.rtt_ms)],
+                        [tr("agents.estimatedTime"), ms(n.estimated_ms)],
+                        [tr("agents.validSamples"), n.samples],
                       ].map(([label, value]) => (
                         <td key={label} className="px-2 whitespace-nowrap">
                           <span className="block text-xs text-muted-foreground sm:hidden">
@@ -135,7 +152,7 @@ export function PerformanceDialog({
             refresh();
           }}
         >
-          刷新数据
+          {tr("agents.refreshData")}
         </Button>
       </DialogContent>
     </Dialog>
