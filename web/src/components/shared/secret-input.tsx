@@ -3,8 +3,10 @@ import { Eye, EyeOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-export interface SecretInputProps
-  extends Omit<React.ComponentProps<"input">, "type" | "value" | "onChange"> {
+export interface SecretInputProps extends Omit<
+  React.ComponentProps<"input">,
+  "type" | "value" | "onChange"
+> {
   value: string;
   onChange: (value: string) => void;
 }
@@ -34,7 +36,11 @@ export function SecretInput({
         title={visible ? "隐藏密钥" : "显示密钥"}
         className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
-        {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+        {visible ? (
+          <EyeOff className="size-3.5" />
+        ) : (
+          <Eye className="size-3.5" />
+        )}
       </button>
     </div>
   );

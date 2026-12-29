@@ -26,9 +26,7 @@ function readStoredMode(): ThemeMode {
 
 function readSystemDark(): boolean {
   try {
-    return (
-      window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false
-    );
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
   } catch {
     return false;
   }
