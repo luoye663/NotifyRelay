@@ -113,8 +113,10 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages/batch \
 写入 SQLite 后立即返回 `202 Accepted`（响应头 `Location` 指向 `GET /api/v2/messages/{id}`，可用原令牌查询 `delivery_summary`；无匹配规则且令牌允许时状态为 `no_route`）。排查时可用响应头 `X-Request-ID` 关联服务端日志。
 
 ```json
-{"error":{"code":"VALIDATION_FAILED","message":"消息参数不合法"},"request_id":"01..."}
+{"error":{"code":"VALIDATION_FAILED","message":"Invalid message parameters"},"request_id":"01..."}
 ```
+
+API 的系统提示统一使用英文。程序应按 HTTP 状态码、`error.code` 和结构化字段处理错误，避免依赖提示原文。管理界面使用可选的 `reason`、`params` 和 `field_errors` 显示本地化提示。
 
 | HTTP 状态 | 处理方法 |
 |---|---|

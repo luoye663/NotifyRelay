@@ -95,11 +95,11 @@ func (h *Handler) queueActor(r *http.Request) queue.Actor {
 func deliveryError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, queue.ErrNotFound):
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "投递任务不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "DELIVERY_NOT_FOUND", "Delivery not found")
 	case errors.Is(err, queue.ErrConflict):
-		apiError(w, r, http.StatusConflict, "DELIVERY_STATE_CONFLICT", "当前投递状态不允许此操作")
+		apiError(w, r, http.StatusConflict, "DELIVERY_STATE_CONFLICT", "Operation not allowed in the current delivery state")
 	case errors.Is(err, queue.ErrInvalid):
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "投递操作参数不合法")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "DELIVERY_INPUT_INVALID", "Invalid delivery parameters")
 	default:
 		internalError(w, r)
 	}

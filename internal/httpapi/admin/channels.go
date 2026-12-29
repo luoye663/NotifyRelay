@@ -166,23 +166,23 @@ func (h *Handler) channelError(w http.ResponseWriter, r *http.Request, err error
 	var fields providers.ValidationErrors
 	switch {
 	case errors.Is(err, channels.ErrShortIDInvalid):
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "通道短 ID 仅支持 1–64 位英文字母、数字、横线和下划线")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "CHANNEL_SHORT_ID_INVALID", "Channel short ID must contain 1–64 letters, digits, hyphens or underscores")
 	case errors.Is(err, channels.ErrVersionConflict):
-		apiError(w, r, http.StatusConflict, "CHANNEL_VERSION_CONFLICT", "通道配置已变更，请刷新后重试")
+		apiError(w, r, http.StatusConflict, "CHANNEL_VERSION_CONFLICT", "Channel configuration changed. Refresh and try again")
 	case errors.Is(err, channels.ErrShortIDTaken):
-		apiError(w, r, http.StatusConflict, "CHANNEL_SHORT_ID_TAKEN", "此 ID 已被使用或保留，请更换通道短 ID")
+		apiError(w, r, http.StatusConflict, "CHANNEL_SHORT_ID_TAKEN", "ID already in use or reserved. Choose another channel short ID")
 	case errors.Is(err, channels.ErrUnpaired):
-		apiError(w, r, http.StatusConflict, "DEVICE_UNPAIRED", "请先在「管理设备」中完成扫码配对")
+		apiError(w, r, http.StatusConflict, "DEVICE_UNPAIRED", "Complete pairing in Manage device first")
 	case errors.Is(err, channels.ErrNotFound):
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "通道不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "CHANNEL_NOT_FOUND", "Channel not found")
 	case errors.Is(err, channels.ErrArchived):
-		apiError(w, r, http.StatusConflict, "CHANNEL_ARCHIVED", "归档通道不允许此操作")
+		apiError(w, r, http.StatusConflict, "CHANNEL_ARCHIVED", "This operation is unavailable for archived channels")
 	case errors.Is(err, channels.ErrProviderImmutable):
-		apiError(w, r, http.StatusConflict, "PROVIDER_TYPE_IMMUTABLE", "Provider 类型创建后不可修改")
+		apiError(w, r, http.StatusConflict, "PROVIDER_TYPE_IMMUTABLE", "Provider type cannot be changed after creation")
 	case errors.Is(err, channels.ErrInvalid):
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "通道字段不合法")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "CHANNEL_INVALID", "Invalid channel fields")
 	case errors.As(err, &fields):
-		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Provider 配置不合法", fields)
+		fieldErrors(w, r, "PROVIDER_CONFIG_INVALID", "Invalid provider configuration", fields)
 	default:
 		internalError(w, r)
 	}

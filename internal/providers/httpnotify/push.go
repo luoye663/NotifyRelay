@@ -73,7 +73,7 @@ var ServerChan = Platform{
 	Type: "serverchan", bodyField: "desp", Formats: []string{"text", "markdown"}, titleRunes: 32, bodyBytes: 32 << 10, form: true,
 	validate: func(c config) error {
 		if serverChanURL(c.text("send_key")) == "" {
-			return providers.ValidationErrors{"send_key": "请检查 SendKey 格式和大小写"}
+			return providers.ValidationErrors{"send_key": {Reason: "SEND_KEY_INVALID", Message: "Check SendKey format and capitalization"}}
 		}
 		return nil
 	},

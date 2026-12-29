@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -99,10 +98,10 @@ func New(service *auth.Service, channelService *channels.Service, providerRegist
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "接口不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "ENDPOINT_NOT_FOUND", "Endpoint not found")
 	})
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		apiError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不允许")
+		apiError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
 	})
 	r.Get("/setup/status", h.setupStatus)
 	r.Post("/setup", h.setup)
@@ -261,7 +260,7 @@ func (h *Handler) providerTypes(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) providerType(w http.ResponseWriter, r *http.Request) {
 	provider, err := h.providers.Provider(chi.URLParam(r, "type"))
 	if errors.Is(err, providers.ErrProviderNotFound) {
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "Provider 类型不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "PROVIDER_NOT_FOUND", "Provider type not found")
 		return
 	}
 	if err != nil {
@@ -282,7 +281,7 @@ func (h *Handler) setupStatus(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 	if !appmiddleware.ValidSameOrigin(r) {
 		_ = h.auth.RecordSecurityAudit(r.Context(), "auth.setup.origin_rejected", "admin_user", "", h.client(r), nil)
-		forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
+		forbidden(w, r, "ORIGIN_REJECTED", "Untrusted request origin")
 		return
 	}
 	client := h.client(r)
@@ -291,19 +290,19 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.auth.SetupRateLimited(request.Username, client) {
-		apiError(w, r, http.StatusTooManyRequests, "SETUP_LOCKED", "初始化暂时锁定，请稍后重试")
+		apiError(w, r, http.StatusTooManyRequests, "SETUP_LOCKED", "Setup temporarily locked. Try again later")
 		return
 	}
 	if h.config.BindLoopback {
 		if ip, err := netip.ParseAddr(client.IPAddress); err != nil || !ip.IsLoopback() {
 			h.auth.RecordSetupFailure(r.Context(), request.Username, "remote_address", client)
-			forbidden(w, r, "SETUP_NOT_ALLOWED", "初始化仅允许本机访问")
+			forbidden(w, r, "SETUP_NOT_ALLOWED", "Setup is restricted to local access")
 			return
 		}
 	} else {
 		if !secureStringEqual(request.SetupToken, h.config.SetupToken) || h.config.SetupToken == "" {
 			h.auth.RecordSetupFailure(r.Context(), request.Username, "invalid_setup_token", client)
-			forbidden(w, r, "SETUP_TOKEN_INVALID", "初始化令牌无效")
+			forbidden(w, r, "SETUP_TOKEN_INVALID", "Invalid setup token")
 			return
 		}
 		h.finishSetup(w, r, request.Username, request.Password, client)
@@ -315,12 +314,12 @@ func (h *Handler) finishSetup(w http.ResponseWriter, r *http.Request, username, 
 	user, credentials, err := h.auth.Setup(r.Context(), username, password, client)
 	if err != nil {
 		if errors.Is(err, auth.ErrLoginLocked) {
-			apiError(w, r, http.StatusTooManyRequests, "SETUP_LOCKED", "初始化暂时锁定，请稍后重试")
+			apiError(w, r, http.StatusTooManyRequests, "SETUP_LOCKED", "Setup temporarily locked. Try again later")
 			return
 		}
 		if errors.Is(err, auth.ErrSetupComplete) {
 			_ = h.auth.RecordSecurityAudit(r.Context(), "auth.setup.closed", "admin_user", "", client, nil)
-			apiError(w, r, http.StatusConflict, "SETUP_COMPLETE", "初始化已完成")
+			apiError(w, r, http.StatusConflict, "SETUP_COMPLETE", "Setup already completed")
 			return
 		}
 		validationOrInternal(w, r, err)
@@ -332,7 +331,7 @@ func (h *Handler) finishSetup(w http.ResponseWriter, r *http.Request, username, 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if !appmiddleware.ValidSameOrigin(r) {
 		_ = h.auth.RecordSecurityAudit(r.Context(), "auth.login.origin_rejected", "admin_user", "", h.client(r), nil)
-		forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
+		forbidden(w, r, "ORIGIN_REJECTED", "Untrusted request origin")
 		return
 	}
 	var request struct {
@@ -344,7 +343,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	client := h.client(r)
 	if h.auth.LoginRateLimited(request.Username, client) {
-		apiError(w, r, http.StatusTooManyRequests, "LOGIN_LOCKED", "登录暂时锁定，请稍后重试")
+		apiError(w, r, http.StatusTooManyRequests, "LOGIN_LOCKED", "Login temporarily locked. Try again later")
 		return
 	}
 	if h.management != nil {
@@ -361,12 +360,12 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 			valid, verifyErr := h.turnstile.Verify(r.Context(), request.TurnstileToken, settings.TurnstileSecretKey, client.IPAddress, appmiddleware.RequestHostname(r), proxyURL)
 			if verifyErr != nil {
 				_ = h.auth.RecordSecurityAudit(r.Context(), "auth.login.turnstile_failed", "admin_user", "", client, map[string]any{"reason": "verification_unavailable"})
-				apiError(w, r, http.StatusServiceUnavailable, "TURNSTILE_UNAVAILABLE", "人机验证服务暂不可用，请稍后重试")
+				apiError(w, r, http.StatusServiceUnavailable, "TURNSTILE_UNAVAILABLE", "Verification service temporarily unavailable. Try again later")
 				return
 			}
 			if !valid {
 				_ = h.auth.RecordSecurityAudit(r.Context(), "auth.login.turnstile_failed", "admin_user", "", client, map[string]any{"reason": "invalid_challenge"})
-				apiError(w, r, http.StatusUnauthorized, "TURNSTILE_INVALID", "人机验证无效，请重新验证")
+				apiError(w, r, http.StatusUnauthorized, "TURNSTILE_INVALID", "Verification failed. Verify again")
 				return
 			}
 		}
@@ -374,11 +373,11 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	user, credentials, err := h.auth.Login(r.Context(), request.Username, request.Password, client)
 	if err != nil {
 		if errors.Is(err, auth.ErrLoginLocked) {
-			apiError(w, r, http.StatusTooManyRequests, "LOGIN_LOCKED", "登录暂时锁定，请稍后重试")
+			apiError(w, r, http.StatusTooManyRequests, "LOGIN_LOCKED", "Login temporarily locked. Try again later")
 			return
 		}
 		if errors.Is(err, auth.ErrInvalidCredentials) {
-			apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误")
+			apiErrorReason(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "LOGIN_INVALID", "Invalid username or password")
 			return
 		}
 		internalError(w, r)
@@ -411,7 +410,7 @@ func (h *Handler) password(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, auth.ErrInvalidCredentials) {
 			_ = h.auth.RecordAdminAudit(r.Context(), currentSession(r), "auth.password.failed", "admin_user", currentSession(r).UserID, h.client(r), map[string]any{"reason": "invalid_credentials"})
-			apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "当前密码错误")
+			apiErrorReason(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "CURRENT_PASSWORD_INVALID", "Incorrect current password")
 			return
 		}
 		validationOrInternal(w, r, err)
@@ -436,7 +435,7 @@ func (h *Handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !deleted {
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "会话不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "SESSION_NOT_FOUND", "Session not found")
 		return
 	}
 	if id == currentSession(r).ID {
@@ -507,9 +506,9 @@ func (h *Handler) unlockTokenVault(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrInvalidCredentials):
-			apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "管理员密码错误")
+			apiErrorReason(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "ADMIN_PASSWORD_INVALID", "Incorrect administrator password")
 		case errors.Is(err, auth.ErrLoginLocked):
-			apiError(w, r, http.StatusTooManyRequests, "REAUTH_LOCKED", "密码验证暂时锁定，请稍后重试")
+			apiError(w, r, http.StatusTooManyRequests, "REAUTH_LOCKED", "Password verification temporarily locked. Try again later")
 		default:
 			internalError(w, r)
 		}
@@ -534,11 +533,11 @@ func (h *Handler) revealToken(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrVaultLocked):
-			apiError(w, r, http.StatusForbidden, "VAULT_LOCKED", "令牌查看未解锁或已过期，请重新输入管理员密码")
+			apiError(w, r, http.StatusForbidden, "VAULT_LOCKED", "Token vault is locked or expired. Enter the administrator password again")
 		case errors.Is(err, auth.ErrNotFound):
-			apiError(w, r, http.StatusNotFound, "NOT_FOUND", "API Token 不存在")
+			apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "TOKEN_NOT_FOUND", "API token not found")
 		case errors.Is(err, auth.ErrTokenSecretUnavailable):
-			apiError(w, r, http.StatusConflict, "TOKEN_SECRET_UNAVAILABLE", "该令牌不支持查看明文（历史令牌或已撤销令牌），轮换后可重新加密保存")
+			apiError(w, r, http.StatusConflict, "TOKEN_SECRET_UNAVAILABLE", "Legacy and revoked tokens cannot be revealed. Rotate the token to store a new encrypted secret")
 		default:
 			internalError(w, r)
 		}
@@ -591,7 +590,7 @@ func (h *Handler) revokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !changed {
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "API Token 不存在或已撤销")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "TOKEN_INACTIVE", "API token not found or revoked")
 		return
 	}
 	response.JSON(w, r, http.StatusOK, map[string]bool{"revoked": true})
@@ -601,11 +600,11 @@ func (h *Handler) deleteToken(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrNotFound):
-			apiError(w, r, http.StatusNotFound, "NOT_FOUND", "API Token 不存在")
+			apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "TOKEN_NOT_FOUND", "API token not found")
 		case errors.Is(err, auth.ErrTokenNotRevoked):
-			apiError(w, r, http.StatusConflict, "TOKEN_NOT_REVOKED", "仅已撤销的 API Token 可以删除")
+			apiError(w, r, http.StatusConflict, "TOKEN_NOT_REVOKED", "Only revoked API tokens can be deleted")
 		case errors.Is(err, auth.ErrTokenDeleteCooldown):
-			apiError(w, r, http.StatusConflict, "TOKEN_DELETE_COOLDOWN", "API Token 撤销满 24 小时后才能删除")
+			apiError(w, r, http.StatusConflict, "TOKEN_DELETE_COOLDOWN", "Wait 24 hours after revocation before deleting an API token")
 		default:
 			internalError(w, r)
 		}
@@ -634,12 +633,12 @@ func (h *Handler) requireMutation(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !appmiddleware.ValidSameOrigin(r) {
 			_ = h.auth.RecordAdminAudit(r.Context(), currentSession(r), "auth.origin_rejected", "admin_session", currentSession(r).ID, h.client(r), nil)
-			forbidden(w, r, "ORIGIN_REJECTED", "请求来源不可信")
+			forbidden(w, r, "ORIGIN_REJECTED", "Untrusted request origin")
 			return
 		}
 		if !auth.VerifyCSRF(currentSession(r), r.Header.Get("X-CSRF-Token")) {
 			_ = h.auth.RecordAdminAudit(r.Context(), currentSession(r), "auth.csrf_rejected", "admin_session", currentSession(r).ID, h.client(r), nil)
-			forbidden(w, r, "CSRF_REJECTED", "CSRF 校验失败")
+			forbidden(w, r, "CSRF_REJECTED", "CSRF validation failed")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -669,14 +668,14 @@ func decode(w http.ResponseWriter, r *http.Request, destination any) bool {
 	if err := decoder.Decode(destination); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "请求体过大", nil)
+			response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Request body too large", nil)
 			return false
 		}
-		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "请求 JSON 不合法", nil)
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request", nil)
 		return false
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "请求 JSON 不合法", nil)
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request", nil)
 		return false
 	}
 	return true
@@ -697,6 +696,18 @@ func tokenResponse(item auth.APIToken) map[string]any {
 func secureStringEqual(left, right string) bool {
 	return subtle.ConstantTimeCompare([]byte(left), []byte(right)) == 1
 }
+func apiErrorReason(w http.ResponseWriter, r *http.Request, status int, code, reason, message string) {
+	response.WriteError(w, r, status, response.ErrorBody{Code: code, Reason: reason, Message: message})
+}
+
+func fieldErrors(w http.ResponseWriter, r *http.Request, reason, message string, fields providers.ValidationErrors) {
+	details := make(map[string]string, len(fields))
+	for k, issue := range fields {
+		details[k] = issue.Message
+	}
+	response.WriteError(w, r, http.StatusUnprocessableEntity, response.ErrorBody{Code: "VALIDATION_FAILED", Reason: reason, Message: message, Details: details, FieldErrors: fields})
+}
+
 func apiError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	response.Error(w, r, status, code, message, nil)
 }
@@ -704,25 +715,26 @@ func forbidden(w http.ResponseWriter, r *http.Request, code, message string) {
 	apiError(w, r, http.StatusForbidden, code, message)
 }
 func unauthorized(w http.ResponseWriter, r *http.Request) {
-	apiError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "需要管理员登录")
+	apiError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Administrator login required")
 }
 func internalError(w http.ResponseWriter, r *http.Request) {
-	apiError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误")
+	apiError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error")
 }
 func validationOrInternal(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, auth.ErrAllowedChannels) {
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "开启直接投递时，allowed_channel_ids 需填写 1–500 个未归档通道的系统 ID，且不能重复")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "CHANNEL_ALLOWLIST_INVALID", "Direct delivery requires 1–500 unique system IDs of unarchived channels in allowed_channel_ids")
 		return
 	}
-	if strings.Contains(err.Error(), "must be") || strings.Contains(err.Error(), "required") || strings.Contains(err.Error(), "scope") || strings.Contains(err.Error(), "duplicate") {
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+	var issue auth.InputError
+	if errors.As(err, &issue) {
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", issue.Reason, issue.Message)
 		return
 	}
 	internalError(w, r)
 }
 func notFoundValidationOrInternal(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, auth.ErrNotFound) {
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "资源不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "RESOURCE_NOT_FOUND", "Resource not found")
 		return
 	}
 	validationOrInternal(w, r, err)

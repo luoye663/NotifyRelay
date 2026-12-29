@@ -94,14 +94,14 @@ func (p Provider) ValidateConfig(_ context.Context, value any) error {
 	cfg := config(c)
 	for _, key := range p.secretKeys {
 		if v := cfg.text(key); v != "" && (strings.TrimSpace(v) != v || strings.ContainsAny(v, "\r\n\x00")) {
-			return providers.ValidationErrors{key: "请检查凭据中的空白或换行"}
+			return providers.ValidationErrors{key: {Reason: "CREDENTIAL_SPACE", Message: "Check credentials for whitespace or line breaks"}}
 		}
 	}
 	for _, key := range []string{"server_url", "webhook_url", "avatar_url", "icon"} {
 		if raw := cfg.text(key); raw != "" {
 			target, err := url.Parse(raw)
 			if err != nil || outbound.ValidateURLSyntax(target) != nil || key == "server_url" && (target.RawQuery != "" || target.ForceQuery) {
-				return providers.ValidationErrors{key: "请填写有效的服务地址"}
+				return providers.ValidationErrors{key: {Reason: "SERVER_URL_INVALID", Message: "Enter a valid server URL"}}
 			}
 		}
 	}
@@ -109,7 +109,7 @@ func (p Provider) ValidateConfig(_ context.Context, value any) error {
 		// 配置解码用 json.Number，预览及 API 表单也可能直接传入数字。
 		n, err := json.Number(fmt.Sprint(v)).Float64()
 		if err != nil || n != math.Trunc(n) {
-			return providers.ValidationErrors{"priority": "优先级必须为整数"}
+			return providers.ValidationErrors{"priority": {Reason: "PRIORITY_INTEGER", Message: "Priority must be an integer"}}
 		}
 	}
 	if p.platform.validate != nil {
@@ -120,7 +120,7 @@ func (p Provider) ValidateConfig(_ context.Context, value any) error {
 
 func (p Provider) ValidateTemplate(draft templates.Draft) error {
 	if !slices.Contains(p.platform.Formats, draft.Format) {
-		return errors.New("该通道不支持当前消息格式")
+		return errors.New("This channel does not support this message format")
 	}
 	return nil
 }
@@ -128,7 +128,7 @@ func (p Provider) ValidateTemplate(draft templates.Draft) error {
 func (p Provider) Render(_ context.Context, input providers.RenderInput, compiled providers.CompiledTemplate) (providers.RenderedPayload, error) {
 	out, ok := compiled.Value.(providers.TemplateOutput)
 	if !ok || !slices.Contains(p.platform.Formats, out.Format) || strings.TrimSpace(out.Body) == "" {
-		return providers.RenderedPayload{}, errors.New("消息格式不受支持或正文为空")
+		return providers.RenderedPayload{}, errors.New("Unsupported message format or empty body")
 	}
 	m := message{title: out.Title, body: out.Body, format: out.Format}
 	source, _ := input.Message.(templates.TemplateMessage)
@@ -142,7 +142,7 @@ func (p Provider) Render(_ context.Context, input providers.RenderInput, compile
 	return providers.RenderedPayload{Value: body}, err
 }
 
-var tooLarge = errors.New("PAYLOAD_TOO_LARGE: 消息超出平台长度限制")
+var tooLarge = errors.New("PAYLOAD_TOO_LARGE: Message exceeds the platform length limit")
 
 func truncateRunes(value string, limit int) string {
 	if limit <= 0 || utf8.RuneCountInString(value) <= limit {

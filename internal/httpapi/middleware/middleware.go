@@ -47,7 +47,7 @@ func RequestID(generator ids.Generator, logger *slog.Logger) func(http.Handler) 
 				generated, err := generator.New()
 				if err != nil {
 					logger.Error("request ID generation failed", "component", "http", "error_code", "REQUEST_ID_GENERATION_FAILED")
-					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误")
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error")
 					return
 				}
 				requestID = generated
@@ -70,7 +70,7 @@ func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 						"error_code", "HTTP_PANIC",
 						"stack", string(debug.Stack()),
 					)
-					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "服务器内部错误")
+					writeError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error")
 				}
 			}()
 			next.ServeHTTP(w, r)

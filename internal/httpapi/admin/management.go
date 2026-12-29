@@ -203,7 +203,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (current.PushWSSInnerTLS && !item.PushWSSInnerTLS || current.AgentWSSInnerTLS && !item.AgentWSSInnerTLS) && !item.ConfirmWSSProxyAccess {
-		apiError(w, r, http.StatusUnprocessableEntity, "WSS_CONFIRM_REQUIRED", "关闭内层 TLS 后代理可读取和篡改消息或通道凭据，请明确确认")
+		apiError(w, r, http.StatusUnprocessableEntity, "WSS_CONFIRM_REQUIRED", "Disabling inner TLS lets proxies read and modify messages or channel credentials. Explicit confirmation is required")
 		return
 	}
 	session := currentSession(r)
@@ -219,19 +219,19 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 func managementError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, management.ErrPushWSS):
-		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_WSS", "请检查连接模式、WSS 地址（如 wss://push.example.org/v2/push）和心跳上限（30 至 1200 秒）")
+		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_WSS", "Check the connection mode, WSS URL (e.g. wss://push.example.org/v2/push) and heartbeat limit (30–1200 seconds)")
 	case errors.Is(err, management.ErrPushAddress):
-		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_ADDRESS", "请填写客户端可达的推送地址，例如 push.example.org:26549，不含协议和路径")
+		apiError(w, r, http.StatusUnprocessableEntity, "INVALID_PUSH_ADDRESS", "Enter a reachable push address such as push.example.org:26549 without a scheme or path")
 	case errors.Is(err, push.ErrIdentity):
-		apiError(w, r, http.StatusConflict, "PUSH_TLS_FAILED", "推送证书不可用，请检查系统时间、数据库及配套主密钥。设置未保存")
+		apiError(w, r, http.StatusConflict, "PUSH_TLS_FAILED", "Push certificate unavailable. Check system time, database and master key. Settings were not saved")
 	case errors.Is(err, push.ErrListen):
-		apiError(w, r, http.StatusConflict, "PUSH_BIND_FAILED", "无法启动推送监听，请检查绑定地址和端口占用。设置未保存")
+		apiError(w, r, http.StatusConflict, "PUSH_BIND_FAILED", "Cannot start the push listener. Check the bind address and ports. Settings were not saved")
 	case errors.Is(err, management.ErrInvalid):
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "查询或设置参数不合法")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "SETTINGS_INVALID", "Invalid query or settings")
 	case errors.Is(err, management.ErrNotFound):
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "资源不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "RESOURCE_NOT_FOUND", "Resource not found")
 	case errors.Is(err, management.ErrConflict):
-		apiError(w, r, http.StatusConflict, "STATE_CONFLICT", "当前状态不允许此操作")
+		apiError(w, r, http.StatusConflict, "STATE_CONFLICT", "Operation not allowed in the current state")
 	default:
 		internalError(w, r)
 	}
@@ -240,14 +240,14 @@ func managementError(w http.ResponseWriter, r *http.Request, err error) {
 func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		apiError(w, r, http.StatusInternalServerError, "STREAM_UNAVAILABLE", "事件流不可用")
+		apiError(w, r, http.StatusInternalServerError, "STREAM_UNAVAILABLE", "Event stream unavailable")
 		return
 	}
 	session := currentSession(r)
 	h.sseMu.Lock()
 	if h.sseBySession[session.ID] >= 3 {
 		h.sseMu.Unlock()
-		apiError(w, r, http.StatusTooManyRequests, "SSE_LIMIT", "当前会话事件连接数已达上限")
+		apiError(w, r, http.StatusTooManyRequests, "SSE_LIMIT", "Event connection limit reached for this session")
 		return
 	}
 	h.sseBySession[session.ID]++

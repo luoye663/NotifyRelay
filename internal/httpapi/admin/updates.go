@@ -21,14 +21,14 @@ func (h *Handler) updateStatus(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) authorizeUpdate(w http.ResponseWriter, r *http.Request, id, action string) (updateRequest, bool) {
 	var req updateRequest
 	if action != "restart" && action != "download" && action != "cancel" {
-		apiError(w, r, 404, "NOT_FOUND", "未知更新操作")
+		apiErrorReason(w, r, 404, "NOT_FOUND", "UPDATE_ACTION_NOT_FOUND", "Unknown update action")
 		return req, false
 	}
 	if !decode(w, r, &req) {
 		return req, false
 	}
 	if !update.Stable(req.Target) || len(req.Task) > 128 {
-		apiError(w, r, 422, "INVALID_UPDATE", "更新参数无效")
+		apiError(w, r, 422, "INVALID_UPDATE", "Invalid update parameters")
 		return req, false
 	}
 	if action == "download" {
@@ -61,7 +61,7 @@ func (h *Handler) changeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "download" && req.Target != h.updates.Status().Latest {
-		apiError(w, r, 409, "UPDATE_CHANGED", "请重新检查最新版本")
+		apiError(w, r, 409, "UPDATE_CHANGED", "Check for updates again")
 		return
 	}
 	if e := h.updates.Action(action, req.Target, req.Task, proxy); e != nil {

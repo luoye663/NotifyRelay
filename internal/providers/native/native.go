@@ -21,9 +21,9 @@ type Provider struct{}
 func (Provider) Type() string { return Type }
 
 func (Provider) Definition() providers.ProviderDefinition {
-	return providers.ProviderDefinition{Category: providers.CategoryPush, Type: Type, DisplayName: "NotifyRelay 客户端", Description: "扫码绑定一台设备，通过 TLS 加密长连接接收通知。", SchemaVersion: 1,
+	return providers.ProviderDefinition{Category: providers.CategoryPush, Type: Type, DisplayName: "NotifyRelay client", Description: "Pair a device to receive notifications over a persistent TLS connection.", SchemaVersion: 1,
 		Capabilities:     providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true},
-		Form:             providers.FormSchema{Version: 1, Sections: []providers.FormSection{{Key: "device", Title: "设备配对", Description: "保存通道后，点击「管理设备」生成配对二维码。", Fields: []providers.FormField{}}}},
+		Form:             providers.FormSchema{Version: 1, Sections: []providers.FormSection{{Key: "device", Title: "Device pairing", Description: "Save the channel, then select Manage device to generate a pairing QR code.", Fields: []providers.FormField{}}}},
 		DefaultRateLimit: providers.RateLimitConfig{RatePerSecond: 100, Burst: 100, MaxConcurrency: 4},
 		DefaultTimeoutMS: 5000, DefaultMaxAttempts: 3, SupportedFormats: []string{"text", "markdown"}}
 }
@@ -60,7 +60,7 @@ func validPackage(target string) bool {
 // 只允许消息本身提供 URL。包名必须由管理员固定，禁止模板拼接任意 Intent。
 func (Provider) ValidateTemplate(draft templates.Draft) error {
 	if draft.Format != "text" && draft.Format != "markdown" {
-		return errors.New("客户端仅支持文本和 Markdown")
+		return errors.New("Clients only support text and Markdown")
 	}
 	fields := draft.ExtraTemplateFields
 	target := strings.TrimSpace(fields["target"])
@@ -71,14 +71,14 @@ func (Provider) ValidateTemplate(draft templates.Draft) error {
 		if target == "{{ .URL }}" || target == "{{.URL}}" || (!strings.Contains(target, "{{") && validURL(target)) {
 			return nil
 		}
-		return errors.New("请填写固定 HTTP/HTTPS 地址或 {{ .URL }}")
+		return errors.New("Enter a fixed HTTP/HTTPS URL or {{ .URL }}")
 	case "app":
 		if validPackage(target) {
 			return nil
 		}
-		return errors.New("无效的 Android 应用包名")
+		return errors.New("Invalid Android package name")
 	default:
-		return errors.New("无效的通知点击动作")
+		return errors.New("Invalid notification action")
 	}
 }
 
@@ -102,11 +102,11 @@ func (Provider) Render(_ context.Context, in providers.RenderInput, compiled pro
 		}
 	case "app":
 		if !validPackage(target) {
-			return providers.RenderedPayload{}, errors.New("无效的 Android 应用包名")
+			return providers.RenderedPayload{}, errors.New("Invalid Android package name")
 		}
 		p.Action = &pb.Action{Kind: pb.Action_APP, Target: target}
 	default:
-		return providers.RenderedPayload{}, errors.New("无效的通知点击动作")
+		return providers.RenderedPayload{}, errors.New("Invalid notification action")
 	}
 	return providers.RenderedPayload{Value: p}, nil
 }

@@ -27,7 +27,7 @@ const (
 func ValidatePassword(password string) error {
 	length := utf8.RuneCountInString(password)
 	if !utf8.ValidString(password) || length < MinPasswordBytes || length > MaxPasswordBytes {
-		return fmt.Errorf("password must be between %d and %d bytes", MinPasswordBytes, MaxPasswordBytes)
+		return InputError{Reason: "PASSWORD_LENGTH", Message: fmt.Sprintf("password must be between %d and %d bytes", MinPasswordBytes, MaxPasswordBytes)}
 	}
 	return nil
 }

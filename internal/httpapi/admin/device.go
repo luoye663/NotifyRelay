@@ -47,11 +47,11 @@ func (h *Handler) device(w http.ResponseWriter, r *http.Request) {
 		}
 		data = map[string]bool{"updated": true}
 	default:
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "操作不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "ACTION_NOT_FOUND", "Operation not found")
 		return
 	}
 	if errors.Is(err, push.ErrState) {
-		apiError(w, r, http.StatusConflict, "DEVICE_CONFLICT", "推送未启用或设备状态已改变，请刷新后重试")
+		apiError(w, r, http.StatusConflict, "DEVICE_CONFLICT", "Push is disabled or the device state changed. Refresh and try again")
 		return
 	}
 	if err != nil {

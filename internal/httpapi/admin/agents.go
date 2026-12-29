@@ -27,11 +27,11 @@ func (h *Handler) changeAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := h.agents.Change(r.Context(), c, h.channelActor(r))
 	if errors.Is(err, push.ErrListen) {
-		apiError(w, r, 422, "PUSH_LISTEN_FAILED", "内嵌节点监听失败，请检查 TCP 和 WSS 端口是否已占用")
+		apiError(w, r, 422, "PUSH_LISTEN_FAILED", "Embedded agent could not start listening. Check whether the TCP and WSS ports are in use")
 		return
 	}
 	if err != nil {
-		apiError(w, r, 422, "AGENT_INVALID", "请检查节点名称、能力、地址和分组，名称须唯一且只能删除空组")
+		apiError(w, r, 422, "AGENT_INVALID", "Check the agent name, capabilities, address and group. Names must be unique. Only empty groups can be deleted")
 		return
 	}
 	response.JSON(w, r, 200, out)
@@ -41,7 +41,7 @@ func (h *Handler) agentPerformance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	out, err := h.agents.Performance(r.Context(), r.URL.Query().Get("channel_id"))
 	if errors.Is(err, agent.ErrInput) {
-		apiError(w, r, 422, "AGENT_CHANNEL_INVALID", "请选择外部投递通道")
+		apiError(w, r, 422, "AGENT_CHANNEL_INVALID", "Select an external delivery channel")
 		return
 	}
 	if err != nil {
