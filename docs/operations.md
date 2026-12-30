@@ -65,7 +65,8 @@ PostgreSQL 按[空库恢复流程](postgresql.md#离线恢复)操作。以下文
 
 - PostgreSQL 由数据库服务端管理检查点和自动清理。控制台的一致性检查核对应用数据、迁移版本和索引状态。物理介质和复制状态需单独监控。
 - SQLite 每 5 分钟及正常停机执行 `PRAGMA wal_checkpoint(PASSIVE)`，每日执行 `PRAGMA optimize`；控制台「系统设置」可手动触发（敏感操作需二次密码验证，授权 5 分钟有效）。
-- **数据清理**：每小时运行（每事务最多 1,000 条）。默认保留：成功/取消消息 **7 天**、死信 **30 天**、审计日志 **90 天**（幂等记录随消息清理；含死信的摘要桶按死信保留；在途任务、活跃租约及未过期的未确认推送收件箱不会被清理）。
+- 数据清理每小时独立运行，默认保留成功和取消消息 **7 天**、死信 **30 天**、审计日志 **90 天**。幂等记录随消息清理，含死信的摘要桶按死信保留。在途任务、活跃租约和未过期的未确认推送受保护。
+- [清理器](../internal/maintenance/retention.go)按更新时间和 ID 分页读取终态记录，每批最多 256 个候选，删除前重新校验资格。遇到前台写入积压或数据库连接竞争，会先让出 20 ms，并将下一批缩至 32 个候选。PostgreSQL 会跳过已锁定的行，后续清理周期再检查。
 
 ## 磁盘空间不足
 
@@ -83,6 +84,19 @@ SQLite 按以下步骤排查。
 ## 监控指标与进阶排查
 
 接入写入耗时在 SQLite 使用 `notifyrelay_sqlite_write_duration_seconds`，在 PostgreSQL 使用 `notifyrelay_postgres_write_duration_seconds`。`notifyrelay_sqlite_busy_total` 与 `notifyrelay_wal_bytes` 仅在 SQLite 模式发布。
+
+### 排查接入延迟
+
+| 指标 | 如何判断 |
+|---|---|
+| `notifyrelay_ingest_stage_duration_seconds{stage="queue"}` | 每个请求从提交到准备开始的等待时间，结合 `notifyrelay_ingest_queue_depth` 看待处理请求数 |
+| `notifyrelay_ingest_stage_duration_seconds{stage="route"}`、`stage="render"` | 每个请求累计的目标解析和模板渲染时间，结合批大小和每条消息展开的目标数排查 |
+| `notifyrelay_ingest_stage_duration_seconds{stage="persist"}` | 每次合并写入耗时，含容量检查、连接等待和确认提交 |
+| `go_sql_wait_count_total`、`go_sql_wait_duration_seconds_total` | 连接池累计等待次数和秒数。按 `db_name` 比较速率，SQLite 分 `read` 和 `write`，PostgreSQL 为 `shared` |
+| `notifyrelay_ingest_memory_used_bytes`、`notifyrelay_ingest_memory_budget_bytes` | 比较在途预留和[生效预算](configuration.md#接入内存预算)。进程和数据库实际内存还包含其他开销 |
+| `notifyrelay_ingest_memory_rejected_total` | `reason="request"` 需要拆小请求或减少目标，`reason="busy"` 需要降低并发并退避重试 |
+
+概览、趋势和摘要统计从采样开始最多复用 60 秒。控制台按服务端给出的剩余时间刷新，各时间范围独立采样。告警仍即时通知，接入容量检查和明细查询直接读取当前状态。
 
 ### 排查投递积压
 

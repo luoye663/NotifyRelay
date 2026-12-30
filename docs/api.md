@@ -146,6 +146,10 @@ API 的系统提示统一使用英文。程序应按 HTTP 状态码、`error.cod
 
 ## 管理接口
 
+概览 `/api/admin/v1/dashboard`、趋势 `/api/admin/v1/dashboard/trends` 和摘要统计 `/api/admin/v1/dashboard/digests` 返回采样开始时间 `sampled_at_ms`（Unix 毫秒）和剩余有效时间 `refresh_after_ms`（0–60000 毫秒）。同一范围内的并发查询共用一次采样。查询具体消息或投递时直接读取明细接口。
+
+`GET /api/admin/v1/events` 提供 SSE 刷新提示。服务端在 100 ms 内分别合并 `queue.stats.updated` 和 `delivery.updated`，投递提示至多包含最后一条变更。收到提示后重新查询所需资源。通道测试、告警和升级进度立即发送。
+
 [在线更新 API 与 SSE 事件](web-update.md#管理-api-与进度事件)涵盖主服务和独立节点的版本检查、下载、取消与重启。
 
 > **面向自动化运维与二次开发**：`/api/admin/v1` 使用同源会话 Cookie 鉴权，写操作需携带 `X-CSRF-Token`，敏感维护与备份操作还需一次性 `X-Reauth-Token`；分页直接使用响应返回的游标。完整定义见 [OpenAPI](../api/openapi.yaml)。
