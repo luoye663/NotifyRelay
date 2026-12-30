@@ -81,7 +81,7 @@ func TestCustomVariablesAnalyzeAndRenderFromMetadata(t *testing.T) {
 	draft := Draft{
 		Format:        "text",
 		TitleTemplate: `{{ upper .Content1 }}`,
-		BodyTemplate:  `{{ .Title }}|{{ .RetryCount }}|{{ .Details }}`,
+		BodyTemplate:  `{{define "sep"}}|{{end}}{{if .Title}}{{ .Title }}{{end}}{{template "sep"}}{{ .RetryCount }}|{{ .Details }}`,
 		VariableDefinitions: []VariableDefinition{
 			{Name: "Content1", Type: "text", Required: true},
 			{Name: "RetryCount", Type: "number", HasDefault: true, Default: float64(3)},
@@ -203,6 +203,11 @@ func TestConcurrentTemplateIsolationAndOutputLimit(t *testing.T) {
 	draft.ExtraTemplateFields["one"] = "changed"
 	if out, err := e.Render("published", 1, draft, TemplateMessage{}); err != nil || out.Extra["one"] != "changed" {
 		t.Fatal(out, err)
+	}
+	// 默认文本直接输出，也必须检查序列化后膨胀的正文。
+	plain := Draft{Format: "text", TitleTemplate: "{{ .Title }}", BodyTemplate: "{{ .Content }}"}
+	if _, err := e.Render("plain", 1, plain, TemplateMessage{Content: strings.Repeat("<", HardOutputBytes/6)}); err == nil || !strings.Contains(err.Error(), "hard limit") {
+		t.Fatal(err)
 	}
 	for _, source := range []string{`{{indent 2147483647 "x"}}`, `{{range .Tags}}{{$.Content}}{{end}}`} {
 		_, err := e.Render("preview", 0, Draft{Format: "text", BodyTemplate: source}, TemplateMessage{Tags: make([]string, 20), Content: strings.Repeat("a", 64<<10)})

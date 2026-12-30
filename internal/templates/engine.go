@@ -204,6 +204,12 @@ func (e *Engine) Compile(id string, version int, draft Draft) (*compiled, error)
 }
 
 func (e *Engine) Render(id string, version int, draft Draft, message TemplateMessage) (providers.TemplateOutput, error) {
+	// 多个通道的内置纯文本模板只透传标题和正文。严格核对源码和声明，
+	// 避免省略自定义变量校验、HTML 转义或额外字段。输出大小仍按完整 JSON 校验。
+	if draft.Format == "text" && draft.SubjectTemplate == "" && draft.TitleTemplate == "{{ .Title }}" &&
+		draft.BodyTemplate == "{{ .Content }}" && len(draft.ExtraTemplateFields) == 0 && len(draft.VariableDefinitions) == 0 {
+		return checkedOutput(providers.TemplateOutput{Format: "text", Title: message.Title, Body: message.Content, Extra: map[string]string{}})
+	}
 	item, err := e.Compile(id, version, draft)
 	if err != nil {
 		return providers.TemplateOutput{}, err
@@ -253,12 +259,19 @@ func collectFields(node parse.Node, names map[string]bool) {
 	}
 	switch value := node.(type) {
 	case *parse.ListNode:
+		// 省略 else 时，接口中保存的是空的 *ListNode。
+		if value == nil {
+			return
+		}
 		for _, child := range value.Nodes {
 			collectFields(child, names)
 		}
 	case *parse.ActionNode:
 		collectFields(value.Pipe, names)
 	case *parse.PipeNode:
+		if value == nil { // 调用子模板时可以省略参数。
+			return
+		}
 		for _, command := range value.Cmds {
 			collectFields(command, names)
 		}
@@ -430,14 +443,24 @@ func (item *compiled) render(data any, message *TemplateMessage) (providers.Temp
 	if output.Body, err = item.body.execute(out, data, message); err != nil {
 		return output, err
 	}
-	// JSON 最坏每字节转义成六字节。只有可能越界才需要完整编码核实。
-	upper := 128 + 6*(HardOutputBytes-out.remaining+len(output.Format))
 	for key, tmpl := range item.extra {
 		value, err := tmpl.execute(out, data, message)
 		if err != nil {
 			return output, err
 		}
 		output.Extra[key] = value
+	}
+	return checkedOutput(output)
+}
+
+func checkedOutput(output providers.TemplateOutput) (providers.TemplateOutput, error) {
+	size := len(output.Subject) + len(output.Title) + len(output.Body)
+	if size > HardOutputBytes {
+		return output, errTooLarge
+	}
+	// JSON 最坏每字节转义成六字节。只有可能越界才需要完整编码核实。
+	upper := 128 + 6*(size+len(output.Format))
+	for key, value := range output.Extra {
 		upper += 6*(len(key)+len(value)) + 8
 	}
 	if upper > HardOutputBytes {
