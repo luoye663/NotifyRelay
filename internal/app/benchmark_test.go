@@ -35,12 +35,12 @@ type httpLoad struct {
 }
 
 // 一次迭代为一个真实的 HTTP 请求，使用固定 -benchtime=Nx 控制积压量。
-// 仅 EndToEnd 开启内嵌 Agent，计时至全部投递提交，其余场景计时至 HTTP 202。
+// 仅端到端场景开启内嵌 Agent，计时至全部投递提交，其余场景计时至 HTTP 202。
 func BenchmarkHTTPIngest(b *testing.B) {
 	for _, load := range []httpLoad{
 		{"Single", 1, 1, 0}, {"Batch100", 100, 1, 0}, {"Batch500", 500, 1, 0},
 		{"Concurrent", 1, 16, 0}, {"Direct", 100, 1, 0}, {"Digest", 100, 1, 0},
-		{"Idempotent", 100, 1, 0}, {"EndToEnd", 100, 4, 0},
+		{"Idempotent", 100, 1, 0}, {"EndToEnd", 100, 4, 0}, {"EndToEndEight", 100, 4, 0},
 	} {
 		b.Run(load.name, func(b *testing.B) { benchmarkHTTP(b, load) })
 	}
@@ -53,7 +53,18 @@ func BenchmarkHTTPIngest(b *testing.B) {
 
 const loadToken = "nr_live_load-test"
 
-func seedHTTP(b *testing.B, db *storage.Database) {
+func (load httpLoad) channels() int {
+	switch load.name {
+	case "EndToEnd":
+		return 1
+	case "EndToEndEight":
+		return 8
+	default:
+		return 0
+	}
+}
+
+func seedHTTP(b *testing.B, db *storage.Database, channels int) {
 	hash := sha256.Sum256([]byte(loadToken))
 	_, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms)
     VALUES('token','public','prefix',?,'["messages:send","messages:send:direct"]','["channel"]',1000000,1000000,1,1)`, hash[:])
@@ -74,6 +85,22 @@ func seedHTTP(b *testing.B, db *storage.Database) {
 			b.Fatal(err)
 		}
 	}
+	// 不同路由键分别指向独立通道，保持每条输入只产生一次投递。
+	for i := 1; i < channels; i++ {
+		id := fmt.Sprintf("extra-%d", i)
+		if _, err = db.Write.Exec(`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms)
+			SELECT ?,?,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,1,1 FROM channels WHERE id='channel'`, id, id); err != nil {
+			b.Fatal(err)
+		}
+		match := fmt.Sprintf(`{"all":[{"field":"route_key","op":"eq","value":"%s"}]}`, id)
+		if _, err = db.Write.Exec(`INSERT INTO routing_rules(id,name,priority,enabled,stop_on_match,match_json,created_at_ms,updated_at_ms) VALUES(?,?,10,1,1,?,1,1)`, id, id, match); err != nil {
+			b.Fatal(err)
+		}
+		if _, err = db.Write.Exec(`INSERT INTO routing_rule_targets(id,rule_id,channel_id,template_id,enabled,delivery_mode,delivery_priority,aggregate_max_items,aggregate_overflow,created_at_ms,updated_at_ms)
+			VALUES(?,?,?,'template',1,'immediate',0,100,'count_only',1,1)`, id, id, id); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func (load httpLoad) request() (string, string) {
@@ -90,6 +117,12 @@ func (load httpLoad) request() (string, string) {
 		key := ""
 		if load.name == "Idempotent" {
 			key = fmt.Sprintf(`,"idempotency_key":"key-%d"`, i)
+		}
+		if n := load.channels(); n > 1 {
+			dst = `"route_key":"now"`
+			if i%n != 0 {
+				dst = fmt.Sprintf(`"route_key":"extra-%d"`, i%n)
+			}
 		}
 		messages[i] = fmt.Sprintf(`{"title":"alert-%d","content":"cpu threshold exceeded","metadata":{"host":"node-1"},"tags":["prod"],%s%s}`, i, dst, key)
 	}
@@ -110,7 +143,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 		b.Fatal(err)
 	}
 	defer db.Close()
-	seedHTTP(b, db)
+	seedHTTP(b, db, load.channels())
 	a, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), clock.System{}, ids.NewULIDGenerator(), db, testSecretManager(b), time.UTC, false, httpapi.Config{BindLoopback: true})
 	if err != nil {
 		b.Fatal(err)
@@ -124,8 +157,8 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	}()
 	total := load.size * b.N
 	done := make(chan struct{})
-	if load.name == "EndToEnd" {
-		node := agent.Node{Name: "load", GroupID: "default", Capacity: 32, Delivery: true, Enabled: true}
+	if load.channels() > 0 {
+		node := agent.Node{Name: "load", GroupID: "default", Capacity: 32 * load.channels(), Delivery: true, Enabled: true}
 		if _, err := a.agents.Change(b.Context(), agent.Change{Action: "embedded", Node: node}, channels.Actor{ID: "admin"}); err != nil {
 			b.Fatal(err)
 		}
@@ -197,7 +230,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	if b.Failed() {
 		return
 	}
-	if load.name == "EndToEnd" {
+	if load.channels() > 0 {
 		select {
 		case <-done:
 		case <-time.After(time.Minute):
@@ -227,8 +260,12 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 		total = load.size
 	}
 	query := "SELECT count(*) FROM deliveries"
-	if load.name == "EndToEnd" {
+	if n := load.channels(); n > 0 {
 		query += " WHERE status='succeeded'"
+		var active int
+		if err := db.Read.QueryRow("SELECT count(DISTINCT channel_id) FROM deliveries WHERE status='succeeded'").Scan(&active); err != nil || active != n {
+			b.Fatalf("active channels=%d want %d err=%v", active, n, err)
+		}
 	}
 	if load.name == "Digest" {
 		query = "SELECT sum(item_count) FROM digest_buckets"

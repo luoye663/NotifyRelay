@@ -29,6 +29,7 @@ CASES = {
             ("Digest", 40),
             ("Idempotent", 40),
             ("EndToEnd", 50),
+            ("EndToEndEight", 50),
             ("1ms", 30),
             ("5ms", 30),
         ]
