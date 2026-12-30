@@ -91,7 +91,13 @@ func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit
 // 同一事务先持久化结果和通道健康状态，再按最新熔断状态领取。提交前禁止启动发送。
 func (s QueueStore) CompleteAndClaim(ctx context.Context, batch []queue.Completion, req queue.ClaimRequest) ([]queue.ClaimedDelivery, error) {
 	c := queueCycle{ctx: ctx, req: req}
-	if err := s.runCycles(ctx, batch, []*queueCycle{&c}); err != nil {
+	var err error
+	if s.DB.Postgres() {
+		err = s.postgresCycle(ctx, batch, &c)
+	} else {
+		err = s.sqliteCycles(ctx, batch, []*queueCycle{&c})
+	}
+	if err != nil {
 		return nil, err
 	}
 	return c.items, nil
@@ -138,7 +144,7 @@ func (s QueueStore) GroupedCycle(ctx context.Context, batch []queue.Completion, 
 			db.group = nil
 		}
 		db.groupMu.Unlock()
-		group.err = s.runCycles(ctx, group.completions, group.requests)
+		group.err = s.sqliteCycles(ctx, group.completions, group.requests)
 		close(group.done)
 	} else {
 		<-group.done
@@ -153,7 +159,8 @@ func (s QueueStore) GroupedCycle(ctx context.Context, batch []queue.Completion, 
 	return c.items, nil
 }
 
-func (s QueueStore) runCycles(ctx context.Context, batch []queue.Completion, cycles []*queueCycle) error {
+// SQLite 的小批可合并多个通道，分别使用各自的上下文领取任务。
+func (s QueueStore) sqliteCycles(ctx context.Context, batch []queue.Completion, cycles []*queueCycle) error {
 	var claim, testClaim *sql.Stmt
 	var err error
 	for _, c := range cycles {
@@ -170,22 +177,43 @@ func (s QueueStore) runCycles(ctx context.Context, batch []queue.Completion, cyc
 		}
 		break
 	}
-	finish, err := s.prepareCompletions(ctx, batch, claim != nil)
-	if err != nil {
-		return err
+	writes := s.completionWrites(batch, false)
+	// 在进入 SQLite 唯一的写连接前预编译，避免为每种尾批保留大 SQL。
+	if n := len(batch); n > 0 && n <= 64 && n&(n-1) == 0 {
+		for i := range writes {
+			writes[i].stmt, err = s.prepare(ctx, writes[i].query)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		if finish != nil {
-			if err := finish(tx); err != nil {
+		for _, w := range writes {
+			var result sql.Result
+			var err error
+			if w.stmt != nil {
+				result, err = tx.StmtContext(ctx, w.stmt).ExecContext(ctx, w.args...)
+			} else {
+				result, err = tx.ExecContext(ctx, w.query, w.args...)
+			}
+			if err != nil {
 				return err
+			}
+			if w.missing != nil {
+				n, err := result.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if n != int64(len(batch)) {
+					return w.missing
+				}
 			}
 		}
 		for _, c := range cycles {
 			if c.req.Limit <= 0 {
 				continue
 			}
-			c.items = make([]queue.ClaimedDelivery, 0, min(c.req.Limit, 64))
-			if err := s.claim(c.ctx, tx, c.req, claim, testClaim, &c.items); err != nil {
+			if err := s.sqliteClaim(tx, c, claim, testClaim); err != nil {
 				return err
 			}
 		}
@@ -193,41 +221,72 @@ func (s QueueStore) runCycles(ctx context.Context, batch []queue.Completion, cyc
 	})
 }
 
-const claimChannelSQL = `SELECT enabled FROM channels
+// 通道改组与旧调度器退出之间存在短暂间隔。领取前再核对授权，防止旧组拿到新任务的凭据。
+const claimChannelSQL = `SELECT enabled=1 FROM channels
         WHERE id=?1 AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?2)
         AND (?3='' OR ((agent_groups ->> 0)=?3 AND config_version=?4))`
 
 // 在通道锁和上一批写回完成后刷新时间，避免把等锁前仍有效的消息领走。
 // 调度器预留的租约时长保持不变，直接调用方可以传入固定时间。
 func (s QueueStore) claimArgs(req queue.ClaimRequest) (time.Time, []any) {
-	now := req.Now
+	now, until := req.Now, req.LeaseUntil
 	if s.Clock != nil {
 		now = s.Clock.Now()
+		until = now.Add(req.LeaseUntil.Sub(req.Now))
 	}
-	until := now.Add(req.LeaseUntil.Sub(req.Now))
 	ms := millis(now)
 	return now, []any{req.Owner, millis(until), ms, ms, req.ChannelID, ms, ms, req.Limit}
 }
 
-func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimRequest, claim, testClaim *sql.Stmt, claimed *[]queue.ClaimedDelivery) error {
-	// 通道改组与旧调度器退出之间存在短暂间隔。提交领取前再次核对授权，防止旧组拿到新任务的凭据。
+func (c *queueCycle) channelArgs() []any {
+	return []any{c.req.ChannelID, millis(c.req.Now), c.req.AgentGroup, c.req.ConfigVersion}
+}
+
+func (s QueueStore) sqliteClaim(tx *sql.Tx, c *queueCycle, claim, testClaim *sql.Stmt) error {
 	var enabled bool
-	err := tx.QueryRowContext(ctx, claimChannelSQL+s.DB.forShare(), req.ChannelID, millis(req.Now), req.AgentGroup, req.ConfigVersion).Scan(&enabled)
+	err := tx.QueryRowContext(c.ctx, claimChannelSQL, c.channelArgs()...).Scan(&enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	due := claim
 	if !enabled {
-		due = testClaim
+		claim = testClaim
 	}
-	now, args := s.claimArgs(req)
-	rows, err := tx.StmtContext(ctx, due).QueryContext(ctx, args...)
+	now, args := s.claimArgs(c.req)
+	rows, err := tx.StmtContext(c.ctx, claim).QueryContext(c.ctx, args...)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	if err := c.readClaims(rows, now); err != nil {
+		rows.Close()
+		return err
+	}
+	if len(c.items) == 0 {
+		return nil
+	}
+	policies, attempts := c.attemptStatements()
+	rows, err = tx.QueryContext(c.ctx, policies.query, policies.args...)
+	if err != nil {
+		return err
+	}
+	if err := s.readPolicies(rows, c.items); err != nil {
+		rows.Close()
+		return err
+	}
+	_, err = tx.ExecContext(c.ctx, attempts.query, attempts.args...)
+	return err
+}
+
+// 两个驱动共用领取结果的解码和策略校验。正常返回时读至 EOF，提前失败由调用方关闭结果集。
+type queueRows interface {
+	scanner
+	Next() bool
+	Err() error
+}
+
+func (c *queueCycle) readClaims(rows queueRows, now time.Time) error {
+	c.items = make([]queue.ClaimedDelivery, 0, min(c.req.Limit, 64))
 	for rows.Next() {
 		var item queue.ClaimedDelivery
 		var lease int64
@@ -235,53 +294,65 @@ func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimReques
 			return err
 		}
 		item.LeaseUntil, item.StartedAt = fromMillis(lease), now
-		*claimed = append(*claimed, item)
+		c.items = append(c.items, item)
+	}
+	return rows.Err()
+}
+
+func (c *queueCycle) attemptStatements() (policies, attempts queueStatement) {
+	// 按返回顺序记录预留的 Agent，必须与调度器绑定执行器的顺序一致。
+	seen := make(map[string]bool)
+	attempts.args = make([]any, 0, len(c.items)*7)
+	for i, item := range c.items {
+		if !seen[item.RetryPolicyID] {
+			seen[item.RetryPolicyID] = true
+			policies.args = append(policies.args, item.RetryPolicyID)
+		}
+		agent := ""
+		if i < len(c.req.AgentIDs) {
+			agent = c.req.AgentIDs[i]
+		}
+		now := millis(item.StartedAt)
+		attempts.args = append(attempts.args, agent, fmt.Sprintf("%s:%d", item.ID, item.AttemptNo), item.ID, item.AttemptNo, item.LeaseToken, now, now)
+	}
+	policies.query = `SELECT id,policy_json FROM retry_policies WHERE id IN (` + valueRows("?", len(policies.args)) + ")"
+	attempts.query = `INSERT INTO delivery_attempts(agent_id,id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms) VALUES ` + valueRows("(?,?,?,?,?,?,'running',?)", len(c.items))
+	return policies, attempts
+}
+
+func (s QueueStore) readPolicies(rows queueRows, items []queue.ClaimedDelivery) error {
+	policies := map[string]retrypolicy.Policy{}
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		// 策略快照只读。以实际 JSON 为键，数据库修复或替换后也不会沿用旧内容。
+		if cached := s.DB.lastPolicy.Load(); cached != nil && cached.raw == raw {
+			policies[id] = cached.policy
+			continue
+		}
+		var policy retrypolicy.Policy
+		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+			return err
+		}
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+		s.DB.lastPolicy.Store(&cachedPolicy{raw, policy})
+		policies[id] = policy
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	items := *claimed
-	policies := map[string]retrypolicy.Policy{}
-	for index := range items {
-		policy, exists := policies[items[index].RetryPolicyID]
-		if !exists {
-			var raw string
-			if err := tx.QueryRowContext(ctx, `SELECT policy_json FROM retry_policies WHERE id=?`, items[index].RetryPolicyID).Scan(&raw); err != nil {
-				return err
-			}
-			// 策略快照只读。以实际 JSON 为键，数据库修复或替换后也不会沿用旧内容。
-			if cached := s.DB.lastPolicy.Load(); cached != nil && cached.raw == raw {
-				policy = cached.policy
-			} else {
-				if err := json.Unmarshal([]byte(raw), &policy); err != nil {
-					return err
-				}
-				if err := policy.Validate(); err != nil {
-					return err
-				}
-				s.DB.lastPolicy.Store(&cachedPolicy{raw, policy})
-			}
-			policies[items[index].RetryPolicyID] = policy
+	for i := range items {
+		policy, ok := policies[items[i].RetryPolicyID]
+		if !ok {
+			return sql.ErrNoRows
 		}
-		items[index].RetryPolicy = policy
+		items[i].RetryPolicy = policy
 	}
-	if len(items) == 0 {
-		return nil
-	}
-	args = make([]any, 0, len(items)*7)
-	for i, item := range items {
-		agent := ""
-		if i < len(req.AgentIDs) {
-			agent = req.AgentIDs[i]
-		}
-		args = append(args, agent, fmt.Sprintf("%s:%d", item.ID, item.AttemptNo), item.ID, item.AttemptNo, item.LeaseToken, millis(now), millis(now))
-	}
-	// 重试的计时从本次领取开始，first_attempt_at_ms 仍记录首次尝试。
-	_, err = tx.ExecContext(ctx, `INSERT INTO delivery_attempts(agent_id,id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms) VALUES `+valueRows("(?,?,?,?,?,?,'running',?)", len(items)), args...)
-	return err
+	return nil
 }
 
 func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Time) (time.Time, bool, error) {
@@ -359,9 +430,17 @@ func (s QueueStore) CompleteBatch(ctx context.Context, items []queue.Completion)
 	return err
 }
 
-func (s QueueStore) prepareCompletions(ctx context.Context, items []queue.Completion, refill bool) (func(*sql.Tx) error, error) {
+// 两种数据库共用语句与行数约束，SQLite 逐条执行，PostgreSQL 分批发送。
+type queueStatement struct {
+	query   string
+	args    []any
+	missing error // 非空表示每条结果必须恰好更新一行，否则整批回滚。
+	stmt    *sql.Stmt
+}
+
+func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []queueStatement {
 	if len(items) == 0 {
-		return nil, nil
+		return nil
 	}
 	deliveries := make([]any, 0, 9*len(items))
 	attempts := make([]any, 0, 12*len(items))
@@ -391,71 +470,43 @@ func (s QueueStore) prepareCompletions(ctx context.Context, items []queue.Comple
 		deliveryRow = "(?,?,?,?::bigint,?::bigint,?,?,?,?::integer)"
 		attemptRow = "(?::bigint,?,?,?::bigint,?,?::integer,?::bigint,?::integer,?,?,?,?)"
 	}
-	deliveryUpdate, err := s.queueUpdate(ctx, len(items), `WITH b(did,token,state,available,finished,provider_id,code,message,http) AS (VALUES `+valueRows(deliveryRow, len(items))+`)
+	deliveryUpdate := `WITH b(did,token,state,available,finished,provider_id,code,message,http) AS (VALUES ` + valueRows(deliveryRow, len(items)) + `)
             UPDATE deliveries SET status=b.state,available_at_ms=coalesce(b.available,available_at_ms),
                 lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,
                 completed_at_ms=CASE WHEN b.state!='retry' THEN b.finished END,
                 provider_message_id=nullif(b.provider_id,''),last_error_code=nullif(b.code,''),
                 last_error_message=nullif(b.message,''),last_http_status=nullif(b.http,0),updated_at_ms=b.finished
-            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished`)
-	if err != nil {
-		return nil, err
-	}
-	attemptUpdate, err := s.queueUpdate(ctx, len(items), `WITH b(provider_ms,did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES `+valueRows(attemptRow, len(items))+`)
+            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished`
+	attemptUpdate := `WITH b(provider_ms,did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES ` + valueRows(attemptRow, len(items)) + `)
             UPDATE delivery_attempts SET provider_duration_ms=b.provider_ms,finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
                 outcome=b.state,retryable=b.can_retry,retry_after_ms=b.after_ms,http_status=nullif(b.http,0),
                 provider_code=nullif(b.code,''),provider_message_id=nullif(b.provider_id,''),
                 error_message=nullif(b.message,''),response_excerpt=nullif(b.excerpt,'')
-            FROM b WHERE delivery_id=b.did AND lease_token=b.token AND outcome='running'`)
-	if err != nil {
-		return nil, err
+            FROM b WHERE delivery_id=b.did AND lease_token=b.token AND outcome='running'`
+	writes := make([]queueStatement, 0, 6)
+	if s.DB.Postgres() {
+		if lock := completionChannelLock(items, refill); lock.query != "" {
+			writes = append(writes, lock)
+		}
 	}
-	reconcile, err := s.queueUpdate(ctx, len(items), s.DB.reconcileSQL(len(items)))
-	if err != nil {
-		return nil, err
+	writes = append(writes,
+		queueStatement{query: deliveryUpdate, args: deliveries, missing: queue.ErrStaleLease},
+		queueStatement{query: attemptUpdate, args: attempts, missing: sql.ErrNoRows})
+	for _, item := range items {
+		if item.PersistHealth || item.Outcome != "success" {
+			writes = append(writes, channelHealthWrite(item))
+		}
 	}
-	return func(tx *sql.Tx) error {
-		if s.DB.Postgres() {
-			if err := lockCompletionChannels(ctx, tx, items, refill); err != nil {
-				return err
-			}
-		}
-		// 用租约约束两次批量更新。影响行数不足说明有过期、重复或缺失记录。
-		result, err := deliveryUpdate(ctx, tx, deliveries...)
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return err
-		} else if n != int64(len(items)) {
-			return queue.ErrStaleLease
-		}
-		result, err = attemptUpdate(ctx, tx, attempts...)
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return err
-		} else if n != int64(len(items)) {
-			return sql.ErrNoRows
-		}
-		for _, item := range items {
-			if err := persistChannelHealth(ctx, tx, item); err != nil {
-				return err
-			}
-		}
-		if err := s.DB.lockMessages(ctx, tx, ids[1:]); err != nil {
-			return err
-		}
-		ids[0] = latest
-		_, err = reconcile(ctx, tx, ids...)
-		return err
-	}, nil
+	if s.DB.Postgres() {
+		writes = append(writes, queueStatement{query: pgMessageLock(len(items)), args: ids[1:]})
+	}
+	ids[0] = latest
+	return append(writes, queueStatement{query: s.DB.reconcileSQL(len(items)), args: ids})
 }
 
 // 停用通道和入队都先锁通道，再变更任务和计数。写回也按此顺序取锁，
 // 避免持有设备行或计数行时再等待通道。同通道纯成功且无需补领时不额外查询。
-func lockCompletionChannels(ctx context.Context, tx *sql.Tx, items []queue.Completion, refill bool) error {
+func completionChannelLock(items []queue.Completion, refill bool) queueStatement {
 	var ids []any
 	write := false
 	for _, item := range items {
@@ -468,54 +519,36 @@ func lockCompletionChannels(ctx context.Context, tx *sql.Tx, items []queue.Compl
 		}
 	}
 	if len(ids) == 0 {
-		return nil
+		return queueStatement{}
 	}
 	lock := " FOR SHARE"
 	if write {
 		lock = " FOR NO KEY UPDATE"
 	}
-	_, err := tx.ExecContext(ctx, `SELECT id FROM channels WHERE id IN (`+valueRows("?", len(ids))+`) ORDER BY id`+lock, ids...)
-	return err
-}
-
-// 仅缓存常用的整批大小，避免为每一种尾批都保留大 SQL 和参数空间。
-func (s QueueStore) queueUpdate(ctx context.Context, n int, query string) (func(context.Context, *sql.Tx, ...any) (sql.Result, error), error) {
-	if n > 64 || n&(n-1) != 0 {
-		return func(ctx context.Context, tx *sql.Tx, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		}, nil
-	}
-	stmt, err := s.prepare(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	return func(ctx context.Context, tx *sql.Tx, args ...any) (sql.Result, error) {
-		return tx.StmtContext(ctx, stmt).ExecContext(ctx, args...)
-	}, nil
+	return queueStatement{query: `SELECT id FROM channels WHERE id IN (` + valueRows("?", len(ids)) + `) ORDER BY id` + lock, args: ids}
 }
 
 func valueRows(row string, n int) string {
 	return strings.TrimSuffix(strings.Repeat(row+",", n), ",")
 }
 
-func persistChannelHealth(ctx context.Context, tx *sql.Tx, item queue.Completion) error {
-	var err error
+func channelHealthWrite(item queue.Completion) queueStatement {
+	finished := millis(item.FinishedAt)
 	if item.Outcome == "success" {
-		if item.PersistHealth {
-			// 已在途的成功请求不能提前解除同批或前一批触发的熔断与 Retry-After。
-			_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status='healthy',consecutive_failures=0,
+		// 已在途的成功请求不能提前解除同批或前一批触发的熔断与 Retry-After。
+		return queueStatement{query: `UPDATE channels SET health_status='healthy',consecutive_failures=0,
                 blocked_until_ms=CASE WHEN blocked_until_ms>? THEN blocked_until_ms END,
                 last_success_at_ms=?,last_error_code=NULL,last_error_message=NULL,updated_at_ms=? WHERE id=?`,
-				millis(item.FinishedAt), millis(item.FinishedAt), millis(item.FinishedAt), item.ChannelID)
-		}
-	} else {
-		var blocked any
-		if !item.BlockedUntil.IsZero() {
-			blocked = millis(item.BlockedUntil)
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE channels SET health_status=?,consecutive_failures=?,blocked_until_ms=CASE WHEN CAST(? AS BIGINT) IS NULL THEN blocked_until_ms WHEN blocked_until_ms IS NULL OR blocked_until_ms<? THEN ? ELSE blocked_until_ms END,last_error_at_ms=?,last_error_code=nullif(?,''),last_error_message=nullif(?,''),updated_at_ms=? WHERE id=?`, item.HealthStatus, item.ConsecutiveFailures, blocked, blocked, blocked, millis(item.FinishedAt), providerText(item.ErrorCode), safeError(item.ErrorMessage), millis(item.FinishedAt), item.ChannelID)
+			args: []any{finished, finished, finished, item.ChannelID}}
 	}
-	return err
+	var blocked any
+	if !item.BlockedUntil.IsZero() {
+		blocked = millis(item.BlockedUntil)
+	}
+	return queueStatement{query: `UPDATE channels SET health_status=?,consecutive_failures=?,
+	    blocked_until_ms=CASE WHEN CAST(? AS BIGINT) IS NULL THEN blocked_until_ms WHEN blocked_until_ms IS NULL OR blocked_until_ms<? THEN ? ELSE blocked_until_ms END,
+	    last_error_at_ms=?,last_error_code=nullif(?,''),last_error_message=nullif(?,''),updated_at_ms=? WHERE id=?`,
+		args: []any{item.HealthStatus, item.ConsecutiveFailures, blocked, blocked, blocked, finished, providerText(item.ErrorCode), safeError(item.ErrorMessage), finished, item.ChannelID}}
 }
 
 func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int, backoff func(int, retrypolicy.Policy) time.Duration) (int, error) {
@@ -825,11 +858,15 @@ func (d *Database) reconcileSQL(n int) string {
 
 // 并发完成同一条消息的不同通道时，先按固定顺序锁住消息行。下一条聚合语句在
 // READ COMMITTED 下重新取得快照，才能看到刚才等待的其他事务所提交的投递结果。
+func pgMessageLock(n int) string {
+	return `SELECT id FROM messages WHERE ` + pgMessageBatch(n) + ` ORDER BY id FOR NO KEY UPDATE`
+}
+
 func (d *Database) lockMessages(ctx context.Context, tx *sql.Tx, ids []any) error {
 	if !d.Postgres() || len(ids) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `SELECT id FROM messages WHERE `+pgMessageBatch(len(ids))+` ORDER BY id FOR NO KEY UPDATE`, ids...)
+	_, err := tx.ExecContext(ctx, pgMessageLock(len(ids)), ids...)
 	return err
 }
 

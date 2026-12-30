@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -586,6 +587,19 @@ func TestClaimOrderAndBatchLeaseRollback(t *testing.T) {
 		}
 	}
 	batch[1].LeaseToken = token
+	// 投递均有效而尝试记录失配时，第一条更新同样必须整批回滚。
+	if _, err := db.Write.Exec("UPDATE delivery_attempts SET lease_token='stale' WHERE delivery_id=?", batch[1].DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteBatch(t.Context(), batch); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing attempt: %v", err)
+	}
+	for _, item := range items {
+		assertDeliveryStatus(t, db.Read, item.ID, "processing")
+	}
+	if _, err := db.Write.Exec("UPDATE delivery_attempts SET lease_token=? WHERE delivery_id=?", token, batch[1].DeliveryID); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.CompleteBatch(t.Context(), batch); err != nil {
 		t.Fatal(err)
 	}
@@ -823,11 +837,34 @@ func TestAgentRefillRequiresValidLeasesAndPreservesRetryAfter(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	seedQueueDelivery(t, db, "ch", "first", "normal", true, 3, now)
 	seedAdditionalDelivery(t, db, "ch", "second", "normal", 3, now, nil)
+	// 一个批次允许包含历史策略，领取结果和 Agent 预留顺序必须逐项对应。
+	other := retrypolicy.Default()
+	other.JitterPercent = 7
+	raw, err := json.Marshal(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Write.Exec("INSERT INTO retry_policies(id,policy_json,policy_hash,created_at_ms) VALUES('other',?,'other',0)", string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Write.Exec("UPDATE deliveries SET retry_policy_id='other' WHERE id='second'"); err != nil {
+		t.Fatal(err)
+	}
 	store := QueueStore{DB: db}
 	req := queue.ClaimRequest{ChannelID: "ch", AgentGroup: "default", ConfigVersion: 1, Owner: "worker", AgentIDs: []string{"one", "two"}, Limit: 2, Now: now, LeaseUntil: now.Add(time.Minute)}
 	jobs, err := store.CompleteAndClaim(t.Context(), nil, req)
 	if err != nil || len(jobs) != 2 {
 		t.Fatalf("claim %v %v", jobs, err)
+	}
+	for i, job := range jobs {
+		item, err := store.Get(t.Context(), job.ID)
+		jitter := retrypolicy.Default().JitterPercent
+		if job.ID == "second" {
+			jitter = other.JitterPercent
+		}
+		if err != nil || len(item.Attempts) != 1 || item.Attempts[0].AgentID != req.AgentIDs[i] || job.RetryPolicy.JitterPercent != jitter {
+			t.Fatalf("job=%+v attempts=%+v err=%v", job, item.Attempts, err)
+		}
 	}
 	seedAdditionalDelivery(t, db, "ch", "next", "normal", 3, now, nil)
 	batch := []queue.Completion{

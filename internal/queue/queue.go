@@ -28,10 +28,11 @@ import (
 )
 
 var (
-	ErrNotFound   = errors.New("delivery not found")
-	ErrConflict   = errors.New("delivery state conflict")
-	ErrInvalid    = errors.New("invalid delivery operation")
-	ErrStaleLease = errors.New("stale delivery lease")
+	ErrNotFound      = errors.New("delivery not found")
+	ErrConflict      = errors.New("delivery state conflict")
+	ErrInvalid       = errors.New("invalid delivery operation")
+	ErrStaleLease    = errors.New("stale delivery lease")
+	ErrCommitUnknown = errors.New("queue transaction commit outcome unknown")
 )
 
 // Slot 在领取事务之前预留，避免节点离线时不断消耗任务尝试次数。
@@ -176,7 +177,7 @@ type Store interface {
 	Batch(context.Context, []string, bool, Actor, time.Time, func() (string, error)) ([]string, error)
 }
 
-// 批量写回必须原子提交，失败后调度器会逐条重试。
+// 批量写回必须原子提交，只有确定回滚后才能拆批重试。
 type batchCompleter interface {
 	CompleteBatch(context.Context, []Completion) error
 }
@@ -435,6 +436,8 @@ func (m *Manager) maintenanceLoop() {
 			}
 			resetLeaseTimer()
 		case <-reconcile.C:
+			// 连接中断时，服务端可能在首次核对之后才完成提交，定期补查遗留租约。
+			resetLeaseTimer()
 			if m.metrics != nil {
 				m.metrics.SchedulerWakeups.WithLabelValues("queue", "reconcile").Inc()
 			}
@@ -536,6 +539,10 @@ func (r *runtime) run(ctx context.Context) {
 		r.limiter.refund(unused)
 		r.mu.Unlock()
 		if err != nil {
+			if errors.Is(err, ErrCommitUnknown) {
+				// 首次领取可能已提交，且没有 worker 启动来唤醒空闲的租约恢复器。
+				r.manager.signalLeaseChange()
+			}
 			if r.manager.metrics != nil {
 				r.manager.metrics.SchedulerRuns.WithLabelValues("queue", "error").Inc()
 			}
@@ -725,6 +732,14 @@ func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 			}
 			return next
 		}
+		// 提交应答丢失时，原批及补领任务可能已经持久化。禁止确认或拆批重试，
+		// 未完成的租约由恢复协程接管。
+		if errors.Is(err, ErrCommitUnknown) {
+			// 旧批可能已转为等待重试，此时不会经过 completed 的到期调度。
+			r.manager.signalExpiryChange()
+			r.manager.logger.Warn("delivery commit uncertain", "component", "queue", "channel_id", r.channel.ID, "error", err)
+			return nil
+		}
 		// 整批已回滚，跳过失效租约后必须基于实际提交顺序重算后续结果。
 		if !errors.Is(err, ErrStaleLease) {
 			r.manager.logger.Warn("delivery batch failed", "component", "queue", "error", err)
@@ -736,6 +751,9 @@ func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 		completion := r.classify(out, &candidate)
 		updated, err := r.manager.store.Complete(ctx, completion)
 		if err != nil {
+			if errors.Is(err, ErrCommitUnknown) && completion.Outcome == "retry" {
+				r.manager.signalExpiryChange()
+			}
 			r.manager.logger.Error("delivery completion failed", "component", "queue", "delivery_id", out.item.ID, "error", err)
 			continue
 		}
@@ -828,7 +846,7 @@ func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch [
 		r.manager.metrics.CombinedCycles.Inc()
 		r.manager.metrics.RefillClaims.Add(float64(len(next)))
 	}
-	if err != nil && !errors.Is(err, ErrStaleLease) {
+	if err != nil && !errors.Is(err, ErrStaleLease) && !errors.Is(err, ErrCommitUnknown) {
 		if r.ctx.Err() == nil {
 			r.manager.logger.Warn("claim during completion failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
 		}

@@ -70,32 +70,52 @@ func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
 }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
-	return c.Conn.Prepare(bind(query))
+	return c.Conn.Prepare(Bind(query))
 }
 func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	return c.Conn.PrepareContext(ctx, bind(query))
+	return c.Conn.PrepareContext(ctx, Bind(query))
 }
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if len(args) > 0 {
-		query = bind(query)
+		query = Bind(query)
 	}
 	return c.Conn.ExecContext(ctx, query, args)
 }
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if len(args) > 0 {
-		query = bind(query)
+		query = Bind(query)
 	}
 	return c.Conn.QueryContext(ctx, query, args)
 }
 
-// 共享语句使用 ? 或 ?1 等编号参数。引号和注释里的问号属于 SQL 本身，
+// WithConn 在现有业务连接池中借用一条连接。pgx 连接只在回调期间有效，
+// 批处理及其事务必须在返回连接池前结束。
+func WithConn(ctx context.Context, pool *sql.DB, fn func(*pgx.Conn) error) error {
+	c, err := pool.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Raw(func(raw any) error {
+		driverConn, ok := raw.(*conn)
+		if !ok {
+			return errors.New("expected PostgreSQL driver connection")
+		}
+		return fn(driverConn.Conn.Conn())
+	})
+}
+
+// Bind 把共享语句的 ? 或 ?1 等编号参数转为 pgx 参数。引号和注释里的问号属于 SQL 本身，
 // PostgreSQL JSON 运算符写作 ??。迁移文件使用原生 SQL，不走此转换。
-func bind(query string) string {
-	if !strings.Contains(query, "?") {
+func Bind(query string) string {
+	count := strings.Count(query, "?")
+	if count == 0 {
 		return query
 	}
+	// 队列满批会有数百个参数。提前为编号留出空间，复用数字缓冲区。
 	var out strings.Builder
-	out.Grow(len(query) + 16)
+	out.Grow(len(query) + 3*count)
+	var digits [20]byte
 	next, start := 1, 0
 	for i := 0; i < len(query); {
 		switch query[i] {
@@ -143,7 +163,7 @@ func bind(query string) string {
 					i++
 				}
 				if num == i {
-					out.WriteString(strconv.Itoa(next))
+					out.Write(strconv.AppendInt(digits[:0], int64(next), 10))
 					next++
 				} else {
 					out.WriteString(query[num:i])
