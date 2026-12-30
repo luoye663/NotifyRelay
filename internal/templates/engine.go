@@ -74,9 +74,16 @@ var builtinMessageFields = map[string]bool{
 	"StoredCount": true, "DroppedCount": true, "Items": true,
 }
 
+type templateProgram interface{ Execute(io.Writer, any) error }
+
 type component struct {
-	program    interface{ Execute(io.Writer, any) error }
-	contextual bool
+	program  templateProgram
+	contexts *sync.Pool
+}
+
+type boundTemplate struct {
+	program templateProgram
+	message TemplateMessage
 }
 
 type compiled struct {
@@ -144,7 +151,10 @@ func (e *Engine) Compile(id string, version int, draft Draft) (*compiled, error)
 			return component{}, nil
 		}
 		// 含上下文函数的模板只克隆后执行，避免在原 HTML 模板执行后再 Clone。
-		c := component{contextual: strings.Contains(source, "metadata") || strings.Contains(source, "hasTag")}
+		var c component
+		if strings.Contains(source, "metadata") || strings.Contains(source, "hasTag") {
+			c.contexts = new(sync.Pool)
+		}
 		var err error
 		if draft.Format == "html" {
 			c.program, err = htmltemplate.New(name).Option("missingkey=error").Funcs(htmltemplate.FuncMap(funcs)).Parse(source)
@@ -369,22 +379,36 @@ func (c component) execute(out *outputBuffer, data any, msg *TemplateMessage) (s
 		return "", nil
 	}
 	program := c.program
-	if c.contextual {
-		funcs := messageFuncs(msg)
-		switch t := program.(type) {
-		case *htmltemplate.Template:
-			clone, err := t.Clone()
-			if err != nil {
-				return "", err
+	if c.contexts != nil {
+		// 每个副本只由一次渲染独占。函数绑定副本中的上下文，避免为每条消息
+		// 重建函数表和克隆 HTML 语法树。返回池之前清空本次消息的所有引用。
+		bound, _ := c.contexts.Get().(*boundTemplate)
+		if bound == nil {
+			bound = new(boundTemplate)
+			funcs := messageFuncs(&bound.message)
+			switch t := program.(type) {
+			case *htmltemplate.Template:
+				clone, err := t.Clone()
+				if err != nil {
+					return "", err
+				}
+				bound.program = clone.Funcs(htmltemplate.FuncMap(funcs))
+			case *texttemplate.Template:
+				clone, err := t.Clone()
+				if err != nil {
+					return "", err
+				}
+				bound.program = clone.Funcs(texttemplate.FuncMap(funcs))
 			}
-			program = clone.Funcs(htmltemplate.FuncMap(funcs))
-		case *texttemplate.Template:
-			clone, err := t.Clone()
-			if err != nil {
-				return "", err
-			}
-			program = clone.Funcs(texttemplate.FuncMap(funcs))
 		}
+		if msg != nil {
+			bound.message = *msg
+		}
+		defer func() {
+			bound.message = TemplateMessage{}
+			c.contexts.Put(bound)
+		}()
+		program = bound.program
 	}
 	out.builder.Reset()
 	if err := program.Execute(out, data); err != nil {

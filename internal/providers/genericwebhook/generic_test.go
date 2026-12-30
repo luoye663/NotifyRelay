@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +56,36 @@ func TestRequestBodyHeadersAuthHMACAndSuccessCondition(t *testing.T) {
 	result := provider.Send(context.Background(), config, rendered)
 	if !result.Success || result.HTTPStatus != 201 || result.ProviderCode != "OK" {
 		t.Fatalf("result=%+v", result)
+	}
+}
+
+func TestConcurrentBodyTemplateIsolationAndLimit(t *testing.T) {
+	p := testProvider(time.Now())
+	render := func(source, body string) (string, error) {
+		in := providers.RenderInput{Config: map[string]any{"body_template": source}}
+		out := providers.TemplateOutput{Format: "json", Body: body}
+		payload, err := p.Render(t.Context(), in, providers.CompiledTemplate{Value: out})
+		if err != nil {
+			return "", err
+		}
+		return payload.Value.(map[string]any)["body"].(string), nil
+	}
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			body := `"` + strings.Repeat("x", i+1) + `"`
+			for _, key := range []string{"data", "payload", "data"} {
+				got, err := render(`{"`+key+`":{{ .Body }}}`, body)
+				if err != nil || got != `{"`+key+`":`+body+`}` {
+					t.Errorf("incorrect webhook body: %q %v", got, err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	body := `"` + strings.Repeat("x", genericwebhook.MaxBodyBytes/2-2) + `"`
+	if _, err := render(`[{{ .Body }},{{ .Body }}]`, body); err == nil || !strings.Contains(err.Error(), "256 KiB") {
+		t.Fatalf("expanded body limit: %v", err)
 	}
 }
 
