@@ -327,9 +327,37 @@ func TestOnlineBackupVerifyOverwriteAndSymlinkProtection(t *testing.T) {
 	if err := os.Mkdir(apiDirectory, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateBackup(ctx, "")
+	// 复制期间一直持有唯一写连接，快照只能包含已提交的记录。
+	const insert = `INSERT INTO audit_logs(id,actor_type,action,resource_type,created_at_ms)
+	    VALUES(?, 'system','test','test',1)`
+	if _, err := db.Write.Exec(insert, "committed"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Write.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatalf("generated API backup: %v", err)
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(insert, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	backupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	item, err := service.CreateBackup(backupCtx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := sql.Open("sqlite", storage.VerifyDSN(filepath.Join(apiDirectory, item.Name)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	var ids string
+	if err = snapshot.QueryRow(`SELECT group_concat(id) FROM audit_logs WHERE id IN ('committed','pending')`).Scan(&ids); err != nil || ids != "committed" {
+		t.Fatalf("snapshot ids=%q error=%v", ids, err)
 	}
 	if !backupName.MatchString(item.Name) {
 		t.Fatalf("unsafe generated name %q", item.Name)

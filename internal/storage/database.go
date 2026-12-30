@@ -145,6 +145,13 @@ func DSN(path string, readOnly bool) string {
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: values.Encode()}).String()
 }
 
+// BackupSourceDSN 只读打开 WAL 源库。VACUUM INTO 还要写入新文件，
+// 不能启用同时禁止目标库写入的 query_only。
+func BackupSourceDSN(path string) string {
+	values := url.Values{"mode": {"ro"}, "_synchronous": {"FULL"}, "_busy_timeout": {"5000"}, "_foreign_keys": {"1"}, "_dqs": {"0"}}
+	return (&url.URL{Scheme: "file", Path: path, RawQuery: values.Encode()}).String()
+}
+
 func VerifyDSN(path string) string {
 	values := url.Values{"mode": {"ro"}, "_query_only": {"1"}, "_foreign_keys": {"1"}, "_dqs": {"0"}}
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: values.Encode()}).String()

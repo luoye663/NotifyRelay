@@ -306,8 +306,13 @@ func CreateFile(ctx context.Context, db *storage.Database, output string) error 
 }
 
 func createFile(ctx context.Context, db *storage.Database, path string) error {
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+	// 排他创建空文件，确保复制期间备份也只有当前用户可读写。
+	output, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if os.IsExist(err) {
 		return errors.New("backup output already exists")
+	}
+	if err != nil {
+		return err
 	}
 	failed := true
 	defer func() {
@@ -315,7 +320,16 @@ func createFile(ctx context.Context, db *storage.Database, path string) error {
 			_ = os.Remove(path)
 		}
 	}()
-	if _, err := db.Write.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
+	if err := output.Close(); err != nil {
+		return err
+	}
+	// 独立连接只读已提交的快照，不占用接入和投递共用的唯一写连接。
+	source, err := sql.Open("sqlite", storage.BackupSourceDSN(db.Path))
+	if err != nil {
+		return err
+	}
+	_, err = source.ExecContext(ctx, "VACUUM INTO ?", path)
+	if err = errors.Join(err, source.Close()); err != nil {
 		return fmt.Errorf("online backup: %w", err)
 	}
 	if err := setPrivateFileMode(path); err != nil {
