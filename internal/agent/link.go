@@ -188,11 +188,21 @@ func (l *link) writeReady(v, next *pb.Envelope) (*pb.Envelope, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := l.secure.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		return nil, err
+	return next, writeStreamFrame(l.secure, b)
+}
+
+// 内层 TLS 和转发给设备的字节流都可能经过 WebSocket。成功后立即停掉
+// 本次写超时，避免空闲期间到期的旧回调误取消下一次写入。
+func writeStreamFrame(conn net.Conn, b []byte) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
 	}
-	_, err = l.secure.Write(b)
-	return next, err
+	if n, err := conn.Write(b); err != nil {
+		return err
+	} else if n != len(b) {
+		return io.ErrShortWrite
+	}
+	return conn.SetWriteDeadline(time.Time{})
 }
 
 func appendFrame(dst []byte, v *pb.Envelope) ([]byte, error) {
@@ -331,8 +341,7 @@ func (l *link) pipe(ctx context.Context, id string, s *stream) {
 					s.stop()
 					return
 				}
-				s.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if _, err := s.conn.Write(b); err != nil {
+				if err := writeStreamFrame(s.conn, b); err != nil {
 					s.stop()
 					return
 				}

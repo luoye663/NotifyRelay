@@ -306,6 +306,17 @@ func TestSoak(t *testing.T) {
 		fds, _ := os.ReadDir("/proc/self/fd")
 		t.Logf("elapsed=%s online=%d pushes=%d pongs=%d heap_mib=%.2f goroutines=%d fd=%d", time.Since(start).Round(time.Second), online, got.Load(), heartbeats.Load(), float64(ms.HeapAlloc)/(1<<20), runtime.NumGoroutine(), len(fds))
 		if online != n {
+			// 长测失败时取一个掉线样本，区分回执超时、心跳超时和传输故障。
+			for i, cred := range creds {
+				if s.find(fmt.Sprintf("ch-%d", i)) != nil {
+					continue
+				}
+				if events := s.events.forDevice(cred.DeviceID); len(events) > 0 {
+					last := events[0]
+					t.Logf("ch-%d stage=%s result=%s duration_ms=%d", i, last.Stage, last.Result, last.Duration)
+					break
+				}
+			}
 			t.Fatalf("lost %d sessions", n-online)
 		}
 	}
