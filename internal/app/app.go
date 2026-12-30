@@ -165,20 +165,15 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		eventBus.Publish(events.Event{Type: "device.updated", At: at})
 	})
 	application.push.SetOnReceipts(func(at time.Time) {
-		eventBus.Publish(events.Event{Type: "delivery.updated", At: at})
+		eventBus.DeliveryUpdated(at, "", "", "")
 	})
 	queueManager.SetMetrics(metrics)
-	queueManager.SetOnBatch(func(at time.Time) {
-		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: at})
-	})
+	queueManager.SetOnBatch(eventBus.QueueUpdated)
 	queueManager.SetOnCompleted(func(item queue.Completion) {
 		if item.Outcome == "success" && application.push.Enabled() {
 			application.push.Wake(item.ChannelID)
 		}
-		if !eventBus.HasSubscribers() {
-			return
-		}
-		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
+		eventBus.DeliveryUpdated(item.FinishedAt, item.DeliveryID, item.ChannelID, item.Outcome)
 		if item.Kind == "test" {
 			eventBus.Publish(events.Event{Type: "channel.test.updated", At: item.FinishedAt, Data: map[string]any{"channel_id": item.ChannelID, "delivery_id": item.DeliveryID}})
 		}

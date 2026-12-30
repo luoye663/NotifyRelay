@@ -1110,7 +1110,10 @@ paths:
       operationId: streamAdminEvents
       responses:
         "200":
-          description: Best-effort invalidation stream with 20 second heartbeats
+          description: >
+            Best-effort invalidation stream with 20 second heartbeats. Queue and delivery
+            hints are coalesced over 100 ms. Read the corresponding resource for its
+            current state. Channel tests, warnings and upgrade progress are sent immediately.
           content:
             text/event-stream:
               schema: { type: string }
