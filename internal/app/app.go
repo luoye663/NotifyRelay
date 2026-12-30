@@ -35,6 +35,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 	"github.com/luoye663/NotifyRelay/internal/update"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
 const ShutdownTimeout = 30 * time.Second
@@ -142,6 +143,11 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	report("master", application.updates.Status().Progress)
 	metrics := observability.NewDatabaseMetrics(db.Options.Driver)
 	application.metrics = metrics
+	if db.Read == db.Write {
+		metrics.Registry.MustRegister(collectors.NewDBStatsCollector(db.Read, "shared"))
+	} else {
+		metrics.Registry.MustRegister(collectors.NewDBStatsCollector(db.Read, "read"), collectors.NewDBStatsCollector(db.Write, "write"))
+	}
 	// 主节点只管理设备和收件箱，设备监听器归属 Agent。
 	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, WSBind: opts.Push.WSBind, TrustedProxies: opts.Push.TrustedProxies, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
 	application.socket = opts.AgentSocket

@@ -1,0 +1,274 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/luoye663/NotifyRelay/internal/agent"
+	"github.com/luoye663/NotifyRelay/internal/channels"
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/httpapi"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/routing"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
+)
+
+type httpLoad struct {
+	name          string
+	size, clients int
+	rtt           time.Duration
+}
+
+// 一次迭代为一个真实的 HTTP 请求，使用固定 -benchtime=Nx 控制积压量。
+// 仅 EndToEnd 开启内嵌 Agent，计时至全部投递提交，其余场景计时至 HTTP 202。
+func BenchmarkHTTPIngest(b *testing.B) {
+	for _, load := range []httpLoad{
+		{"Single", 1, 1, 0}, {"Batch100", 100, 1, 0}, {"Batch500", 500, 1, 0},
+		{"Concurrent", 1, 16, 0}, {"Direct", 100, 1, 0}, {"Digest", 100, 1, 0},
+		{"Idempotent", 100, 1, 0}, {"EndToEnd", 100, 4, 0},
+	} {
+		b.Run(load.name, func(b *testing.B) { benchmarkHTTP(b, load) })
+	}
+	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") != "" {
+		for _, rtt := range []time.Duration{time.Millisecond, 5 * time.Millisecond} {
+			b.Run(rtt.String(), func(b *testing.B) { benchmarkHTTP(b, httpLoad{"Batch100", 100, 1, rtt}) })
+		}
+	}
+}
+
+const loadToken = "nr_live_load-test"
+
+func seedHTTP(b *testing.B, db *storage.Database) {
+	hash := sha256.Sum256([]byte(loadToken))
+	_, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms)
+    VALUES('token','public','prefix',?,'["messages:send","messages:send:direct"]','["channel"]',1000000,1000000,1,1)`, hash[:])
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, query := range []string{
+		`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES('channel','Fake','fake',1,'{"mode":"success","delay_ms":0}',100000,100000,32,15000,3,1,1)`,
+		`INSERT INTO message_templates(id,name,provider_type,format,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms) VALUES('template','Fake text','fake','text','{{ .Title }}: {{ .Content }}','{}',1,1,0,1,1)`,
+		`INSERT INTO routing_rules(id,name,priority,enabled,stop_on_match,match_json,created_at_ms,updated_at_ms) VALUES
+        ('now','Immediate',10,1,1,'{"all":[{"field":"route_key","op":"eq","value":"now"}]}',1,1),
+        ('digest','Digest',20,1,1,'{"all":[{"field":"route_key","op":"eq","value":"digest"}]}',1,1)`,
+		`INSERT INTO routing_rule_targets(id,rule_id,channel_id,template_id,enabled,delivery_mode,delivery_priority,aggregate_window_ms,aggregate_key_template,aggregate_max_items,aggregate_overflow,created_at_ms,updated_at_ms) VALUES
+        ('t1','now','channel','template',1,'immediate',0,NULL,NULL,100,'count_only',1,1),
+        ('t2','digest','channel','template',1,'digest',0,3600000,'{{ .RouteKey }}',100,'count_only',1,1)`,
+	} {
+		if _, err = db.Write.Exec(query); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func (load httpLoad) request() (string, string) {
+	path := "/api/v2/messages"
+	dst := `"route_key":"now"`
+	switch load.name {
+	case "Direct":
+		dst = `"channel_ids":["channel"]`
+	case "Digest":
+		dst = `"route_key":"digest"`
+	}
+	messages := make([]string, load.size)
+	for i := range messages {
+		key := ""
+		if load.name == "Idempotent" {
+			key = fmt.Sprintf(`,"idempotency_key":"key-%d"`, i)
+		}
+		messages[i] = fmt.Sprintf(`{"title":"alert-%d","content":"cpu threshold exceeded","metadata":{"host":"node-1"},"tags":["prod"],%s%s}`, i, dst, key)
+	}
+	if load.size == 1 {
+		return path, messages[0]
+	}
+	return path + "/batch", `{"atomic":true,"messages":[` + strings.Join(messages, ",") + `]}`
+}
+
+func benchmarkHTTP(b *testing.B, load httpLoad) {
+	opts := testdb.Options(b)
+	var wire *testdb.LatencyProbe
+	if load.rtt > 0 {
+		wire = testdb.DelayPostgres(b, &opts, load.rtt)
+	}
+	db, err := storage.OpenWith(b.Context(), b.TempDir(), opts)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	seedHTTP(b, db)
+	a, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), clock.System{}, ids.NewULIDGenerator(), db, testSecretManager(b), time.UTC, false, httpapi.Config{BindLoopback: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() {
+		if err := a.shutdown("benchmark"); err != nil {
+			b.Error(err)
+		}
+		a.agents.Close()
+		a.push.Close()
+	}()
+	total := load.size * b.N
+	done := make(chan struct{})
+	if load.name == "EndToEnd" {
+		node := agent.Node{Name: "load", GroupID: "default", Capacity: 32, Delivery: true, Enabled: true}
+		if _, err := a.agents.Change(b.Context(), agent.Change{Action: "embedded", Node: node}, channels.Actor{ID: "admin"}); err != nil {
+			b.Fatal(err)
+		}
+		var count atomic.Int64
+		a.queue.SetOnCompleted(func(c queue.Completion) {
+			if c.Outcome != "success" {
+				b.Errorf("completion %s", c.Outcome)
+			}
+			if count.Add(1) == int64(total) {
+				close(done)
+			}
+		})
+		if err := a.queue.Start(b.Context()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	server := httptest.NewServer(a.server.Handler)
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 30 * time.Second
+	path, body := load.request()
+	elapsed := make([]time.Duration, b.N)
+	var walStart string
+	if db.Postgres() {
+		if err := db.Read.QueryRow("SELECT pg_current_wal_insert_lsn()::text").Scan(&walStart); err != nil {
+			b.Fatal(err)
+		}
+	}
+	var rounds int64
+	if wire != nil {
+		rounds = wire.Total()
+	}
+	var wg sync.WaitGroup
+	b.ReportAllocs()
+	b.ResetTimer()
+	for worker := range min(load.clients, b.N) {
+		wg.Go(func() {
+			for i := worker; i < b.N; i += load.clients {
+				start := time.Now()
+				req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, server.URL+path, strings.NewReader(body))
+				if err != nil {
+					b.Error(err)
+					return
+				}
+				req.Header.Set("Authorization", "Bearer "+loadToken)
+				req.Header.Set("Content-Type", "application/json")
+				res, err := client.Do(req)
+				if err != nil {
+					b.Error(err)
+					return
+				}
+				if res.StatusCode != 202 {
+					msg, _ := io.ReadAll(res.Body)
+					res.Body.Close()
+					b.Errorf("HTTP %d: %s", res.StatusCode, msg)
+					return
+				}
+				_, err = io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+				if err != nil {
+					b.Error(err)
+					return
+				}
+				elapsed[i] = time.Since(start)
+			}
+		})
+	}
+	wg.Wait()
+	if b.Failed() {
+		return
+	}
+	if load.name == "EndToEnd" {
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			b.Fatal("delivery timeout")
+		}
+	}
+	b.StopTimer()
+	slices.Sort(elapsed)
+	for _, p := range []int{50, 95, 99} {
+		b.ReportMetric(float64(elapsed[(p*b.N+99)/100-1].Microseconds()), fmt.Sprintf("http-p%d-us", p))
+	}
+	b.ReportMetric(float64(total)/b.Elapsed().Seconds(), "msg/s")
+	if wire != nil {
+		b.ReportMetric(float64(wire.Total()-rounds)/float64(b.N), "rounds/req")
+		b.ReportMetric(float64(wire.Median()), "rounds/tx")
+	}
+	if db.Postgres() {
+		var wal int64
+		if err := db.Read.QueryRow("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),?::pg_lsn)::bigint", walStart).Scan(&wal); err != nil {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(wal)/float64(b.N), "wal-B/req")
+	} else if info, err := os.Stat(db.Path + "-wal"); err == nil {
+		b.ReportMetric(float64(info.Size()), "wal-file-B")
+	}
+	if load.name == "Idempotent" {
+		total = load.size
+	}
+	query := "SELECT count(*) FROM deliveries"
+	if load.name == "EndToEnd" {
+		query += " WHERE status='succeeded'"
+	}
+	if load.name == "Digest" {
+		query = "SELECT sum(item_count) FROM digest_buckets"
+	}
+	var messages, targets int
+	err = db.Read.QueryRow("SELECT (SELECT count(*) FROM messages),("+query+")").Scan(&messages, &targets)
+	if err != nil || messages != total || targets != total {
+		b.Fatalf("messages=%d targets=%d want %d err=%v", messages, targets, total, err)
+	}
+}
+
+type routeLoad []routing.Rule
+
+func (r routeLoad) LoadEnabled(context.Context) ([]routing.Rule, error) { return r, nil }
+
+func BenchmarkRouteRender(b *testing.B) {
+	rules := make(routeLoad, 200)
+	for i := range rules {
+		key := fmt.Sprintf("ops-%d", i)
+		rules[i] = routing.Rule{ID: key, Name: key, Enabled: true, Match: routing.MatchSpec{
+			All:  []routing.Condition{{Field: "route_key", Op: "eq", Value: key}, {Field: "metadata.service.name", Op: "eq", Value: "api"}},
+			Any:  []routing.Condition{{Field: "tags", Op: "contains", Value: "prod"}, {Field: "source", Op: "eq", Value: "app"}},
+			None: []routing.Condition{{Field: "level", Op: "eq", Value: "debug"}},
+		}}
+	}
+	registry := routing.NewRegistry(rules)
+	if err := registry.Reload(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	msg := routing.Message{RouteKey: "ops-199", Tags: []string{"prod"}, Metadata: map[string]any{"service": map[string]any{"name": "api"}}}
+	engine := templates.NewEngine(time.UTC)
+	draft := templates.Draft{Format: "text", TitleTemplate: `{{.Title}}`, BodyTemplate: `{{if hasTag "prod"}}{{metadata "service.name"}}{{end}} {{.Content}}`}
+	input := templates.TemplateMessage{Title: "alert", Content: "cpu", Tags: msg.Tags, Metadata: msg.Metadata}
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(registry.Match(msg).MatchedIDs) != 1 {
+			b.Fatal("unexpected match")
+		}
+		if _, err := engine.Render("t", 1, draft, input); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

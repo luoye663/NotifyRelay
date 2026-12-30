@@ -16,6 +16,7 @@ type Metrics struct {
 	IngestMessages   prometheus.Counter
 	IngestBatch      prometheus.Histogram
 	IngestDepth      prometheus.Gauge
+	IngestStage      *prometheus.HistogramVec
 	Deliveries       *prometheus.CounterVec
 	DeliveryDuration *prometheus.HistogramVec
 	DeliveryRetries  *prometheus.CounterVec
@@ -49,6 +50,7 @@ func NewDatabaseMetrics(driver string) *Metrics {
 	m.HTTPDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_http_request_duration_seconds", Help: "HTTP request duration.", Buckets: prometheus.DefBuckets}, []string{"method", "route"})
 	m.IngestMessages = prometheus.NewCounter(prometheus.CounterOpts{Name: "notifyrelay_ingest_messages_total", Help: "Messages accepted by ingest."})
 	m.IngestBatch = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_ingest_batch_size", Help: "Ingest batch sizes.", Buckets: []float64{1, 10, 50, 100, 200, 500}})
+	m.IngestStage = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_ingest_stage_duration_seconds", Help: "Ingest queue wait, routing and rendering per command, or persistence per transaction.", Buckets: prometheus.ExponentialBuckets(0.00001, 2, 21)}, []string{"stage"})
 	m.IngestDepth = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_ingest_queue_depth", Help: "Commands waiting in ingest."})
 	m.Deliveries = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_deliveries_total", Help: "Delivery outcomes."}, []string{"provider", "status"})
 	m.DeliveryDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_delivery_duration_seconds", Help: "Provider delivery duration.", Buckets: prometheus.DefBuckets}, []string{"provider"})
@@ -75,7 +77,7 @@ func NewDatabaseMetrics(driver string) *Metrics {
 	m.SSEConnections = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_sse_connections", Help: "Current SSE connections."})
 	m.SchedulerWakeups = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_scheduler_wakeups_total", Help: "Scheduler wakeups by component and bounded reason."}, []string{"component", "reason"})
 	m.SchedulerRuns = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_scheduler_runs_total", Help: "Scheduler runs by component and bounded outcome."}, []string{"component", "outcome"})
-	m.Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}), m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueueStage, m.CombinedCycles, m.RefillClaims, m.QueuePending, m.QueueOldest, m.QueueExpired, m.QueueExpiryLag, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.DatabaseWrite, m.DBBytes, m.DiskFree, m.SSEConnections, m.SchedulerWakeups, m.SchedulerRuns)
+	m.Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}), m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.IngestStage, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueueStage, m.CombinedCycles, m.RefillClaims, m.QueuePending, m.QueueOldest, m.QueueExpired, m.QueueExpiryLag, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.DatabaseWrite, m.DBBytes, m.DiskFree, m.SSEConnections, m.SchedulerWakeups, m.SchedulerRuns)
 	if driver != config.Postgres {
 		m.Registry.MustRegister(m.SQLiteBusy, m.WALBytes)
 	}

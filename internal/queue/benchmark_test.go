@@ -84,9 +84,9 @@ func (s *benchmarkStore) CompleteAndClaim(ctx context.Context, batch []queue.Com
 
 func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 	opts := testdb.Options(b)
-	var wire *latencyProbe
+	var wire *testdb.LatencyProbe
 	if spec.rtt > 0 {
-		wire = delayPostgres(b, &opts, spec.rtt)
+		wire = testdb.DelayPostgres(b, &opts, spec.rtt)
 	}
 	db, err := storage.OpenWith(b.Context(), b.TempDir(), opts)
 	if err != nil {
@@ -225,7 +225,7 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 	}
 	if wire != nil {
 		b.ReportMetric(float64(ping.Microseconds()), "ping-us")
-		b.ReportMetric(float64(wire.median()), "rounds/tx")
+		b.ReportMetric(float64(wire.Median()), "rounds/tx")
 	}
 	if spec.expired > 0 {
 		var cancelled, expired int

@@ -64,6 +64,7 @@ func (w *Writer) Submit(command Command) error {
 	if !w.accepting {
 		return ErrClosed
 	}
+	command.queuedAt = time.Now()
 	select {
 	case w.queue <- command:
 		if w.metrics != nil {
@@ -172,6 +173,11 @@ func (w *Writer) process(commands []Command) {
 	}
 	started := time.Now()
 	results := w.store.Persist(context.Background(), prepared)
+	if w.metrics != nil {
+		elapsed := time.Since(started).Seconds()
+		w.metrics.IngestStage.WithLabelValues("persist").Observe(elapsed)
+		w.metrics.DatabaseWrite.Observe(elapsed)
+	}
 	faultinject.Point("ingest")
 	channels := map[string]struct{}{}
 	digestChanged := false
@@ -201,7 +207,6 @@ func (w *Writer) process(commands []Command) {
 		w.onCommitted(ids, digestChanged)
 	}
 	if w.metrics != nil {
-		w.metrics.DatabaseWrite.Observe(time.Since(started).Seconds())
 		for index, result := range results {
 			if result.Err != nil && (strings.Contains(result.Err.Error(), "SQLITE_BUSY") || strings.Contains(result.Err.Error(), "database is locked")) {
 				w.metrics.SQLiteBusy.Inc()
@@ -219,6 +224,14 @@ func (w *Writer) process(commands []Command) {
 }
 
 func (w *Writer) prepare(command Command) PreparedCommand {
+	var routeTime, renderTime time.Duration
+	if w.metrics != nil {
+		w.metrics.IngestStage.WithLabelValues("queue").Observe(time.Since(command.queuedAt).Seconds())
+		defer func() {
+			w.metrics.IngestStage.WithLabelValues("route").Observe(routeTime.Seconds())
+			w.metrics.IngestStage.WithLabelValues("render").Observe(renderTime.Seconds())
+		}()
+	}
 	result := PreparedCommand{Auth: command.Auth, CallerIP: command.CallerIP}
 	if !command.Atomic || len(command.Inputs) == 0 || len(command.Inputs) > MaxBatchMessages {
 		result.Err = validation("atomic or messages")
@@ -243,6 +256,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		}
 		message := PreparedMessage{ID: messageID, RequestID: command.RequestID, Input: normalized}
 		routeMessage := routing.Message{Title: normalized.Title, Content: normalized.Content, ContentFormat: normalized.ContentFormat, Level: normalized.Level, Source: normalized.Source, RouteKey: normalized.RouteKey, URL: normalized.URL, Tags: normalized.Tags, Metadata: normalized.Metadata}
+		start := time.Now()
 		targets := []routing.Target{}
 		if len(normalized.ChannelIDs) > 0 {
 			if normalized.AlsoApplyRoutes && !command.Auth.HasScope("messages:send:routes-and-direct") {
@@ -284,6 +298,8 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 			targets = match.Targets
 		}
 		targets = deduplicateTargets(targets)
+		routeTime += time.Since(start)
+		start = time.Now()
 		for _, target := range targets {
 			if target.Channel.Archived || target.Template.Archived || !target.Template.Enabled {
 				result.Err = ErrValidation
@@ -307,6 +323,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 			}
 			message.Deliveries = append(message.Deliveries, delivery)
 		}
+		renderTime += time.Since(start)
 		if len(message.Deliveries) == 0 && len(message.Digests) == 0 {
 			if command.Auth.RejectIfNoRoute {
 				result.Err = ErrNoRoute

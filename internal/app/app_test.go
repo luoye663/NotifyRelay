@@ -399,7 +399,7 @@ func genericLoopbackConfig(target string) map[string]any {
 	return map[string]any{"url": target, "method": "POST", "content_type": "application/json", "headers": map[string]any{}, "auth_type": "none", "body_template": "{{ .Body }}", "signature_type": "none", "signature_header": "X-Signature", "timestamp_header": "X-Timestamp", "success_statuses": "200-299", "follow_redirects": false, "timeout_ms": float64(1000)}
 }
 
-func testSecretManager(t *testing.T) *secrets.Manager {
+func testSecretManager(t testing.TB) *secrets.Manager {
 	t.Helper()
 	manager, err := secrets.NewManager(make([]byte, 32))
 	if err != nil {
