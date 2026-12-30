@@ -17,13 +17,14 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/routing"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +139,7 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 
 func TestWriterRendersCustomVariablesFromTemplateSnapshots(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func TestWriterRendersCustomVariablesFromTemplateSnapshots(t *testing.T) {
 
 func TestDisabledChannelsAreSkippedAndRetryPolicyIsSnapshotted(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +268,7 @@ func TestPendingCounterEnforcesAtomicAndConcurrentThreshold(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			db, err := storage.Open(ctx, t.TempDir())
+			db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -354,8 +355,10 @@ func submitResultOptions(writer *ingest.Writer, token auth.APIToken, inputs []in
 func seedIngestFixtures(t *testing.T, db *storage.Database, now time.Time) {
 	t.Helper()
 	stamp := now.UnixMilli()
+	if _, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,created_at_ms,updated_at_ms) VALUES('token','token','prefix',?,'["messages:send"]',?,?)`, []byte{1}, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 	statements := []string{
-		`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,created_at_ms,updated_at_ms) VALUES('token','token','prefix',x'01','["messages:send"]',?,?)`,
 		`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES('channel','Fake','fake',1,'{"mode":"success","delay_ms":0}',100,100,1,15000,3,?,?)`,
 		`INSERT INTO message_templates(id,name,provider_type,format,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms) VALUES('template','Fake text','fake','text','{{ .Title }}: {{ .Content }}','{}',1,1,0,?,?)`,
 		`INSERT INTO routing_rules(id,name,priority,enabled,stop_on_match,match_json,created_at_ms,updated_at_ms) VALUES('immediate','Immediate',10,1,1,'{"all":[{"field":"route_key","op":"eq","value":"immediate"}]}',?,?)`,

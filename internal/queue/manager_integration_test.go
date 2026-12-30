@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +20,8 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers/fake"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestManagerConsumesDisabledTestButLeavesNormalPending(t *testing.T) {
@@ -145,7 +147,7 @@ func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
 		seedRuntimeDelivery(t, db, "channel", "stale-failure", "normal", now)
 		entered, release := make(chan struct{}), make(chan struct{})
 		provider := controlledProvider(entered, release)
-		store := newObservedStore(sqlite.QueueStore{DB: db}, "stale-failure")
+		store := newObservedStore(storage.QueueStore{DB: db}, "stale-failure")
 		manager := newManagerWithStore(t, store, provider)
 		startManager(t, manager)
 		waitSignal(t, entered, "stale failure Provider.Send")
@@ -170,7 +172,7 @@ func TestStaleWorkerResultDoesNotChangeRuntimeHealth(t *testing.T) {
 		seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
 		entered, release := make(chan struct{}), make(chan struct{})
 		provider := controlledProvider(entered, release)
-		store := newObservedStore(sqlite.QueueStore{DB: db}, "stale-success")
+		store := newObservedStore(storage.QueueStore{DB: db}, "stale-success")
 		manager := newManagerWithStore(t, store, provider)
 		startManager(t, manager)
 		for i := 0; i < 2; i++ {
@@ -207,7 +209,7 @@ func TestIdleSchedulerWaitsForWakeAndPreservesLowRateBurst(t *testing.T) {
 	if _, err := db.Write.Exec(`UPDATE channels SET rate_per_second=.25,burst=1,max_concurrency=1 WHERE id='channel'`); err != nil {
 		t.Fatal(err)
 	}
-	store := newClaimObservedStore(sqlite.QueueStore{DB: db}, 1)
+	store := newClaimObservedStore(storage.QueueStore{DB: db}, 1)
 	manager := newManagerWithStoreClock(t, store, successProvider(), clock.Fixed{Time: now})
 	startManager(t, manager)
 	waitSignal(t, store.emptyDone, "initial empty scheduler check")
@@ -239,7 +241,7 @@ func TestPartialClaimReturnsUnusedBurst(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedRuntimeDelivery(t, db, "channel", "first", "normal", now)
-	store := newClaimObservedStore(sqlite.QueueStore{DB: db}, 0)
+	store := newClaimObservedStore(storage.QueueStore{DB: db}, 0)
 	releaseFirstClaim := store.blockFirstClaim()
 	manager := newManagerWithStoreClock(t, store, successProvider(), clock.Fixed{Time: now})
 	startManager(t, manager)
@@ -264,7 +266,7 @@ func TestClaimErrorReturnsReservedBurst(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedRuntimeDelivery(t, db, "channel", "after-error", "normal", now)
-	store := &firstClaimErrorStore{Store: sqlite.QueueStore{DB: db}, failed: make(chan struct{})}
+	store := &firstClaimErrorStore{Store: storage.QueueStore{DB: db}, failed: make(chan struct{})}
 	manager := newManagerWithStoreClock(t, store, successProvider(), clock.Fixed{Time: now})
 	startManager(t, manager)
 	waitSignal(t, store.failed, "injected ClaimDue error")
@@ -409,7 +411,7 @@ func waitSignal(t *testing.T, signal <-chan struct{}, name string) {
 	}
 }
 
-func assertChannelFailures(t *testing.T, db *sqlite.Database, want int, blocked bool) {
+func assertChannelFailures(t *testing.T, db *storage.Database, want int, blocked bool) {
 	t.Helper()
 	var failures int
 	var blockedUntil sql.NullInt64
@@ -443,18 +445,18 @@ func (p providerWithResult) Send(ctx context.Context, c any, v providers.Rendere
 	return p.send(ctx, c, v)
 }
 
-func openQueueDB(t *testing.T) *sqlite.Database {
+func openQueueDB(t *testing.T) *storage.Database {
 	t.Helper()
-	db, err := sqlite.Open(context.Background(), t.TempDir())
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
-func newManager(t *testing.T, db *sqlite.Database, p providers.Provider) *queue.Manager {
+func newManager(t *testing.T, db *storage.Database, p providers.Provider) *queue.Manager {
 	t.Helper()
-	return newManagerWithStore(t, sqlite.QueueStore{DB: db}, p)
+	return newManagerWithStore(t, storage.QueueStore{DB: db}, p)
 }
 func newManagerWithStore(t *testing.T, store queue.Store, p providers.Provider) *queue.Manager {
 	t.Helper()
@@ -485,7 +487,7 @@ func startManager(t *testing.T, m *queue.Manager) {
 		}
 	})
 }
-func seedRuntimeChannel(t *testing.T, db *sqlite.Database, id string, enabled bool, config string, max int, now time.Time) {
+func seedRuntimeChannel(t *testing.T, db *storage.Database, id string, enabled bool, config string, max int, now time.Time) {
 	t.Helper()
 	flag := 0
 	if enabled {
@@ -496,23 +498,27 @@ func seedRuntimeChannel(t *testing.T, db *sqlite.Database, id string, enabled bo
 		t.Fatal(err)
 	}
 }
-func seedRuntimeDelivery(t *testing.T, db *sqlite.Database, channel, id, kind string, now time.Time) {
+func seedRuntimeDelivery(t *testing.T, db *storage.Database, channel, id, kind string, now time.Time) {
 	t.Helper()
 	message := "message-" + id
 	_, err := db.Write.Exec(`INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,'body','routed',?,?,?)`, message, message, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'fake',1,'pending',json_object('id',?),'hash',3,?,?,?)`, id, message, channel, kind, channel, id, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+	payload, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,'fake',1,'pending',?,'hash',3,?,?,?)`, id, message, channel, kind, channel, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}
 }
-func waitStatus(t *testing.T, db *sqlite.Database, id, want string) {
+func waitStatus(t *testing.T, db *storage.Database, id, want string) {
 	t.Helper()
 	waitStatusWithin(t, db, id, want, 2*time.Second)
 }
-func waitStatusWithin(t *testing.T, db *sqlite.Database, id, want string, timeout time.Duration) {
+func waitStatusWithin(t *testing.T, db *storage.Database, id, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
@@ -532,7 +538,7 @@ func waitStatusWithin(t *testing.T, db *sqlite.Database, id, want string, timeou
 		}
 	}
 }
-func assertStatus(t *testing.T, db *sqlite.Database, id, want string) {
+func assertStatus(t *testing.T, db *storage.Database, id, want string) {
 	t.Helper()
 	var got string
 	if err := db.Read.QueryRow(`SELECT status FROM deliveries WHERE id=?`, id).Scan(&got); err != nil {

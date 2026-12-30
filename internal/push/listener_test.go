@@ -13,7 +13,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 func TestListenerFollowsCommittedSettings(t *testing.T) {

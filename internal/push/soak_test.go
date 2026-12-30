@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
@@ -35,7 +36,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
@@ -104,7 +105,7 @@ func soakDialer(t *testing.T, s *Service, transport string) func(wire.Credential
 
 func fixture(t *testing.T, n int) (*storage.Database, *secrets.Manager) {
 	t.Helper()
-	db, err := storage.Open(t.Context(), t.TempDir())
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +177,10 @@ func prepareLoad(t *testing.T, db *storage.Database) {
 	if err := (storage.TemplateStore{DB: db}).Seed(t.Context(), templates.DefaultTemplates(time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('load','load','load',randomblob(32),1,1);
- UPDATE channels SET enabled=1,max_concurrency=4`); err != nil {
+	if _, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('load','load','load',?,1,1)`, make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Write.Exec(`UPDATE channels SET enabled=1,max_concurrency=4`); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -30,7 +30,7 @@ func migrateFS(ctx context.Context, db *sql.DB, files fs.FS) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	applied, err := appliedVersions(ctx, db)
+	applied, err := appliedVersions(ctx, db, false)
 	if err != nil {
 		return err
 	}
@@ -155,17 +155,33 @@ func checkForeignKeys(ctx context.Context, tx *sql.Tx) error {
 }
 
 func Status(ctx context.Context, db *sql.DB) ([]MigrationStatus, error) {
-	items, err := migrationFiles(embeddedMigrations())
+	return (&Database{Read: db}).Status(ctx)
+}
+
+func (d *Database) files() fs.FS {
+	files := embeddedMigrations()
+	if d.Postgres() {
+		files, _ = fs.Sub(files, "postgres")
+	}
+	return files
+}
+
+func (d *Database) Status(ctx context.Context) ([]MigrationStatus, error) {
+	items, err := migrationFiles(d.files())
 	if err != nil {
 		return nil, err
 	}
-	applied, err := appliedVersions(ctx, db)
+	applied, err := appliedVersions(ctx, d.Read, d.Postgres())
 	if err != nil {
 		return nil, err
 	}
 	status := make([]MigrationStatus, 0, len(items))
 	for _, item := range items {
 		status = append(status, MigrationStatus{Version: item.version, Name: item.name, Applied: applied[item.version]})
+		delete(applied, item.version)
+	}
+	for version := range applied {
+		return nil, fmt.Errorf("database contains unknown migration version %d", version)
 	}
 	return status, nil
 }
@@ -179,22 +195,14 @@ func embeddedMigrations() fs.FS {
 }
 
 func (d *Database) MigrationsCurrent(ctx context.Context) error {
-	items, err := migrationFiles(embeddedMigrations())
+	status, err := d.Status(ctx)
 	if err != nil {
 		return err
 	}
-	applied, err := appliedVersions(ctx, d.Read)
-	if err != nil {
-		return err
-	}
-	for _, item := range items {
-		if !applied[item.version] {
-			return fmt.Errorf("migration %04d_%s is pending", item.version, item.name)
+	for _, item := range status {
+		if !item.Applied {
+			return fmt.Errorf("migration %04d_%s is pending", item.Version, item.Name)
 		}
-		delete(applied, item.version)
-	}
-	for version := range applied {
-		return fmt.Errorf("database contains unknown migration version %d", version)
 	}
 	return nil
 }
@@ -231,14 +239,22 @@ func migrationFiles(files fs.FS) ([]migrationFile, error) {
 	return result, nil
 }
 
-func appliedVersions(ctx context.Context, db *sql.DB) (map[int]bool, error) {
-	var exists int
-	if err := db.QueryRowContext(ctx,
-		"SELECT count(*) FROM sqlite_master WHERE type = ? AND name = ?", "table", "schema_migrations").Scan(&exists); err != nil {
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func appliedVersions(ctx context.Context, db queryer, pg bool) (map[int]bool, error) {
+	var exists bool
+	query := "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')"
+	if pg {
+		query = "SELECT to_regclass('notifyrelay.schema_migrations') IS NOT NULL"
+	}
+	if err := db.QueryRowContext(ctx, query).Scan(&exists); err != nil {
 		return nil, fmt.Errorf("inspect migration table: %w", err)
 	}
 	result := make(map[int]bool)
-	if exists == 0 {
+	if !exists {
 		return result, nil
 	}
 	rows, err := db.QueryContext(ctx, "SELECT version FROM schema_migrations")

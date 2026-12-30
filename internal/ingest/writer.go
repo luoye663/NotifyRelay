@@ -201,7 +201,7 @@ func (w *Writer) process(commands []Command) {
 		w.onCommitted(ids, digestChanged)
 	}
 	if w.metrics != nil {
-		w.metrics.SQLiteWrite.Observe(time.Since(started).Seconds())
+		w.metrics.DatabaseWrite.Observe(time.Since(started).Seconds())
 		for index, result := range results {
 			if result.Err != nil && (strings.Contains(result.Err.Error(), "SQLITE_BUSY") || strings.Contains(result.Err.Error(), "database is locked")) {
 				w.metrics.SQLiteBusy.Inc()

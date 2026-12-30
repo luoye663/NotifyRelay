@@ -12,8 +12,9 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 type sequence struct {
@@ -28,14 +29,14 @@ func (g *sequence) New() (string, error) {
 	return fmt.Sprintf("id-%03d", g.next), nil
 }
 
-func testService(t *testing.T) (*templates.Service, *sqlite.Database) {
+func testService(t *testing.T) (*templates.Service, *storage.Database) {
 	t.Helper()
-	db, err := sqlite.Open(context.Background(), t.TempDir())
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	service := templates.NewService(sqlite.TemplateStore{DB: db}, builtin.MustRegistry(), templates.NewEngine(time.UTC), clock.Fixed{Time: time.Date(2026, 8, 1, 1, 2, 3, 0, time.UTC)}, &sequence{})
+	service := templates.NewService(storage.TemplateStore{DB: db}, builtin.MustRegistry(), templates.NewEngine(time.UTC), clock.Fixed{Time: time.Date(2026, 8, 1, 1, 2, 3, 0, time.UTC)}, &sequence{})
 	return service, db
 }
 

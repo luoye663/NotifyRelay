@@ -110,7 +110,7 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages/batch \
 
 ## 响应与排错
 
-写入 SQLite 后立即返回 `202 Accepted`（响应头 `Location` 指向 `GET /api/v2/messages/{id}`，可用原令牌查询 `delivery_summary`；无匹配规则且令牌允许时状态为 `no_route`）。排查时可用响应头 `X-Request-ID` 关联服务端日志。
+数据库事务提交后立即返回 `202 Accepted`（响应头 `Location` 指向 `GET /api/v2/messages/{id}`，可用原令牌查询 `delivery_summary`；无匹配规则且令牌允许时状态为 `no_route`）。排查时可用响应头 `X-Request-ID` 关联服务端日志。
 
 ```json
 {"error":{"code":"VALIDATION_FAILED","message":"Invalid message parameters"},"request_id":"01..."}

@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -237,7 +237,8 @@ func TestRetryCancelReplayAndMessageReconciliationPreserveHistory(t *testing.T) 
 	if err != nil || len(items) != 1 {
 		t.Fatalf("retry claim: %v %+v", err, items)
 	}
-	updated, err = store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: items[0].LeaseToken, Outcome: "permanent_failure", FinishedAt: now.Add(4 * time.Second), HealthStatus: "degraded", ConsecutiveFailures: 2})
+	updated, err = store.Complete(context.Background(), queue.Completion{DeliveryID: "delivery", ChannelID: "channel", LeaseToken: items[0].LeaseToken, Outcome: "permanent_failure", FinishedAt: now.Add(4 * time.Second), HealthStatus: "degraded", ConsecutiveFailures: 2,
+		ErrorMessage: strings.Repeat("错", 334), ResponseExcerpt: "503\x00" + strings.Repeat("警", 700)})
 	if err != nil || !updated {
 		t.Fatalf("dead completion: %v %v", updated, err)
 	}
@@ -267,6 +268,9 @@ func TestRetryCancelReplayAndMessageReconciliationPreserveHistory(t *testing.T) 
 	replay, err := store.Get(context.Background(), "replay")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if original.LastErrorMessage != strings.Repeat("错", 333) {
+		t.Fatalf("truncated provider error = %q", original.LastErrorMessage)
 	}
 	if original.Status != "dead" || replay.Status != "succeeded" || replay.ReplayOfDeliveryID != "delivery" {
 		t.Fatalf("history: original=%+v replay=%+v", original, replay)
@@ -569,7 +573,7 @@ func TestClaimOrderAndBatchLeaseRollback(t *testing.T) {
 }
 
 func TestClaimPlanAvoidsBacklogSort(t *testing.T) {
-	db := openTestDatabase(t)
+	db := openSQLiteDatabase(t)
 	for _, query := range []string{claimDueSQL, claimTestDueSQL} {
 		rows, err := db.Read.Query("EXPLAIN QUERY PLAN "+query, "channel", 1, 1, 32)
 		if err != nil {
@@ -682,6 +686,47 @@ func TestCompleteAndClaimMultipleTargets(t *testing.T) {
 	}
 }
 
+func TestConcurrentChannelCompletionsReconcileMessage(t *testing.T) {
+	db := openTestDatabase(t)
+	store := QueueStore{DB: db}
+	now := time.Now().Truncate(time.Millisecond)
+	channels := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	for _, id := range channels {
+		seedQueueDelivery(t, db, id, id, "normal", true, 3, now)
+	}
+	if _, err := db.Write.Exec("UPDATE deliveries SET message_id='message-a'"); err != nil {
+		t.Fatal(err)
+	}
+
+	var batch []queue.Completion
+	for _, id := range channels {
+		items, err := store.ClaimDue(t.Context(), id, "worker", 1, now, now.Add(time.Minute))
+		if err != nil || len(items) != 1 {
+			t.Fatalf("claim %s: items=%d err=%v", id, len(items), err)
+		}
+		batch = append(batch, queue.Completion{DeliveryID: id, ChannelID: id, LeaseToken: items[0].LeaseToken, FinishedAt: now, Outcome: "success"})
+	}
+	// 同一消息的不同通道同时写回。最后一个提交的事务必须看到其他通道的结果。
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, item := range batch {
+		wg.Go(func() {
+			<-start
+			ok, err := store.Complete(t.Context(), item)
+			if err != nil || !ok {
+				t.Errorf("complete %s: updated=%t err=%v", item.ChannelID, ok, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	var status string
+	if err := db.Read.QueryRow("SELECT status FROM messages WHERE id='message-a'").Scan(&status); err != nil || status != "completed" {
+		t.Fatalf("status=%s err=%v", status, err)
+	}
+	assertPendingCounter(t, db, 0)
+}
+
 func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 	db := openTestDatabase(t)
 	store := QueueStore{DB: db}
@@ -704,6 +749,10 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 			queue.Completion{ChannelID: channel, DeliveryID: items[0].ID, LeaseToken: items[0].LeaseToken, Outcome: "success", FinishedAt: now},
 		})
 	}
+	// 其余七个通道属于同一条消息。并行完成后，最后一个事务必须能看到其他通道的结果。
+	if _, err := db.Write.Exec("UPDATE deliveries SET message_id='message-b1' WHERE id IN ('c1','d1','e1','f1','g1','h1')"); err != nil {
+		t.Fatal(err)
+	}
 	inputs[0].finished.LeaseToken = "wrong"
 	start := make(chan struct{})
 	var workers sync.WaitGroup
@@ -724,6 +773,10 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 	}
 	close(start)
 	workers.Wait()
+	var status string
+	if err := db.Read.QueryRow("SELECT status FROM messages WHERE id='message-b1'").Scan(&status); err != nil || status != "completed" {
+		t.Fatalf("shared message status=%q err=%v", status, err)
+	}
 	var complete, attempts int
 	if err := db.Read.QueryRow("SELECT count(*),sum(attempt_count) FROM deliveries WHERE status='succeeded'").Scan(&complete, &attempts); err != nil || complete != 7 || attempts != 7 {
 		t.Fatalf("complete=%d attempts=%d err=%v", complete, attempts, err)

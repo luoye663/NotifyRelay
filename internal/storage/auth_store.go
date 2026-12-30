@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -21,7 +21,7 @@ func (s AuthStore) AdminCount(ctx context.Context) (int, error) {
 }
 
 func (s AuthStore) Setup(ctx context.Context, user auth.User, session auth.Session, vault *auth.TokenVault, audit auth.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.scopedTx(ctx, setupScope, func(tx *sql.Tx) error {
 		var count int
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM admin_users").Scan(&count); err != nil {
 			return err
@@ -49,7 +49,7 @@ func (s AuthStore) UserByUsername(ctx context.Context, username string) (auth.Us
 	var enabled int
 	var locked sql.NullInt64
 	var created int64
-	err := s.DB.Read.QueryRowContext(ctx, `SELECT id,username,password_hash,enabled,failed_login_count,locked_until_ms,created_at_ms FROM admin_users WHERE username=?`, username).Scan(&user.ID, &user.Username, &user.PasswordHash, &enabled, &user.FailedLoginCount, &locked, &created)
+	err := s.DB.Read.QueryRowContext(ctx, `SELECT id,username,password_hash,enabled,failed_login_count,locked_until_ms,created_at_ms FROM admin_users WHERE lower(username)=lower(?)`, username).Scan(&user.ID, &user.Username, &user.PasswordHash, &enabled, &user.FailedLoginCount, &locked, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.User{}, auth.ErrNotFound
 	}
@@ -86,8 +86,9 @@ func (s AuthStore) RecordUpdateResult(ctx context.Context, instance, task, versi
 		return nil
 	}
 	id := fmt.Sprintf("update-%x", sha256.Sum256([]byte(instance+"\x00"+task+"\x00"+stage)))
+	summary, _ := json.Marshal(map[string]string{"task": task, "version": version})
 	_, err := s.DB.Write.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,action,resource_type,resource_id,summary_json,created_at_ms)
- VALUES(?,'system',?,'instance',?,json_object('task',?,'version',?),?) ON CONFLICT(id) DO NOTHING`, id, "update."+stage, instance, task, version, time.Now().UnixMilli())
+ VALUES(?,'system',?,'instance',?,?,?) ON CONFLICT(id) DO NOTHING`, id, "update."+stage, instance, string(summary), time.Now().UnixMilli())
 	return err
 }
 

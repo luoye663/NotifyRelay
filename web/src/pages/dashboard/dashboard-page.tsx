@@ -306,7 +306,9 @@ export function DashboardPage() {
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
-                    {tr("dashboard.databaseWal")}
+                    {data.database_driver === "postgres"
+                      ? "PostgreSQL"
+                      : tr("dashboard.databaseWal")}
                   </span>
                   <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-sky-500/10 dark:text-sky-400">
                     <Database className="size-3.5" />
@@ -316,7 +318,9 @@ export function DashboardPage() {
                   {formatBytes(data.database_bytes)}
                 </p>
                 <p className="text-caption text-muted-foreground tabular-nums">
-                  {formatBytes(data.wal_bytes)} WAL
+                  {data.database_driver === "postgres"
+                    ? tr("dashboard.applicationTables")
+                    : `${formatBytes(data.wal_bytes)} WAL`}
                 </p>
               </CardContent>
             </Card>
@@ -325,7 +329,9 @@ export function DashboardPage() {
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
-                    {tr("dashboard.freeDisk")}
+                    {data.database_driver === "postgres"
+                      ? tr("dashboard.localDisk")
+                      : tr("dashboard.freeDisk")}
                   </span>
                   <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-violet-500/10 dark:text-violet-400">
                     <HardDrive className="size-3.5" />

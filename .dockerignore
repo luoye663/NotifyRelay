@@ -9,6 +9,10 @@ web/dist
 web/node_modules
 web/coverage
 *.db
+*.dump
+*.dump.json
+**/database.url
+**/maintenance.url
 *.sqlite
 *.sqlite3
 *-wal

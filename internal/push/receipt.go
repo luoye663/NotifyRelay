@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 type receipt struct {

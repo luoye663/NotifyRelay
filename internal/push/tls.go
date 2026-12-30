@@ -14,7 +14,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 const renewBefore = 30 * 24 * time.Hour
@@ -22,7 +22,7 @@ const identityAAD = "notifyrelay:push:tls:identity:v1"
 
 var ErrIdentity = errors.New("invalid push TLS identity")
 
-// 身份在 SQLite 事务中首次创建或续签。只有完整提交的证书才对新握手可见。
+// 身份在数据库事务中首次创建或续签。只有完整提交的证书才对新握手可见。
 // 续签固定原密钥，客户端保存的 SPKI 指纹不随证书有效期或连接地址变化。
 func (s *Service) loadIdentity(ctx context.Context, now time.Time) error {
 	var cert *tls.Certificate

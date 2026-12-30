@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -14,13 +14,13 @@ import (
 type TemplateStore struct{ DB *Database }
 
 func (s TemplateStore) Seed(ctx context.Context, items []templates.Template) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		for _, item := range items {
 			extra, err := json.Marshal(item.Draft.ExtraTemplateFields)
 			if err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO message_templates(id,name,provider_type,format,subject_template,title_template,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.ID, item.Name, item.ProviderType, item.Draft.Format, nullString(item.Draft.SubjectTemplate), nullString(item.Draft.TitleTemplate), item.Draft.BodyTemplate, string(extra), item.Version, boolInt(item.Enabled), boolInt(item.IsBuiltin), millis(item.CreatedAt), millis(item.UpdatedAt))
+			_, err = tx.ExecContext(ctx, `INSERT INTO message_templates(id,name,provider_type,format,subject_template,title_template,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, item.ID, item.Name, item.ProviderType, item.Draft.Format, nullString(item.Draft.SubjectTemplate), nullString(item.Draft.TitleTemplate), item.Draft.BodyTemplate, string(extra), item.Version, boolInt(item.Enabled), boolInt(item.IsBuiltin), millis(item.CreatedAt), millis(item.UpdatedAt))
 			if err != nil {
 				return err
 			}
@@ -56,7 +56,7 @@ func (s TemplateStore) Get(ctx context.Context, id string) (templates.Template, 
 	return item, err
 }
 func (s TemplateStore) Create(ctx context.Context, item templates.Template, audit templates.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		if err := insertTemplate(ctx, tx, item); err != nil {
 			return err
 		}
@@ -64,7 +64,7 @@ func (s TemplateStore) Create(ctx context.Context, item templates.Template, audi
 	})
 }
 func (s TemplateStore) Update(ctx context.Context, item templates.Template, audit templates.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		extra, err := json.Marshal(item.Draft.ExtraTemplateFields)
 		if err != nil {
 			return err
@@ -92,7 +92,7 @@ func (s TemplateStore) Update(ctx context.Context, item templates.Template, audi
 	})
 }
 func (s TemplateStore) Archive(ctx context.Context, id string, now time.Time, audit templates.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE message_templates SET enabled=0,archived_at_ms=?,updated_at_ms=? WHERE id=? AND is_builtin=0 AND archived_at_ms IS NULL`, millis(now), millis(now), id)
 		if err != nil {
 			return err
@@ -105,7 +105,7 @@ func (s TemplateStore) Archive(ctx context.Context, id string, now time.Time, au
 	})
 }
 func (s TemplateStore) Delete(ctx context.Context, id string, audit templates.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		var references int
 		if err := tx.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM routing_rule_targets WHERE template_id=?) +

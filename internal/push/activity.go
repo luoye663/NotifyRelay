@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 type activity struct {
@@ -46,7 +46,7 @@ func (s *Service) batchActivity(ctx context.Context) {
 		}
 		timer.Stop()
 		err := storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
-			stmt, err := tx.PrepareContext(ctx, `UPDATE push_devices SET last_connected_ms=?,last_activity_ms=?,last_offline_ms=CASE WHEN ?>0 THEN ? ELSE last_offline_ms END,
+			stmt, err := tx.PrepareContext(ctx, `UPDATE push_devices SET last_connected_ms=?,last_activity_ms=?,last_offline_ms=CASE WHEN CAST(? AS BIGINT)>0 THEN ? ELSE last_offline_ms END,
  last_transport=?,last_network=?,name=?,os=?,version=? WHERE id=? AND last_connected_ms<=?`)
 			if err != nil {
 				return err

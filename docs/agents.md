@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [部署指南](deployment.md) · [独立部署 Agent](deployment.md#独立部署-agent) · [调度策略](#调度策略)
 
-同一份 `notifyd` 二进制包含两个角色：主节点运行 `notifyd serve`（控制台、API、路由、SQLite 与队列）；执行节点负责实际投递或接入手机。单机部署直接启用主进程内置的**内嵌节点**即可；需要隔离进程或增加异地网络出口时，再接入**独立 Agent**（`notifyd agent`，独立数据目录，不接触主库和 `master.key`）。
+同一份 `notifyd` 二进制包含两个角色：主节点运行 `notifyd serve`（控制台、API、路由、数据库与队列）；执行节点负责实际投递或接入手机。单机部署直接启用主进程内置的**内嵌节点**即可；需要隔离进程或增加异地网络出口时，再接入**独立 Agent**（`notifyd agent`，独立数据目录，不接触主库和 `master.key`）。
 
 ## 节点组怎么用
 

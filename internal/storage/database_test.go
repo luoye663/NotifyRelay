@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -10,6 +10,9 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/luoye663/NotifyRelay/internal/config"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestDSNSafelyEncodesPathAndOptions(t *testing.T) {
@@ -63,7 +66,7 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 }
 
 func TestShortIDMigrationPreservesExistingChannelAndToken(t *testing.T) {
-	db := openTestDatabase(t)
+	db := openSQLiteDatabase(t)
 	if _, err := db.Write.Exec(`
         DROP TABLE channel_short_ids;
         DELETE FROM schema_migrations WHERE version=14;
@@ -86,7 +89,7 @@ func TestShortIDMigrationPreservesExistingChannelAndToken(t *testing.T) {
 }
 
 func TestPendingCounterMigrationInitializesExistingDatabase(t *testing.T) {
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	ctx := context.Background()
 	for _, statement := range []string{
 		`DROP TRIGGER deliveries_pending_counter_insert`,
@@ -122,7 +125,7 @@ func TestPendingCounterMigrationInitializesExistingDatabase(t *testing.T) {
 }
 
 func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	rows, err := database.Read.Query(`EXPLAIN QUERY PLAN SELECT d.id FROM deliveries d JOIN channels c ON c.id=d.channel_id WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.available_at_ms<=? ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT 32`, "channel", 1)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +192,7 @@ func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
 }
 
 func TestCheckReadyFailsWhenWritePoolOrDataDirectoryUnavailable(t *testing.T) {
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	original := database.Path
 	database.Path = filepath.Join(t.TempDir(), "missing", Filename)
 	if err := database.CheckReady(context.Background()); err == nil || !strings.Contains(err.Error(), "data directory") {
@@ -205,7 +208,7 @@ func TestCheckReadyFailsWhenWritePoolOrDataDirectoryUnavailable(t *testing.T) {
 }
 
 func TestCheckReadyRejectsReadOnlyWritePool(t *testing.T) {
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	readOnly, err := sql.Open("sqlite", VerifyDSN(database.Path))
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +221,7 @@ func TestCheckReadyRejectsReadOnlyWritePool(t *testing.T) {
 }
 
 func TestForeignKeyConstraint(t *testing.T) {
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	_, err := database.Write.ExecContext(context.Background(), `
 		INSERT INTO admin_sessions
 		(id, token_hash, user_id, csrf_token_hash, created_at_ms, last_seen_at_ms, expires_at_ms)
@@ -350,7 +353,7 @@ func TestMigrationForeignKeyViolationRollsBackAndRestoresEnforcement(t *testing.
 
 func TestFTSTriggersSynchronizeInsertUpdateDelete(t *testing.T) {
 	ctx := context.Background()
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	_, err := database.Write.ExecContext(ctx, `INSERT INTO messages
 		(id, request_id, title, content, source, scheduled_at_ms, created_at_ms, updated_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, "message-1", "request-1", "alpha", "first body", "source-a", 1, 1, 1)
@@ -371,7 +374,7 @@ func TestFTSTriggersSynchronizeInsertUpdateDelete(t *testing.T) {
 
 func TestConcurrentReadsDoNotBlockShortWrite(t *testing.T) {
 	ctx := context.Background()
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	const readers = 4
 	releases := make([]chan struct{}, readers)
 	started := make(chan struct{}, readers)
@@ -412,7 +415,7 @@ func TestConcurrentReadsDoNotBlockShortWrite(t *testing.T) {
 }
 
 func TestReadPoolIsQueryOnly(t *testing.T) {
-	database := openTestDatabase(t)
+	database := openSQLiteDatabase(t)
 	if _, err := database.Read.Exec("INSERT INTO app_settings(key, value_json, updated_at_ms) VALUES (?, ?, ?)", "blocked", `{}`, 1); err == nil {
 		t.Fatal("write through read pool succeeded")
 	}
@@ -420,7 +423,17 @@ func TestReadPoolIsQueryOnly(t *testing.T) {
 
 func openTestDatabase(t *testing.T) *Database {
 	t.Helper()
-	database, err := Open(context.Background(), t.TempDir())
+	return openDatabaseFor(t, testdb.Options(t))
+}
+
+func openSQLiteDatabase(t *testing.T) *Database {
+	t.Helper()
+	return openDatabaseFor(t, config.Database{Driver: config.SQLite})
+}
+
+func openDatabaseFor(t *testing.T, options config.Database) *Database {
+	t.Helper()
+	database, err := OpenWith(context.Background(), t.TempDir(), options)
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
@@ -444,7 +457,7 @@ func assertFTSCount(t *testing.T, db *sql.DB, query string, want int) {
 }
 
 func TestMessageCallerMigration(t *testing.T) {
-	db := openTestDatabase(t)
+	db := openSQLiteDatabase(t)
 	ctx := context.Background()
 	for _, stmt := range []string{
 		`ALTER TABLE messages DROP COLUMN caller_ip`,
@@ -470,7 +483,7 @@ func TestMessageCallerMigration(t *testing.T) {
 }
 
 func TestSQLiteConnectionSettingsAcrossPool(t *testing.T) {
-	db := openTestDatabase(t)
+	db := openSQLiteDatabase(t)
 	ctx := t.Context()
 	for _, pool := range []*sql.DB{db.Write, db.Read} {
 		// 同时持有所有连接，避免只验证连接池重复借出的第一条连接。

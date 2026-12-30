@@ -24,7 +24,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers/wecom"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 func TestRealProvidersMovePendingThroughQueueOutcomes(t *testing.T) {
@@ -85,7 +85,7 @@ func TestRealProvidersMovePendingThroughQueueOutcomes(t *testing.T) {
 			secret := "stage9a-secret-" + test.providerType + "-" + test.outcome
 			seedProviderQueue(t, db, secretManager, test.providerType, server.URL, secret)
 			var logs bytes.Buffer
-			manager := queue.NewManager(sqlite.QueueStore{DB: db}, registry, secretManager, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(&logs, nil)), func(delay time.Duration) time.Duration { return delay })
+			manager := queue.NewManager(storage.QueueStore{DB: db}, registry, secretManager, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(&logs, nil)), func(delay time.Duration) time.Duration { return delay })
 			startManager(t, manager)
 			waitStatus(t, db, "delivery", test.want)
 			if actual := calls.Load(); actual != 1 {
@@ -176,7 +176,7 @@ func queueProviderHandler(providerType, outcome string) http.Handler {
 	})
 }
 
-func seedProviderQueue(t *testing.T, db *sqlite.Database, manager *secrets.Manager, providerType, serverURL, secret string) {
+func seedProviderQueue(t *testing.T, db *storage.Database, manager *secrets.Manager, providerType, serverURL, secret string) {
 	t.Helper()
 	now := time.Now()
 	var public map[string]any

@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 type counts struct {

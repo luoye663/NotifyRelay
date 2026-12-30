@@ -14,16 +14,23 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/events"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/operations"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func testService(t *testing.T) (*Service, *storage.Database) {
 	t.Helper()
+	return newTestService(t, config.Database{Driver: config.SQLite})
+}
+
+func newTestService(t *testing.T, options config.Database) (*Service, *storage.Database) {
+	t.Helper()
 	directory := t.TempDir()
-	db, err := storage.Open(context.Background(), directory)
+	db, err := storage.OpenWith(context.Background(), directory, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,12 +40,15 @@ func testService(t *testing.T) (*Service, *storage.Database) {
 		return management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 1, MinFreeDiskPercent: .1}, nil
 	}
 	monitor := operations.NewDiskMonitor(db.Path, nil)
+	if db.Postgres() {
+		monitor = operations.NewDiskMonitor(db.DataDir, operations.PostgresProbe{DB: db.Read})
+	}
 	monitor.Refresh(context.Background())
 	return New(db, directory, clock.Fixed{Time: now}, settings, monitor, nil, nil, slog.New(slog.NewJSONHandler(io.Discard, nil))), db
 }
 
 func TestRetentionDeletesInBatchesAndPreservesActiveDelivery(t *testing.T) {
-	service, db := testService(t)
+	service, db := newTestService(t, testdb.Options(t))
 	ctx := context.Background()
 	old := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 	tx, err := db.Write.Begin()
@@ -79,7 +89,7 @@ func TestRetentionDeletesInBatchesAndPreservesActiveDelivery(t *testing.T) {
 }
 
 func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
-	service, db := testService(t)
+	service, db := newTestService(t, testdb.Options(t))
 	ctx := context.Background()
 	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	old8, old31 := now.AddDate(0, 0, -8).UnixMilli(), now.AddDate(0, 0, -31).UnixMilli()
@@ -140,7 +150,7 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	insertRetentionDelivery(t, tx, "test-delivery", "test-terminal", "test", "succeeded", old8, false)
 
 	// Old no-route idempotency records expire and release the unique key.
-	_, err = tx.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('token','token','prefix',x'01','[]','[]',1,1,?,?)`, old31, old31)
+	_, err = tx.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('token','token','prefix',?,'[]','[]',1,1,?,?)`, []byte{1}, old31, old31)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,10 +158,30 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if db.Postgres() {
+		insertRetentionMessage(t, tx, "replaying", "failed", "api", old31)
+		insertRetentionDelivery(t, tx, "dead-original", "replaying", "normal", "dead", old31, false)
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 
+	if db.Postgres() {
+		// 重放尚未提交时，清理事务的快照只看得到过期死信，必须跳过已被引用的消息。
+		replay, err := db.Write.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer replay.Rollback()
+		insertRetentionDelivery(t, replay, "new-pending", "replaying", "normal", "pending", now.UnixMilli(), false)
+		if _, err = service.RunRetentionOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err = replay.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		assertRowCount(t, db, "deliveries", "new-pending", 1)
+	}
 	if _, err := service.RunRetentionOnce(ctx); err != nil {
 		t.Fatal(err)
 	}

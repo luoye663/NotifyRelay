@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/luoye663/NotifyRelay/internal/config"
 )
 
 type DoctorReport struct {
@@ -16,6 +18,10 @@ type DoctorReport struct {
 }
 
 func Doctor(ctx context.Context, dataDir string, full bool) (DoctorReport, error) {
+	return DoctorWith(ctx, dataDir, full, config.Database{Driver: config.SQLite})
+}
+
+func DoctorWith(ctx context.Context, dataDir string, full bool, opts config.Database) (DoctorReport, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return DoctorReport{}, fmt.Errorf("create data directory: %w", err)
 	}
@@ -46,7 +52,12 @@ func Doctor(ctx context.Context, dataDir string, full bool) (DoctorReport, error
 	if err := syscall.Statfs(absolute, &filesystem); err != nil {
 		return DoctorReport{}, fmt.Errorf("inspect disk space: %w", err)
 	}
-	database, err := Open(ctx, absolute)
+	var database *Database
+	if opts.Driver == config.Postgres {
+		database, err = ConnectWith(ctx, absolute, opts)
+	} else {
+		database, err = OpenWith(ctx, absolute, opts)
+	}
 	if err != nil {
 		return DoctorReport{}, err
 	}

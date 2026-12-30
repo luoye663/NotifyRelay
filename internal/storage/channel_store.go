@@ -1,10 +1,11 @@
-package sqlite
+package storage
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/channels"
@@ -60,7 +61,7 @@ func (s ChannelStore) Get(ctx context.Context, id string) (channels.Channel, err
 }
 
 func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit channels.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		// 系统 ID 也不能与任何已保留的短 ID 重名。
 		var taken bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channel_short_ids WHERE short_id=?)`, item.ID).Scan(&taken); err != nil {
@@ -69,7 +70,7 @@ func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit c
 		if taken {
 			return channels.ErrShortIDTaken
 		}
-		groups, err := checkAgentGroups(ctx, tx, item)
+		groups, err := s.checkAgentGroups(ctx, tx, item)
 		if err != nil {
 			return err
 		}
@@ -94,8 +95,8 @@ func (s ChannelStore) Create(ctx context.Context, item channels.Channel, audit c
 }
 
 func (s ChannelStore) Update(ctx context.Context, item channels.Channel, configChanged, shortIDChanged bool, audit channels.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		groups, err := checkAgentGroups(ctx, tx, item)
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
+		groups, err := s.checkAgentGroups(ctx, tx, item)
 		if err != nil {
 			return err
 		}
@@ -143,7 +144,7 @@ func setChannelShortID(ctx context.Context, tx *sql.Tx, item channels.Channel) e
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO channel_short_ids(short_id,channel_id,active)
         SELECT ?,?,1 WHERE NOT EXISTS(SELECT 1 FROM channels WHERE id=?)
-        ON CONFLICT(short_id) DO UPDATE SET active=1 WHERE channel_id=excluded.channel_id`, item.ShortID, item.ID, item.ShortID)
+        ON CONFLICT(short_id) DO UPDATE SET active=1 WHERE channel_short_ids.channel_id=excluded.channel_id`, item.ShortID, item.ID, item.ShortID)
 	if err != nil {
 		return err
 	}
@@ -156,12 +157,7 @@ func setChannelShortID(ctx context.Context, tx *sql.Tx, item channels.Channel) e
 }
 
 func (s ChannelStore) SetEnabled(ctx context.Context, id string, enabled bool, now time.Time, audit channels.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		if enabled {
-			if err := requireDevice(ctx, tx, id); err != nil {
-				return err
-			}
-		}
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, boolInt(enabled), millis(now), id)
 		if err != nil {
 			return err
@@ -176,6 +172,12 @@ func (s ChannelStore) SetEnabled(ctx context.Context, id string, enabled bool, n
 				return channels.ErrArchived
 			}
 			return channels.ErrNotFound
+		}
+		// 先更新并锁定通道，再检查设备。若解绑事务已提交，整个启用操作一起回滚。
+		if enabled {
+			if err := requireDevice(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		return insertChannelAudit(ctx, tx, audit)
 	})
@@ -203,7 +205,7 @@ func (s ChannelStore) QueueSummary(ctx context.Context, id string) (channels.Que
 
 func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, revoke bool, now time.Time, audit channels.Audit) (channels.DisableResult, error) {
 	result := channels.DisableResult{Updated: true, PendingPolicy: pendingPolicy}
-	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	err := s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		updated, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=0,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, millis(now), id)
 		if err != nil {
 			return err
@@ -232,28 +234,11 @@ func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, rev
 			}
 		}
 		if pendingPolicy == "cancel" && result.RetainedCount > 0 {
-			rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code='CHANNEL_DISABLED',last_error_message='channel disabled by administrator',updated_at_ms=? WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry') RETURNING id`, millis(now), millis(now), id)
+			result.CancelledCount, err = s.cancelPending(ctx, tx, id, now, "CHANNEL_DISABLED", "channel disabled by administrator")
 			if err != nil {
 				return err
 			}
-			ids := []string{}
-			for rows.Next() {
-				var deliveryID string
-				if err := rows.Scan(&deliveryID); err != nil {
-					rows.Close()
-					return err
-				}
-				ids = append(ids, deliveryID)
-			}
-			if err := rows.Close(); err != nil {
-				return err
-			}
-			for _, deliveryID := range ids {
-				if err := reconcileMessage(ctx, tx, deliveryID, millis(now)); err != nil {
-					return err
-				}
-			}
-			result.CancelledCount, result.RetainedCount = len(ids), 0
+			result.RetainedCount = 0
 		}
 		audit.Summary["pending_policy"] = pendingPolicy
 		audit.Summary["cancelled_count"] = result.CancelledCount
@@ -278,7 +263,7 @@ func channelStateError(ctx context.Context, tx *sql.Tx, id string) error {
 }
 
 func (s ChannelStore) Archive(ctx context.Context, id string, now time.Time, audit channels.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE channels SET enabled=0,archived_at_ms=?,updated_at_ms=? WHERE id=? AND archived_at_ms IS NULL`, millis(now), millis(now), id)
 		if err != nil {
 			return err
@@ -290,36 +275,46 @@ func (s ChannelStore) Archive(ctx context.Context, id string, now time.Time, aud
 		if _, err := tx.ExecContext(ctx, `UPDATE routing_rule_targets SET enabled=0,updated_at_ms=? WHERE channel_id=? AND enabled=1`, millis(now), id); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code='CHANNEL_ARCHIVED',last_error_message='channel archived by administrator',updated_at_ms=? WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry') RETURNING id`, millis(now), millis(now), id)
+		n, err := s.cancelPending(ctx, tx, id, now, "CHANNEL_ARCHIVED", "channel archived by administrator")
 		if err != nil {
 			return err
 		}
-		ids := []string{}
-		for rows.Next() {
-			var deliveryID string
-			if err := rows.Scan(&deliveryID); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, deliveryID)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		for _, deliveryID := range ids {
-			if err := reconcileMessage(ctx, tx, deliveryID, millis(now)); err != nil {
-				return err
-			}
-		}
-		audit.Summary["cancelled_count"] = len(ids)
+		audit.Summary["cancelled_count"] = n
 		return insertChannelAudit(ctx, tx, audit)
 	})
+}
+
+// 先读完 RETURNING 再复用事务连接。分批更新消息，避免大通道停用时逐条往返数据库。
+func (s ChannelStore) cancelPending(ctx context.Context, tx *sql.Tx, channel string, now time.Time, code, message string) (int, error) {
+	rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code=?,last_error_message=?,updated_at_ms=?
+		WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry') RETURNING id`, millis(now), code, message, millis(now), channel)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var ids []any
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for chunk := range slices.Chunk(ids, 256) {
+		if err := s.DB.reconcileMessages(ctx, tx, chunk, millis(now)); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
 }
 
 func (s ChannelStore) CreateTest(ctx context.Context, item channels.TestEntry, audit channels.Audit) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
 		var archived sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT archived_at_ms FROM channels WHERE id=?`, item.ChannelID).Scan(&archived); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT archived_at_ms FROM channels WHERE id=?`+s.DB.forUpdate(), item.ChannelID).Scan(&archived); errors.Is(err, sql.ErrNoRows) {
 			return channels.ErrNotFound
 		} else if err != nil {
 			return err
@@ -402,7 +397,7 @@ func requireDevice(ctx context.Context, tx *sql.Tx, channel string) error {
 	return nil
 }
 
-func checkAgentGroups(ctx context.Context, tx *sql.Tx, item channels.Channel) (string, error) {
+func (s ChannelStore) checkAgentGroups(ctx context.Context, tx *sql.Tx, item channels.Channel) (string, error) {
 	if len(item.AgentGroups) == 0 || len(item.AgentGroups) > 64 || (item.ProviderType != "notifyrelay" && len(item.AgentGroups) != 1) {
 		return "", channels.ErrInvalid
 	}
@@ -411,7 +406,7 @@ func checkAgentGroups(ctx context.Context, tx *sql.Tx, item channels.Channel) (s
 		return "", err
 	}
 	var count int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM agent_groups WHERE id IN (SELECT value FROM json_each(?))`, string(raw)).Scan(&count); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM agent_groups WHERE id IN (SELECT value FROM `+s.DB.JSONEach()+`(?))`, string(raw)).Scan(&count); err != nil {
 		return "", err
 	}
 	if count != len(item.AgentGroups) {

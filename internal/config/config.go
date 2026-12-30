@@ -30,6 +30,7 @@ type Push struct {
 }
 
 type Config struct {
+	Database                   Database
 	Push                       Push
 	Bind                       string
 	DataDir                    string
@@ -84,6 +85,11 @@ func Defaults() Config {
 
 func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	cfg := Defaults()
+	database, dbErr := LoadDatabase(lookup)
+	if dbErr != nil {
+		return Config{}, dbErr
+	}
+	cfg.Database = database
 	environmentError := applyEnvironment(&cfg, lookup)
 	env := func(key, fallback string) string {
 		if lookup != nil {

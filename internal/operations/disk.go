@@ -3,6 +3,7 @@ package operations
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"sync"
 	"syscall"
@@ -43,8 +44,21 @@ func (OSProbe) Probe(_ context.Context, databasePath string) DiskSnapshot {
 	} else if !os.IsNotExist(err) && result.Err == nil {
 		result.Err = err
 	}
+	return localDisk(databasePath, result)
+}
+
+// PostgreSQL 只统计本应用的表、索引和 TOAST，空闲空间指向保存密钥、备份和升级包的本地目录。
+type PostgresProbe struct{ DB *sql.DB }
+
+func (p PostgresProbe) Probe(ctx context.Context, dir string) DiskSnapshot {
+	result := DiskSnapshot{At: time.Now()}
+	result.Err = p.DB.QueryRowContext(ctx, `SELECT coalesce(sum(pg_total_relation_size(oid)),0)::bigint FROM pg_class WHERE relnamespace='notifyrelay'::regnamespace AND relkind IN ('r','m')`).Scan(&result.DatabaseBytes)
+	return localDisk(dir, result)
+}
+
+func localDisk(path string, result DiskSnapshot) DiskSnapshot {
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs(databasePath, &stat); err != nil {
+	if err := syscall.Statfs(path, &stat); err != nil {
 		if result.Err == nil {
 			result.Err = err
 		}

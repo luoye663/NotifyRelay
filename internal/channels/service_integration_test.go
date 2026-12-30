@@ -17,7 +17,8 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 type sequenceIDs struct {
@@ -34,14 +35,14 @@ func (g *sequenceIDs) New() (string, error) {
 
 type fixture struct {
 	service *channels.Service
-	db      *sqlite.Database
+	db      *storage.Database
 	manager *secrets.Manager
 	actor   channels.Actor
 }
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	db, err := sqlite.Open(context.Background(), t.TempDir())
+	db, err := storage.OpenWith(context.Background(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func newFixture(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := channels.NewService(sqlite.ChannelStore{DB: db}, builtin.MustRegistry(), manager, clock.Fixed{Time: time.Date(2026, 8, 1, 6, 30, 0, 0, time.UTC)}, &sequenceIDs{})
+	service := channels.NewService(storage.ChannelStore{DB: db}, builtin.MustRegistry(), manager, clock.Fixed{Time: time.Date(2026, 8, 1, 6, 30, 0, 0, time.UTC)}, &sequenceIDs{})
 	return fixture{service: service, db: db, manager: manager, actor: channels.Actor{ID: "admin-1", RequestID: "request-stage5", IPAddress: "127.0.0.1"}}
 }
 
@@ -143,12 +144,12 @@ func TestMultipleChannelsSecretLifecycleAndHealthReset(t *testing.T) {
 		t.Fatalf("optional secret was not cleared: %#v", cleared)
 	}
 
-	var auditText string
-	if err := f.db.Read.QueryRowContext(ctx, `SELECT group_concat(summary_json,' ') FROM audit_logs WHERE resource_type='channel'`).Scan(&auditText); err != nil {
+	var total, leaked int
+	if err := f.db.Read.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE summary_json LIKE ?) FROM audit_logs WHERE resource_type='channel'`, "%secret-token%").Scan(&total, &leaked); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(auditText, "secret-token") {
-		t.Fatalf("audit leaked secret: %s", auditText)
+	if total == 0 || leaked != 0 {
+		t.Fatalf("channel audit rows=%d leaked secrets=%d", total, leaked)
 	}
 }
 
@@ -218,7 +219,7 @@ func (p *sendSpy) Send(_ context.Context, _ any, _ providers.RenderedPayload) pr
 
 func TestTestEntryIsPendingAndDoesNotCallProvider(t *testing.T) {
 	ctx := context.Background()
-	db, err := sqlite.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +230,7 @@ func TestTestEntryIsPendingAndDoesNotCallProvider(t *testing.T) {
 	if err := registry.Register(spy); err != nil {
 		t.Fatal(err)
 	}
-	service := channels.NewService(sqlite.ChannelStore{DB: db}, registry, manager, clock.Fixed{Time: time.Date(2026, 8, 1, 7, 0, 0, 0, time.UTC)}, &sequenceIDs{})
+	service := channels.NewService(storage.ChannelStore{DB: db}, registry, manager, clock.Fixed{Time: time.Date(2026, 8, 1, 7, 0, 0, 0, time.UTC)}, &sequenceIDs{})
 	actor := channels.Actor{ID: "admin", RequestID: "test-request"}
 	item, err := service.Create(ctx, channels.CreateInput{Name: "testable", ProviderType: "send_spy", Config: map[string]any{"mode": "success"}}, actor)
 	if err != nil {

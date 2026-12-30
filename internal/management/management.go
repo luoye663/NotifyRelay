@@ -129,6 +129,7 @@ type Trends struct {
 }
 
 type Dashboard struct {
+	DatabaseDriver          string           `json:"database_driver"`
 	RecentFailures          []map[string]any `json:"recent_failures"`
 	Ingest                  map[string]int64 `json:"ingest"`
 	Deliveries              map[string]int64 `json:"deliveries"`

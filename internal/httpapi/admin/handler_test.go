@@ -25,7 +25,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 	"github.com/luoye663/NotifyRelay/internal/update"
 )
@@ -47,13 +47,13 @@ func testHandler(t *testing.T, config Config) http.Handler {
 }
 func testHandlerWithPush(t *testing.T, config Config, enabled bool) http.Handler {
 	t.Helper()
-	database, err := sqlite.Open(context.Background(), t.TempDir())
+	database, err := storage.Open(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	generator := &sequenceGenerator{}
-	service, err := auth.NewService(t.Context(), sqlite.AuthStore{DB: database}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	service, err := auth.NewService(t.Context(), storage.AuthStore{DB: database}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,19 +62,19 @@ func testHandlerWithPush(t *testing.T, config Config, enabled bool) http.Handler
 		t.Fatal(err)
 	}
 	registry := builtin.MustRegistry()
-	channelService := channels.NewService(sqlite.ChannelStore{DB: database}, registry, manager, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
-	templateService := templates.NewService(sqlite.TemplateStore{DB: database}, registry, templates.NewEngine(time.UTC), clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	channelService := channels.NewService(storage.ChannelStore{DB: database}, registry, manager, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
+	templateService := templates.NewService(storage.TemplateStore{DB: database}, registry, templates.NewEngine(time.UTC), clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
 	if err := templateService.Seed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	routeStore := sqlite.RouteStore{DB: database}
+	routeStore := storage.RouteStore{DB: database}
 	routeRegistry := routing.NewRegistry(routeStore)
 	if err := routeRegistry.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	routeService := routing.NewService(routeStore, routeRegistry, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}, generator)
-	managementService := management.New(sqlite.ManagementStore{DB: database, Secrets: manager}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)})
+	managementService := management.New(storage.ManagementStore{DB: database, Secrets: manager}, clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)})
 	service.SetTokenRevealTTL(func(ctx context.Context) time.Duration {
 		settings, err := managementService.Settings(ctx)
 		if err != nil || settings.TokenRevealTTLSeconds <= 0 {
@@ -252,26 +252,26 @@ func requestHost(handler http.Handler, method, path, body, remoteAddr, host stri
 
 func testHandlerWithSecurity(t *testing.T, config Config) http.Handler {
 	t.Helper()
-	database, err := sqlite.Open(context.Background(), t.TempDir())
+	database, err := storage.Open(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	generator := &sequenceGenerator{}
 	timeSource := clock.Fixed{Time: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
-	service, err := auth.NewService(t.Context(), sqlite.AuthStore{DB: database}, timeSource, generator)
+	service, err := auth.NewService(t.Context(), storage.AuthStore{DB: database}, timeSource, generator)
 	if err != nil {
 		t.Fatal(err)
 	}
 	manager, _ := secrets.NewManager(make([]byte, 32))
 	registry := builtin.MustRegistry()
-	channelService := channels.NewService(sqlite.ChannelStore{DB: database}, registry, manager, timeSource, generator)
-	templateService := templates.NewService(sqlite.TemplateStore{DB: database}, registry, templates.NewEngine(time.UTC), timeSource, generator)
+	channelService := channels.NewService(storage.ChannelStore{DB: database}, registry, manager, timeSource, generator)
+	templateService := templates.NewService(storage.TemplateStore{DB: database}, registry, templates.NewEngine(time.UTC), timeSource, generator)
 	if err := templateService.Seed(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	routeStore := sqlite.RouteStore{DB: database}
+	routeStore := storage.RouteStore{DB: database}
 	routeRegistry := routing.NewRegistry(routeStore)
 	if err := routeRegistry.Reload(context.Background()); err != nil {
 		t.Fatal(err)

@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 
 func (s RouteStore) LoadSet(ctx context.Context) (routing.Set, error) {
 	var set routing.Set
-	err := WithTx(ctx, s.DB.Read, func(tx *sql.Tx) error {
+	err := withOptions(ctx, s.DB.Read, s.DB.snapshot(), func(tx *sql.Tx) error {
 		var err error
 		set, err = readRouteSet(ctx, tx)
 		return err
@@ -31,7 +31,7 @@ func newLayout(items []routing.Rule) *routing.CanvasLayout {
 	return layout
 }
 
-// 规则和布局共享同一个 SQLite 快照，防止读取到不对应的坐标和版本。
+// 规则和布局共享同一个数据库快照，防止读取到不对应的坐标和版本。
 func readRouteSet(ctx context.Context, tx *sql.Tx) (routing.Set, error) {
 	items, err := loadRoutes(ctx, tx, "")
 	if err != nil {

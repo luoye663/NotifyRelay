@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func (s IngestStore) DirectShortIDs(ctx context.Context, allowed []string) (map[
 		return nil, err
 	}
 	rows, err := s.DB.Read.QueryContext(ctx, `SELECT a.short_id, a.channel_id
-        FROM json_each(?) ids JOIN channel_short_ids a ON a.channel_id=ids.value AND a.active=1`, string(raw))
+        FROM `+s.DB.JSONEach()+`(?) ids JOIN channel_short_ids a ON a.channel_id=ids.value AND a.active=1`, string(raw))
 	if err != nil {
 		return nil, err
 	}
@@ -121,8 +121,8 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 		}
 		return results
 	}
-	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		statements, err := prepareIngestStatements(ctx, tx)
+	err := s.DB.scopedTx(ctx, ingestScope, func(tx *sql.Tx) error {
+		statements, err := s.prepareIngestStatements(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -138,8 +138,17 @@ func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedComm
 			}
 			result, err := persistCommand(ctx, tx, statements, command, settings.MaxOpenDigestBuckets, settings.MaxPendingDeliveries)
 			if err != nil {
-				_, _ = tx.ExecContext(ctx, "ROLLBACK TO "+savepoint)
-				_, _ = tx.ExecContext(ctx, "RELEASE "+savepoint)
+				// PostgreSQL 语句失败后必须先恢复保存点；恢复失败时整批回滚，避免误报成功。
+				if _, e := tx.ExecContext(ctx, "ROLLBACK TO "+savepoint); e != nil {
+					return errors.Join(err, e)
+				}
+				if _, e := tx.ExecContext(ctx, "RELEASE "+savepoint); e != nil {
+					return errors.Join(err, e)
+				}
+				// PostgreSQL 回滚保存点时也释放本条命令取得的通道行锁，下一条需重新检查。
+				if s.DB.Postgres() {
+					clear(statements.enabled)
+				}
 				results[index].Err = err
 				continue
 			}
@@ -164,13 +173,14 @@ const deliveryGroup = 20
 const deliveryArgs = 15
 
 type ingestStatements struct {
+	db                                *Database
 	counter, message, delivery, group *sql.Stmt
 	enabled                           map[string]bool
 }
 
-func prepareIngestStatements(ctx context.Context, tx *sql.Tx) (*ingestStatements, error) {
+func (s IngestStore) prepareIngestStatements(ctx context.Context, tx *sql.Tx) (*ingestStatements, error) {
 	// 同一写事务内通道状态不变，下一批事务重新查询。
-	result := &ingestStatements{enabled: make(map[string]bool)}
+	result := &ingestStatements{db: s.DB, enabled: make(map[string]bool)}
 	var err error
 	if result.counter, err = tx.PrepareContext(ctx, `SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1`); err == nil {
 		result.message, err = tx.PrepareContext(ctx, `INSERT INTO messages(id,api_token_id,token_name_snapshot,caller_ip,request_id,source,group_key,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -276,7 +286,7 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 				return ingest.Result{}, err
 			}
 		}
-		if err := filterDisabledTargets(ctx, tx, statements.enabled, &message, command.Auth.RejectIfNoRoute); err != nil {
+		if err := filterDisabledTargets(ctx, tx, statements, &message, command.Auth.RejectIfNoRoute); err != nil {
 			return ingest.Result{}, err
 		}
 		if pending+len(message.Deliveries) > maxPending {
@@ -308,7 +318,7 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 			var status string
 			var windowEnd int64
 			var itemCount, stored, maxItems int
-			err = tx.QueryRowContext(ctx, `SELECT id,status,window_end_ms,item_count,stored_count,max_items FROM digest_buckets WHERE route_target_id=? AND aggregation_key=? AND window_start_ms=?`, target.ID, digest.AggregationKey, millis(digest.WindowStart)).Scan(&bucketID, &status, &windowEnd, &itemCount, &stored, &maxItems)
+			err = tx.QueryRowContext(ctx, `SELECT id,status,window_end_ms,item_count,stored_count,max_items FROM digest_buckets WHERE route_target_id=? AND aggregation_key=? AND window_start_ms=?`+statements.db.forUpdate(), target.ID, digest.AggregationKey, millis(digest.WindowStart)).Scan(&bucketID, &status, &windowEnd, &itemCount, &stored, &maxItems)
 			if errors.Is(err, sql.ErrNoRows) {
 				windowEnd = millis(digest.WindowEnd)
 				if millis(message.Input.Created) >= windowEnd {
@@ -365,12 +375,12 @@ func persistCommand(ctx context.Context, tx *sql.Tx, statements *ingestStatement
 	return result, nil
 }
 
-func filterDisabledTargets(ctx context.Context, tx *sql.Tx, enabled map[string]bool, message *ingest.PreparedMessage, rejectIfNoRoute bool) error {
+func filterDisabledTargets(ctx context.Context, tx *sql.Tx, statements *ingestStatements, message *ingest.PreparedMessage, rejectIfNoRoute bool) error {
 	check := func(target routing.Target) (bool, error) {
-		value, exists := enabled[target.ChannelID]
+		value, exists := statements.enabled[target.ChannelID]
 		if !exists {
 			var flag int
-			err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL`, target.ChannelID).Scan(&flag)
+			err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL`+statements.db.forShare(), target.ChannelID).Scan(&flag)
 			if errors.Is(err, sql.ErrNoRows) {
 				value = false
 			} else if err != nil {
@@ -378,7 +388,7 @@ func filterDisabledTargets(ctx context.Context, tx *sql.Tx, enabled map[string]b
 			} else {
 				value = flag == 1
 			}
-			enabled[target.ChannelID] = value
+			statements.enabled[target.ChannelID] = value
 		}
 		if !value && target.Direct {
 			return false, ingest.ErrChannelDisabled

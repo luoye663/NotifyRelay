@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -183,7 +183,7 @@ func TestDashboardCountsOnlyExternalIngest(t *testing.T) {
 	db := openTestDatabase(t)
 	ctx := context.Background()
 	now := time.UnixMilli(1_800_000_000_000)
-	if _, err := db.Write.ExecContext(ctx, `INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('token','test','prefix',x'01',?,?)`, now.UnixMilli(), now.UnixMilli()); err != nil {
+	if _, err := db.Write.ExecContext(ctx, `INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('token','test','prefix',?,?,?)`, []byte{1}, now.UnixMilli(), now.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	items := []struct {
@@ -214,8 +214,10 @@ func TestTrendBucketsAndMessageAttempts(t *testing.T) {
 	seedAdditionalDelivery(t, db, "channel", "before", "normal", 3, from.Add(-time.Millisecond), nil)
 	seedAdditionalDelivery(t, db, "channel", "after", "normal", 3, now.Add(time.Millisecond), nil)
 	seedAdditionalDelivery(t, db, "channel", "test", "test", 3, now, nil)
+	if _, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('token','test','prefix',?,1,1)`, []byte{1}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Write.Exec(`
-		INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('token','test','prefix',x'01',1,1);
 		UPDATE messages SET api_token_id='token' WHERE id<>'message-test';
 		INSERT INTO messages(id,request_id,api_token_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms)
 			SELECT 'unmatched','unmatched','token','body','no_route',scheduled_at_ms,created_at_ms,updated_at_ms FROM messages WHERE id='message-first';

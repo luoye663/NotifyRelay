@@ -18,7 +18,7 @@ func (h *Hub) Directory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", 401)
 		return
 	}
-	rows, err := h.db.Read.QueryContext(r.Context(), `SELECT n.config,g.name,n.spki FROM agents n JOIN agent_groups g ON n.group_id=g.id JOIN channels c ON c.id=? WHERE (n.auth_public_key IS NOT NULL OR n.embedded_enabled=1) AND c.archived_at_ms IS NULL AND g.id IN (SELECT value FROM json_each(c.agent_groups)) ORDER BY n.name`, id)
+	rows, err := h.db.Read.QueryContext(r.Context(), `SELECT n.config,g.name,n.spki FROM agents n JOIN agent_groups g ON n.group_id=g.id JOIN channels c ON c.id=? WHERE (n.auth_public_key IS NOT NULL OR n.embedded_enabled=1) AND c.archived_at_ms IS NULL AND g.id IN (SELECT value FROM `+h.db.JSONEach()+`(c.agent_groups)) ORDER BY n.name`, id)
 	if err != nil {
 		http.Error(w, "unavailable", 503)
 		return

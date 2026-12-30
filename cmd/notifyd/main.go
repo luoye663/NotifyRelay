@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/pprof"
 	"syscall"
 	"time"
@@ -26,7 +27,8 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 	"github.com/luoye663/NotifyRelay/internal/update"
 )
 
@@ -62,11 +64,11 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 	case "healthcheck":
 		return runHealthcheck(ctx, args[1:], stderr)
 	case "doctor":
-		return runDoctor(ctx, args[1:], stdout, stderr)
+		return runDoctor(ctx, args[1:], stdout, stderr, lookup)
 	case "migrate":
-		return runMigrate(ctx, args[1:], stdout, stderr)
+		return runMigrate(ctx, args[1:], stdout, stderr, lookup)
 	case "backup":
-		return runBackup(ctx, args[1:], stdout, stderr)
+		return runBackup(ctx, args[1:], stdout, stderr, lookup)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -102,7 +104,16 @@ func runHealthcheck(ctx context.Context, args []string, stderr io.Writer) error 
 	return nil
 }
 
-func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func dataDirDefault(lookup config.LookupEnv) string {
+	if lookup != nil {
+		if dir, ok := lookup("APP_DATA_DIR"); ok && dir != "" {
+			return dir
+		}
+	}
+	return config.DefaultDataDir
+}
+
+func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 || (args[0] != "create" && args[0] != "verify") {
 		return errors.New("usage: notifyd backup <create|verify>")
 	}
@@ -118,12 +129,12 @@ func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		if err := maintenance.Verify(ctx, fs.Arg(0)); err != nil {
 			return fmt.Errorf("backup verify: %w", err)
 		}
-		_, err := fmt.Fprintln(stdout, "backup verified: integrity_check=ok\nmaster.key is not included; back it up separately and securely")
+		_, err := fmt.Fprintf(stdout, "backup verified: %s\nmaster.key is not included; back it up separately and securely\n", backupCheck(fs.Arg(0)))
 		return err
 	}
 	fs := flag.NewFlagSet("backup create", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dataDir := fs.String("data-dir", config.DefaultDataDir, "")
+	dataDir := fs.String("data-dir", dataDirDefault(lookup), "")
 	output := fs.String("output", "", "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -131,7 +142,17 @@ func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if fs.NArg() != 0 || *output == "" {
 		return errors.New("usage: notifyd backup create --output PATH [--data-dir DIR]")
 	}
-	database, err := storage.Open(ctx, *dataDir)
+	opts, err := config.LoadDatabase(lookup)
+	if err != nil {
+		return err
+	}
+	var database *storage.Database
+	if opts.Driver == config.Postgres {
+		// 备份命令只读取当前结构，不能抢先应用新版迁移。
+		database, err = storage.ConnectWith(ctx, *dataDir, opts)
+	} else {
+		database, err = storage.OpenWith(ctx, *dataDir, opts)
+	}
 	if err != nil {
 		return fmt.Errorf("backup create: %w", err)
 	}
@@ -139,8 +160,15 @@ func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err := maintenance.CreateFile(ctx, database, *output); err != nil {
 		return fmt.Errorf("backup create: %w", err)
 	}
-	_, err = fmt.Fprintf(stdout, "backup created: %s\nintegrity_check=ok\nmaster.key is not included; back it up separately and securely\n", *output)
+	_, err = fmt.Fprintf(stdout, "backup created: %s\n%s\nmaster.key is not included; back it up separately and securely\n", *output, backupCheck(*output))
 	return err
+}
+
+func backupCheck(name string) string {
+	if filepath.Ext(name) == ".dump" {
+		return "pg_restore=ok sha256=ok (keep the .dump.json manifest)"
+	}
+	return "integrity_check=ok"
 }
 
 func runServe(ctx context.Context, args []string, stderr io.Writer, lookup config.LookupEnv) error {
@@ -168,7 +196,19 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 	if err != nil {
 		return fmt.Errorf("secret manager: %w", err)
 	}
-	database, err := storage.Open(ctx, cfg.DataDir)
+	trial, err := update.TrialDatabase(cfg.DataDir, cfg.Database)
+	if err != nil {
+		return err
+	}
+	if cfg.Database.Driver == config.Postgres {
+		var release func()
+		ctx, release, err = postgres.Guard(ctx, cfg.Database)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	database, err := storage.OpenTrial(ctx, cfg.DataDir, cfg.Database, trial)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
@@ -191,6 +231,9 @@ func runServe(ctx context.Context, args []string, stderr io.Writer, lookup confi
 		return errors.Join(fmt.Errorf("initialize application: %w", err), listener.Close(), database.Close())
 	}
 	serveErr := application.Serve(ctx, listener)
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		serveErr = errors.Join(serveErr, cause)
+	}
 	if closeErr := database.Close(); closeErr != nil {
 		return errors.Join(serveErr, closeErr)
 	}
@@ -220,10 +263,10 @@ func startHarnessCPUProfile(lookup config.LookupEnv) (func(), error) {
 	}, nil
 }
 
-func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer, lookup config.LookupEnv) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dataDir := fs.String("data-dir", config.DefaultDataDir, "")
+	dataDir := fs.String("data-dir", dataDirDefault(lookup), "")
 	full := fs.Bool("full", false, "")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -231,9 +274,17 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if fs.NArg() != 0 {
 		return errors.New("usage: notifyd doctor [--full] [--data-dir DIR]")
 	}
-	report, err := storage.Doctor(ctx, *dataDir, *full)
+	opts, err := config.LoadDatabase(lookup)
+	if err != nil {
+		return err
+	}
+	report, err := storage.DoctorWith(ctx, *dataDir, *full, opts)
 	if err != nil {
 		return fmt.Errorf("doctor: %w", err)
+	}
+	if opts.Driver == config.Postgres {
+		_, err = fmt.Fprintf(stdout, "data_dir: %s\npermissions: %04o\nfree_disk_bytes: %d\npostgres_version: %s\napplication_check: %s\n", report.DataDir, report.Permissions, report.FreeDiskBytes, report.Checks.PostgresVersion, report.Checks.Integrity)
+		return err
 	}
 	checkName := "quick_check"
 	if *full {
@@ -246,31 +297,43 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	return err
 }
 
-func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 || (args[0] != "status" && args[0] != "up") {
 		return errors.New("usage: notifyd migrate <status|up> [--data-dir DIR]")
 	}
 	subcommand := args[0]
 	fs := flag.NewFlagSet("migrate "+subcommand, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dataDir := fs.String("data-dir", config.DefaultDataDir, "")
+	dataDir := fs.String("data-dir", dataDirDefault(lookup), "")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("usage: notifyd migrate <status|up> [--data-dir DIR]")
 	}
-	database, err := storage.Connect(ctx, *dataDir)
+	opts, err := config.LoadDatabase(lookup)
+	if err != nil {
+		return err
+	}
+	if subcommand == "up" && opts.Driver == config.Postgres {
+		var release func()
+		ctx, release, err = postgres.Guard(ctx, opts)
+		if err != nil {
+			return fmt.Errorf("migrate up: %w", err)
+		}
+		defer release()
+	}
+	database, err := storage.ConnectWith(ctx, *dataDir, opts)
 	if err != nil {
 		return fmt.Errorf("migrate %s: %w", subcommand, err)
 	}
 	defer database.Close()
 	if subcommand == "up" {
-		if err := storage.Migrate(ctx, database.Write); err != nil {
+		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate up: %w", err)
 		}
 	}
-	status, err := storage.Status(ctx, database.Read)
+	status, err := database.Status(ctx)
 	if err != nil {
 		return fmt.Errorf("migrate %s: %w", subcommand, err)
 	}
@@ -291,6 +354,9 @@ func runAgent(ctx context.Context, args []string, stderr io.Writer, lookup confi
 		lookup = os.LookupEnv
 	}
 	cfg, err := config.Load(args, func(name string) (string, bool) {
+		if name == "APP_DB_DRIVER" || name == "APP_DATABASE_URL" || name == "APP_DATABASE_URL_FILE" || name == "APP_DATABASE_MAINTENANCE_URL" || name == "APP_DATABASE_MAINTENANCE_URL_FILE" {
+			return "", false
+		}
 		value, found := lookup(name)
 		if name == "APP_DATA_DIR" && !found {
 			return "./agent-data", true

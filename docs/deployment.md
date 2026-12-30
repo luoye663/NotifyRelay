@@ -7,6 +7,7 @@
 | 你的需求 | 推荐入口 |
 |---|---|
 | 单机快速启动（推荐） | [快速部署（Docker Compose）](#快速部署docker-compose) · [Linux 安装脚本](#linux-安装脚本systemd) |
+| 使用已有 PostgreSQL 实例 | [PostgreSQL 16+ 部署、角色权限与恢复](postgresql.md) |
 | 配置域名与 HTTPS 访问 | [反向代理（Nginx）](#反向代理nginx) |
 | 进程隔离或非 Compose 安装 | [同机双进程](#同机双进程docker-compose) · [Docker 命令行](#docker-命令行) · [手动二进制](#手动安装二进制linux-amd64-和-arm64) |
 | 按需扩展（可选） | [独立部署 Agent（多机/异地）](#独立部署-agent) · [原生推送端口（手机和浏览器）](#原生推送端口) · [进阶选项](#进阶选项) |
@@ -15,7 +16,7 @@
 
 ## 快速部署（Docker Compose）
 
-推荐方式。单容器同时运行控制台、API 与内嵌执行节点，默认使用 `ghcr.io/luoye663/notifyrelay:latest`（支持 `linux/amd64` 和 `linux/arm64`）。
+默认使用 SQLite。选择 PostgreSQL 时请在首次启动前加入 [Compose 叠加配置](postgresql.md#docker-compose)，后续拉取、升级和重建也要保留该配置。单容器同时运行控制台、API 与内嵌执行节点，默认使用 `ghcr.io/luoye663/notifyrelay:latest`（支持 `linux/amd64` 和 `linux/arm64`）。
 
 ### 1. 下载配置并生成初始化令牌
 
@@ -512,4 +513,4 @@ docker build -t ghcr.io/luoye663/notifyrelay:distributed-dev .
 
 - 同一数据目录同时只允许运行一个实例，且需位于支持文件锁的本地磁盘。
 - 容器以 UID/GID `65532:65532` 运行。使用宿主机目录替代命名卷挂载时，请提前为该用户授予数据目录读写权限。
-- 数据卷包含 SQLite 数据库与自动生成的 `master.key`，备份时需[分开保存](operations.md)。
+- 数据卷保存自动生成的 `master.key`、备份及升级文件，SQLite 部署还包含数据库文件。备份时需[分开保存主密钥与数据库](operations.md)。

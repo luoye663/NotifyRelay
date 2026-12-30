@@ -15,8 +15,9 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/routing"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestDigestConcurrent1500CountOnlyAndIdempotency(t *testing.T) {
@@ -238,7 +239,7 @@ func assertDigestClosedWithoutCountChange(t *testing.T, db *storage.Database, wr
 func stage10Writer(t *testing.T, maxOpen int, overflow string, maxItems int) (*storage.Database, *ingest.Writer, auth.APIToken, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,11 +20,16 @@ func NormalizeRequest(input MessageInput, options Options, now time.Time) (Norma
 	return normalizeRequest(input, options, now, nil)
 }
 
+// PostgreSQL 的文本列不接受零字节。入口统一拒绝，避免幂等键和入库内容不一致。
+func validText(value string) bool {
+	return utf8.ValidString(value) && !strings.ContainsRune(value, '\x00')
+}
+
 func normalizeRequest(input MessageInput, options Options, now time.Time, resolveChannel func(string) (string, error)) (Normalized, error) {
-	if !utf8.ValidString(input.Title) || utf8.RuneCountInString(input.Title) > 256 {
+	if !validText(input.Title) || utf8.RuneCountInString(input.Title) > 256 {
 		return Normalized{}, validation("title")
 	}
-	if input.Content == "" || !utf8.ValidString(input.Content) || len([]byte(input.Content)) > 64<<10 {
+	if input.Content == "" || !validText(input.Content) || len([]byte(input.Content)) > 64<<10 {
 		return Normalized{}, validation("content")
 	}
 	if input.ContentFormat == "" {
@@ -39,7 +44,7 @@ func normalizeRequest(input MessageInput, options Options, now time.Time, resolv
 	if !slices.Contains([]string{"debug", "info", "success", "warning", "error", "critical"}, input.Level) {
 		return Normalized{}, validation("level")
 	}
-	if !utf8.ValidString(input.Source) || !utf8.ValidString(input.RouteKey) || utf8.RuneCountInString(input.Source) > 256 || utf8.RuneCountInString(input.RouteKey) > 256 {
+	if !validText(input.Source) || !validText(input.RouteKey) || utf8.RuneCountInString(input.Source) > 256 || utf8.RuneCountInString(input.RouteKey) > 256 {
 		return Normalized{}, validation("source or route_key")
 	}
 	input.GroupKey = strings.TrimSpace(input.GroupKey)
@@ -61,7 +66,7 @@ func normalizeRequest(input MessageInput, options Options, now time.Time, resolv
 	seen := map[string]bool{}
 	tags := make([]string, 0, len(input.Tags))
 	for _, tag := range input.Tags {
-		if !utf8.ValidString(tag) || utf8.RuneCountInString(tag) > 64 {
+		if !validText(tag) || utf8.RuneCountInString(tag) > 64 {
 			return Normalized{}, validation("tags")
 		}
 		if !seen[tag] {
@@ -77,14 +82,14 @@ func normalizeRequest(input MessageInput, options Options, now time.Time, resolv
 	if err != nil || len(metadata) > 32<<10 || jsonDepth(input.Metadata) > 8 {
 		return Normalized{}, validation("metadata")
 	}
-	if len(input.IdempotencyKey) > 256 || strings.ContainsAny(input.IdempotencyKey, "\r\n") {
+	if len(input.IdempotencyKey) > 256 || !validText(input.IdempotencyKey) || strings.ContainsAny(input.IdempotencyKey, "\r\n") {
 		return Normalized{}, validation("idempotency_key")
 	}
 	channels := make([]string, 0, len(input.ChannelIDs))
 	seen = map[string]bool{}
 	for _, id := range input.ChannelIDs {
 		id = strings.TrimSpace(id)
-		if id == "" || len(id) > 128 {
+		if id == "" || len(id) > 128 || !validText(id) {
 			return Normalized{}, validation("channel_ids")
 		}
 		// 先将短 ID 还原成系统 ID，保证两种写法混用时只投递一次，重试也能命中原幂等记录。

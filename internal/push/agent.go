@@ -132,7 +132,7 @@ func (s *Service) DropAgentWSS(id string, inner bool) {
 
 func (s *Service) allowed(ctx context.Context, channel, group string) bool {
 	var permitted bool
-	err := s.db.Read.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channels c,json_each(c.agent_groups) g WHERE c.id=? AND c.archived_at_ms IS NULL AND g.value=?)`, channel, group).Scan(&permitted)
+	err := s.db.Read.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM channels c,`+s.db.JSONEach()+`(c.agent_groups) g WHERE c.id=? AND c.archived_at_ms IS NULL AND g.value=?)`, channel, group).Scan(&permitted)
 	return err == nil && permitted
 }
 

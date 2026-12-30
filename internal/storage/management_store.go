@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -34,12 +34,17 @@ func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptio
 	query := messageSelect
 	where, args := []string{"1=1"}, []any{}
 	if opts.Query != "" {
-		match, err := safeFTS(opts.Query)
+		match, err := safeFTS(opts.Query, s.DB.Postgres())
 		if err != nil {
 			return management.Page[management.Message]{}, err
 		}
-		query += ` JOIN messages_fts f ON f.rowid=m.rowid`
-		where, args = append(where, `f.messages_fts MATCH ?`), append(args, match)
+		if s.DB.Postgres() {
+			where = append(where, `m.search_terms @@ plainto_tsquery('simple',?)`)
+		} else {
+			query += ` JOIN messages_fts f ON f.rowid=m.rowid`
+			where = append(where, `f.messages_fts MATCH ?`)
+		}
+		args = append(args, match)
 	}
 	addTextFilter := func(column, value string) {
 		if value != "" {
@@ -68,7 +73,7 @@ func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptio
 	}
 	args = append(args, opts.Limit+1)
 	// 同一个只读快照内先翻页再汇总，避免投递写回时消息状态和任务计数错位。
-	tx, err := s.DB.Read.BeginTx(ctx, nil)
+	tx, err := s.DB.Read.BeginTx(ctx, s.DB.snapshot())
 	if err != nil {
 		return management.Page[management.Message]{}, err
 	}
@@ -114,8 +119,8 @@ func loadDeliverySummaries(ctx context.Context, tx *sql.Tx, items []management.M
 	}
 	// 只统计当前页直接关联的任务。摘要输出属于新的消息，不能计入每条原始消息。
 	rows, err := tx.QueryContext(ctx, `SELECT message_id,
-		sum(status='pending'), sum(status='processing'), sum(status='retry'), sum(status='succeeded'),
-		sum(status='dead'), sum(status='cancelled'), sum(status='skipped')
+		count(*) FILTER (WHERE status='pending'), count(*) FILTER (WHERE status='processing'), count(*) FILTER (WHERE status='retry'), count(*) FILTER (WHERE status='succeeded'),
+		count(*) FILTER (WHERE status='dead'), count(*) FILTER (WHERE status='cancelled'), count(*) FILTER (WHERE status='skipped')
 		FROM deliveries WHERE message_id IN (`+valueRows("?", len(ids))+`) GROUP BY message_id`, ids...)
 	if err != nil {
 		return err
@@ -133,10 +138,13 @@ func loadDeliverySummaries(ctx context.Context, tx *sql.Tx, items []management.M
 	return rows.Err()
 }
 
-func safeFTS(value string) (string, error) {
+func safeFTS(value string, pg bool) (string, error) {
 	words := strings.FieldsFunc(value, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
 	if len(words) == 0 || len(words) > 12 {
 		return "", management.ErrInvalid
+	}
+	if pg {
+		return strings.Join(words, " "), nil
 	}
 	parts := make([]string, len(words))
 	for i, word := range words {
@@ -224,6 +232,12 @@ func queryMaps(ctx context.Context, db *sql.DB, query string, args ...any) ([]ma
 
 func (s ManagementStore) CancelMessage(ctx context.Context, id string, actor management.Actor, now time.Time) error {
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		// 先锁定任务再判断能否取消，避免并发领取已进入投递阶段的消息。
+		if s.DB.Postgres() {
+			if _, err := tx.ExecContext(ctx, `SELECT id FROM deliveries WHERE message_id=? ORDER BY id FOR UPDATE`, id); err != nil {
+				return err
+			}
+		}
 		var status string
 		if err := tx.QueryRowContext(ctx, `SELECT status FROM messages WHERE id=?`, id).Scan(&status); errors.Is(err, sql.ErrNoRows) {
 			return management.ErrNotFound
@@ -233,11 +247,11 @@ func (s ManagementStore) CancelMessage(ctx context.Context, id string, actor man
 		if status == "aggregated" || status == "completed" || status == "partial" || status == "failed" || status == "cancelled" {
 			return management.ErrConflict
 		}
-		var blocked int
+		var blocked bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deliveries WHERE message_id=? AND status IN ('processing','succeeded','dead')) OR EXISTS(SELECT 1 FROM message_digest_targets WHERE message_id=?)`, id, id).Scan(&blocked); err != nil {
 			return err
 		}
-		if blocked != 0 {
+		if blocked {
 			return management.ErrConflict
 		}
 		ms := now.UnixMilli()
@@ -253,7 +267,7 @@ func (s ManagementStore) CancelMessage(ctx context.Context, id string, actor man
 			return management.ErrConflict
 		}
 		summary := `{"previous_status":` + fmt.Sprintf("%q", status) + `}`
-		_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'message.cancel','message',?,?,?,?,?)`, actor.ID, id, actor.RequestID, actor.IPAddress, summary, ms)
+		_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,'message.cancel','message',?,?,?,?,?)`, AuditID(), actor.ID, id, actor.RequestID, actor.IPAddress, summary, ms)
 		return err
 	})
 }
@@ -319,10 +333,10 @@ func (s ManagementStore) Trends(ctx context.Context, now time.Time, history time
 	}
 	// 分开聚合，避免一条消息的多个通道或重放任务重复计入接入量。
 	rows, err := s.DB.Read.QueryContext(ctx, `
-		SELECT (created_at_ms-?1)/?2 AS slot, count(*),sum(status='no_route'),0,0,0
+		SELECT (created_at_ms-?1)/?2 AS slot, count(*),count(*) FILTER (WHERE status='no_route'),0,0,0
 		FROM messages WHERE api_token_id IS NOT NULL AND created_at_ms BETWEEN ?1 AND ?3 GROUP BY slot
 		UNION ALL
-		SELECT (created_at_ms-?1)/?2 AS slot, 0,0,count(*),sum(status='succeeded'),sum(status='dead')
+		SELECT (created_at_ms-?1)/?2 AS slot, 0,0,count(*),count(*) FILTER (WHERE status='succeeded'),count(*) FILTER (WHERE status='dead')
 		FROM deliveries WHERE created_at_ms BETWEEN ?1 AND ?3 GROUP BY slot`, from, step, to)
 	if err != nil {
 		return result, err
@@ -345,9 +359,9 @@ func (s ManagementStore) Trends(ctx context.Context, now time.Time, history time
 }
 
 func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (management.Dashboard, error) {
-	result := management.Dashboard{Ingest: map[string]int64{}, Deliveries: map[string]int64{}}
+	result := management.Dashboard{DatabaseDriver: s.DB.Options.Driver, Ingest: map[string]int64{}, Deliveries: map[string]int64{}}
 	var ingest1H, ingest24H int64
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT coalesce(sum(created_at_ms>=?),0),count(*) FROM messages WHERE api_token_id IS NOT NULL AND created_at_ms>=?`, now.Add(-time.Hour).UnixMilli(), now.Add(-24*time.Hour).UnixMilli()).Scan(&ingest1H, &ingest24H); err != nil {
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE created_at_ms>=?),count(*) FROM messages WHERE api_token_id IS NOT NULL AND created_at_ms>=?`, now.Add(-time.Hour).UnixMilli(), now.Add(-24*time.Hour).UnixMilli()).Scan(&ingest1H, &ingest24H); err != nil {
 		return result, err
 	}
 	result.Ingest["1h"], result.Ingest["24h"] = ingest1H, ingest24H
@@ -566,7 +580,7 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 	if err != nil {
 		return value, err
 	}
-	err = WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	err = s.DB.scopedTx(ctx, settingsScope, func(tx *sql.Tx) error {
 		if _, err := activateRetryPolicy(ctx, tx, value.RetryPolicy, now); err != nil {
 			return err
 		}
@@ -574,7 +588,7 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 			return err
 		}
 		summary := fmt.Sprintf(`{"agent_wss_inner_tls":%t,"push_wss_inner_tls":%t,"changed":["retention","runtime_metrics","queue","storage","timezone","outbound_policy","outbound_proxy_configured","push","turnstile","token_reveal_ttl","retry_policy"]}`, value.AgentWSSInnerTLS, value.PushWSSInnerTLS)
-		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,'settings.update','settings','system',?,?,?,?)`, actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
+		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,'settings.update','settings','system',?,?,?,?)`, AuditID(), actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
 		return err
 	})
 	return value, err

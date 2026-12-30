@@ -4,6 +4,29 @@
 
 [Agent V4 与 V3 对照实测](post-quantum-security.md#性能实测)记录了签名、验签、WSS 握手及长连接投递的开销。下文保留各阶段的历史数据。
 
+## 数据库队列基准
+
+同一主机预置 5,000 条待投递任务，比较一个通道和均匀分配给八个通道的情况。每个通道并发上限 32，使用零延迟 Fake Provider。每组顺序运行 5 次，取每条任务耗时中位数折算吞吐量。包含队列启动、领取、执行、写回及停止，不计入 HTTP 接入、渲染和预置数据的时间。
+
+| 活跃通道 | SQLite 每条耗时 | PostgreSQL 每条耗时 | SQLite 条/秒 | PostgreSQL 条/秒 |
+|---|---:|---:|---:|---:|
+| 1 | 164.3 µs | 274.4 µs | 6,085 | 3,644 |
+| 8 | 190.0 µs | 47.7 µs | 5,263 | 20,944 |
+
+环境为 Linux amd64、AMD Ryzen 9 5950X、Go 1.27.5，Go 进程 `GOMAXPROCS=2`。SQLite 使用 CGO、WAL 和 `synchronous=FULL`。PostgreSQL 16.16 使用本机 Unix 套接字，开启 `fsync`、`full_page_writes` 和 `synchronous_commit`，业务池上限 20。数据库服务进程另用 CPU，未限制为两核。
+
+单通道时本地 SQLite 更快。八通道时 PostgreSQL 的并行写回在这台机器上约为 SQLite 吞吐量的 3.98 倍。远程往返、消息大小、外部平台限流与数据库资源都会改变结果，部署前可按实际负载复测。
+
+```bash
+# 先移除测试库环境变量测 SQLite，再按开发指南配置测试实例测 PostgreSQL。
+GOMAXPROCS=2 CGO_ENABLED=1 CGO_CFLAGS='-O2 -g -DSQLITE_DQS=0' \
+  go test -tags sqlite_fts5,sqlite_omit_load_extension,netgo,osusergo \
+  -run '^$' -bench '^BenchmarkFakeBacklog(EightChannels)?$' \
+  -benchtime=5000x -count=5 -timeout=180s ./internal/queue
+```
+
+测试数据库使用[独立临时库](development.md#postgresql-联调)，切勿接入生产实例。
+
 ## Agent V3 分阶段实测
 
 在 0 ms Fake 通道上，内嵌节点、Unix Socket、WSS 加内层 TLS 三种模式的吞吐量中位数分别为 **5,296.6、4,916.4、4,699.2 条/秒**。三项均达到预设目标。下表为同机测量，原单进程的 5,669 条/秒为此前对照值。

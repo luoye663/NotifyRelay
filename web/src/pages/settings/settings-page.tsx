@@ -14,7 +14,7 @@ import {
 import { toast } from "sonner";
 import {
   managementAPI,
-  type BackupItem,
+  type BackupList,
   type RetryPolicy,
   type SettingsData,
 } from "@/api/management";
@@ -118,7 +118,12 @@ export function SettingsPage() {
   const panelRef = React.useRef<HTMLDivElement>(null);
 
   const [model, setModel] = React.useState<SettingsData | null>(null);
-  const [backups, setBackups] = React.useState<BackupItem[]>([]);
+  const [backupList, setBackupList] = React.useState<BackupList | null>(null);
+  const [backupDisconnected, setBackupDisconnected] = React.useState(false);
+  const backups = backupList?.items ?? [];
+  const postgres = backupList?.driver === "postgres";
+  const runningJob =
+    backupList?.job?.status === "running" ? backupList.job.id : null;
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -146,7 +151,7 @@ export function SettingsPage() {
         if (controller.signal.aborted) return;
         initialSecurity.current = settings;
         setModel(settings);
-        setBackups(backupRes.items);
+        setBackupList(backupRes);
         initialRetryRef.current = JSON.stringify(settings.retry_policy);
       } catch (reason) {
         if (controller.signal.aborted) return;
@@ -164,6 +169,44 @@ export function SettingsPage() {
       controller.abort();
     };
   }, []);
+
+  React.useEffect(() => {
+    if (!runningJob) return;
+    const controller = new AbortController();
+    let timer: number;
+    let failures = 0;
+    async function poll() {
+      try {
+        const next = await managementAPI.backups(controller.signal, true);
+        if (controller.signal.aborted) return;
+        failures = 0;
+        setBackupDisconnected(false);
+        setBackupList(next);
+        if (next.job?.id !== runningJob) {
+          toast.info(tr("settings.checkBackupList"));
+          return;
+        }
+        if (next.job.status === "succeeded" && next.job.backup) {
+          toast.success(
+            tr("settings.backupCreated", { value1: next.job.backup.name }),
+          );
+          return;
+        }
+        if (next.job.status === "failed") return;
+      } catch {
+        // 页面重连后继续读取同一任务，不能自动重复提交备份请求。
+        if (controller.signal.aborted) return;
+        failures++;
+        if (failures >= 3) setBackupDisconnected(true);
+      }
+      timer = window.setTimeout(poll, failures >= 3 ? 10000 : 2500);
+    }
+    timer = window.setTimeout(poll, 1000);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [runningJob]);
 
   React.useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -297,8 +340,12 @@ export function SettingsPage() {
       setOpPassword("");
       if (pendingOp === "backup") {
         const item = await managementAPI.createBackup(grant.token);
-        toast.success(tr("settings.backupCreated", { value1: item.name }));
-        setBackups((await managementAPI.backups()).items);
+        if ("status" in item) {
+          setBackupList((list) => list && { ...list, job: item });
+        } else {
+          toast.success(tr("settings.backupCreated", { value1: item.name }));
+          setBackupList(await managementAPI.backups());
+        }
       } else {
         const result = await managementAPI.maintenance(pendingOp, grant.token);
         toast.success(
@@ -306,9 +353,11 @@ export function SettingsPage() {
             ? tr("settings.checkpointCompleteWroteFrames", {
                 value1: String(result.checkpointed_frames ?? 0),
               })
-            : tr("settings.integrityCheck", {
-                value1: String(result.result ?? "ok"),
-              }),
+            : postgres
+              ? tr("settings.postgresCheckPassed")
+              : tr("settings.integrityCheck", {
+                  value1: String(result.result ?? "ok"),
+                }),
         );
       }
       setPendingOp(null);
@@ -631,7 +680,9 @@ export function SettingsPage() {
                 <CardHeader>
                   <CardTitle>{tr("settings.queueAndStorage")}</CardTitle>
                   <CardDescription>
-                    {tr("settings.protectSqliteAndDiskSpaceAutomatically")}
+                    {postgres
+                      ? tr("settings.postgresStorageLimits")
+                      : tr("settings.protectSqliteAndDiskSpaceAutomatically")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 gap-4 @lg/settings:grid-cols-2 @3xl/settings:grid-cols-3">
@@ -1333,20 +1384,27 @@ export function SettingsPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                {postgres && (
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    {tr("settings.postgresBackupFiles")}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setPendingOp("checkpoint");
-                      setOpPassword("");
-                      setOpError("");
-                    }}
-                  >
-                    <Gauge className="size-3.5" />
-                    {tr("settings.runCheckpoint")}
-                  </Button>
+                  {!postgres && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setPendingOp("checkpoint");
+                        setOpPassword("");
+                        setOpError("");
+                      }}
+                    >
+                      <Gauge className="size-3.5" />
+                      {tr("settings.runCheckpoint")}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="outline"
@@ -1358,21 +1416,46 @@ export function SettingsPage() {
                     }}
                   >
                     <ScanSearch className="size-3.5" />
-                    {tr("settings.integrityCheck2")}
+                    {postgres
+                      ? tr("settings.postgresCheck")
+                      : tr("settings.integrityCheck2")}
                   </Button>
                   <Button
                     type="button"
                     size="sm"
+                    disabled={
+                      Boolean(runningJob) || backupList?.available === false
+                    }
                     onClick={() => {
                       setPendingOp("backup");
                       setOpPassword("");
                       setOpError("");
                     }}
                   >
-                    <DatabaseBackup className="size-3.5" />
-                    {tr("settings.createBackup")}
+                    {runningJob ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <DatabaseBackup className="size-3.5" />
+                    )}
+                    {runningJob
+                      ? tr("settings.backupRunning")
+                      : tr("settings.createBackup")}
                   </Button>
                 </div>
+
+                {backupList?.available === false && (
+                  <ErrorAlert message={tr("settings.postgresToolsMissing")} />
+                )}
+                {backupList?.job?.status === "failed" && (
+                  <ErrorAlert message={tr("settings.backupFailed")} />
+                )}
+                {runningJob && (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {backupDisconnected
+                      ? tr("settings.backupReconnecting")
+                      : tr("settings.backgroundBackup")}
+                  </p>
+                )}
 
                 {backups.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
@@ -1385,7 +1468,7 @@ export function SettingsPage() {
                         key={b.name}
                         className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                       >
-                        <code className="font-medium text-foreground">
+                        <code className="font-medium text-foreground wrap-anywhere">
                           {b.name}
                         </code>
                         <div className="flex items-center gap-4 text-muted-foreground tabular-nums">
@@ -1432,7 +1515,11 @@ export function SettingsPage() {
               {tr("settings.securityConfirmation")}
             </p>
             <DialogTitle>
-              {pendingOp ? OP_LABELS[pendingOp] : tr("settings.maintenance")}
+              {postgres && pendingOp === "integrity-check"
+                ? tr("settings.postgresCheck")
+                : pendingOp
+                  ? OP_LABELS[pendingOp]
+                  : tr("settings.maintenance")}
             </DialogTitle>
             <DialogDescription>
               {tr("settings.thisOperationAccessesOrModifiesInstance")}

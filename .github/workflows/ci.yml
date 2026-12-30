@@ -31,6 +31,44 @@ jobs:
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
       - run: make vuln-go
 
+  postgres:
+    runs-on: ubuntu-24.04
+    services:
+      database:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci_admin
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+      - name: Prepare PostgreSQL test roles and client tools
+        env:
+          PGPASSWORD: ci_admin
+        run: |
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client-16
+          fi
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/psql -X -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE nr_owner LOGIN PASSWORD 'ci_owner';
+          CREATE ROLE nr_runtime LOGIN PASSWORD 'ci_runtime';
+          SQL
+      - name: Run PostgreSQL core integration and recovery tests
+        env:
+          NOTIFYRELAY_TEST_ADMIN: postgres://postgres:ci_admin@127.0.0.1/postgres?sslmode=disable
+          NOTIFYRELAY_TEST_OWNER: postgres://nr_owner:ci_owner@127.0.0.1/postgres?sslmode=disable
+          NOTIFYRELAY_TEST_POSTGRES: postgres://nr_runtime:ci_runtime@127.0.0.1/postgres?sslmode=disable
+        run: make test-postgres
+
   frontend:
     runs-on: ubuntu-latest
     steps:

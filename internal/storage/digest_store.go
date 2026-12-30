@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -23,7 +23,8 @@ func (s DigestStore) ClaimDue(ctx context.Context, owner string, limit int, now,
 	}
 	items := []digest.Claim{}
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `UPDATE digest_buckets SET status='processing',lease_owner=?,lease_token=lower(hex(randomblob(16))),lease_until_ms=?,last_error=NULL,updated_at_ms=? WHERE id IN (SELECT id FROM digest_buckets WHERE status='open' AND window_end_ms<=? ORDER BY window_end_ms,id LIMIT ?) RETURNING id,lease_token`, owner, millis(leaseUntil), millis(now), millis(now.Add(-grace)), limit)
+		due := s.DB.LockedIDs(`SELECT id FROM digest_buckets WHERE status='open' AND window_end_ms<=? ORDER BY window_end_ms,id LIMIT ?`)
+		rows, err := tx.QueryContext(ctx, `UPDATE digest_buckets SET status='processing',lease_owner=?,lease_token=`+s.DB.leaseToken()+`,lease_until_ms=?,last_error=NULL,updated_at_ms=? WHERE id IN (`+due+`) RETURNING id,lease_token`, owner, millis(leaseUntil), millis(now), millis(now.Add(-grace)), limit)
 		if err != nil {
 			return err
 		}
@@ -42,10 +43,10 @@ func (s DigestStore) ClaimDue(ctx context.Context, owner string, limit int, now,
 
 func (s DigestStore) NextAction(ctx context.Context) (digest.Schedule, bool, error) {
 	var open, lease sql.NullInt64
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(window_end_ms) FROM digest_buckets INDEXED BY idx_digest_due WHERE status='open'`).Scan(&open); err != nil {
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(window_end_ms) FROM digest_buckets`+s.DB.index("idx_digest_due")+` WHERE status='open'`).Scan(&open); err != nil {
 		return digest.Schedule{}, false, err
 	}
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(lease_until_ms) FROM digest_buckets INDEXED BY idx_digest_lease WHERE status='processing'`).Scan(&lease); err != nil {
+	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(lease_until_ms) FROM digest_buckets`+s.DB.index("idx_digest_lease")+` WHERE status='processing'`).Scan(&lease); err != nil {
 		return digest.Schedule{}, false, err
 	}
 	var result digest.Schedule
@@ -126,9 +127,15 @@ func (s DigestStore) LoadClaim(ctx context.Context, claim digest.Claim) (digest.
 func (s DigestStore) Complete(ctx context.Context, claim digest.Claim, output digest.Output) (bool, error) {
 	completed := false
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+		// 解绑会先锁通道、删除设备，再取消摘要桶。生成原生推送时也按相同顺序锁定通道。
+		if s.DB.Postgres() && output.ProviderType == "notifyrelay" {
+			if _, err := tx.ExecContext(ctx, "SELECT id FROM channels WHERE id=? FOR SHARE", output.ChannelID); err != nil {
+				return err
+			}
+		}
 		var current string
 		var existing sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT status,output_message_id FROM digest_buckets WHERE id=? AND lease_token=?`, claim.ID, claim.LeaseToken).Scan(&current, &existing)
+		err := tx.QueryRowContext(ctx, `SELECT status,output_message_id FROM digest_buckets WHERE id=? AND lease_token=?`+s.DB.forUpdate(), claim.ID, claim.LeaseToken).Scan(&current, &existing)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -178,7 +185,8 @@ func (s DigestStore) MarkError(ctx context.Context, claim digest.Claim, message 
 }
 
 func (s DigestStore) RecoverExpired(ctx context.Context, now time.Time, limit int) (int, error) {
-	result, err := s.DB.Write.ExecContext(ctx, `UPDATE digest_buckets SET status='open',lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error='digest lease expired and was recovered',updated_at_ms=? WHERE id IN (SELECT id FROM digest_buckets WHERE status='processing' AND lease_until_ms<? ORDER BY lease_until_ms LIMIT ?)`, millis(now), millis(now), limit)
+	expired := s.DB.LockedIDs(`SELECT id FROM digest_buckets WHERE status='processing' AND lease_until_ms<? ORDER BY lease_until_ms LIMIT ?`)
+	result, err := s.DB.Write.ExecContext(ctx, `UPDATE digest_buckets SET status='open',lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error='digest lease expired and was recovered',updated_at_ms=? WHERE id IN (`+expired+`)`, millis(now), millis(now), limit)
 	if err != nil {
 		return 0, err
 	}
@@ -292,6 +300,6 @@ func insertDigestAudit(ctx context.Context, tx *sql.Tx, actor digest.Actor, acti
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?)`, actorType, nullString(actor.ID), action, "digest_bucket", id, nullString(actor.RequestID), nullString(actor.IPAddress), string(encoded), millis(now))
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?)`, AuditID(), actorType, nullString(actor.ID), action, "digest_bucket", id, nullString(actor.RequestID), nullString(actor.IPAddress), string(encoded), millis(now))
 	return err
 }

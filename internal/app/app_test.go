@@ -23,7 +23,8 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestSignalContextShutsDownServer(t *testing.T) {
@@ -126,9 +127,9 @@ func TestMetricsEndpointBearerAuthentication(t *testing.T) {
 	}
 }
 
-func openTestDatabase(t *testing.T) *sqlite.Database {
+func openTestDatabase(t *testing.T) *storage.Database {
 	t.Helper()
-	database, err := sqlite.Open(context.Background(), t.TempDir())
+	database, err := storage.OpenWith(context.Background(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
@@ -141,7 +142,7 @@ func openTestDatabase(t *testing.T) *sqlite.Database {
 }
 
 func TestReadinessIncludesDatabaseHealth(t *testing.T) {
-	database, err := sqlite.Open(context.Background(), t.TempDir())
+	database, err := storage.OpenWith(context.Background(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}

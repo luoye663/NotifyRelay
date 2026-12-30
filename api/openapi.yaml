@@ -1111,6 +1111,7 @@ paths:
   /api/admin/v1/maintenance/checkpoint:
     post:
       operationId: checkpointDatabase
+      description: Runs a SQLite WAL checkpoint. PostgreSQL manages checkpoints automatically.
       parameters:
         [
           { $ref: "#/components/parameters/CSRF" },
@@ -1118,10 +1119,12 @@ paths:
         ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
+        "400": { description: Checkpoints are managed by PostgreSQL }
         "403": { $ref: "#/components/responses/Error" }
   /api/admin/v1/maintenance/integrity-check:
     post:
       operationId: integrityCheckDatabase
+      description: Runs SQLite integrity_check or checks PostgreSQL application data, queue counts, migrations and index validity.
       parameters:
         [
           { $ref: "#/components/parameters/CSRF" },
@@ -1132,10 +1135,12 @@ paths:
   /api/admin/v1/backups:
     get:
       operationId: listBackups
+      description: Lists backup files, database driver, client tool availability and the latest PostgreSQL backup job (running, succeeded or failed).
       responses:
         "200": { $ref: "#/components/responses/Success" }
     post:
       operationId: createBackup
+      description: SQLite returns the completed file. PostgreSQL starts a background job with an id and status. Poll GET /api/admin/v1/backups for the latest job and its backup on success.
       parameters:
         [
           { $ref: "#/components/parameters/CSRF" },
@@ -1143,6 +1148,9 @@ paths:
         ]
       responses:
         "201": { $ref: "#/components/responses/Success" }
+        "202": { $ref: "#/components/responses/Success" }
+        "409": { description: A backup is already running }
+        "503": { description: PostgreSQL client tools unavailable }
   /api/v1/messages:
     post:
       operationId: ingestMessage

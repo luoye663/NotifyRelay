@@ -16,13 +16,14 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestNotificationChannelsFromSetupToDelivery(t *testing.T) {
 	ctx := t.Context()
-	db, err := sqlite.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,12 +34,12 @@ func TestNotificationChannelsFromSetupToDelivery(t *testing.T) {
 	generator := ids.NewULIDGenerator()
 	engine := templates.NewEngine(time.UTC)
 	fixed := clock.Fixed{Time: now}
-	tpl := templates.NewService(sqlite.TemplateStore{DB: db}, registry, engine, fixed, generator)
+	tpl := templates.NewService(storage.TemplateStore{DB: db}, registry, engine, fixed, generator)
 	if err := tpl.Seed(ctx); err != nil {
 		t.Fatal(err)
 	}
 	manager, _ := secrets.NewManager(make([]byte, 32))
-	service := channels.NewService(sqlite.ChannelStore{DB: db}, registry, manager, fixed, generator)
+	service := channels.NewService(storage.ChannelStore{DB: db}, registry, manager, fixed, generator)
 	actor := channels.Actor{ID: "admin"}
 	const hook = "https://example.org/private-hook"
 	inputs := map[string]map[string]any{
@@ -114,11 +115,11 @@ func TestNotificationChannelsFromSetupToDelivery(t *testing.T) {
 	if _, err = db.Write.Exec("UPDATE routing_rule_targets SET channel_id=?,template_id='builtin.ntfy.text'", ntfyID); err != nil {
 		t.Fatal(err)
 	}
-	routes := routing.NewRegistry(sqlite.RouteStore{DB: db})
+	routes := routing.NewRegistry(storage.RouteStore{DB: db})
 	if err = routes.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	writer := ingest.NewWriter(sqlite.IngestStore{DB: db}, routes, engine, registry, fixed, generator, 64)
+	writer := ingest.NewWriter(storage.IngestStore{DB: db}, routes, engine, registry, fixed, generator, 64)
 	defer writer.Close(ctx)
 	direct := submit(t, writer, token, []ingest.MessageInput{{Title: "直发", Content: "内容", ChannelIDs: token.AllowedChannelIDs}})
 	if direct.Messages[0].DeliveryCount != len(inputs) {
@@ -140,13 +141,17 @@ func TestNotificationChannelsFromSetupToDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	submit(t, writer, token, []ingest.MessageInput{{Title: "告警", Content: "即时内容", RouteKey: "immediate"}, {Title: "告警", Content: "汇总内容", RouteKey: "digest"}})
-	flusher := digest.NewFlusher(sqlite.DigestStore{DB: db}, engine, registry, clock.Fixed{Time: now.Add(time.Minute)}, generator, slog.Default())
+	flusher := digest.NewFlusher(storage.DigestStore{DB: db}, engine, registry, clock.Fixed{Time: now.Add(time.Minute)}, generator, slog.Default())
 	if n, err := flusher.FlushOnce(ctx); err != nil || n != 1 {
 		t.Fatalf("digest flush=%d %v", n, err)
 	}
 	var count int
+	message := "rendered_payload_json ->> 'message'"
+	if db.Postgres() {
+		message = "rendered_payload_json::json ->> 'message'"
+	}
 	if err = db.Read.QueryRow(`SELECT count(*) FROM deliveries WHERE channel_id=? AND
-        (json_extract(rendered_payload_json,'$.message')='即时内容' OR (kind='system' AND json_extract(rendered_payload_json,'$.message') LIKE '%汇总内容%'))`, ntfyID).Scan(&count); err != nil || count != 2 {
+        (`+message+`='即时内容' OR (kind='system' AND `+message+` LIKE '%汇总内容%'))`, ntfyID).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("routed and digest deliveries=%d %v", count, err)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/queue"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 // 与 V4 目录中的独立节点 ID 等长，固定值不参与接入码注册。
@@ -166,9 +166,13 @@ func (h *Hub) changeEmbedded(ctx context.Context, c Change, actor channels.Actor
 		if err := tx.QueryRowContext(ctx, "SELECT proxy FROM agent_groups WHERE id=?", n.GroupID).Scan(&proxy); err != nil {
 			return err
 		}
+		enabled := 0
+		if n.Enabled {
+			enabled = 1
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO agents(id,group_id,name,config,node_type,embedded_enabled,spki)
    VALUES(?,?,?,?,'embedded',?,?) ON CONFLICT(id) DO UPDATE SET group_id=excluded.group_id,name=excluded.name,
-   config=excluded.config,embedded_enabled=excluded.embedded_enabled,spki=excluded.spki`, embeddedID, n.GroupID, n.Name, string(raw), n.Enabled, pin)
+   config=excluded.config,embedded_enabled=excluded.embedded_enabled,spki=excluded.spki`, embeddedID, n.GroupID, n.Name, string(raw), enabled, pin)
 		if err != nil {
 			return err
 		}

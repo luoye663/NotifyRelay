@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -27,11 +27,7 @@ func unavailableReason(t routing.Target) string {
 // 试算使用只读事务；保存事务在写连接上重读版本，避免并发编辑穿过检查。
 func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routing.Audit, prepare routing.PrepareSet) (routing.SetResult, error) {
 	var result routing.SetResult
-	db := s.DB.Read
-	if audit != nil {
-		db = s.DB.Write
-	}
-	err := WithTx(ctx, db, func(tx *sql.Tx) error {
+	apply := func(tx *sql.Tx) error {
 		base, err := readRouteSet(ctx, tx)
 		current := base.Items
 		if err != nil {
@@ -109,7 +105,13 @@ func (s RouteStore) RouteSet(ctx context.Context, set routing.Set, audit *routin
 			return err
 		}
 		return insertRouteAudit(ctx, tx, *audit)
-	})
+	}
+	var err error
+	if audit == nil {
+		err = withOptions(ctx, s.DB.Read, s.DB.snapshot(), apply)
+	} else {
+		err = s.DB.RoutingConfigTx(ctx, apply)
+	}
 	return result, err
 }
 

@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [部署指南](deployment.md) · [通知通道](providers.md) · [安全策略](../SECURITY.md)
 
-NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境变量 / 命令行参数，修改需重启），以及在控制台实时修改生效的**运行时设置**（保存在 SQLite 中）。
+NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境变量 / 命令行参数，修改需重启），以及在控制台实时修改生效的**运行时设置**（保存在所选数据库中）。
 
 ## 进程配置
 
@@ -13,7 +13,7 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | 环境变量 | 命令行参数 | 默认值 | 用途 |
 |---|---|---|---|
 | `APP_BIND` | `--bind` | `0.0.0.0:8080` | HTTP 监听地址 |
-| `APP_DATA_DIR` | `--data-dir` | `./data` | 面板数据目录（含数据库和主密钥）；Agent 默认 `./agent-data`，容器内为 `/data` |
+| `APP_DATA_DIR` | `--data-dir` | `./data` | 主节点数据目录，存放主密钥、备份、升级文件及 SQLite 数据库。Agent 默认 `./agent-data`，容器内为 `/data` |
 | `APP_SETUP_TOKEN` | `--setup-token` | 空 | 监听非回环地址时首次创建管理员所需令牌 |
 | `APP_TIMEZONE` | `--timezone` | `Asia/Shanghai` | 初始时区（IANA 名称） |
 | `APP_LOG_LEVEL` | `--log-level` | `info` | 日志级别：`debug`、`info`、`warn`、`error` |
@@ -22,6 +22,20 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机主密钥的 Base64 编码 |
 | `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | Webhook、群机器人和自建推送服务访问私网的初始开关 |
 
+### 数据库
+
+每个主节点选择一个后端。`serve`、`doctor`、`migrate` 与 `backup create` 读取同一组环境变量。`--data-dir` 优先于 `APP_DATA_DIR`。独立 Agent 无需数据库配置。切换驱动会打开另一份数据，已有 SQLite 实例升级时请保持原设置。
+
+| 环境变量 | 默认值 | 用途 |
+|---|---|---|
+| `APP_DB_DRIVER` | `sqlite` | 可选 `postgres`，使用 PostgreSQL 16 或更高版本 |
+| `APP_DATABASE_URL` 或 `APP_DATABASE_URL_FILE` | 空 | PostgreSQL 业务连接 URL 或存放 URL 的文件路径，二选一 |
+| `APP_DATABASE_MAINTENANCE_URL` 或 `APP_DATABASE_MAINTENANCE_URL_FILE` | 使用业务连接 | 迁移、授权、备份和恢复。主机、端口与数据库名必须和业务连接一致 |
+| `APP_DB_MAX_OPEN_CONNS` | `20` | PostgreSQL 业务池最大连接数，至少 1。主服务锁和维护连接另计 |
+| `APP_DB_MAX_IDLE_CONNS` | `5` | 允许 0 至最大连接数。未配置时取 5 和最大连接数中的较小值 |
+
+连接串仅通过环境变量或文件提供。远程连接需要 `sslmode=verify-full`。详见 [PostgreSQL 部署与恢复](postgresql.md)。
+
 ### Docker Compose 变量
 
 在 `.env` 中配置以下变量，修改后执行 `docker compose up -d`（远端 Agent 执行 `docker compose -f compose.agent.yaml up -d agent`）生效：
@@ -29,6 +43,8 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | 变量 | 默认值 | 用途 |
 |---|---|---|
 | `NOTIFYRELAY_VERSION` | `latest` | 镜像标签 |
+| `NOTIFYRELAY_POSTGRES_IMAGE` | 标准标签追加 `-pg16` | 使用 `compose.postgres.yaml` 时主服务的完整镜像名 |
+| `NOTIFYRELAY_POSTGRES_CONFIG_DIR` | `./.env.postgres` | 只读挂载到主服务的 PostgreSQL 配置目录 |
 | `NOTIFYRELAY_PORT` | `8080` | 宿主机回环映射端口（绑定 `127.0.0.1`） |
 | `NOTIFYRELAY_PUSH_PORT` | `26549` | 宿主机原生推送 TCP 映射端口（容器内固定 `26549`） |
 | `NOTIFYRELAY_WS_PORT` | `26550` | 宿主机原生推送 WS 回源映射端口（绑定 `127.0.0.1`） |
@@ -69,7 +85,7 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | `audit_days` | 90 | 审计日志保留天数 |
 | `max_pending_deliveries` | 200000 | 待处理与待重试任务上限 |
 | `max_open_digest_buckets` | 10000 | 同时打开的摘要桶上限 |
-| `max_database_bytes` | 5368709120 | 数据库与 WAL 合计上限（5 GiB） |
+| `max_database_bytes` | 5368709120 | SQLite 主库与 WAL 合计或 PostgreSQL 应用表与索引上限（5 GiB） |
 | `min_free_disk_bytes` | 2147483648 | 磁盘最少可用空间（2 GiB） |
 | `min_free_disk_percent` | 10 | 磁盘最少可用百分比 |
 | `token_reveal_ttl_seconds` | 120 | 解锁令牌查看权限的有效秒数 |
@@ -86,4 +102,4 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 在 **系统设置 → 登录安全** 填写 Site Key 与 Secret Key 后启用，仅对普通管理员登录生效（不影响首次初始化和已有会话）。
 
 - 启用前请确认服务器能正常访问 Cloudflare 验证服务，否则无法登录。
-- Secret Key 以明文保存在 SQLite `app_settings` 中（接口侧隐藏），请严格控制数据库与备份文件权限。
+- Secret Key 以明文保存在 `app_settings` 中（接口侧隐藏），请严格控制数据库与备份文件权限。

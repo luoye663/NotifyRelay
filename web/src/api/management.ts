@@ -100,6 +100,7 @@ export interface DashboardData {
     last_error_code: string | null;
     updated_at_ms: number;
   }>;
+  database_driver: "sqlite" | "postgres";
   database_bytes: number;
   wal_bytes: number;
   disk_free_bytes: number;
@@ -192,6 +193,19 @@ export interface BackupItem {
   name: string;
   size_bytes: number;
   created_at: string;
+}
+
+export interface BackupJob {
+  id: string;
+  status: "running" | "succeeded" | "failed";
+  backup?: BackupItem;
+}
+
+export interface BackupList {
+  driver: "sqlite" | "postgres";
+  available: boolean;
+  items: BackupItem[];
+  job: BackupJob | null;
 }
 
 export interface AuditItem {
@@ -297,13 +311,10 @@ export const managementAPI = {
       headers: { "X-Reauth-Token": token },
       body: "{}",
     }),
-  backups: (signal?: AbortSignal) =>
-    apiRequest<{ items: BackupItem[] }>(
-      "/backups",
-      signal ? { signal } : undefined,
-    ),
+  backups: (signal?: AbortSignal, silent = false) =>
+    apiRequest<BackupList>("/backups", { signal, silent }),
   createBackup: (token: string) =>
-    apiRequest<BackupItem>("/backups", {
+    apiRequest<BackupItem | BackupJob>("/backups", {
       method: "POST",
       headers: { "X-Reauth-Token": token },
       body: "{}",

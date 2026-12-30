@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"errors"
@@ -11,7 +11,11 @@ import (
 
 func newRouteSet(t *testing.T) (*Database, *routing.Service) {
 	t.Helper()
-	db := openTestDatabase(t)
+	return seedRouteSet(t, openTestDatabase(t))
+}
+
+func seedRouteSet(t *testing.T, db *Database) (*Database, *routing.Service) {
+	t.Helper()
 	_, err := db.Write.Exec(`INSERT INTO channels(id,name,provider_type,enabled,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('on','on','fake',1,1,1,1,1),('off','off','fake',0,1,1,1,1);
  INSERT INTO message_templates(id,name,provider_type,format,body_template,created_at_ms,updated_at_ms) VALUES('tpl','test','fake','text','body',1,1);`)
 	if err != nil {
@@ -372,7 +376,7 @@ func TestRouteSetChannelInstances(t *testing.T) {
 }
 
 func TestRouteCanvasMigrationResetsOnlyLayout(t *testing.T) {
-	db, svc := newRouteSet(t)
+	db, svc := seedRouteSet(t, openSQLiteDatabase(t))
 	ctx := t.Context()
 	for i := range 2 {
 		if _, err := svc.Create(ctx, routing.Rule{Name: "r", Priority: i, Targets: []routing.Target{

@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
 
+ARG PG_CLIENT_BASE=alpine:3.22
+
 FROM --platform=$BUILDPLATFORM node:24 AS web-build
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
@@ -42,7 +44,22 @@ RUN mkdir -p /out/data /out/socket
 FROM scratch AS release-binary
 COPY --from=go-build /out/notifyd /notifyd
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# 可选的 PostgreSQL 客户端镜像。运行与发布包相同的静态二进制，主版本必须与服务端匹配。
+FROM ${PG_CLIENT_BASE} AS postgres
+ARG PG_MAJOR=16
+RUN apk add --no-cache ca-certificates postgresql${PG_MAJOR}-client \
+    && pg_dump --version && pg_restore --version
+WORKDIR /app
+COPY --from=go-build /out/notifyd /out/notifyd.sha256 /app/
+COPY --from=go-build --chown=65532:65532 /out/data /data
+COPY --from=go-build --chown=65532:65532 /out/socket /run/notifyrelay
+VOLUME ["/data"]
+EXPOSE 8080 26549/tcp 26550/tcp
+USER 65532:65532
+ENTRYPOINT ["/app/notifyd"]
+CMD ["serve", "--data-dir", "/data"]
+
+FROM gcr.io/distroless/static-debian12:nonroot AS standard
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown

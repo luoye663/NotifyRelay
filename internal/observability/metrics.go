@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -26,7 +27,7 @@ type Metrics struct {
 	ChannelBlocked   *prometheus.GaugeVec
 	DigestOpen       prometheus.Gauge
 	DigestMessages   prometheus.Counter
-	SQLiteWrite      prometheus.Histogram
+	DatabaseWrite    prometheus.Histogram
 	SQLiteBusy       prometheus.Counter
 	DBBytes          prometheus.Gauge
 	WALBytes         prometheus.Gauge
@@ -37,6 +38,10 @@ type Metrics struct {
 }
 
 func NewMetrics() *Metrics {
+	return NewDatabaseMetrics(config.SQLite)
+}
+
+func NewDatabaseMetrics(driver string) *Metrics {
 	m := &Metrics{Registry: prometheus.NewRegistry()}
 	m.HTTPRequests = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_http_requests_total", Help: "HTTP requests by stable route."}, []string{"method", "status", "route"})
 	m.HTTPDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "notifyrelay_http_request_duration_seconds", Help: "HTTP request duration.", Buckets: prometheus.DefBuckets}, []string{"method", "route"})
@@ -54,15 +59,22 @@ func NewMetrics() *Metrics {
 	m.ChannelBlocked = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "notifyrelay_channel_blocked", Help: "Whether a channel is blocked."}, []string{"channel_id"})
 	m.DigestOpen = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_digest_buckets_open", Help: "Open digest buckets."})
 	m.DigestMessages = prometheus.NewCounter(prometheus.CounterOpts{Name: "notifyrelay_digest_messages_total", Help: "Messages assigned to digests."})
-	m.SQLiteWrite = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "notifyrelay_sqlite_write_duration_seconds", Help: "SQLite write transaction duration.", Buckets: prometheus.DefBuckets})
+	writeName := "notifyrelay_sqlite_write_duration_seconds"
+	if driver == config.Postgres {
+		writeName = "notifyrelay_postgres_write_duration_seconds"
+	}
+	m.DatabaseWrite = prometheus.NewHistogram(prometheus.HistogramOpts{Name: writeName, Help: "Ingest write transaction duration.", Buckets: prometheus.DefBuckets})
 	m.SQLiteBusy = prometheus.NewCounter(prometheus.CounterOpts{Name: "notifyrelay_sqlite_busy_total", Help: "SQLite busy errors."})
-	m.DBBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_db_bytes", Help: "SQLite database bytes."})
+	m.DBBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_db_bytes", Help: "Application database bytes excluding WAL."})
 	m.WALBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_wal_bytes", Help: "SQLite WAL bytes."})
 	m.DiskFree = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_disk_free_bytes", Help: "Free bytes on the data filesystem."})
 	m.SSEConnections = prometheus.NewGauge(prometheus.GaugeOpts{Name: "notifyrelay_sse_connections", Help: "Current SSE connections."})
 	m.SchedulerWakeups = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_scheduler_wakeups_total", Help: "Scheduler wakeups by component and bounded reason."}, []string{"component", "reason"})
 	m.SchedulerRuns = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "notifyrelay_scheduler_runs_total", Help: "Scheduler runs by component and bounded outcome."}, []string{"component", "outcome"})
-	m.Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}), m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueueStage, m.CombinedCycles, m.RefillClaims, m.QueuePending, m.QueueOldest, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.SQLiteWrite, m.SQLiteBusy, m.DBBytes, m.WALBytes, m.DiskFree, m.SSEConnections, m.SchedulerWakeups, m.SchedulerRuns)
+	m.Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}), m.HTTPRequests, m.HTTPDuration, m.IngestMessages, m.IngestBatch, m.IngestDepth, m.Deliveries, m.DeliveryDuration, m.DeliveryRetries, m.QueueStage, m.CombinedCycles, m.RefillClaims, m.QueuePending, m.QueueOldest, m.ChannelBlocked, m.DigestOpen, m.DigestMessages, m.DatabaseWrite, m.DBBytes, m.DiskFree, m.SSEConnections, m.SchedulerWakeups, m.SchedulerRuns)
+	if driver != config.Postgres {
+		m.Registry.MustRegister(m.SQLiteBusy, m.WALBytes)
+	}
 	// Vector families need one bounded zero-valued series to be visible before
 	// the first channel or provider is configured.
 	m.Deliveries.WithLabelValues("none", "none").Add(0)

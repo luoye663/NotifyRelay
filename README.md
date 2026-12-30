@@ -2,13 +2,14 @@
 
 ![Go](https://img.shields.io/badge/Go-007D9C?style=flat-square&logo=go&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-164563?style=flat-square&logo=sqlite&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 ![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-6941D9?style=flat-square&logo=vite&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-087EA4?style=flat-square&logo=tailwindcss&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-1369BC?style=flat-square&logo=docker&logoColor=white)
 
-NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并可靠投递。单个 Go 二进制内置管理控制台，数据保存在本地 SQLite 中，零外部依赖即可运行。
+NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并可靠投递。单个 Go 二进制内置管理控制台，默认使用本地 SQLite，零外部依赖即可运行。多通道并发投递或已有数据库的部署也可以选择 [PostgreSQL 16+](docs/postgresql.md)。
 
 [快速开始](#快速开始) · [界面预览](#界面预览) · [部署指南](docs/deployment.md) · [API 接入](docs/api.md) · [文档导航](#文档导航)
 
@@ -68,6 +69,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 | 文档 | 适合何时阅读 |
 |---|---|
 | [部署指南](docs/deployment.md) | 首次快速部署、Nginx 反代、其他安装方式、独立 Agent 与手机推送端口 |
+| [PostgreSQL](docs/postgresql.md) | 数据库选型、账号权限、容器与二进制配置、在线备份和升级恢复 |
 | [快速上手](docs/getting-started.md) | 初始化管理员、创建通道、配模板与路由、发送第一条消息 |
 | [通知通道](docs/providers.md) | 各平台通道配置项、NotifyRelay 手机与浏览器客户端配对、限流与重试规则 |
 | [API 接入](docs/api.md) | 业务推送 API（单条/批量/简化推送）、令牌权限、错误码与 OpenAPI（[openapi.yaml](api/openapi.yaml)） |

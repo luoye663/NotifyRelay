@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -9,15 +9,19 @@ import (
 )
 
 type Checks struct {
-	SQLiteVersion string
-	JournalMode   string
-	ForeignKeys   int
-	Synchronous   int
-	Integrity     string
+	SQLiteVersion   string
+	PostgresVersion string
+	JournalMode     string
+	ForeignKeys     int
+	Synchronous     int
+	Integrity       string
 }
 
 func (d *Database) Check(ctx context.Context, full bool) (Checks, error) {
 	result := Checks{}
+	if d.Postgres() {
+		return d.postgresCheck(ctx, full)
+	}
 	if err := d.Read.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&result.SQLiteVersion); err != nil {
 		return result, fmt.Errorf("SQLite version: %w", err)
 	}
@@ -60,13 +64,15 @@ func (d *Database) CheckReady(ctx context.Context) error {
 	if err := d.Read.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
 		return fmt.Errorf("select one: %w", err)
 	}
-	var journal string
-	var foreignKeys int
-	if err := d.Read.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil || journal != "wal" {
-		return fmt.Errorf("journal_mode is %q: %w", journal, err)
-	}
-	if err := d.Read.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
-		return fmt.Errorf("foreign_keys is %d: %w", foreignKeys, err)
+	if !d.Postgres() {
+		var journal string
+		var foreignKeys int
+		if err := d.Read.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil || journal != "wal" {
+			return fmt.Errorf("journal_mode is %q: %w", journal, err)
+		}
+		if err := d.Read.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+			return fmt.Errorf("foreign_keys is %d: %w", foreignKeys, err)
+		}
 	}
 	tx, err := d.Write.BeginTx(ctx, &sql.TxOptions{})
 	if err != nil {
@@ -80,6 +86,9 @@ func (d *Database) CheckReady(ctx context.Context) error {
 		return fmt.Errorf("rollback write probe: %w", err)
 	}
 	directory := filepath.Dir(d.Path)
+	if d.Postgres() {
+		directory = d.DataDir
+	}
 	probe, err := os.CreateTemp(directory, ".notifyrelay-ready-*")
 	if err != nil {
 		return fmt.Errorf("data directory is not writable: %w", err)

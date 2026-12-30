@@ -5,5 +5,5 @@ import "embed"
 
 // Migrations contains all versioned SQL migrations.
 //
-//go:embed migrations/*.sql
+//go:embed migrations/*.sql migrations/postgres/*.sql
 var Migrations embed.FS

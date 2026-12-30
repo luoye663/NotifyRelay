@@ -1,5 +1,5 @@
-// Package sqlite owns SQLite connections, migrations, and health checks.
-package sqlite
+// Package storage 提供 SQLite 和 PostgreSQL 共用的事务及业务存储。
+package storage
 
 import (
 	"context"
@@ -12,7 +12,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/luoye663/NotifyRelay/internal/config"
 	_ "github.com/luoye663/NotifyRelay/internal/sqlitedriver"
+	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 )
 
 const Filename = "notifyrelay.db"
@@ -20,7 +22,9 @@ const Filename = "notifyrelay.db"
 type Database struct {
 	Read            *sql.DB
 	Write           *sql.DB
-	Path            string
+	Path            string // SQLite 文件路径，PostgreSQL 使用 DataDir 保存密钥和备份。
+	DataDir         string
+	Options         config.Database
 	queueStatements sync.Map // SQL 模板到 *sql.Stmt，随写连接池关闭
 	lastPolicy      atomic.Pointer[cachedPolicy]
 	groupMu         sync.Mutex
@@ -28,11 +32,28 @@ type Database struct {
 }
 
 func Open(ctx context.Context, dataDir string) (*Database, error) {
-	database, err := Connect(ctx, dataDir)
+	return OpenWith(ctx, dataDir, config.Database{Driver: config.SQLite})
+}
+
+func OpenWith(ctx context.Context, dataDir string, options config.Database) (*Database, error) {
+	return OpenTrial(ctx, dataDir, options, nil)
+}
+
+// OpenTrial 在主服务试运行前验证备份所属实例。普通启动传入 nil。
+func OpenTrial(ctx context.Context, dataDir string, options config.Database, trial *postgres.Trial) (*Database, error) {
+	if trial != nil && !trial.Matches(options) {
+		return nil, errors.New("database target differs from upgrade journal")
+	}
+	database, err := ConnectWith(ctx, dataDir, options)
 	if err != nil {
 		return nil, err
 	}
-	if err := Migrate(ctx, database.Write); err != nil {
+	if trial != nil {
+		err = database.migratePostgres(ctx, database.files(), trial)
+	} else {
+		err = database.Migrate(ctx)
+	}
+	if err != nil {
 		_ = database.Close()
 		return nil, err
 	}
@@ -46,6 +67,10 @@ func Open(ctx context.Context, dataDir string) (*Database, error) {
 // Connect opens the pools without applying migrations. It is intended for
 // migration inspection; application startup should use Open.
 func Connect(ctx context.Context, dataDir string) (*Database, error) {
+	return ConnectWith(ctx, dataDir, config.Database{Driver: config.SQLite})
+}
+
+func ConnectWith(ctx context.Context, dataDir string, options config.Database) (*Database, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
@@ -54,6 +79,16 @@ func Connect(ctx context.Context, dataDir string) (*Database, error) {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
 
+	if options.Driver == config.Postgres {
+		pool, err := postgres.Connect(ctx, options, false)
+		if err != nil {
+			return nil, err
+		}
+		return &Database{Read: pool, Write: pool, DataDir: filepath.Dir(path), Options: options}, nil
+	}
+	if options.Driver != config.SQLite {
+		return nil, errors.New("unknown database driver")
+	}
 	writeDB, err := sql.Open("sqlite", DSN(path, false))
 	if err != nil {
 		return nil, fmt.Errorf("open write database: %w", err)
@@ -79,7 +114,7 @@ func Connect(ctx context.Context, dataDir string) (*Database, error) {
 		return nil, fmt.Errorf("connect read database: %w", err)
 	}
 
-	return &Database{Read: readDB, Write: writeDB, Path: path}, nil
+	return &Database{Read: readDB, Write: writeDB, Path: path, DataDir: filepath.Dir(path), Options: options}, nil
 }
 
 func DSN(path string, readOnly bool) string {
@@ -109,23 +144,35 @@ func VerifyDSN(path string) string {
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: values.Encode()}).String()
 }
 
+func (d *Database) Postgres() bool { return d.Options.Driver == config.Postgres }
+
 func (d *Database) Close() error {
+	if d.Read == d.Write {
+		return d.Write.Close()
+	}
 	return errors.Join(d.Read.Close(), d.Write.Close())
 }
 
 func WithTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) (err error) {
-	tx, err := db.BeginTx(ctx, nil)
+	return withOptions(ctx, db, nil, fn)
+}
+
+// 列表及其汇总需要同一快照，PostgreSQL 默认的 READ COMMITTED 每条语句都可能看到不同版本。
+func (d *Database) snapshot() *sql.TxOptions {
+	if d.Postgres() {
+		return &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}
+	}
+	return nil
+}
+
+func withOptions(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	defer tx.Rollback()
 	if err = fn(tx); err != nil {
 		return err
 	}
-	err = tx.Commit()
-	return err
+	return tx.Commit()
 }

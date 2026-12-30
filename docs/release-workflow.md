@@ -6,7 +6,7 @@
 
 首次发布前请[生成并配置独立的 ML-DSA-65 发布密钥](web-update.md#发布签名与首次配置)，包括仓库变量 `UPDATE_PUBLIC_KEYS` 和 `release` 环境密钥 `UPDATE_SIGNING_PRIVATE_KEY`。缺少配置或公私钥不匹配会阻止发布。
 
-1. 将变更合并到 `main`，确认待发布提交的最新一次 `push` CI 成功。CI 检查两种 SQLite 驱动、Go 静态分析与竞态、前端检查与构建、依赖漏洞。
+1. 将变更合并到 `main`，确认待发布提交的最新一次 `push` CI 成功。CI 检查两种 SQLite 驱动、PostgreSQL 16 核心业务和升级恢复、Go 静态分析与竞态、前端检查与构建、依赖漏洞。
 2. 确认仓库允许 Actions 写入 Release 和 GHCR。首次公开时，确认镜像包可供目标用户拉取，检查[私密漏洞报告入口](../SECURITY.md)是否可用。
 3. 选择未发布的 `vX.Y.Z` 版本号。工作流检查已有标签和草稿的目标提交。
 
@@ -19,6 +19,8 @@
 | `both`（默认） | `linux/amd64` 和 `linux/arm64` | `1.2.3`、`latest` |
 | `amd64` | `linux/amd64` | `1.2.3-amd64`、`latest-amd64` |
 | `arm64` | `linux/arm64` | `1.2.3-arm64`、`latest-arm64` |
+
+每个平台构建 `standard` 和 `postgres` 两种镜像。后者额外包含 PostgreSQL 16 客户端，标签在架构前加 `-pg16`，例如 `1.2.3-pg16`、`latest-pg16`、`1.2.3-pg16-amd64`。两种镜像的 `notifyd` 都可选择 SQLite 或 PostgreSQL。
 
 单架构发布只更新带架构后缀的镜像标签，保留通用标签。架构选择只影响容器镜像，GitHub Release 的独立安装包始终包含 Linux AMD64 和 ARM64 两种架构。同一版本需要两个架构时，选择 `both` 一次发布。
 

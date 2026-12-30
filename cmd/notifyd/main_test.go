@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/luoye663/NotifyRelay/internal/buildinfo"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 func TestVersion(t *testing.T) {

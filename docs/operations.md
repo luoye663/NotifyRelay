@@ -4,6 +4,8 @@
 
 下文容器命令以默认路径 `/data` 为例（Linux 安装脚本对应 `/var/lib/notifyrelay`）。操作数据目录时请使用对应服务账号；容器内工具可通过 `docker compose exec notifyrelay /app/notifyd` 调用。
 
+使用 [PostgreSQL](postgresql.md) 时，先确认 Compose 加载了 `compose.postgres.yaml`。手动执行维护命令时使用与运行版本匹配的程序、数据目录和数据库环境变量，避免意外打开默认的 SQLite 文件。
+
 ## 日常检查
 
 ```bash
@@ -19,7 +21,7 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 | 端点 | 用途 |
 |---|---|
 | `/healthz` | 进程存活检查（供容器健康检查使用） |
-| `/readyz` | 检查 SQLite 读写、迁移、WAL、外键、数据目录、后台组件与存储保护，返回 `200` 后再接入流量 |
+| `/readyz` | 检查数据库读写、迁移、数据目录、后台组件与存储保护，SQLite 还检查 WAL 和外键，返回 `200` 后再接入流量 |
 | `/metrics` | Prometheus 指标（仅限内网访问，或通过 `APP_METRICS_TOKEN` 保护） |
 
 > `/readyz` 反映主节点接入能力，通道故障可独立发生。同时在「节点管理」关注各组在线数、积压、RTT 与成功率（整组离线时主节点仍可入队，节点恢复后继续投递）。
@@ -34,11 +36,13 @@ docker compose exec notifyrelay /app/notifyd migrate status --data-dir /data
 2. **同步更新主节点与独立 Agent**（保留环境文件和数据目录）：
    - **Docker Compose**：默认 `latest` 直接拉取；若已[固定镜像版本](deployment.md#固定镜像版本可选)，先统一修改各处 `.env` 的 `NOTIFYRELAY_VERSION`。主节点执行 `docker compose pull && docker compose up -d`，远端 Agent 执行 `docker compose -f compose.agent.yaml pull && docker compose -f compose.agent.yaml up -d agent`。
    - **systemd**：主节点通过[安装脚本](deployment.md#linux-安装脚本systemd)指定 `--version` 原地升级；远端按[独立部署步骤](deployment.md#独立部署-agent)更新二进制并执行 `sudo systemctl daemon-reload && sudo systemctl restart notifyrelay-agent`。
-3. **自动迁移与验收**：启动时自动执行向前迁移（如需手动，停服后运行 `notifyd migrate up --data-dir /data`）。依次检查 `notifyd version`、`/readyz` 和 `notifyd doctor --full --data-dir /data`（确认 `integrity_check=ok`），测试 Fake 通道后恢复流量。回退版本需恢复升级前备份和主密钥。
+3. **自动迁移与验收**：启动时自动执行向前迁移（如需手动，停服后运行 `notifyd migrate up --data-dir /data`）。依次检查 `notifyd version`、`/readyz` 和 `notifyd doctor --full --data-dir /data`（SQLite 查看 `integrity_check: ok`，PostgreSQL 查看 `application_check: ok`），测试 Fake 通道后恢复流量。回退版本需恢复升级前备份和主密钥。
 
-> **安全停机**：执行 `docker compose down`（保留命名卷）或 `sudo systemctl stop notifyrelay`。服务收到 SIGTERM/SIGINT 后退出就绪状态、停止新接入、等待在途任务结束并执行检查点（超时未完成的租约在下次启动时恢复）。
+> **安全停机**：执行 `docker compose down`（保留命名卷）或 `sudo systemctl stop notifyrelay`。服务收到 SIGTERM/SIGINT 后退出就绪状态、停止新接入、等待在途任务结束，SQLite 还执行检查点（超时未完成的租约在下次启动时恢复）。
 
 ## 在线备份
+
+两种后端均可在「系统设置 → 维护与备份」中二次验证后创建备份。PostgreSQL 在后台生成 `.dump` 及 `.dump.json`，请成对保管，见[客户端要求和备份命令](postgresql.md#在线备份)。SQLite 可使用以下命令。
 
 ```bash
 notifyd backup create --data-dir /data --output /secure/notifyrelay-20260801T120000.db
@@ -50,6 +54,8 @@ notifyd backup verify /secure/notifyrelay-20260801T120000.db
 
 ## 离线恢复
 
+PostgreSQL 按[空库恢复流程](postgresql.md#离线恢复)操作。以下文件替换步骤仅适用于 SQLite。
+
 1. 停止服务，确认无进程占用数据目录，运行 `notifyd backup verify PATH` 校验备份文件。
 2. 将原 `notifyrelay.db` 及关联的 `notifyrelay.db-wal`、`notifyrelay.db-shm` **一并移出**数据目录保存，避免旧 WAL 与恢复库混用。
 3. 将校验通过的备份复制为 `notifyrelay.db`，恢复匹配的 `master.key`，确保两者归属服务账号且权限为 `0600`。
@@ -57,12 +63,17 @@ notifyd backup verify /secure/notifyrelay-20260801T120000.db
 
 ## 维护与数据保留
 
-- **自动维护**：每 5 分钟及正常停机执行 `PRAGMA wal_checkpoint(PASSIVE)`，每日执行 `PRAGMA optimize`；控制台「系统设置」可手动触发（敏感操作需二次密码验证，授权 5 分钟有效）。
+- PostgreSQL 由数据库服务端管理检查点和自动清理。控制台的一致性检查核对应用数据、迁移版本和索引状态。物理介质和复制状态需单独监控。
+- SQLite 每 5 分钟及正常停机执行 `PRAGMA wal_checkpoint(PASSIVE)`，每日执行 `PRAGMA optimize`；控制台「系统设置」可手动触发（敏感操作需二次密码验证，授权 5 分钟有效）。
 - **数据清理**：每小时运行（每事务最多 1,000 条）。默认保留：成功/取消消息 **7 天**、死信 **30 天**、审计日志 **90 天**（幂等记录随消息清理；含死信的摘要桶按死信保留；在途任务、活跃租约及未过期的未确认推送收件箱不会被清理）。
 
 ## 磁盘空间不足
 
-当数据库+WAL 触及上限、剩余空间低于阈值或磁盘探测失败时，系统会自动触发接入保护（`/readyz` 返回未就绪）：
+数据库用量触及上限、剩余空间低于阈值或探测失败时，系统触发接入保护，`/readyz` 返回未就绪。
+
+PostgreSQL 的 `notifyrelay_db_bytes` 统计本应用 schema 的表、索引和 TOAST，`notifyrelay_disk_free_bytes` 统计主服务本地卷。请同时检查数据库服务器的可用空间、WAL 增长和自动清理情况。恢复时留下的隔离 schema 也占用远端空间。
+
+SQLite 按以下步骤排查。
 
 1. 查看 `notifyrelay_disk_free_bytes`、`notifyrelay_db_bytes`、`notifyrelay_wal_bytes`，检查磁盘容量、inode 与目录权限。
 2. 保持接入保护，将已验证的旧备份移至外部存储并清理无关文件（**切勿删除**运行中的 `.db` / `-wal` / `-shm`）。
@@ -71,13 +82,15 @@ notifyd backup verify /secure/notifyrelay-20260801T120000.db
 
 ## 监控指标与进阶排查
 
+接入写入耗时在 SQLite 使用 `notifyrelay_sqlite_write_duration_seconds`，在 PostgreSQL 使用 `notifyrelay_postgres_write_duration_seconds`。`notifyrelay_sqlite_busy_total` 与 `notifyrelay_wal_bytes` 仅在 SQLite 模式发布。
+
 ### 排查投递积压
 
 通过 `notifyrelay_queue_stage_duration_seconds` 的 `stage` 标签定位瓶颈（吞吐量用 `notifyrelay_deliveries_total` 速率衡量，因批大小会变化）：
 
 | 阶段 | 统计范围 | 排查方向 |
 |---|---|---|
-| `claim` | 领取任务事务（含空轮询） | SQLite 写锁等待与任务积压 |
+| `claim` | 领取任务事务（含空轮询） | 数据库锁等待、连接池等待与任务积压 |
 | `send` | 单次通道调用（含配置与载荷解析） | 外部平台响应、网络、代理与超时 |
 | `complete` | 批量写回结果（含同事务补领及失败逐条回退） | 写连接竞争、磁盘 IO 与批量大小 |
 

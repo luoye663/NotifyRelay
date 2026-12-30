@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 type mutableClock struct {
@@ -40,15 +41,15 @@ func (g *sequenceIDs) New() (string, error) {
 	return fmt.Sprintf("id-%03d", g.next), nil
 }
 
-func newService(t testing.TB, capacity ...int) (*auth.Service, *sqlite.Database, *mutableClock) {
+func newService(t testing.TB, capacity ...int) (*auth.Service, *storage.Database, *mutableClock) {
 	t.Helper()
-	database, err := sqlite.Open(context.Background(), t.TempDir())
+	database, err := storage.OpenWith(context.Background(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	clock := &mutableClock{now: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
-	service, err := auth.NewService(t.Context(), sqlite.AuthStore{DB: database}, clock, &sequenceIDs{}, capacity...)
+	service, err := auth.NewService(t.Context(), storage.AuthStore{DB: database}, clock, &sequenceIDs{}, capacity...)
 	if err != nil {
 		t.Fatal(err)
 	}

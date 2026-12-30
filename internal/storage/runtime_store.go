@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -24,7 +24,7 @@ func (s RuntimeStore) RecordRuntimeSample(ctx context.Context, sample observabil
 
 func (s RuntimeStore) RuntimeHistory(ctx context.Context, since time.Time, bucket time.Duration) ([]observability.RuntimeSample, error) {
 	bucketMS := max(int64(1), bucket.Milliseconds())
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT (sampled_at_ms/?)*?,avg(memory_rss_bytes),avg(memory_heap_bytes),avg(cpu_percent),sum(gc_cycles),sum(gc_pause_ns) FROM runtime_metric_samples WHERE sampled_at_ms>=? GROUP BY sampled_at_ms/? ORDER BY sampled_at_ms`, bucketMS, bucketMS, since.UnixMilli(), bucketMS)
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT (sampled_at_ms/?)*?,avg(memory_rss_bytes),avg(memory_heap_bytes),avg(cpu_percent),sum(gc_cycles),sum(gc_pause_ns) FROM runtime_metric_samples WHERE sampled_at_ms>=? GROUP BY 1 ORDER BY 1`, bucketMS, bucketMS, since.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

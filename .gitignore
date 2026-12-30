@@ -22,6 +22,12 @@ coverage/
 *-wal
 *-shm
 
+# PostgreSQL connection files and backup archives
+database.url
+maintenance.url
+*.dump
+*.dump.json
+
 # Local editor and downloaded metadata
 .DS_Store
 .idea/

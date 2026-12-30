@@ -1,4 +1,4 @@
-package sqlite
+package storage
 
 import (
 	"context"
@@ -96,7 +96,7 @@ func loadRoutes(ctx context.Context, db routeReader, where string, args ...any) 
 }
 
 func (s RouteStore) Create(ctx context.Context, rule routing.Rule, audit routing.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		if err := validateRouteDependencies(ctx, tx, rule); err != nil {
 			return err
 		}
@@ -107,7 +107,7 @@ func (s RouteStore) Create(ctx context.Context, rule routing.Rule, audit routing
 	})
 }
 func (s RouteStore) Update(ctx context.Context, rule routing.Rule, audit routing.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		if err := validateRouteDependencies(ctx, tx, rule); err != nil {
 			return err
 		}
@@ -118,7 +118,7 @@ func (s RouteStore) Update(ctx context.Context, rule routing.Rule, audit routing
 	})
 }
 func (s RouteStore) Delete(ctx context.Context, id string, audit routing.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		if err := deleteRoute(ctx, tx, id); err != nil {
 			return err
 		}
@@ -126,7 +126,7 @@ func (s RouteStore) Delete(ctx context.Context, id string, audit routing.Audit) 
 	})
 }
 func (s RouteStore) Reorder(ctx context.Context, ids []string, now time.Time, audit routing.Audit) error {
-	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
+	return s.DB.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		seen := map[string]bool{}
 		for index, id := range ids {
 			if seen[id] {

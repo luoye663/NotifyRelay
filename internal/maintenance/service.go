@@ -1,4 +1,4 @@
-// Package maintenance implements retention, SQLite upkeep, and online backups.
+// Package maintenance implements retention, database upkeep, and online backups.
 package maintenance
 
 import (
@@ -20,7 +20,8 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/observability"
 	"github.com/luoye663/NotifyRelay/internal/operations"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 )
 
 type Backup struct {
@@ -35,24 +36,38 @@ type Checkpoint struct {
 }
 
 type Service struct {
-	db       *storage.Database
-	dataDir  string
-	clock    clock.Clock
-	settings func(context.Context) (management.Settings, error)
-	monitor  *operations.DiskMonitor
-	metrics  *observability.Metrics
-	events   *events.Bus
-	logger   *slog.Logger
-	backupMu sync.Mutex
-	stop     chan struct{}
-	done     chan struct{}
-	mu       sync.Mutex
-	running  bool
-	lastWarn time.Time
+	db              *storage.Database
+	dataDir         string
+	clock           clock.Clock
+	settings        func(context.Context) (management.Settings, error)
+	monitor         *operations.DiskMonitor
+	metrics         *observability.Metrics
+	events          *events.Bus
+	logger          *slog.Logger
+	backupMu        sync.Mutex
+	backupAvailable bool
+	job             BackupJob
+	jobCancel       context.CancelFunc
+	jobDone         chan struct{}
+	closed          bool
+	stop            chan struct{}
+	done            chan struct{}
+	mu              sync.Mutex
+	running         bool
+	lastWarn        time.Time
 }
 
 func New(db *storage.Database, dataDir string, timeSource clock.Clock, settings func(context.Context) (management.Settings, error), monitor *operations.DiskMonitor, metrics *observability.Metrics, bus *events.Bus, logger *slog.Logger) *Service {
-	return &Service{db: db, dataDir: dataDir, clock: timeSource, settings: settings, monitor: monitor, metrics: metrics, events: bus, logger: logger}
+	available := true
+	if db.Postgres() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := postgres.Prerequisites(ctx, db.Read); err != nil {
+			available = false
+			logger.Warn("PostgreSQL backup and online installation unavailable", "component", "maintenance", "error", err)
+		}
+	}
+	return &Service{db: db, backupAvailable: available, dataDir: dataDir, clock: timeSource, settings: settings, monitor: monitor, metrics: metrics, events: bus, logger: logger}
 }
 
 func (s *Service) Start(ctx context.Context) {
@@ -61,6 +76,7 @@ func (s *Service) Start(ctx context.Context) {
 		s.mu.Unlock()
 		return
 	}
+	s.closed = false
 	s.running, s.stop, s.done = true, make(chan struct{}), make(chan struct{})
 	stop, done := s.stop, s.done
 	s.mu.Unlock()
@@ -69,20 +85,27 @@ func (s *Service) Start(ctx context.Context) {
 
 func (s *Service) Close(ctx context.Context) error {
 	s.mu.Lock()
-	if !s.running {
-		s.mu.Unlock()
-		return nil
+	s.closed = true
+	if s.running {
+		close(s.stop)
+		s.running = false
 	}
-	close(s.stop)
-	done := s.done
-	s.running = false
+	if s.jobCancel != nil {
+		s.jobCancel()
+	}
+	done, jobDone := s.done, s.jobDone
 	s.mu.Unlock()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	for _, ch := range []chan struct{}{done, jobDone} {
+		if ch == nil {
+			continue
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	return nil
 }
 
 func (s *Service) loop(ctx context.Context, stop <-chan struct{}, done chan<- struct{}) {
@@ -105,6 +128,9 @@ func (s *Service) loop(ctx context.Context, stop <-chan struct{}, done chan<- st
 		case <-diskTicker.C:
 			s.RefreshDisk(ctx)
 		case <-checkpointTicker.C:
+			if s.db.Postgres() {
+				continue
+			}
 			if _, err := s.Checkpoint(ctx); err != nil && ctx.Err() == nil {
 				s.logger.Warn("WAL checkpoint failed", "component", "maintenance", "error_code", "CHECKPOINT_FAILED")
 			}
@@ -113,6 +139,9 @@ func (s *Service) loop(ctx context.Context, stop <-chan struct{}, done chan<- st
 				s.logger.Warn("retention cleanup failed", "component", "maintenance", "error_code", "RETENTION_FAILED")
 			}
 		case <-optimizeTicker.C:
+			if s.db.Postgres() {
+				continue
+			}
 			started := time.Now()
 			_, err := s.db.Write.ExecContext(ctx, "PRAGMA optimize")
 			s.logger.Info("SQLite optimize completed", "component", "maintenance", "duration_ms", time.Since(started).Milliseconds(), "success", err == nil)
@@ -188,6 +217,9 @@ func (s *Service) RefreshDisk(ctx context.Context) operations.DiskSnapshot {
 func (s *Service) Checkpoint(ctx context.Context) (Checkpoint, error) {
 	started := time.Now()
 	result := Checkpoint{}
+	if s.db.Postgres() {
+		return result, errors.New("WAL checkpoints are managed by PostgreSQL")
+	}
 	err := s.db.Write.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&result.Busy, &result.LogFrames, &result.Checkpointed)
 	result.Duration = time.Since(started)
 	s.logger.Info("WAL checkpoint completed", "component", "maintenance", "duration_ms", result.Duration.Milliseconds(), "busy", result.Busy, "log_frames", result.LogFrames, "checkpointed_frames", result.Checkpointed, "success", err == nil)
@@ -195,6 +227,10 @@ func (s *Service) Checkpoint(ctx context.Context) (Checkpoint, error) {
 }
 
 func (s *Service) IntegrityCheck(ctx context.Context) (string, error) {
+	if s.db.Postgres() {
+		c, err := s.db.Check(ctx, true)
+		return c.Integrity, err
+	}
 	var result string
 	// Serialize this expensive administrator operation with SQLite writes and
 	// checkpoints. Running it on a pooled reader can return SQLITE_LOCKED when
@@ -214,16 +250,16 @@ func (s *Service) RunRetentionOnce(ctx context.Context) (int, error) {
 	now := s.clock.Now()
 	completedBefore := now.AddDate(0, 0, -settings.CompletedDays).UnixMilli()
 	deadBefore := now.AddDate(0, 0, -settings.DeadDays).UnixMilli()
-	// Terminal buckets are removed first so their restrictive output FK and
-	// sampled-item links disappear before source or output Messages are selected.
-	for {
-		result, deleteErr := s.db.Write.ExecContext(ctx, `DELETE FROM digest_buckets WHERE id IN (
+	// 先清理已结束的摘要，解除对输出消息和样本的引用。
+	buckets := s.db.LockedIDs(`
 SELECT b.id FROM digest_buckets b
 WHERE b.status IN ('flushed','cancelled')
   AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status IN ('pending','retry','processing'))
   AND ((EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status='dead') AND b.updated_at_ms<?)
        OR (NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status='dead') AND b.updated_at_ms<?))
-ORDER BY b.updated_at_ms,b.id LIMIT 1000)`, deadBefore, completedBefore)
+ORDER BY b.updated_at_ms,b.id LIMIT 1000`)
+	for {
+		result, deleteErr := s.db.Write.ExecContext(ctx, `DELETE FROM digest_buckets WHERE id IN (`+buckets+`)`, deadBefore, completedBefore)
 		if deleteErr != nil {
 			return 0, deleteErr
 		}
@@ -232,11 +268,9 @@ ORDER BY b.updated_at_ms,b.id LIMIT 1000)`, deadBefore, completedBefore)
 			break
 		}
 	}
-	total := 0
-	for {
-		deleted := 0
-		err := storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
-			result, execErr := tx.ExecContext(ctx, `DELETE FROM messages WHERE id IN (
+	// 死信重放会在消息上持有外键锁。清理时跳过这些消息，防止按旧快照选中后
+	// 等待重放事务提交，再级联删除刚创建的待投递任务。
+	messages := s.db.LockedIDs(`
 SELECT m.id FROM messages m
 WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status IN ('pending','retry','processing'))
   AND NOT EXISTS (SELECT 1 FROM deliveries d JOIN push_inbox i ON i.delivery_id=d.id
@@ -246,7 +280,12 @@ WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.statu
   AND ((m.status IN ('completed','cancelled','no_route','aggregated') AND m.updated_at_ms<?)
        OR (m.status IN ('failed','partial') AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?)
        OR (m.status IN ('failed','partial') AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?))
-ORDER BY m.updated_at_ms,m.id LIMIT 1000)`, now.UnixMilli(), completedBefore, deadBefore, completedBefore)
+ORDER BY m.updated_at_ms,m.id LIMIT 1000`)
+	total := 0
+	for {
+		deleted := 0
+		err := storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
+			result, execErr := tx.ExecContext(ctx, `DELETE FROM messages WHERE id IN (`+messages+`)`, now.UnixMilli(), completedBefore, deadBefore, completedBefore)
 			if execErr != nil {
 				return execErr
 			}
@@ -291,7 +330,7 @@ func (s *Service) Stopped() bool {
 	}
 }
 
-var backupName = regexp.MustCompile(`^notifyrelay-[0-9]{8}T[0-9]{6}(?:-[0-9]+)?\.db$`)
+var backupName = regexp.MustCompile(`^notifyrelay-[0-9]{8}T[0-9]{6}(?:-[0-9]+)?\.(?:db|dump)$`)
 
 func (s *Service) CreateBackup(ctx context.Context, output string) (Backup, error) {
 	s.backupMu.Lock()
@@ -315,8 +354,8 @@ func (s *Service) CreateBackup(ctx context.Context, output string) (Backup, erro
 
 func CreateFile(ctx context.Context, db *storage.Database, output string) error {
 	path, err := filepath.Abs(strings.TrimSpace(output))
-	if err != nil || filepath.Ext(path) != ".db" {
-		return errors.New("backup output must be a .db file")
+	if err != nil || filepath.Ext(path) != backupExt(db) {
+		return fmt.Errorf("backup output must be a %s file", backupExt(db))
 	}
 	parent := filepath.Dir(path)
 	if info, err := os.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -328,6 +367,12 @@ func CreateFile(ctx context.Context, db *storage.Database, output string) error 
 	resolved, err := filepath.EvalSymlinks(parent)
 	if err != nil || resolved != parent {
 		return errors.New("backup path must not traverse symlinks")
+	}
+	if db.Postgres() {
+		if err := db.MigrationsCurrent(ctx); err != nil {
+			return err
+		}
+		return postgres.CreateArchive(ctx, db.Options, path)
 	}
 	return createFile(ctx, db, path)
 }
@@ -417,6 +462,13 @@ func (s *Service) secureBackupDirectory() error {
 	return nil
 }
 
+func backupExt(db *storage.Database) string {
+	if db.Postgres() {
+		return ".dump"
+	}
+	return ".db"
+}
+
 func (s *Service) safeOutput(output string) (string, error) {
 	backupDir, err := filepath.Abs(filepath.Join(s.dataDir, "backups"))
 	if err != nil {
@@ -424,12 +476,21 @@ func (s *Service) safeOutput(output string) (string, error) {
 	}
 	if output == "" {
 		stem := "notifyrelay-" + s.clock.Now().UTC().Format("20060102T150405")
-		output = filepath.Join(backupDir, stem+".db")
+		output = filepath.Join(backupDir, stem+backupExt(s.db))
 		for suffix := 1; ; suffix++ {
 			if _, statErr := os.Lstat(output); os.IsNotExist(statErr) {
-				break
+				if !s.db.Postgres() {
+					break
+				}
+				if _, e := os.Lstat(output + ".json"); os.IsNotExist(e) {
+					break
+				} else if e != nil {
+					return "", e
+				}
+			} else if statErr != nil {
+				return "", statErr
 			}
-			output = filepath.Join(backupDir, fmt.Sprintf("%s-%d.db", stem, suffix))
+			output = filepath.Join(backupDir, fmt.Sprintf("%s-%d%s", stem, suffix, backupExt(s.db)))
 		}
 	}
 	path, err := filepath.Abs(output)
@@ -476,6 +537,9 @@ func Verify(ctx context.Context, path string) error {
 	info, err := os.Lstat(abs)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("backup must be a regular file")
+	}
+	if filepath.Ext(abs) == ".dump" {
+		return postgres.Verify(ctx, abs)
 	}
 	db, err := sql.Open("sqlite", storage.VerifyDSN(abs))
 	if err != nil {
