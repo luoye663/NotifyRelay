@@ -66,6 +66,12 @@ CASES = {
         ("push", "PushReceipt", 80),
     ],
     "history": [("maintenance", "History", 20)],
+    "deadletter": [
+        ("storage", "DeadLetter/Replay", 10),
+        ("storage", "DeadLetter/Cancel", 10),
+        ("storage", "DeadLetter/Replay1ms", 1),
+        ("storage", "DeadLetter/Cancel1ms", 1),
+    ],
     "recovery": [
         ("storage", "QueueDiscovery/Dense", 10),
         ("storage", "QueueDiscovery/Sparse", 100),

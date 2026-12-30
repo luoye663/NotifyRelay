@@ -2,9 +2,13 @@ package storage_test
 
 import (
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/testdb"
@@ -32,6 +36,74 @@ func maintenanceFixture(b *testing.B, rtt time.Duration, channels, messages int)
 		b.Fatal(err)
 	}
 	return db, wire
+}
+
+// 按控制台上限每批处理 100 条死信。通过 Service 入口计入查找待唤醒通道的成本，
+// 在计时结束后核对原任务、新任务、尝试、消息状态、队列计数和逐条审计。
+func BenchmarkDeadLetter(b *testing.B) {
+	for _, action := range []string{"Replay", "Cancel"} {
+		b.Run(action, func(b *testing.B) { benchmarkDeadLetter(b, action == "Replay", 0) })
+		if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") != "" {
+			b.Run(action+"1ms", func(b *testing.B) { benchmarkDeadLetter(b, action == "Replay", time.Millisecond) })
+		}
+	}
+}
+
+func benchmarkDeadLetter(b *testing.B, replay bool, rtt time.Duration) {
+	const size = 100
+	n := b.N * size
+	db, wire := maintenanceFixture(b, rtt, 8, n)
+	for _, query := range []string{
+		`UPDATE messages SET status='failed'`,
+		`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,attempt_count,completed_at_ms)
+		  SELECT id,id,'c-'||(1+cast(request_id AS INTEGER)%8),'Fake','fake',1,'dead','{}','hash',3,1,1,2,1,2 FROM messages`,
+		`INSERT INTO delivery_attempts(id,delivery_id,attempt_no,lease_token,started_at_ms,finished_at_ms,outcome,created_at_ms)
+		  SELECT id||':1',id,1,id,1,2,'permanent_failure',1 FROM deliveries`,
+	} {
+		if _, err := db.Write.Exec(query); err != nil {
+			b.Fatal(err)
+		}
+	}
+	service := queue.NewService(storage.QueueStore{DB: db}, clock.Fixed{Time: time.UnixMilli(10)}, ids.NewULIDGenerator())
+	wakes := 0
+	service.SetOnChange(func(channels ...string) { wakes += len(channels) })
+	actor := queue.Actor{ID: "admin", RequestID: "batch"}
+	input := make([]string, n)
+	for i := range input {
+		input[i] = "m-" + strconv.Itoa(i+1)
+	}
+	var start int64
+	if wire != nil {
+		start = wire.Total()
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < n; i += size {
+		created, err := service.Batch(b.Context(), input[i:i+size], replay, actor)
+		if err != nil || (replay && len(created) != size) || (!replay && len(created) != 0) {
+			b.Fatalf("batch at %d created %d, error %v", i, len(created), err)
+		}
+	}
+	b.StopTimer()
+	if wire != nil {
+		b.ReportMetric(float64(wire.Total()-start)/float64(b.N), "rounds/req")
+	}
+	wantOld, wantStatus, wantNew, wantWakes := "cancelled", "cancelled", 0, 0
+	if replay {
+		wantOld, wantStatus, wantNew, wantWakes = "dead", "routed", n, 8*b.N
+	}
+	var original, created, attempts, messages, audits, pending int
+	err := db.Read.QueryRow(`SELECT
+	   (SELECT count(*) FROM deliveries WHERE replay_of_delivery_id IS NULL AND status=?),
+	   (SELECT count(*) FROM deliveries WHERE replay_of_delivery_id=message_id AND status='pending'),
+	   (SELECT count(*) FROM delivery_attempts WHERE outcome='permanent_failure'),
+	   (SELECT count(*) FROM messages WHERE status=? AND updated_at_ms=10),
+	   (SELECT count(*) FROM audit_logs WHERE request_id='batch'),
+	   (SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1)`, wantOld, wantStatus).
+		Scan(&original, &created, &attempts, &messages, &audits, &pending)
+	if err != nil || original != n || created != wantNew || attempts != n || messages != n || audits != n+b.N || pending != wantNew || wakes != wantWakes {
+		b.Fatal(original, created, attempts, messages, audits, pending, wakes, err)
+	}
 }
 
 // 每分钟对账一次。覆盖单组积压、多通道稀疏和任务尚未到期三种负载。
