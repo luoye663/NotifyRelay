@@ -14,7 +14,7 @@ const (
 )
 
 var ingestHotSQL = func() []string {
-	queries := []string{ingestCapacity, ingestChannels + "json_each(?)) ORDER BY id"}
+	queries := []string{ingestCapacity, ingestChannels}
 	for n := 1; n <= 64; n *= 2 {
 		if n <= 32 {
 			queries = append(queries, messageInsert+valueRows(messageRow, n))

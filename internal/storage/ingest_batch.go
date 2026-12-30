@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/luoye663/NotifyRelay/internal/ingest"
@@ -31,7 +30,7 @@ type ingestPlan struct {
 }
 
 const ingestCapacity = `SELECT pending_retry_count,(SELECT id FROM retry_policies WHERE active=1) FROM delivery_queue_counters WHERE id=1`
-const ingestChannels = `SELECT id,enabled FROM channels WHERE archived_at_ms IS NULL AND id IN(SELECT value FROM `
+const ingestChannels = `SELECT id,enabled FROM channels WHERE archived_at_ms IS NULL AND id IN(SELECT value FROM json_each(?)) ORDER BY id`
 const ingestSavepoint = "SAVEPOINT ingest_commands"
 
 func (s IngestStore) Persist(ctx context.Context, commands []ingest.PreparedCommand) []ingest.Result {
@@ -128,8 +127,14 @@ func (s IngestStore) preparePlan(commands []ingest.PreparedCommand, settings man
 	}
 	reads := []ingestSQL{{query: ingestCapacity, scan: func(row scanner) error { return row.Scan(&p.pending, &p.policy) }}}
 	if len(channels) > 0 {
-		raw, _ := json.Marshal(channels)
-		reads = append(reads, ingestSQL{query: ingestChannels + s.DB.JSONEach() + `(?)) ORDER BY id` + s.DB.forShare(), args: []any{string(raw)}, scan: func(row scanner) error {
+		query := ingestChannels
+		if s.DB.Postgres() {
+			// addChannel 已去重。按数据库的排序规则依次取共享锁，避免按请求的
+			// 随机顺序加锁，也避免小批次的通用计划随着通道数增长退化为全表扫描。
+			query = `SELECT c.id,c.enabled FROM (SELECT unnest(?::text[]) AS cid ORDER BY cid) ids
+                CROSS JOIN LATERAL (SELECT id,enabled FROM channels WHERE id=ids.cid AND archived_at_ms IS NULL FOR SHARE) c`
+		}
+		reads = append(reads, ingestSQL{query: query, args: []any{s.channelIDParam(channels)}, scan: func(row scanner) error {
 			var id string
 			var enabled int
 			if err := row.Scan(&id, &enabled); err != nil {

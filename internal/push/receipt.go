@@ -53,19 +53,26 @@ type inboxState struct {
 	acked, read, changed bool
 }
 
+// 收件箱从空库增长时，展开 JSON 再做半连接的通用计划可能持续全表扫描。
+// PostgreSQL 按字符串数组查唯一索引，SQLite 继续用单参数展开 ID。
+func (s *Service) receiptIDs(ids []string) (string, any) {
+	if s.db.Postgres() {
+		return "delivery_id=ANY(?::text[])", ids
+	}
+	raw, _ := json.Marshal(ids)
+	return "delivery_id IN (SELECT value FROM json_each(?))", string(raw)
+}
+
 // 先锁定这一批的归属和回执状态。SQLite 写事务为 IMMEDIATE；PostgreSQL
 // 按相同的 ID 顺序锁行，提交前不会与解绑、过期清理交错。
 func (s *Service) receiptStates(ctx context.Context, tx *sql.Tx, ids []string) (map[string]*inboxState, error) {
-	encoded, err := json.Marshal(ids)
-	if err != nil {
-		return nil, err
-	}
+	filter, arg := s.receiptIDs(ids)
 	query := `SELECT delivery_id,device_id,enqueued_ms,ack_ms IS NOT NULL,read_ms IS NOT NULL
- FROM push_inbox WHERE cancelled=0 AND delivery_id IN (SELECT value FROM ` + s.db.JSONEach() + `(?))`
+ FROM push_inbox WHERE cancelled=0 AND ` + filter
 	if s.db.Postgres() {
 		query += " ORDER BY delivery_id FOR UPDATE"
 	}
-	rows, err := tx.QueryContext(ctx, query, string(encoded))
+	rows, err := tx.QueryContext(ctx, query, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -86,13 +93,10 @@ func (s *Service) updateReceipts(ctx context.Context, tx *sql.Tx, ids []string, 
 	if len(ids) == 0 {
 		return nil
 	}
-	encoded, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
+	filter, arg := s.receiptIDs(ids)
 	result, err := tx.ExecContext(ctx, `UPDATE push_inbox SET ack_ms=coalesce(ack_ms,?),
  read_ms=CASE WHEN ? THEN coalesce(read_ms,?) ELSE read_ms END
- WHERE cancelled=0 AND delivery_id IN (SELECT value FROM `+s.db.JSONEach()+`(?))`, now, read, now, string(encoded))
+ WHERE cancelled=0 AND `+filter, now, read, now, arg)
 	if err != nil {
 		return err
 	}

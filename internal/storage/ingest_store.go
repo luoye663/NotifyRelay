@@ -26,13 +26,23 @@ type IngestStore struct {
 	Disk                 *operations.DiskMonitor
 }
 
-func (s IngestStore) DirectShortIDs(ctx context.Context, allowed []string) (map[string]string, error) {
-	raw, err := json.Marshal(allowed)
-	if err != nil {
-		return nil, err
+func (s IngestStore) channelIDParam(ids []string) any {
+	if s.DB.Postgres() {
+		return ids
 	}
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT a.short_id, a.channel_id
-        FROM `+s.DB.JSONEach()+`(?) ids JOIN channel_short_ids a ON a.channel_id=ids.value AND a.active=1`, string(raw))
+	raw, _ := json.Marshal(ids)
+	return string(raw)
+}
+
+func (s IngestStore) DirectShortIDs(ctx context.Context, allowed []string) (map[string]string, error) {
+	query := `SELECT a.short_id, a.channel_id
+        FROM json_each(?) ids JOIN channel_short_ids a ON a.channel_id=ids.value AND a.active=1`
+	if s.DB.Postgres() {
+		// 每个通道至多一个启用的短 ID。逐个探测部分唯一索引，避免为小白名单扫描整个表。
+		query = `SELECT a.short_id,a.channel_id FROM unnest(?::text[]) ids(cid)
+            CROSS JOIN LATERAL (SELECT short_id,channel_id FROM channel_short_ids WHERE channel_id=ids.cid AND active=1 LIMIT 1) a`
+	}
+	rows, err := s.DB.Read.QueryContext(ctx, query, s.channelIDParam(allowed))
 	if err != nil {
 		return nil, err
 	}
@@ -52,19 +62,20 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return nil, err
+	source, filter := "channels c", " WHERE c.id IN(SELECT value FROM json_each(?))"
+	if s.DB.Postgres() {
+		// 即使建库初期缓存了计划，也只按主键查找已授权的目标，再为其匹配模板。
+		source, filter = `unnest(?::text[]) ids(cid) CROSS JOIN LATERAL (SELECT * FROM channels WHERE id=ids.cid LIMIT 1) c`, ""
 	}
 	// 保留缺少模板或已归档的授权通道，以便接入层给出准确的配置错误。
 	// Fake 原来没有内置模板，已有自定义模板仍优先于新增的兜底模板。
 	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,c.name,c.provider_type,c.config_json,c.config_version,c.max_attempts,c.enabled,c.archived_at_ms,
             coalesce(mt.id,''),coalesce(mt.format,''),coalesce(mt.subject_template,''),coalesce(mt.title_template,''),
             coalesce(mt.body_template,''),coalesce(mt.extra_template_json,'{}'),coalesce(mt.variable_definitions_json,'[]'),coalesce(mt.version,0)
-            FROM channels c LEFT JOIN message_templates mt ON mt.id=(
+            FROM `+source+` LEFT JOIN message_templates mt ON mt.id=(
                 SELECT id FROM message_templates WHERE provider_type=c.provider_type AND enabled=1 AND archived_at_ms IS NULL
                 ORDER BY id='builtin.fake.text',is_builtin DESC,created_at_ms,id LIMIT 1
-            ) WHERE c.id IN(SELECT value FROM `+s.DB.JSONEach()+`(?))`, string(raw))
+            )`+filter, s.channelIDParam(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +116,7 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 两个数据库均不保证 IN 查询的结果顺序，按请求中的首次出现顺序还原。
+	// 两个数据库均不保证批量查询的结果顺序，按请求中的首次出现顺序还原。
 	ordered := make([]routing.Target, len(ids))
 	for i, id := range ids {
 		index, ok := found[id]
