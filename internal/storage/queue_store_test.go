@@ -864,7 +864,7 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 	// 同一轮有一个租约失效。其他通道应正常完成并只领取各自预留的下一条任务。
 	type input struct {
 		req      queue.ClaimRequest
-		finished queue.Completion
+		finished []queue.Completion
 	}
 	var inputs []input
 	for _, channel := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
@@ -876,14 +876,17 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 		seedAdditionalDelivery(t, db, channel, channel+"2", "normal", 3, now, nil)
 		inputs = append(inputs, input{
 			queue.ClaimRequest{ChannelID: channel, Owner: "worker", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)},
-			queue.Completion{ChannelID: channel, DeliveryID: items[0].ID, LeaseToken: items[0].LeaseToken, Outcome: "success", FinishedAt: now},
+			[]queue.Completion{{ChannelID: channel, DeliveryID: items[0].ID, LeaseToken: items[0].LeaseToken, Outcome: "success", FinishedAt: now}},
 		})
 	}
 	// 其余七个通道属于同一条消息。并行完成后，最后一个事务必须能看到其他通道的结果。
 	if _, err := db.Write.Exec("UPDATE deliveries SET message_id='message-b1' WHERE id IN ('c1','d1','e1','f1','g1','h1')"); err != nil {
 		t.Fatal(err)
 	}
-	inputs[0].finished.LeaseToken = "wrong"
+	inputs[0].finished[0].LeaseToken = "wrong"
+	// 同一组还可能有只做首次领取的通道。回滚后它仍需领到自己的任务，且只记录一次尝试。
+	seedQueueDelivery(t, db, "new", "new2", "normal", true, 3, now)
+	inputs = append(inputs, input{req: queue.ClaimRequest{ChannelID: "new", Owner: "worker", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)}})
 	if !db.Postgres() {
 		// 模拟前一批正在写回。普通通道和原生通道必须进入同一个待提交组，
 		// 以免调度时序碰巧拆开请求，掩盖整批回滚时的租约隔离错误。
@@ -895,10 +898,10 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 		workers.Go(func() {
 			<-start
 			claim := store.GroupedCycle
-			if i%2 == 1 {
+			if i%2 == 1 || len(c.finished) == 0 {
 				claim = store.CompleteAndClaim
 			}
-			items, err := claim(t.Context(), []queue.Completion{c.finished}, c.req)
+			items, err := claim(t.Context(), c.finished, c.req)
 			if i == 0 {
 				if !errors.Is(err, queue.ErrStaleLease) || len(items) != 0 {
 					t.Errorf("stale claim=%v error=%v", items, err)
@@ -929,6 +932,10 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 		db.cycleWriter.Unlock()
 	}
 	workers.Wait()
+	fresh, err := store.Get(t.Context(), "new2")
+	if err != nil || fresh.Status != "processing" || len(fresh.Attempts) != 1 {
+		t.Fatalf("first claim after rollback: %+v err=%v", fresh, err)
+	}
 	var status string
 	if err := db.Read.QueryRow("SELECT status FROM messages WHERE id='message-b1'").Scan(&status); err != nil || status != "completed" {
 		t.Fatalf("shared message status=%q err=%v", status, err)

@@ -39,10 +39,17 @@ func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	}
 	defer rows.Close()
 	items := []queue.Channel{}
+	// 每行所有字段都会被覆盖。Scan 到 *[]byte 会复制密文，追加的通道快照不共享行缓冲。
+	var item queue.Channel
+	var enabled int
+	fields := []any{
+		&item.ID, &item.AgentGroup, &item.ProviderType, &enabled, &item.ConfigJSON,
+		&item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency,
+		&item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext,
+		&item.ConsecutiveFailures, &item.IdleAtLoad,
+	}
 	for rows.Next() {
-		var item queue.Channel
-		var enabled int
-		if err := rows.Scan(&item.ID, &item.AgentGroup, &item.ProviderType, &enabled, &item.ConfigJSON, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext, &item.ConsecutiveFailures, &item.IdleAtLoad); err != nil {
+		if err := rows.Scan(fields...); err != nil {
 			return nil, err
 		}
 		item.Enabled = enabled == 1
@@ -70,7 +77,7 @@ type cachedPolicy struct {
 	policy retrypolicy.Policy
 }
 
-// 一次 SQLite 提交最多合并 128 条写回。更大的批次会拉长其他写入的等待时间。
+// SQLite 合并事务的写回数和领取上限分别不超过 128，限制其他写入的等待时间。
 const maxSQLiteGroup = 128
 
 type queueQueries struct {
@@ -135,9 +142,9 @@ func (s QueueStore) CompleteAndClaim(ctx context.Context, batch []queue.Completi
 	if s.DB.Postgres() {
 		err = s.postgresCycle(ctx, batch, &c)
 	} else {
-		// 有其他通道正在写回时，利用等锁时间收集下一批。空闲时走原事务，
-		// 不加合批定时器。首次领取和单独完成无需等待其他通道补领。
-		if len(batch) > 0 && len(batch) <= maxSQLiteGroup/2 && req.Limit > 0 && req.Limit <= maxSQLiteGroup/2 {
+		// 多个通道同时启动时，逐个提交首次领取会让首条写回排在所有领取之后。
+		// 利用等锁时间合并首次领取和写回补领。空闲时立即提交，不另加合批定时器。
+		if len(batch) <= maxSQLiteGroup/2 && req.Limit > 0 && req.Limit <= maxSQLiteGroup/2 {
 			if !s.DB.cycleWriter.TryLock() {
 				return s.groupSQLite(ctx, batch, req, false)
 			}
@@ -159,16 +166,16 @@ type queueCycle struct {
 }
 
 type cycleGroup struct {
-	requests []*queueCycle
-	count    int
-	done     chan struct{}
-	err      error
+	requests            []*queueCycle
+	completions, claims int
+	done                chan struct{}
+	err                 error
 }
 
 // GroupedCycle 将同一数据库上同时唤醒的原生通道合并，减少 WAL 的同步次数。
 // 首个调用方负责提交。每个调度器仍独立预留并发和限流名额，并等待提交后再启动投递。
 func (s QueueStore) GroupedCycle(ctx context.Context, batch []queue.Completion, req queue.ClaimRequest) ([]queue.ClaimedDelivery, error) {
-	if s.DB.Postgres() || len(batch) > 16 || req.Limit > 16 {
+	if s.DB.Postgres() || len(batch) > 16 || req.Limit <= 0 || req.Limit > 16 {
 		return s.CompleteAndClaim(ctx, batch, req)
 	}
 	return s.groupSQLite(ctx, batch, req, true)
@@ -179,14 +186,16 @@ func (s QueueStore) groupSQLite(ctx context.Context, batch []queue.Completion, r
 	db := s.DB
 	db.groupMu.Lock()
 	group := db.group
-	leader := group == nil || group.count+len(batch) > maxSQLiteGroup
+	// 首次领取没有写回，单独累计预留名额，避免一次事务领出过多载荷。
+	leader := group == nil || group.completions+len(batch) > maxSQLiteGroup || group.claims+req.Limit > maxSQLiteGroup
 	if leader {
 		group = &cycleGroup{done: make(chan struct{})}
 		db.group = group
 	}
 	group.requests = append(group.requests, c)
-	group.count += len(batch)
-	if len(group.requests) >= 32 || group.count >= maxSQLiteGroup {
+	group.completions += len(batch)
+	group.claims += req.Limit
+	if len(group.requests) >= 32 || group.completions >= maxSQLiteGroup || group.claims >= maxSQLiteGroup {
 		db.group = nil
 	}
 	db.groupMu.Unlock()
@@ -203,8 +212,8 @@ func (s QueueStore) groupSQLite(ctx context.Context, batch []queue.Completion, r
 		db.groupMu.Unlock()
 		// 冻结分组后再一次性分配，避免在分组锁内反复复制大批量结果。
 		merged := batch
-		if len(group.requests) > 1 {
-			merged = make([]queue.Completion, 0, group.count)
+		if group.completions > 0 && len(group.requests) > 1 {
+			merged = make([]queue.Completion, 0, group.completions)
 			for _, request := range group.requests {
 				merged = append(merged, request.batch...)
 			}
