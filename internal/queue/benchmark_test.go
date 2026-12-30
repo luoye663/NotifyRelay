@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,11 +23,32 @@ import (
 
 // 固定积压量，排除 HTTP 接收和模板渲染，单独测量队列从领取到提交的开销。
 func BenchmarkFakeBacklog(b *testing.B) {
-	benchmarkFakeBacklog(b, 1, 32, false)
+	benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32})
 }
 
 func BenchmarkFakeBacklogEightChannels(b *testing.B) {
-	benchmarkFakeBacklog(b, 8, 32, false)
+	benchmarkFakeBacklog(b, backlog{channels: 8, concurrency: 32})
+}
+
+// 同一通道前半段已过期，后半段仍可发送。单独记录有效任务的完成时间。
+func BenchmarkQueueExpiryBurst(b *testing.B) {
+	benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32, expired: b.N})
+}
+
+// 每次只放行一条任务，从更新可领取时间到结果提交，测量低负载延迟。
+func BenchmarkQueueLowLoad(b *testing.B) {
+	benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32, single: true})
+}
+
+func BenchmarkPostgresQueueLatency(b *testing.B) {
+	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") == "" {
+		b.Skip("requires PostgreSQL")
+	}
+	for _, rtt := range []time.Duration{time.Millisecond, 5 * time.Millisecond} {
+		b.Run(rtt.String(), func(b *testing.B) {
+			benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32, rtt: rtt})
+		})
+	}
 }
 
 // 分别控制统计信息、总并发和单通道批量大小，避免把八倍并发的收益归因于通道数。
@@ -34,13 +56,39 @@ func BenchmarkPostgresQueueControls(b *testing.B) {
 	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") == "" {
 		b.Skip("requires PostgreSQL")
 	}
-	b.Run("Analyzed", func(b *testing.B) { benchmarkFakeBacklog(b, 1, 32, true) })
-	b.Run("EightByFour", func(b *testing.B) { benchmarkFakeBacklog(b, 8, 4, false) })
-	b.Run("OneBy64", func(b *testing.B) { benchmarkFakeBacklog(b, 1, 64, false) })
+	b.Run("Analyzed", func(b *testing.B) { benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32, analyze: true}) })
+	b.Run("EightByFour", func(b *testing.B) { benchmarkFakeBacklog(b, backlog{channels: 8, concurrency: 4}) })
+	b.Run("OneBy64", func(b *testing.B) { benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 64}) })
 }
 
-func benchmarkFakeBacklog(b *testing.B, channels, concurrency int, analyze bool) {
-	db, err := storage.OpenWith(b.Context(), b.TempDir(), testdb.Options(b))
+type backlog struct {
+	channels, concurrency, expired int
+	analyze, single                bool
+	rtt                            time.Duration
+}
+
+type benchmarkStore struct {
+	storage.QueueStore
+	cycles []time.Duration
+	n      atomic.Int64
+}
+
+func (s *benchmarkStore) CompleteAndClaim(ctx context.Context, batch []queue.Completion, req queue.ClaimRequest) ([]queue.ClaimedDelivery, error) {
+	start := time.Now()
+	items, err := s.QueueStore.CompleteAndClaim(ctx, batch, req)
+	if err == nil && len(batch) > 0 {
+		s.cycles[s.n.Add(1)-1] = time.Since(start)
+	}
+	return items, err
+}
+
+func benchmarkFakeBacklog(b *testing.B, spec backlog) {
+	opts := testdb.Options(b)
+	var wire *latencyProbe
+	if spec.rtt > 0 {
+		wire = delayPostgres(b, &opts, spec.rtt)
+	}
+	db, err := storage.OpenWith(b.Context(), b.TempDir(), opts)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -49,8 +97,8 @@ func benchmarkFakeBacklog(b *testing.B, channels, concurrency int, analyze bool)
 	if err := registry.Register(fake.New()); err != nil {
 		b.Fatal(err)
 	}
-	for i := range channels {
-		if _, err = db.Write.Exec(`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES(?,'fake','fake',1,'{"mode":"success","delay_ms":0}',10000,10000,?,1000,3,1,1)`, fmt.Sprintf("fake-%d", i), concurrency); err != nil {
+	for i := range spec.channels {
+		if _, err = db.Write.Exec(`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES(?,'fake','fake',1,'{"mode":"success","delay_ms":0}',10000,10000,?,1000,3,1,1)`, fmt.Sprintf("fake-%d", i), spec.concurrency); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -58,16 +106,28 @@ func benchmarkFakeBacklog(b *testing.B, channels, concurrency int, analyze bool)
 	if db.Postgres() {
 		idExpr = "lpad(n::text,26,'0')"
 	}
+	if spec.expired > 0 {
+		if _, err = db.Write.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
+ INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms)
+ SELECT 'old-'||n,-n,'expired','routed',0,1,0,0 FROM seq`, spec.expired); err != nil {
+			b.Fatal(err)
+		}
+	}
 	if _, err = db.Write.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
  INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms)
  SELECT `+idExpr+`,n,'load','routed',1,1,1 FROM seq`, b.N); err != nil {
 		b.Fatal(err)
 	}
 	if _, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
- SELECT id,id,'fake-' || (cast(request_id as integer) % ?),'fake','fake',1,'pending','{"body":"load"}','hash',3,1,1,1 FROM messages`, channels); err != nil {
+ SELECT id,id,'fake-' || (cast(request_id as integer) % ?),'fake','fake',1,'pending','{"body":"load"}','hash',3,scheduled_at_ms,1,1 FROM messages`, spec.channels); err != nil {
 		b.Fatal(err)
 	}
-	if analyze {
+	if spec.single {
+		if _, err = db.Write.Exec("UPDATE deliveries SET available_at_ms=?", time.Now().Add(time.Hour).UnixMilli()); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if spec.analyze {
 		// 业务账号没有表所有权。只在计时前用临时库的维护账号更新统计信息。
 		owner, err := postgres.Connect(b.Context(), db.Options, true)
 		if err != nil {
@@ -79,28 +139,107 @@ func benchmarkFakeBacklog(b *testing.B, channels, concurrency int, analyze bool)
 			b.Fatal(err)
 		}
 	}
-	m := queue.NewManager(storage.QueueStore{DB: db}, registry, nil, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	var ping time.Duration
+	if wire != nil {
+		start := time.Now()
+		for range 10 {
+			if err := db.Read.PingContext(b.Context()); err != nil {
+				b.Fatal(err)
+			}
+		}
+		ping = time.Since(start) / 10
+	}
+	store := &benchmarkStore{QueueStore: storage.QueueStore{DB: db}, cycles: make([]time.Duration, b.N)}
+	m := queue.NewManager(store, registry, nil, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
 	done := make(chan struct{})
+	one := make(chan time.Time, 1)
 	var count atomic.Int64
+	var start time.Time
+	finished := make([]time.Duration, b.N)
 	m.SetOnCompleted(func(c queue.Completion) {
-		if count.Add(1) == int64(b.N) {
+		i := count.Add(1)
+		if i > int64(b.N) {
+			b.Error("unexpected completion")
+			return
+		}
+		if spec.single {
+			one <- time.Now()
+		} else {
+			finished[i-1] = time.Since(start)
+		}
+		if i == int64(b.N) {
 			close(done)
 		}
 	})
 	b.ReportAllocs()
 	b.ResetTimer()
+	start = time.Now()
 	if err := m.Start(b.Context()); err != nil {
 		b.Fatal(err)
+	}
+	defer m.Close(context.Background())
+	for i := 0; spec.single && i < b.N; i++ {
+		b.StopTimer()
+		time.Sleep(24 * time.Millisecond)
+		b.StartTimer()
+		sent := time.Now()
+		if _, err := db.Write.Exec("UPDATE deliveries SET available_at_ms=1 WHERE id=?", fmt.Sprintf("%026d", i+1)); err != nil {
+			b.Fatal(err)
+		}
+		m.Wake("fake-0")
+		select {
+		case at := <-one:
+			finished[i] = at.Sub(sent)
+		case <-time.After(10 * time.Second):
+			b.Fatal("single delivery timed out")
+		}
 	}
 	select {
 	case <-done:
 	case <-time.After(2 * time.Minute):
 		b.Error("queue drain timed out")
 	}
+	// 计时包含清理排空。有效任务的 P95 不受最后几批清理和停机的影响。
+	if spec.expired > 0 {
+		for {
+			var pending int
+			if err := db.Read.QueryRow("SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1").Scan(&pending); err != nil {
+				b.Fatal(err)
+			}
+			if pending == 0 || time.Since(start) > 2*time.Minute {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	if err := m.Close(context.Background()); err != nil {
 		b.Fatal(err)
 	}
 	b.StopTimer()
+	slices.Sort(finished)
+	b.ReportMetric(float64(finished[len(finished)-1-len(finished)/20].Microseconds()), "valid-p95-us")
+	cycles := store.cycles[:store.n.Load()]
+	if len(cycles) > 0 {
+		slices.Sort(cycles)
+		b.ReportMetric(float64(cycles[len(cycles)-1-len(cycles)/20].Microseconds()), "cycle-p95-us")
+	}
+	if wire != nil {
+		b.ReportMetric(float64(ping.Microseconds()), "ping-us")
+		b.ReportMetric(float64(wire.median()), "rounds/tx")
+	}
+	if spec.expired > 0 {
+		var cancelled, expired int
+		var last int64
+		if err := db.Read.QueryRow(`SELECT count(*),coalesce(max(d.completed_at_ms),0),
+		    (SELECT count(*) FROM messages WHERE status='cancelled')
+		    FROM deliveries d WHERE d.status='cancelled' AND d.last_error_code='MESSAGE_EXPIRED' AND d.attempt_count=0`).Scan(&cancelled, &last, &expired); err != nil {
+			b.Fatal(err)
+		}
+		if cancelled != spec.expired || expired != spec.expired {
+			b.Fatalf("expired=%d cancelled=%d want %d", expired, cancelled, spec.expired)
+		}
+		b.ReportMetric(float64(last-start.UnixMilli()), "expiry-ms")
+	}
 	var completed, succeeded, attempts int
 	if err := db.Read.QueryRow(`SELECT (SELECT count(*) FROM messages WHERE status='completed'),
         (SELECT count(*) FROM deliveries WHERE status='succeeded'),
