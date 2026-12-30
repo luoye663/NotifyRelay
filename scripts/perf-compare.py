@@ -43,6 +43,7 @@ CASES = {
             ("IdempotentHistory", 40),
             ("EndToEnd", 50),
             ("EndToEndEight", 50),
+            ("EndToEndSerial", 50),
             ("1ms", 30),
             ("5ms", 30),
         ]
@@ -69,6 +70,7 @@ CASES = {
 COLUMNS = """backend scene round version n ns/op B/op allocs/op msg/s
 http-p50-us http-p95-us http-p99-us wal-B/req wal-file-B rounds/req rounds/tx
 valid-p95-us cycle-p95-us expiry-ms ping-us ack/s deliveries/s first-us
+pool-idle-closed pool-waits pool-wait-ms
 process-wall-s process-user-s process-sys-s process-rss-KiB""".split()
 
 

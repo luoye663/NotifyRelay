@@ -189,6 +189,7 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 			close(done)
 		}
 	})
+	reportPool := testdb.PoolProbe(b, db.Write)
 	b.ReportAllocs()
 	b.ResetTimer()
 	start = time.Now()
@@ -239,6 +240,7 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 		b.Fatal(err)
 	}
 	b.StopTimer()
+	reportPool()
 	slices.Sort(finished)
 	b.ReportMetric(float64(finished[len(finished)-1-len(finished)/20].Microseconds()), "valid-p95-us")
 	cycles := store.cycles[:store.n.Load()]

@@ -44,7 +44,7 @@ func BenchmarkHTTPIngest(b *testing.B) {
 		{"Single", 1, 1, 0}, {"Batch100", 100, 1, 0}, {"Batch500", 500, 1, 0},
 		{"Concurrent", 1, 16, 0}, {"Direct", 100, 1, 0}, {"Digest", 100, 1, 0},
 		{"Idempotent", 100, 1, 0}, {"IdempotentHistory", 100, 1, 0},
-		{"EndToEnd", 100, 4, 0}, {"EndToEndEight", 100, 4, 0},
+		{"EndToEnd", 100, 4, 0}, {"EndToEndEight", 100, 4, 0}, {"EndToEndSerial", 100, 4, 0},
 	} {
 		b.Run(load.name, func(b *testing.B) { benchmarkHTTP(b, load) })
 	}
@@ -59,7 +59,7 @@ const loadToken = "nr_live_load-test"
 
 func (load httpLoad) channels() int {
 	switch load.name {
-	case "EndToEnd":
+	case "EndToEnd", "EndToEndSerial":
 		return 1
 	case "EndToEndEight":
 		return 8
@@ -152,6 +152,12 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	}
 	defer db.Close()
 	seedHTTP(b, db, load.channels())
+	if load.name == "EndToEndSerial" {
+		// 和单通道组共用相同的接入并发及节点容量，只限制通道一次发送一条。
+		if _, err = db.Write.Exec("UPDATE channels SET max_concurrency=1 WHERE id='channel'"); err != nil {
+			b.Fatal(err)
+		}
+	}
 	a, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), clock.System{}, ids.NewULIDGenerator(), db, testSecretManager(b), time.UTC, false, httpapi.Config{BindLoopback: true})
 	if err != nil {
 		b.Fatal(err)
@@ -237,6 +243,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 		rounds = wire.Total()
 	}
 	var wg sync.WaitGroup
+	reportPool := testdb.PoolProbe(b, db.Write)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for worker := range min(load.clients, b.N) {
@@ -263,6 +270,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 		}
 	}
 	b.StopTimer()
+	reportPool()
 	slices.Sort(elapsed)
 	for _, p := range []int{50, 95, 99} {
 		b.ReportMetric(float64(elapsed[(p*b.N+99)/100-1].Microseconds()), fmt.Sprintf("http-p%d-us", p))

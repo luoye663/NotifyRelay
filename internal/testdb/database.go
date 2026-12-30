@@ -4,6 +4,7 @@ package testdb
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"net/url"
 	"os"
 	"strings"
@@ -14,6 +15,18 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 )
+
+// PoolProbe 在基准计时前采样，计时后报告本轮总数。等待耗时按所有请求累加，
+// 并发等待时可能超过整轮墙钟时间。单独统计超出空闲上限关闭的连接。
+func PoolProbe(b *testing.B, db *sql.DB) func() {
+	start := db.Stats()
+	return func() {
+		end := db.Stats()
+		b.ReportMetric(float64(end.MaxIdleClosed-start.MaxIdleClosed), "pool-idle-closed")
+		b.ReportMetric(float64(end.WaitCount-start.WaitCount), "pool-waits")
+		b.ReportMetric((end.WaitDuration-start.WaitDuration).Seconds()*1000, "pool-wait-ms")
+	}
+}
 
 func Options(t testing.TB) config.Database {
 	t.Helper()

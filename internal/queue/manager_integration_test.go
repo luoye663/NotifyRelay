@@ -113,12 +113,18 @@ func TestRateLimitAndAuthenticationFailurePersistChannelHealth(t *testing.T) {
 		db := openQueueDB(t)
 		now := time.Now()
 		seedRuntimeChannel(t, db, "channel", true, `{"mode":"success","delay_ms":0}`, 3, now)
-		seedRuntimeDelivery(t, db, "channel", "delivery", "normal", now)
+		// 串行通道第一条收到限流响应时，同一事务不能补领已到期的下一条。
+		if _, err := db.Write.Exec("UPDATE channels SET max_concurrency=1 WHERE id='channel'"); err != nil {
+			t.Fatal(err)
+		}
+		seedRuntimeDelivery(t, db, "channel", "delivery", "normal", now.Add(-time.Second))
+		seedRuntimeDelivery(t, db, "channel", "next", "normal", now)
 		manager := newManager(t, db, providerWithResult{send: func(context.Context, any, providers.RenderedPayload) providers.SendResult {
 			return providers.SendResult{Retryable: true, RetryAfter: 2 * time.Minute, HTTPStatus: 429, ProviderCode: "RATE_LIMITED"}
 		}})
 		startManager(t, manager)
 		waitStatus(t, db, "delivery", "retry")
+		assertStatus(t, db, "next", "pending")
 		var blocked int64
 		if err := db.Read.QueryRow(`SELECT blocked_until_ms FROM channels WHERE id='channel'`).Scan(&blocked); err != nil {
 			t.Fatal(err)
