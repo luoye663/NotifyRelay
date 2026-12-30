@@ -53,6 +53,8 @@ CASES = {
         ("app", "WebhookRender/Default", 30000),
         ("app", "WebhookRender/Custom", 30000),
         ("agent", "AgentReserve", 20000),
+        ("agent", "AgentSender/Fake", 100000),
+        ("agent", "AgentSender/Webhook", 20000),
         # 长连接单次投递在几十微秒量级，覆盖足够多次发送以减少建连后抖动。
         ("agent", "AgentDelivery", 20000),
         ("push", "PushReceipt", 80),

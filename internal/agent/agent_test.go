@@ -219,21 +219,40 @@ func TestAgentWebhookProxyAndDestinationPolicy(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer proxy.Close()
-	task := &pb.Task{TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(), Proxy: proxy.URL}
-	config := &pb.ChannelConfig{Provider: "generic_webhook",
-		Secrets: map[string]string{"url": "http://127.0.0.1:1/test", "bearer_token": "test-only"},
-		Config:  []byte(testWebhookConfig)}
-	task.Payload = []byte(`{"body":"{}"}`)
+	configs := newCache(testLink(t, 8))
+	update := func(generation uint64, token string) {
+		t.Helper()
+		config := &pb.ChannelConfig{ChannelId: "test", Version: 1, Provider: "generic_webhook",
+			Secrets: map[string]string{"url": "http://127.0.0.1:1/test", "bearer_token": token},
+			Config:  []byte(testWebhookConfig)}
+		if !configs.update(&pb.Envelope{Kind: pb.Envelope_CHANNEL_CONFIG, Generation: generation, Channel: config}) {
+			t.Fatal("configuration rejected")
+		}
+	}
+	update(1, "test-only")
+	task := &pb.Task{ChannelId: "test", ConfigVersion: 1, TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(),
+		Proxy: proxy.URL, Payload: []byte(`{"body":"{}"}`)}
 	cache := &providerCache{}
-	if r := cache.execute(t.Context(), task, config, func() bool { return true }); r.Success || len(got) != 0 {
+	run := func() *pb.Result { return configs.run(cache, &pb.Envelope{Task: task}) }
+	if r := run(); r.Code != "TARGET_NOT_ALLOWED" || len(got) != 0 {
 		t.Fatal("private destination policy ignored")
 	}
 	task.PrivateTargets = true
-	if r := cache.execute(t.Context(), task, config, func() bool { return true }); !r.Success || r.Status != http.StatusAccepted {
-		t.Fatalf("proxy did not receive task: %v", r)
+	for _, token := range []string{"test-only", "rotated"} {
+		if token == "rotated" {
+			// 同一版本的配置补发也必须替换已解码的凭据。
+			update(2, token)
+		}
+		if r := run(); !r.Success || r.Status != http.StatusAccepted {
+			t.Fatalf("proxy did not receive task: %v", r)
+		}
+		if v := <-got; v != "http://127.0.0.1:1/test Bearer "+token+" {}" {
+			t.Fatal("unexpected proxy request or stale credentials")
+		}
 	}
-	if v := <-got; v != "http://127.0.0.1:1/test Bearer test-only {}" {
-		t.Fatal(v)
+	task.PrivateTargets = false
+	if r := run(); r.Code != "TARGET_NOT_ALLOWED" || len(got) != 0 {
+		t.Fatal("cached configuration bypassed updated destination policy")
 	}
 }
 
@@ -251,7 +270,7 @@ func TestGotifyProxyOnRemoteAndEmbeddedAgents(t *testing.T) {
 	credentials := map[string]string{"app_token": "private-token"}
 	cache := &providerCache{}
 	task := &pb.Task{TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(), Proxy: proxy.URL, Payload: []byte(payload)}
-	cfg := &pb.ChannelConfig{Provider: "gotify", Config: []byte(config), Secrets: credentials}
+	cfg := &sendConfig{provider: "gotify", raw: []byte(config), secrets: credentials}
 	current := func() bool { return true }
 	if r := cache.execute(ctx, task, cfg, current); r.Code != "TARGET_NOT_ALLOWED" {
 		t.Fatalf("private target allowed: %v", r)

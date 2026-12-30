@@ -26,7 +26,7 @@ type embeddedExecutor struct {
 type embeddedConfig struct {
 	version int64
 	last    time.Time
-	secrets map[string]string
+	config  sendConfig
 }
 
 // 管理修改沿用同一 peer 和 used 计数，缩容、停用后立即重启也要扣除尚未返回的平台请求。
@@ -227,14 +227,16 @@ func (s *slot) sendEmbedded(ctx context.Context, c queue.Channel, d queue.Claime
 			}
 			delete(cache, oldest)
 		}
-		entry = &embeddedConfig{version: c.ConfigVersion, secrets: values}
+		entry = &embeddedConfig{version: c.ConfigVersion, config: sendConfig{
+			provider: c.ProviderType, raw: []byte(c.ConfigJSON), secrets: values,
+		}}
 		cache[c.ID] = entry
 	}
 	entry.last = now
 	h.mu.Unlock()
 	result, duration, ok := p.embedded.providers.deliver(ctx, invocation{
 		timeout: int64(c.TimeoutMS), deadline: d.LeaseUntil, proxy: s.proxy, private: s.private,
-		provider: c.ProviderType, config: []byte(c.ConfigJSON), secrets: entry.secrets, payload: []byte(d.PayloadJSON),
+		config: &entry.config, payload: []byte(d.PayloadJSON),
 	}, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return valid() && p.embedded.configs[c.ID] == entry })
 	if !ok {
 		return changed, 0, true

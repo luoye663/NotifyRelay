@@ -103,6 +103,8 @@ AGENT_MASTER="unix://$PWD/data/agent.sock" ./dist/notifyd agent --data-dir ./age
 
 主节点按需向独立 Agent 下发通道配置与密钥（仅驻留内存，断链即失效），每个会话最多缓存 1024 个通道、空闲 30 分钟淘汰（LRU）。详见[实测数据](performance-report.md#agent-v3-分阶段实测)与[缓存指标](operations.md#agent-缓存指标)。
 
+内嵌和独立 Agent 首次使用一份通道配置时，解码并静态校验。校验通过后，后续任务共享只读配置，释放原始 JSON 和凭据映射的引用。每次发送仍按当前任务选择代理和私网访问策略，HTTP 通道在发送时校验目的地址。同一版本的配置重新下发也会替换已缓存的凭据。
+
 <details>
 <summary>缓存失效与 401 自动刷新机制</summary>
 
