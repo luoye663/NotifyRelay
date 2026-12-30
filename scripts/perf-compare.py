@@ -72,14 +72,15 @@ valid-p95-us cycle-p95-us expiry-ms ping-us ack/s deliveries/s first-us
 process-wall-s process-user-s process-sys-s process-rss-KiB""".split()
 
 
-def measure(path, backend, scene, n, cpus):
+def measure(path, backend, scene, n, cpus, same_app_limits):
     env = os.environ.copy()
-    if backend == "postgres":
+    if backend == "sqlite":
+        for key in ("POSTGRES", "OWNER", "ADMIN"):
+            env.pop("NOTIFYRELAY_TEST_" + key, None)
+    if backend == "postgres" and not same_app_limits:
         env["GOMAXPROCS"] = "4"
         env.pop("GOMEMLIMIT", None)
     else:
-        for key in ("POSTGRES", "OWNER", "ADMIN"):
-            env.pop("NOTIFYRELAY_TEST_" + key, None)
         env.update(GOMAXPROCS="2", GOMEMLIMIT="192MiB")
     parts = ("Benchmark" + scene).split("/")
     pattern = "/".join("^" + re.escape(p) + "$" for p in parts)
@@ -143,6 +144,10 @@ def main():
     parser.add_argument("--backlog-size", type=int, help="队列积压场景的有效任务数（默认 5000）")
     parser.add_argument("--sqlite-cpus")
     parser.add_argument("--postgres-cpus")
+    parser.add_argument(
+        "--same-app-limits", action="store_true",
+        help="两种应用进程统一使用 GOMAXPROCS=2 和 GOMEMLIMIT=192MiB，数据库进程需单独限制",
+    )
     args = parser.parse_args()
     if args.backlog_size is not None and args.backlog_size < 1:
         parser.error("积压任务数必须为正整数")
@@ -161,7 +166,7 @@ def main():
                 order = ("ref", "opt") if i % 2 else ("opt", "ref")
                 for version in order:
                     path = args.directory / f"{version}-{pkg}.test"
-                    for row in measure(path, backend, scene, count, cpus):
+                    for row in measure(path, backend, scene, count, cpus, args.same_app_limits):
                         table.writerow(dict(round=i, version=version, **row))
                         output.flush()
                         print(backend, row["scene"], i, version, row["ns/op"], flush=True)
