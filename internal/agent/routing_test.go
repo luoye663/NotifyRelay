@@ -141,3 +141,28 @@ func TestRoutingHistoryInvalidationAndAdminQuery(t *testing.T) {
 		t.Fatal("history survived group change")
 	}
 }
+
+func TestSlotWaitersFIFOAndReload(t *testing.T) {
+	h := &Hub{peers: map[string]*peer{"node": {node: Node{ID: "node", GroupID: "g", Capacity: 1, Delivery: true}, ready: true, link: testLink(t, 1)}}}
+	var order string
+	reserve := func(id string) []queue.Slot { return h.Reserve("g", 1, id, func() { order += id }) }
+	first := reserve("owner")
+	for _, id := range []string{"a", "b", "a", "c"} {
+		if len(reserve(id)) != 0 {
+			t.Fatal("capacity exceeded")
+		}
+	}
+	first[0].Release()
+	if order != "a" {
+		t.Fatal(order)
+	}
+	reserve("a")[0].Release()
+	if order != "ab" {
+		t.Fatal(order)
+	}
+	h.SyncChannels(nil)
+	reserve("b")[0].Release()
+	if order != "ab" {
+		t.Fatal("stale wake", order)
+	}
+}

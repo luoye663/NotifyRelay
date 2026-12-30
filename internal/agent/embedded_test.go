@@ -101,7 +101,7 @@ func TestEmbeddedUpdateDrainsStartedCallsAndRejectsOldReservations(t *testing.T)
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	keys, _ := secrets.NewManager(make([]byte, 32))
-	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}, waiting: map[string]map[string]func(){}}
+	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}}
 	defer h.Close()
 	n := Node{ID: embeddedID, GroupID: "g", Capacity: 2, Delivery: true, Enabled: true}
 	h.installEmbedded(n, proxy.URL)

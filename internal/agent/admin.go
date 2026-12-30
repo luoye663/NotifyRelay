@@ -97,7 +97,9 @@ type Hub struct {
 	metrics               *cacheMetrics
 	batches               *batchMetrics
 	agentInner, pushInner bool
-	waiting               map[string]map[string]func()
+	waiting               map[string]*slotWaiters
+	byGroup               map[string][]*peer
+	reservations          uint64
 	db                    *storage.Database
 	push                  *push.Service
 	edge                  *push.Service
@@ -116,7 +118,7 @@ func New(db *storage.Database, devices *push.Service, wake func(), keys *secrets
 	if wake == nil {
 		wake = func() {}
 	}
-	h := &Hub{keys: keys, agentInner: true, pushInner: true, waiting: map[string]map[string]func(){}, pushEnabled: devices != nil && devices.Enabled(), db: db, push: devices, wake: wake, peers: map[string]*peer{}}
+	h := &Hub{keys: keys, agentInner: true, pushInner: true, pushEnabled: devices != nil && devices.Enabled(), db: db, push: devices, wake: wake, peers: map[string]*peer{}}
 	if err := h.initIdentity(keys); err != nil {
 		return nil, err
 	}
@@ -195,6 +197,7 @@ func (h *Hub) applyPolicy(v management.Settings) {
 		}
 		if !p.local && p.inner != p.node.agentTLS(h.agentInner) {
 			delete(h.peers, id)
+			h.byGroup = nil
 			p.cancel()
 		} else if p.node.Push && (changed || p.phoneInner != p.node.phoneTLS(h.pushInner)) {
 			updates = append(updates, h.configLocked(p))
@@ -400,6 +403,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 			}
 		} else {
 			delete(h.peers, id)
+			h.byGroup = nil
 			p.cancel()
 		}
 	}

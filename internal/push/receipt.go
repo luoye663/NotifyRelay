@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -28,7 +29,7 @@ func (s *Service) batchReceipts(ctx context.Context) {
 	for first := range s.pending {
 		group := []receipt{first}
 		size := len(first.ids)
-		timer := time.NewTimer(50 * time.Millisecond)
+		// 空闲时立即提交；繁忙时合并上一笔提交期间积累的窗口，不切分单条回执。
 	collect:
 		for size < 128 {
 			select {
@@ -38,13 +39,71 @@ func (s *Service) batchReceipts(ctx context.Context) {
 				}
 				group = append(group, r)
 				size += len(r.ids)
-			case <-timer.C:
+			default:
 				break collect
 			}
 		}
-		timer.Stop()
 		s.persist(ctx, group)
 	}
+}
+
+type inboxState struct {
+	device               string
+	at                   int64
+	acked, read, changed bool
+}
+
+// 先锁定这一批的归属和回执状态。SQLite 写事务为 IMMEDIATE；PostgreSQL
+// 按相同的 ID 顺序锁行，提交前不会与解绑、过期清理交错。
+func (s *Service) receiptStates(ctx context.Context, tx *sql.Tx, ids []string) (map[string]*inboxState, error) {
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT delivery_id,device_id,enqueued_ms,ack_ms IS NOT NULL,read_ms IS NOT NULL
+ FROM push_inbox WHERE cancelled=0 AND delivery_id IN (SELECT value FROM ` + s.db.JSONEach() + `(?))`
+	if s.db.Postgres() {
+		query += " ORDER BY delivery_id FOR UPDATE"
+	}
+	rows, err := tx.QueryContext(ctx, query, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	states := make(map[string]*inboxState, len(ids))
+	for rows.Next() {
+		var id string
+		var st inboxState
+		if err := rows.Scan(&id, &st.device, &st.at, &st.acked, &st.read); err != nil {
+			return nil, err
+		}
+		states[id] = &st
+	}
+	return states, rows.Err()
+}
+
+func (s *Service) updateReceipts(ctx context.Context, tx *sql.Tx, ids []string, read bool, now int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE push_inbox SET ack_ms=coalesce(ack_ms,?),
+ read_ms=CASE WHEN ? THEN coalesce(read_ms,?) ELSE read_ms END
+ WHERE cancelled=0 AND delivery_id IN (SELECT value FROM `+s.db.JSONEach()+`(?))`, now, read, now, string(encoded))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != int64(len(ids)) {
+		return errors.New("push receipt state changed during update")
+	}
+	return nil
 }
 
 // 只确认持久化完成的批次。设备归属按请求校验，异常回执不拖累其他设备。
@@ -54,65 +113,69 @@ func (s *Service) persist(parent context.Context, group []receipt) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	failed := make([]bool, len(group))
+	var ids []string
+	for i, r := range group {
+		if s.find(r.c.channel) != r.c {
+			failed[i] = true
+			continue
+		}
+		ids = append(ids, r.ids...)
+	}
 	var enqueued []int64
 	changed := false
-	err := storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
-		lookup, err := tx.PrepareContext(ctx, "SELECT enqueued_ms,ack_ms,read_ms FROM push_inbox WHERE delivery_id=? AND device_id=? AND cancelled=0")
-		if err != nil {
-			return err
-		}
-		defer lookup.Close()
-		update, err := tx.PrepareContext(ctx, `UPDATE push_inbox SET ack_ms=coalesce(ack_ms,?),read_ms=CASE WHEN ? THEN coalesce(read_ms,?) ELSE read_ms END WHERE delivery_id=? AND device_id=?`)
-		if err != nil {
-			return err
-		}
-		defer update.Close()
-		now := time.Now().UnixMilli()
-		for i, r := range group {
-			if s.find(r.c.channel) != r.c {
-				failed[i] = true
-				continue
+	var err error
+	if len(ids) > 0 {
+		err = storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
+			states, err := s.receiptStates(ctx, tx, ids)
+			if err != nil {
+				return err
 			}
-			var stamps []int64
-			var updates uint32
-			for idx, id := range r.ids {
-				var at int64
-				var ack, read sql.NullInt64
-				err = lookup.QueryRowContext(ctx, id, r.c.device).Scan(&at, &ack, &read)
-				if errors.Is(err, sql.ErrNoRows) {
-					failed[i] = true
-					break
+			// 按接收顺序应用 ACK 和已读。一帧必须整体验证通过才可推进状态，
+			// 后续帧能观察到同批先前的 ACK，重复回执也只记录一次首次确认。
+			for i, r := range group {
+				if failed[i] {
+					continue
 				}
-				if err != nil {
-					return err
-				}
-				if !ack.Valid || (r.read && !read.Valid) {
-					updates |= 1 << idx
-				}
-				if !ack.Valid {
-					if r.sent&(1<<idx) == 0 {
+				for idx, id := range r.ids {
+					st := states[id]
+					if st == nil || st.device != r.c.device || (!st.acked && r.sent&(1<<idx) == 0) {
 						failed[i] = true
 						break
 					}
-					stamps = append(stamps, at)
 				}
-			}
-			if failed[i] {
-				continue
-			}
-			for idx, id := range r.ids {
-				if updates&(1<<idx) == 0 {
+				if failed[i] {
 					continue
 				}
-				changed = true
-				if _, err := update.ExecContext(ctx, now, r.read, now, id, r.c.device); err != nil {
-					return err
+				for _, id := range r.ids {
+					st := states[id]
+					if !st.acked {
+						enqueued = append(enqueued, st.at)
+						st.acked, st.changed = true, true
+					}
+					if r.read && !st.read {
+						st.read, st.changed = true, true
+					}
 				}
 			}
-			enqueued = append(enqueued, stamps...)
-		}
-		return nil
-	})
+			var ack, read []string
+			for id, st := range states {
+				if !st.changed {
+					continue
+				}
+				if st.read {
+					read = append(read, id)
+				} else {
+					ack = append(ack, id)
+				}
+			}
+			changed = len(ack)+len(read) > 0
+			now := time.Now().UnixMilli()
+			if err := s.updateReceipts(ctx, tx, ack, false, now); err != nil {
+				return err
+			}
+			return s.updateReceipts(ctx, tx, read, true, now)
+		})
+	}
 	if err == nil {
 		now := time.Now()
 		if changed && s.onReceipts != nil {

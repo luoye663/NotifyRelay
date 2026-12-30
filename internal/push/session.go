@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -412,7 +413,7 @@ func (c *session) handle(ctx context.Context, f wire.Frame) error {
 		r := receipt{c: c, seq: f.Seq, ids: req.DeliveryIds, read: f.Type == wire.Read}
 		seen := make(map[string]struct{}, len(r.ids))
 		for i, id := range r.ids {
-			if _, dup := seen[id]; dup || len(id) != 26 {
+			if _, dup := seen[id]; dup || len(id) != 26 || strings.IndexByte(id, 0) >= 0 {
 				return wire.ErrFrame
 			}
 			seen[id] = struct{}{}

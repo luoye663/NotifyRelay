@@ -214,6 +214,8 @@ type Manager struct {
 }
 
 type runtime struct {
+	waitingAgent  atomic.Bool
+	slotReady     atomic.Bool
 	ctx           context.Context
 	configMu      sync.Mutex
 	configVersion uint64
@@ -248,8 +250,16 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1), expiryWake: make(chan struct{}, 1)}
 }
 
-func (m *Manager) SetDispatcher(d Dispatcher)                { m.dispatcher = d }
-func (m *Manager) AgentsChanged()                            { m.wakeAll() }
+func (m *Manager) SetDispatcher(d Dispatcher) { m.dispatcher = d }
+func (m *Manager) AgentsChanged() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.runtimes {
+		if r.waitingAgent.Load() {
+			r.notify()
+		}
+	}
+}
 func (m *Manager) SetOnBatch(callback func(time.Time))       { m.onBatch = callback }
 func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = callback }
 func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
@@ -385,6 +395,14 @@ func (m *Manager) signalLeaseChange() {
 func (m *Manager) maintenanceLoop() {
 	reconcile := time.NewTicker(time.Minute)
 	defer reconcile.Stop()
+	// 连续补领只触发一次租约核对，已安排的恢复定时器独立运行，不能被推迟。
+	var recheck *time.Timer
+	var recheckC <-chan time.Time
+	defer func() {
+		if recheck != nil {
+			recheck.Stop()
+		}
+	}()
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	resetLeaseTimer := func() {
@@ -422,6 +440,11 @@ func (m *Manager) maintenanceLoop() {
 		case <-m.ctx.Done():
 			return
 		case <-m.leaseWake:
+			if recheckC == nil {
+				recheck, recheckC = resetTimer(recheck, 25*time.Millisecond)
+			}
+		case <-recheckC:
+			recheckC = nil
 			resetLeaseTimer()
 		case <-timerC:
 			if m.metrics != nil {
@@ -476,8 +499,16 @@ func (r *runtime) run(ctx context.Context) {
 			}
 		}
 		immediate = false
-		// 被节点上线事件唤醒的通道可能根本没有任务，先检查到期时间，避免空队列占用其他通道的节点名额。
-		if r.remote() {
+		// 满载通道由写回协程释放名额后唤醒。节点归还名额时通道曾确认有到期任务，
+		// 直接尝试领取；事务仍检查时效、权限和熔断状态。空领会把名额转给下一位。
+		r.mu.Lock()
+		full := r.inflight >= r.channel.MaxConcurrency
+		r.mu.Unlock()
+		if full {
+			continue
+		}
+		r.waitingAgent.Store(false)
+		if r.remote() && !r.slotReady.Swap(false) {
 			now := r.manager.clock.Now()
 			next, ok, err := r.manager.store.NextWake(ctx, r.channel.ID, now)
 			if err != nil {
@@ -515,7 +546,9 @@ func (r *runtime) run(ctx context.Context) {
 		var items []ClaimedDelivery
 		var err error
 		if r.remote() {
-			slots := r.reserve(&req, r.notify)
+			// 在 Reserve 前设置标记，覆盖检查与节点上线同时发生的情况。
+			r.waitingAgent.Store(true)
+			slots := r.reserve(&req, r.slotAvailable)
 			store := r.manager.store.(cycleStore)
 			if len(slots) == 0 {
 				r.mu.Lock()
@@ -524,6 +557,7 @@ func (r *runtime) run(ctx context.Context) {
 				// 节点上线或空位释放会主动唤醒通道。过期清理由全局调度器负责。
 				continue
 			}
+			r.waitingAgent.Store(false)
 			items, err = claimReserved(ctx, store, nil, req, slots)
 		} else if grouped, ok := r.manager.store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
 			items, err = grouped.GroupedCycle(ctx, nil, req)
@@ -565,8 +599,8 @@ func (r *runtime) run(ctx context.Context) {
 		if len(items) > 0 {
 			r.mu.Lock()
 			r.launchLocked(items)
+			immediate = r.inflight < r.channel.MaxConcurrency
 			r.mu.Unlock()
-			immediate = true
 			continue
 		}
 		next, ok, err := r.manager.store.NextWake(ctx, r.channel.ID, now)
@@ -599,6 +633,10 @@ func (r *runtime) launchLocked(items []ClaimedDelivery) {
 	r.manager.signalLeaseChange()
 }
 
+func (r *runtime) slotAvailable() {
+	r.slotReady.Store(true)
+	r.notify()
+}
 func (r *runtime) notify() {
 	select {
 	case r.wake <- struct{}{}:

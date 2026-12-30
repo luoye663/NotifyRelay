@@ -149,7 +149,7 @@ func TestPolicyRejectsDowngradeAndReplay(t *testing.T) {
 }
 
 func TestGroupCapacityAndProxyInheritance(t *testing.T) {
-	h := &Hub{waiting: map[string]map[string]func(){}, peers: map[string]*peer{}}
+	h := &Hub{peers: map[string]*peer{}}
 	h.Policy(management.Settings{UseOutboundProxy: true, OutboundProxyURL: "http://global", AllowPrivateWebhook: true})
 	add := func(group string, capacity, priority int) *peer {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -261,7 +261,7 @@ func TestGotifyProxyOnRemoteAndEmbeddedAgents(t *testing.T) {
 	}
 
 	keys, _ := secrets.NewManager(make([]byte, 32))
-	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}, waiting: map[string]map[string]func(){}}
+	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}}
 	defer h.Close()
 	h.installEmbedded(Node{ID: embeddedID, GroupID: "g", Capacity: 1, Delivery: true, Enabled: true}, proxy.URL)
 	ch := queue.Channel{ID: "self", AgentGroup: "g", Enabled: true, ConfigVersion: 1, ProviderType: "gotify", ConfigJSON: config, TimeoutMS: 2000}

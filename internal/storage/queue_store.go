@@ -339,27 +339,42 @@ func (s QueueStore) readPolicies(rows queueRows, items []queue.ClaimedDelivery) 
 	return nil
 }
 
+// (channel_id,status,available_at_ms) 的前两列必须是等值条件，才能在各状态
+// 找到首条有效投递后停止。禁用通道只取测试投递，熔断时间与到期时间同一快照读取。
+func nextWakeSQL(d *Database) string {
+	first := func(status string, test bool) string {
+		index, filter := "idx_deliveries_channel_due", ""
+		if test {
+			index, filter = "idx_deliveries_test_due", " AND d.kind='test'"
+		}
+		return `(SELECT d.available_at_ms FROM deliveries d` + d.index(index) + ` WHERE d.channel_id=c.id AND d.status='` + status + `'` + filter + `
+            AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?1))
+            ORDER BY d.available_at_ms LIMIT 1)`
+	}
+	due := func(status string) string {
+		return "CASE WHEN c.enabled=1 THEN " + first(status, false) + " ELSE " + first(status, true) + " END"
+	}
+	return "SELECT c.blocked_until_ms," + due("pending") + "," + due("retry") + " FROM channels c WHERE c.id=?2 AND c.archived_at_ms IS NULL"
+}
+
 func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Time) (time.Time, bool, error) {
-	var enabled bool
-	var blocked sql.NullInt64
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT enabled,blocked_until_ms FROM channels WHERE id=? AND archived_at_ms IS NULL`, channelID).Scan(&enabled, &blocked); errors.Is(err, sql.ErrNoRows) {
+	var blocked, pending, retry sql.NullInt64
+	err := s.DB.Read.QueryRowContext(ctx, s.DB.wakeSQL, millis(now), channelID).Scan(&blocked, &pending, &retry)
+	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return time.Time{}, false, err
 	}
-	dueQuery := `SELECT min(d.available_at_ms) FROM deliveries d` + s.DB.index("idx_deliveries_channel_due") + ` WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))`
-	if !enabled {
-		dueQuery = `SELECT min(d.available_at_ms) FROM deliveries d` + s.DB.index("idx_deliveries_test_due") + ` WHERE d.channel_id=? AND d.kind='test' AND d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))`
-	}
-	var due sql.NullInt64
-	if err := s.DB.Read.QueryRowContext(ctx, dueQuery, channelID, millis(now)).Scan(&due); err != nil {
-		return time.Time{}, false, err
+	due := pending
+	if !due.Valid || retry.Valid && retry.Int64 < due.Int64 {
+		due = retry
 	}
 	if !due.Valid {
 		return time.Time{}, false, nil
 	}
 	if blocked.Valid && blocked.Int64 > due.Int64 {
-		return fromMillis(blocked.Int64), true, nil
+		due = blocked
 	}
 	return fromMillis(due.Int64), true, nil
 }

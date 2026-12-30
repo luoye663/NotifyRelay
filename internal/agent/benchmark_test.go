@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -134,4 +135,24 @@ func BenchmarkAgentDelivery(b *testing.B) {
 	})
 	b.StopTimer()
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "deliveries/s")
+}
+
+// 固定 16 个组，每组 16 台节点。一次预留和归还 32 个执行名额。
+func BenchmarkAgentReserve(b *testing.B) {
+	h := &Hub{peers: map[string]*peer{}}
+	for i := range 256 {
+		id := strconv.Itoa(i)
+		n := Node{ID: id, GroupID: strconv.Itoa(i / 16), Delivery: true, Capacity: 16, Priority: i % 2}
+		h.peers[id] = &peer{node: n, link: &link{Context: b.Context()}, ready: true}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		slots := h.Reserve("4", 32, "channel", nil)
+		if len(slots) != 32 {
+			b.Fatal(len(slots))
+		}
+		for _, s := range slots {
+			s.Release()
+		}
+	}
 }

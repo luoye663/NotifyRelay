@@ -37,6 +37,13 @@ func (b *Bus) Subscribe() (<-chan Event, func()) {
 	}
 }
 
+// 高频投递事件在没有控制台订阅时可省去负载构造。订阅变化仍由 Publish 串行化。
+func (b *Bus) HasSubscribers() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.subs) > 0
+}
+
 func (b *Bus) Publish(event Event) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()

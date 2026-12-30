@@ -175,6 +175,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		if item.Outcome == "success" && application.push.Enabled() {
 			application.push.Wake(item.ChannelID)
 		}
+		if !eventBus.HasSubscribers() {
+			return
+		}
 		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
 		if item.Kind == "test" {
 			eventBus.Publish(events.Event{Type: "channel.test.updated", At: item.FinishedAt, Data: map[string]any{"channel_id": item.ChannelID, "delivery_id": item.DeliveryID}})

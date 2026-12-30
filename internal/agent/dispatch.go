@@ -72,6 +72,8 @@ func (h *Hub) SyncChannels(channels []queue.Channel) {
 	h.mu.Lock()
 	h.clearChangedChannels(next)
 	h.channels = next
+	// 调度器重建后，旧运行时登记的回调不能再接收唤醒。
+	clear(h.waiting)
 	peers := make(map[*peer]string, len(h.peers))
 	for _, p := range h.peers {
 		if p.embedded != nil {

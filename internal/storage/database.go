@@ -20,6 +20,7 @@ import (
 const Filename = "notifyrelay.db"
 
 type Database struct {
+	wakeSQL         string
 	Read            *sql.DB
 	Write           *sql.DB
 	Path            string // SQLite 文件路径，PostgreSQL 使用 DataDir 保存密钥和备份。
@@ -84,7 +85,9 @@ func ConnectWith(ctx context.Context, dataDir string, options config.Database) (
 		if err != nil {
 			return nil, err
 		}
-		return &Database{Read: pool, Write: pool, DataDir: filepath.Dir(path), Options: options}, nil
+		db := &Database{Read: pool, Write: pool, DataDir: filepath.Dir(path), Options: options}
+		db.wakeSQL = nextWakeSQL(db)
+		return db, nil
 	}
 	if options.Driver != config.SQLite {
 		return nil, errors.New("unknown database driver")
@@ -114,7 +117,9 @@ func ConnectWith(ctx context.Context, dataDir string, options config.Database) (
 		return nil, fmt.Errorf("connect read database: %w", err)
 	}
 
-	return &Database{Read: readDB, Write: writeDB, Path: path, DataDir: filepath.Dir(path), Options: options}, nil
+	db := &Database{Read: readDB, Write: writeDB, Path: path, DataDir: filepath.Dir(path), Options: options}
+	db.wakeSQL = nextWakeSQL(db)
+	return db, nil
 }
 
 func DSN(path string, readOnly bool) string {
