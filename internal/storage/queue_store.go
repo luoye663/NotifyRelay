@@ -267,26 +267,8 @@ func (s QueueStore) sqliteCycles(ctx context.Context, batch []queue.Completion, 
 		}
 	}
 	return WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		for _, w := range writes {
-			var result sql.Result
-			var err error
-			if w.stmt != nil {
-				result, err = tx.StmtContext(ctx, w.stmt).ExecContext(ctx, w.args...)
-			} else {
-				result, err = tx.ExecContext(ctx, w.query, w.args...)
-			}
-			if err != nil {
-				return err
-			}
-			if w.missing != nil {
-				n, err := result.RowsAffected()
-				if err != nil {
-					return err
-				}
-				if n != int64(len(batch)) {
-					return w.missing
-				}
-			}
+		if err := execQueueWrites(ctx, tx, writes, len(batch)); err != nil {
+			return err
 		}
 		for _, c := range cycles {
 			if c.req.Limit <= 0 {
@@ -307,6 +289,31 @@ func (s QueueStore) sqliteCycles(ctx context.Context, batch []queue.Completion, 
 		}
 		return nil
 	})
+}
+
+func execQueueWrites(ctx context.Context, tx *sql.Tx, writes []queueStatement, count int) error {
+	for _, w := range writes {
+		var result sql.Result
+		var err error
+		if w.stmt != nil {
+			result, err = tx.StmtContext(ctx, w.stmt).ExecContext(ctx, w.args...)
+		} else {
+			result, err = tx.ExecContext(ctx, w.query, w.args...)
+		}
+		if err != nil {
+			return err
+		}
+		if w.missing != nil {
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != int64(count) {
+				return w.missing
+			}
+		}
+	}
+	return nil
 }
 
 // 通道改组与旧调度器退出之间存在短暂间隔。领取前再核对授权，防止旧组拿到新任务的凭据。
@@ -598,7 +605,7 @@ func (s QueueStore) CompleteBatch(ctx context.Context, items []queue.Completion)
 type queueStatement struct {
 	query   string
 	args    []any
-	missing error // 非空表示每条结果必须恰好更新一行，否则整批回滚。
+	missing error // 非空时受影响行数必须等于请求条数，否则整批回滚。
 	stmt    *sql.Stmt
 }
 
@@ -928,51 +935,6 @@ func (s QueueStore) Replay(ctx context.Context, id string, actor queue.Actor, no
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error { return s.replayOne(ctx, tx, id, newID, actor, now) })
 	return newID, err
 }
-func (s QueueStore) Batch(ctx context.Context, ids []string, replay bool, actor queue.Actor, now time.Time, newID func() (string, error)) ([]string, error) {
-	created := []string{}
-	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		for _, id := range ids {
-			if err := requireDead(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-		for _, id := range ids {
-			if replay {
-				value, err := newID()
-				if err != nil {
-					return err
-				}
-				if err := s.replayOne(ctx, tx, id, value, actor, now); err != nil {
-					return err
-				}
-				created = append(created, value)
-			} else if err := s.cancelOne(ctx, tx, id, actor, now); err != nil {
-				return err
-			}
-		}
-		action := "dead_letter.cancel_batch"
-		if replay {
-			action = "dead_letter.replay_batch"
-		}
-		return insertQueueAudit(ctx, tx, actor, action, "", map[string]any{"delivery_ids": ids, "created_ids": created}, now)
-	})
-	return created, err
-}
-
-func requireDead(ctx context.Context, tx *sql.Tx, id string) error {
-	var status string
-	err := tx.QueryRowContext(ctx, `SELECT status FROM deliveries WHERE id=?`, id).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return queue.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if status != "dead" {
-		return queue.ErrConflict
-	}
-	return nil
-}
 
 const deliverySelect = `SELECT d.id,d.message_id,d.channel_id,d.channel_name_snapshot,d.provider_type_snapshot,d.kind,d.status,coalesce(d.replay_of_delivery_id,''),d.priority,d.attempt_count,d.max_attempts,d.retry_policy_id,d.available_at_ms,d.lease_until_ms,d.first_attempt_at_ms,d.completed_at_ms,coalesce(d.provider_message_id,''),coalesce(d.last_error_code,''),coalesce(d.last_error_message,''),d.last_http_status,d.created_at_ms,d.updated_at_ms,
  CASE WHEN d.provider_type_snapshot='notifyrelay' THEN coalesce((SELECT CASE
@@ -1060,15 +1022,10 @@ func (d *Database) reconcileMessages(ctx context.Context, tx *sql.Tx, ids []any,
 }
 
 func (s QueueStore) cancelOne(ctx context.Context, tx *sql.Tx, id string, actor queue.Actor, now time.Time) error {
-	result, err := tx.ExecContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='CANCELLED_BY_ADMIN',last_error_message='cancelled by administrator',updated_at_ms=? WHERE id=? AND status IN ('pending','retry','processing','dead')`, millis(now), millis(now), id)
-	if err != nil {
-		return err
-	}
-	affected, _ := result.RowsAffected()
-	if affected == 0 {
+	err := execQueueWrites(ctx, tx, cancelWrites([]any{id}, millis(now)), 1)
+	if errors.Is(err, queue.ErrConflict) {
 		return stateError(ctx, tx, id)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE delivery_attempts SET finished_at_ms=?,duration_ms=?-started_at_ms,outcome='cancelled',retryable=0,provider_code='CANCELLED_BY_ADMIN',error_message='cancelled by administrator' WHERE delivery_id=? AND outcome='running'`, millis(now), millis(now), id)
 	if err != nil {
 		return err
 	}
@@ -1078,13 +1035,13 @@ func (s QueueStore) cancelOne(ctx context.Context, tx *sql.Tx, id string, actor 
 	return s.DB.reconcileMessage(ctx, tx, id, millis(now))
 }
 func (s QueueStore) replayOne(ctx context.Context, tx *sql.Tx, id, newID string, actor queue.Actor, now time.Time) error {
-	result, err := tx.ExecContext(ctx, `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,replay_of_delivery_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,dedup_key,attempt_count,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) SELECT ?,d.message_id,d.channel_id,d.template_id,d.kind,d.id,c.name,c.provider_type,c.config_version,d.template_version,'pending',d.priority,d.rendered_payload_json,d.payload_hash,d.dedup_key,0,c.max_attempts,?,?,?,rp.id FROM deliveries d JOIN channels c ON c.id=d.channel_id CROSS JOIN retry_policies rp WHERE d.id=? AND d.status='dead' AND c.archived_at_ms IS NULL AND rp.active=1`+s.DB.forShare(), newID, millis(now), millis(now), millis(now), id)
+	w := s.replayInsert([]string{id}, []string{newID}, millis(now))
+	err := execQueueWrites(ctx, tx, []queueStatement{w}, 1)
+	if errors.Is(err, queue.ErrConflict) {
+		return stateError(ctx, tx, id)
+	}
 	if err != nil {
 		return err
-	}
-	affected, _ := result.RowsAffected()
-	if affected == 0 {
-		return stateError(ctx, tx, id)
 	}
 	if err := insertQueueAudit(ctx, tx, actor, "delivery.replay", id, map[string]any{"new_delivery_id": newID}, now); err != nil {
 		return err
@@ -1103,11 +1060,11 @@ func stateError(ctx context.Context, tx *sql.Tx, id string) error {
 	return queue.ErrConflict
 }
 func insertQueueAudit(ctx context.Context, tx *sql.Tx, actor queue.Actor, action, id string, summary map[string]any, now time.Time) error {
-	encoded, err := json.Marshal(summary)
+	w, err := auditWrite(actor, []queueAudit{{action: action, id: id, summary: summary}}, millis(now))
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,?,'delivery',?,?,?,?,?)`, AuditID(), nullString(actor.ID), action, nullString(id), nullString(actor.RequestID), nullString(actor.IPAddress), string(encoded), millis(now))
+	_, err = tx.ExecContext(ctx, w.query, w.args...)
 	return err
 }
 

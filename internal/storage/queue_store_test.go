@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
@@ -505,6 +506,69 @@ func TestDeadLetterCancelBatchRejectsNonDeadAndRollsBackEverything(t *testing.T)
 		t.Fatalf("missing dead batch error = %v, want not found", err)
 	}
 	assertDeliveryStatus(t, db.Read, "dead", "dead")
+
+	// 两个输入只能更新一行时，必须撤销已执行的取消、汇总和审计。
+	_, err = store.Batch(t.Context(), []string{"dead", "dead"}, false, actor, now, nil)
+	if !errors.Is(err, queue.ErrConflict) {
+		t.Fatalf("duplicate cancellation: %v", err)
+	}
+	assertDeliveryStatus(t, db.Read, "dead", "dead")
+	if _, err = store.Batch(t.Context(), []string{"dead"}, false, actor, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertDeliveryStatus(t, db.Read, "dead", "cancelled")
+	if err := db.Read.QueryRow(`SELECT count(*) FROM audit_logs WHERE request_id='request'`).Scan(&audits); err != nil || audits != 2 {
+		t.Fatalf("cancel audits = %d, error %v", audits, err)
+	}
+}
+
+func TestDeadLetterReplayBatchCommitsInInputOrderAndWakesOnce(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "a", "first", "normal", true, 3, now)
+	seedQueueDelivery(t, db, "b", "last", "normal", true, 3, now)
+	if _, err := db.Write.Exec(`UPDATE deliveries SET status='dead',completed_at_ms=?`, millis(now)); err != nil {
+		t.Fatal(err)
+	}
+	svc := queue.NewService(QueueStore{DB: db}, clock.Fixed{Time: now}, ids.NewULIDGenerator())
+	actor := queue.Actor{ID: "admin", RequestID: "replay-batch"}
+	var woken []string
+	svc.SetOnChange(func(channels ...string) { woken = append(woken, channels...) })
+	original := []string{"last", "first", "last"}
+	// 已归档通道无法插入新任务。即使其他行满足条件，也不能留下部分重放或提前通知。
+	if _, err := db.Write.Exec(`UPDATE channels SET enabled=0,archived_at_ms=? WHERE id='a'`, millis(now)); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := svc.Batch(t.Context(), original, true, actor); !errors.Is(err, queue.ErrConflict) || len(created) != 0 || len(woken) != 0 {
+		t.Fatalf("partial replay created=%v wakes=%v error=%v", created, woken, err)
+	}
+	assertPendingCounter(t, db, 0)
+	if _, err := db.Write.Exec(`UPDATE channels SET enabled=1,archived_at_ms=NULL WHERE id='a'`); err != nil {
+		t.Fatal(err)
+	}
+	created, err := svc.Batch(t.Context(), original, true, actor)
+	if err != nil || len(created) != len(original) || created[0] == created[2] || !slices.Equal(woken, []string{"a", "b"}) {
+		t.Fatalf("replay created=%v wakes=%v error=%v", created, woken, err)
+	}
+	assertPendingCounter(t, db, len(original))
+	for i, id := range created {
+		var source, status string
+		detail, _ := json.Marshal(map[string]string{"new_delivery_id": id})
+		err := db.Read.QueryRow(`SELECT d.replay_of_delivery_id,m.status FROM deliveries d
+		JOIN messages m ON m.id=d.message_id JOIN audit_logs a ON a.resource_id=d.replay_of_delivery_id
+		WHERE d.id=? AND d.status='pending' AND a.action='delivery.replay' AND a.summary_json=?`, id, string(detail)).Scan(&source, &status)
+		if err != nil || source != original[i] || status != "routed" {
+			t.Fatalf("replay %d source=%s status=%s error=%v", i, source, status, err)
+		}
+	}
+	var summary string
+	var audits int
+	err = db.Read.QueryRow(`SELECT summary_json,(SELECT count(*) FROM audit_logs WHERE request_id='replay-batch')
+	FROM audit_logs WHERE action='dead_letter.replay_batch'`).Scan(&summary, &audits)
+	var logged map[string][]string
+	if err != nil || audits != len(original)+1 || json.Unmarshal([]byte(summary), &logged) != nil || !slices.Equal(logged["delivery_ids"], original) || !slices.Equal(logged["created_ids"], created) {
+		t.Fatalf("audits=%d summary=%s error=%v", audits, summary, err)
+	}
 }
 
 func TestSucceededDeliveryClearsErrorFieldsAndKeepsAttemptProviderCode(t *testing.T) {

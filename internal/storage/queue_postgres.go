@@ -29,17 +29,7 @@ func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion,
 	}
 	var first pgx.Batch
 	first.BeginTx(pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	for _, w := range s.completionWrites(items, refill) {
-		q := first.Queue(postgres.Bind(w.query), w.args...)
-		if w.missing != nil {
-			q.Exec(func(tag pgconn.CommandTag) error {
-				if tag.RowsAffected() != int64(len(items)) {
-					return w.missing
-				}
-				return nil
-			})
-		}
-	}
+	appendPGQueueWrites(&first, s.completionWrites(items, refill), len(items))
 	var enabled, authorized bool
 	if refill {
 		// 必须在健康状态写回后验证熔断、执行组和配置版本。无授权时仍要提交原批结果。
@@ -63,6 +53,20 @@ func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion,
 		}
 		return s.postgresClaim(ctx, tx, c, enabled)
 	})
+}
+
+func appendPGQueueWrites(batch *pgx.Batch, writes []queueStatement, count int) {
+	for _, w := range writes {
+		q := batch.Queue(postgres.Bind(w.query), w.args...)
+		if w.missing != nil {
+			q.Exec(func(tag pgconn.CommandTag) error {
+				if tag.RowsAffected() != int64(count) {
+					return w.missing
+				}
+				return nil
+			})
+		}
+	}
 }
 
 // 第一批包含 BEGIN 与取消投递。直接返回关联消息，省去按投递 ID 反查。

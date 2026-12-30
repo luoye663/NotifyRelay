@@ -148,6 +148,13 @@ type Delivery struct {
 
 type Actor struct{ ID, RequestID, IPAddress string }
 
+const MaxDeadLetterBatch = 100
+
+// BatchResult 只在整批提交后交给调度器。Created 按请求顺序排列，Channels 已去重。
+type BatchResult struct {
+	Created, Channels []string
+}
+
 type ListOptions struct {
 	Dead                                 bool
 	Cursor                               *management.Cursor
@@ -176,7 +183,7 @@ type Store interface {
 	Cancel(context.Context, string, Actor, time.Time) error
 	RetryNow(context.Context, string, Actor, time.Time) error
 	Replay(context.Context, string, Actor, time.Time, string) (string, error)
-	Batch(context.Context, []string, bool, Actor, time.Time, func() (string, error)) ([]string, error)
+	Batch(context.Context, []string, bool, Actor, time.Time, func() (string, error)) (BatchResult, error)
 }
 
 // 批量写回必须原子提交，只有确定回滚后才能拆批重试。
@@ -1238,28 +1245,14 @@ func (s *Service) Replay(ctx context.Context, id string, actor Actor) (string, e
 	return created, err
 }
 func (s *Service) Batch(ctx context.Context, ids []string, replay bool, actor Actor) ([]string, error) {
-	if len(ids) < 1 || len(ids) > 100 {
+	if len(ids) < 1 || len(ids) > MaxDeadLetterBatch {
 		return nil, ErrInvalid
 	}
-	channels := map[string]struct{}{}
-	if replay {
-		for _, id := range ids {
-			item, err := s.store.Get(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-			channels[item.ChannelID] = struct{}{}
-		}
-	}
-	created, err := s.store.Batch(ctx, ids, replay, actor, s.clock.Now(), s.ids.New)
+	result, err := s.store.Batch(ctx, ids, replay, actor, s.clock.Now(), s.ids.New)
 	if err == nil && replay && s.onChange != nil {
-		channelIDs := make([]string, 0, len(channels))
-		for id := range channels {
-			channelIDs = append(channelIDs, id)
-		}
-		s.onChange(channelIDs...)
+		s.onChange(result.Channels...)
 	}
-	return created, err
+	return result.Created, err
 }
 
 func (r *runtime) decodeSecrets() (map[string]string, error) {
