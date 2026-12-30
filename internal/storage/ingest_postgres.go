@@ -58,15 +58,27 @@ var pgIngestArrays = map[string]arrayInsert{
 }
 
 func (a arrayInsert) statement(args []any, n int) ingestSQL {
+	// 按一维二进制数组估算编码容量，每列 20 字节头，每个元素含 4 字节长度。
+	// 估算同时用于分段发送，低估时编码器仍可按实际长度扩容。
+	size := len(a.types)*20 + len(args)*4
+	for _, v := range args {
+		switch x := v.(type) {
+		case string:
+			size += len(x)
+		case int64:
+			size += 8
+		case int:
+			size += 4
+		}
+	}
 	dims := []pgtype.ArrayDimension{{Length: int32(n), LowerBound: 1}}
 	cols := make([]any, len(a.types))
 	for i, zero := range a.types {
-		cols[i] = pgColumn{values: args[i:], stride: len(cols), dims: dims, zero: zero}
-	}
-	size := 0
-	for _, v := range args {
-		if text, ok := v.(string); ok {
-			size += len(text)
+		column := pgColumn{values: args[i:], stride: len(cols), dims: dims, zero: zero}
+		if i == 0 {
+			cols[i] = postgres.FirstArray{Column: column, Bytes: size}
+		} else {
+			cols[i] = column
 		}
 	}
 	return ingestSQL{query: a.query, args: cols, bytes: size}

@@ -39,7 +39,7 @@ func Connect(ctx context.Context, opts config.Database, admin bool) (*sql.DB, er
 	if cfg.ConnectTimeout == 0 {
 		cfg.ConnectTimeout = 5 * time.Second
 	}
-	db := sql.OpenDB(connector{stdlib.GetConnector(*cfg)})
+	db := sql.OpenDB(connector{stdlib.GetConnector(*cfg, stdlib.OptionAfterConnect(configureArrayEncoding))})
 	db.SetMaxOpenConns(opts.MaxOpen)
 	db.SetMaxIdleConns(opts.MaxIdle)
 	db.SetConnMaxIdleTime(5 * time.Minute)

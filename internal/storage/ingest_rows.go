@@ -3,6 +3,8 @@ package storage
 import (
 	"encoding/json"
 	"math/bits"
+
+	"github.com/luoye663/NotifyRelay/internal/ingest"
 )
 
 const (
@@ -84,7 +86,9 @@ func (p *ingestPlan) writes(pg bool) []ingestSQL {
 	messages := insertRows{prefix: messageInsert, row: messageRow, maxRows: 32, postgres: pg}
 	deliveries := insertRows{prefix: deliveryInsert, row: deliveryRow, maxRows: 64, postgres: pg}
 	if pg {
-		messages.maxRows, deliveries.maxRows = 128, 128
+		// 让常规合批的一对一消息和投递各用一条语句。大载荷和超过合批
+		// 上限的原子请求仍会拆分语句，在同一事务内写入。
+		messages.maxRows, deliveries.maxRows = ingest.MaxInternalMessages, ingest.MaxInternalMessages
 	}
 	messages.remaining = len(p.messages)
 	for _, entry := range p.messages {
