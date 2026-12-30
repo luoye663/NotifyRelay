@@ -186,11 +186,13 @@ func (s ChannelStore) SetEnabled(ctx context.Context, id string, enabled bool, n
 func (s ChannelStore) QueueSummary(ctx context.Context, id string) (channels.QueueSummary, error) {
 	var archived sql.NullInt64
 	var result channels.QueueSummary
+	// 在连接时只取活跃投递，命中通道调度索引。空通道也要保留，才能区分不存在与计数为零。
 	err := s.DB.Read.QueryRowContext(ctx, `SELECT c.archived_at_ms,
 		count(CASE WHEN d.kind<>'test' AND d.status IN ('pending','retry') THEN 1 END),
 		count(CASE WHEN d.kind<>'test' AND d.status='processing' THEN 1 END),
 		count(CASE WHEN d.kind='test' AND d.status IN ('pending','retry') THEN 1 END)
-		FROM channels c LEFT JOIN deliveries d ON d.channel_id=c.id WHERE c.id=? GROUP BY c.id`, id).Scan(&archived, &result.PendingRetryCount, &result.ProcessingCount, &result.TestPendingCount)
+		FROM channels c LEFT JOIN deliveries d ON d.channel_id=c.id AND d.status IN ('pending','retry','processing')
+		WHERE c.id=? GROUP BY c.id`, id).Scan(&archived, &result.PendingRetryCount, &result.ProcessingCount, &result.TestPendingCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, channels.ErrNotFound
 	}
@@ -214,9 +216,9 @@ func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, rev
 			return channelStateError(ctx, tx, id)
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT
-			count(CASE WHEN kind<>'test' AND status IN ('pending','retry') THEN 1 END),
-			count(CASE WHEN kind<>'test' AND status='processing' THEN 1 END)
-			FROM deliveries WHERE channel_id=?`, id).Scan(&result.RetainedCount, &result.ProcessingCount); err != nil {
+			count(CASE WHEN status IN ('pending','retry') THEN 1 END),
+			count(CASE WHEN status='processing' THEN 1 END)
+			FROM deliveries WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry','processing')`, id).Scan(&result.RetainedCount, &result.ProcessingCount); err != nil {
 			return err
 		}
 		// 撤销、停用、取消待发和审计必须在同一事务内完成，未绑定时回滚整个操作。
@@ -229,7 +231,10 @@ func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, rev
 				return channels.ErrUnpaired
 			}
 		} else if pendingPolicy == "cancel" {
-			if _, err := tx.ExecContext(ctx, `UPDATE push_inbox SET cancelled=1 WHERE device_id=(SELECT id FROM push_devices WHERE channel_id=?) AND cancelled=0 AND ack_ms IS NULL AND delivery_id IN (SELECT id FROM deliveries WHERE channel_id=? AND kind<>'test')`, id, id); err != nil {
+			// 从当前设备的未确认收件箱开始，沿投递主键核对通道和类型，避免读取整条通道的历史。
+			if _, err := tx.ExecContext(ctx, `UPDATE push_inbox SET cancelled=1
+				WHERE device_id=(SELECT id FROM push_devices WHERE channel_id=?) AND cancelled=0 AND ack_ms IS NULL
+				AND (SELECT d.kind FROM deliveries d WHERE d.id=push_inbox.delivery_id AND d.channel_id=?)<>'test'`, id, id); err != nil {
 				return err
 			}
 		}

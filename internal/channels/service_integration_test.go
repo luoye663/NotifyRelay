@@ -270,12 +270,22 @@ func TestDisableCancelsOrRetainsPendingNormalDeliveries(t *testing.T) {
 			if _, err := f.db.Write.Exec(`INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('disable-message','request','body','routed',?,?,?)`, now, now, now); err != nil {
 				t.Fatal(err)
 			}
-			for _, value := range []struct{ id, kind, status string }{{"pending", "normal", "pending"}, {"retry", "normal", "retry"}, {"processing", "normal", "processing"}, {"test", "test", "pending"}} {
-				_, err := f.db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,'disable-message',?,?,?,?,1,?,'{}','hash',3,?,?,?)`, value.id, item.ID, value.kind, item.Name, item.ProviderType, value.status, now, now, now)
+			insert := func(id, kind, status string) {
+				t.Helper()
+				_, err := f.db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES(?,'disable-message',?,?,?,?,1,?,'{}','hash',3,?,?,?)`, id, item.ID, kind, item.Name, item.ProviderType, status, now, now, now)
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
+			// 仅有终态记录的通道仍可停用，预览应返回零计数。
+			insert("history", "normal", "succeeded")
+			if got, err := f.service.QueueSummary(ctx, item.ID); err != nil || got != (channels.QueueSummary{}) {
+				t.Fatalf("history-only summary=%+v err=%v", got, err)
+			}
+			insert("pending", "normal", "pending")
+			insert("retry", "normal", "retry")
+			insert("processing", "normal", "processing")
+			insert("test", "test", "pending")
 			summary, err := f.service.QueueSummary(ctx, item.ID)
 			if err != nil || summary.PendingRetryCount != 2 || summary.ProcessingCount != 1 || summary.TestPendingCount != 1 {
 				t.Fatalf("summary=%+v err=%v", summary, err)

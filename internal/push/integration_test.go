@@ -319,6 +319,26 @@ func TestDisableResumeAndRebind(t *testing.T) {
 		t.Fatal(err)
 	}
 	receive(t, next, wire.SyncEnd, nil)
+
+	// 在新设备上同时留下未确认的普通消息和测试消息。停用并取消待发时必须保留测试消息。
+	loadBatch(t, db, []string{ch})
+	if err := enqueue(db, ch); err != nil {
+		t.Fatal(err)
+	}
+	remaining := claim(t, db, ch, 2)
+	if err := store.CompleteBatch(ctx, remaining); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Disable(ctx, ch, "cancel", actor); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range remaining {
+		want := "cancelled"
+		if item.Kind == "test" {
+			want = "enqueued"
+		}
+		status(t, db, item.DeliveryID, want)
+	}
 }
 
 func TestRetentionRespectsInboxExpiry(t *testing.T) {
