@@ -142,6 +142,14 @@ func postgresCompletionSQL(q completionSQL, n int) completionSQL {
 	return q
 }
 
+// 新库预热时，PostgreSQL 可能选择每批扫描所有运行中尝试再做哈希连接。
+// OFFSET 0 保留相关子查询的边界，按本批投递逐个查 idx_attempts_running 并核对租约。
+// 上一条语句已锁定投递，恢复和取消也先锁投递。ctid 仅在本条更新内有效。
+const pgAttemptBatch = `FROM b CROSS JOIN LATERAL (
+    SELECT a.ctid AS tid FROM delivery_attempts a
+    WHERE a.delivery_id=b.did AND a.lease_token=b.token AND a.outcome='running' OFFSET 0
+) AS target WHERE delivery_attempts.ctid=target.tid`
+
 func appendPGMessageWrites(writes []queueStatement, ids []string, latest int64) []queueStatement {
 	if len(ids) == 1 {
 		// 单条写回直接按主键定位，省去数组展开和去重。该消息仍可能关联

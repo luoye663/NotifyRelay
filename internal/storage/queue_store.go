@@ -705,12 +705,16 @@ func (s QueueStore) buildCompletionSQL(shape completionShape) completionSQL {
                 provider_message_id=nullif(b.provider_id,''),last_error_code=nullif(b.code,''),
                 last_error_message=nullif(b.message,''),last_http_status=nullif(b.http,0),updated_at_ms=b.finished
             FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished AND (b.mid='' OR message_id=b.mid)`
+	attemptTarget := `FROM b WHERE delivery_id=b.did AND lease_token=b.token AND outcome='running'`
+	if s.DB.Postgres() && n > 1 {
+		attemptTarget = pgAttemptBatch
+	}
 	attemptUpdate := `WITH b(provider_ms,did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES ` + valueRows(attemptRow, n) + `)
             UPDATE delivery_attempts SET provider_duration_ms=b.provider_ms,finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
                 outcome=b.state,retryable=b.can_retry,retry_after_ms=b.after_ms,http_status=nullif(b.http,0),
                 provider_code=nullif(b.code,''),provider_message_id=nullif(b.provider_id,''),
                 error_message=nullif(b.message,''),response_excerpt=nullif(b.excerpt,'')
-            FROM b WHERE delivery_id=b.did AND lease_token=b.token AND outcome='running'`
+            ` + attemptTarget
 	q := completionSQL{delivery: deliveryUpdate, attempt: attemptUpdate, reconcile: s.DB.reconcileSQL(n)}
 	if s.DB.Postgres() {
 		q = postgresCompletionSQL(q, n)
