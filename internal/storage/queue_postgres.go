@@ -184,7 +184,7 @@ func postgresClaimSQL(claim string) string {
  numbered AS MATERIALIZED (SELECT claimed.*,row_number() OVER () AS pos FROM claimed),
  started AS (
    INSERT INTO delivery_attempts(agent_id,id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms)
-   SELECT coalesce((?9::text[])[pos],''),id||':'||attempt_count,id,attempt_count,lease_token,?3,'running',?3
+   SELECT coalesce((?6::text[])[pos],''),id||':'||attempt_count,id,attempt_count,lease_token,?1,'running',?1
    FROM numbered
  )
  SELECT n.id,n.message_id,n.channel_id,n.kind,n.provider_type_snapshot,n.rendered_payload_json,

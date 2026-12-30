@@ -674,7 +674,7 @@ func TestClaimOrderAndBatchLeaseRollback(t *testing.T) {
 func TestClaimPlanAvoidsBacklogSort(t *testing.T) {
 	db := openSQLiteDatabase(t)
 	for _, query := range []string{claimDueSQL, claimTestDueSQL} {
-		rows, err := db.Read.Query("EXPLAIN QUERY PLAN "+query, "channel", 1, 1, 32)
+		rows, err := db.Read.Query("EXPLAIN QUERY PLAN "+query, 1, "channel", 32)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -699,18 +699,25 @@ func TestExpiredBacklogIsBoundedAndCannotBeClaimed(t *testing.T) {
 	db := openTestDatabase(t)
 	now := time.UnixMilli(1_800_000_000_000)
 	seedQueueDelivery(t, db, "channel", "valid", "normal", true, 3, now)
+	// 旧投递没有有效期副本，晚于消息有效期的副本也不能放行。另两条在领取前延长或清除有效期。
 	if _, err := db.Write.Exec(`
-		WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<129)
+		WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<131)
 		INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms)
 		SELECT 'expired-'||n,'expired-'||n,'expired','routed',1,2,1,1 FROM seq;
-			INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
-			SELECT id,id,'channel','channel','fake',1,'pending','{}','hash',3,1,1,1 FROM messages WHERE expires_at_ms=2`); err != nil {
+		INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,message_expires_at_ms)
+		SELECT id,id,'channel','channel','fake',1,'pending','{}','hash',3,1,1,1,
+		     CASE id WHEN 'expired-1' THEN NULL WHEN 'expired-2' THEN 1900000000000 ELSE expires_at_ms END
+		FROM messages WHERE expires_at_ms=2;
+		UPDATE messages SET expires_at_ms=CASE WHEN id='expired-130' THEN 1900000000000 END WHERE id IN ('expired-130','expired-131')`); err != nil {
 		t.Fatal(err)
 	}
 	store := QueueStore{DB: db}
 	items, err := store.ClaimDue(t.Context(), "channel", "owner", 32, now, now.Add(time.Minute))
-	if err != nil || len(items) != 1 || items[0].ID != "valid" {
+	if err != nil || len(items) != 3 {
 		t.Fatalf("claim: %+v %v", items, err)
+	}
+	for _, id := range []string{"valid", "expired-130", "expired-131"} {
+		assertDeliveryStatus(t, db.Read, id, "processing")
 	}
 	// 领取仅过滤过期任务，清理独立分批完成。计数与实际状态始终一致。
 	assertPendingCounter(t, db, 129)

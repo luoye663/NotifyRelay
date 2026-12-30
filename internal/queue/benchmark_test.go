@@ -134,8 +134,24 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 		b.Fatal(err)
 	}
 	if !spec.insertEach {
-		if _, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
- SELECT id,id,'fake-' || (cast(request_id as integer) % ?),'fake','fake',1,'pending','{"body":"load"}','hash',3,scheduled_at_ms,1,1 FROM messages`, spec.channels); err != nil {
+		// 对照两版时使用同一套基准。按各自库结构模拟即时投递，避免给基线增加字段或改写历史。
+		var extraColumn, extraValue string
+		if spec.expired {
+			rows, err := db.Read.Query("SELECT * FROM deliveries LIMIT 0")
+			if err != nil {
+				b.Fatal(err)
+			}
+			columns, err := rows.Columns()
+			rows.Close()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if slices.Contains(columns, "message_expires_at_ms") {
+				extraColumn, extraValue = ",message_expires_at_ms", ",expires_at_ms"
+			}
+		}
+		if _, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms`+extraColumn+`)
+ SELECT id,id,'fake-' || (cast(request_id as integer) % ?),'fake','fake',1,'pending','{"body":"load"}','hash',3,scheduled_at_ms,1,1`+extraValue+` FROM messages`, spec.channels); err != nil {
 			b.Fatal(err)
 		}
 		if spec.single {
@@ -243,10 +259,15 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 	reportPool()
 	slices.Sort(finished)
 	b.ReportMetric(float64(finished[len(finished)-1-len(finished)/20].Microseconds()), "valid-p95-us")
+	if spec.expired {
+		// 靠前的有效任务受过期积压影响最大，整轮 P95 容易掩盖启动时的等待。
+		b.ReportMetric(float64(finished[(len(finished)-1)/10].Microseconds()), "valid-p10-us")
+	}
 	cycles := store.cycles[:store.n.Load()]
 	if len(cycles) > 0 {
 		slices.Sort(cycles)
 		b.ReportMetric(float64(cycles[len(cycles)-1-len(cycles)/20].Microseconds()), "cycle-p95-us")
+		b.ReportMetric(float64(cycles[len(cycles)-1-len(cycles)/100].Microseconds()), "cycle-p99-us")
 	}
 	if wire != nil {
 		b.ReportMetric(float64(ping.Microseconds()), "ping-us")

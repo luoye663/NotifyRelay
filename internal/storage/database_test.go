@@ -55,8 +55,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 27 {
-		t.Fatalf("migration count = %d, want 27", count)
+	if count != 28 {
+		t.Fatalf("migration count = %d, want 28", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {
@@ -171,14 +171,15 @@ func TestExistingInstallQueueMigration(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_000)
 	seedQueueDelivery(t, db, "c", "first", "normal", true, 3, now)
 	seedQueueDelivery(t, db, "d", "lost", "normal", true, 3, now.Add(-time.Minute))
-	store := QueueStore{DB: db}
-	batch, err := store.ClaimDue(ctx, "c", "a", 1, now, now.Add(time.Minute))
-	if err != nil || len(batch) != 1 {
-		t.Fatalf("claim before migration: %v %v", batch, err)
+	// 用旧版字段预置在途状态，避免在迁移前执行依赖新版字段的领取语句。
+	if _, err := db.Write.Exec(`UPDATE deliveries SET status='processing',attempt_count=1,lease_owner='a',
+	    lease_token='lease-'||id,lease_until_ms=CASE id WHEN 'first' THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END,
+	    first_attempt_at_ms=created_at_ms WHERE id IN ('first','lost')`, millis(now.Add(time.Minute)), millis(now.Add(-time.Second))); err != nil {
+		t.Fatal(err)
 	}
-	lost, err := store.ClaimDue(ctx, "d", "a", 1, now.Add(-time.Minute), now.Add(-time.Second))
-	if err != nil || len(lost) != 1 {
-		t.Fatalf("expired claim: %v %v", lost, err)
+	if _, err := db.Write.Exec(`INSERT INTO delivery_attempts(id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms)
+	    SELECT id||':1',id,1,lease_token,created_at_ms,'running',created_at_ms FROM deliveries WHERE id IN ('first','lost')`); err != nil {
+		t.Fatal(err)
 	}
 	seedAdditionalDelivery(t, db, "c", "next", "normal", 3, now, nil)
 	for range 2 {
@@ -187,11 +188,12 @@ func TestExistingInstallQueueMigration(t *testing.T) {
 		}
 	}
 	assertPendingCounter(t, db, 1)
+	store := QueueStore{DB: db}
 	due, err := store.DiscoverDue(ctx, now)
 	if err != nil || len(due) != 1 || due[0] != "c" {
 		t.Fatalf("due after migration: %v %v", due, err)
 	}
-	result := queue.Completion{ChannelID: "c", MessageID: batch[0].MessageID, DeliveryID: "first", LeaseToken: batch[0].LeaseToken, FinishedAt: now, Outcome: "success"}
+	result := queue.Completion{ChannelID: "c", MessageID: "message-first", DeliveryID: "first", LeaseToken: "lease-first", FinishedAt: now, Outcome: "success"}
 	req := queue.ClaimRequest{ChannelID: "c", Owner: "a", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)}
 	next, err := store.CompleteAndClaim(ctx, []queue.Completion{result}, req)
 	if err != nil || len(next) != 1 || next[0].ID != "next" {

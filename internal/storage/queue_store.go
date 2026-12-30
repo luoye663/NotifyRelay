@@ -51,14 +51,19 @@ func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	return items, rows.Err()
 }
 
-// 后台清理允许短暂滞后。普通领取、测试和补领都必须在选取候选时过滤过期任务。
-const claimFilter = `
-    AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts
-    AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))
-    ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?`
+// ?1 是本次检查的时间。清理落后时，先在投递行跳过已过期的任务，避免每次
+// 补领都为这些任务逐条读取消息。其余候选（含未填副本的旧投递）仍须核对消息。
+// 与 PostgreSQL 领取索引的末列表达式一致。最大整数只用于比较，不写入投递。
+const deliveryUnexpired = `coalesce(d.message_expires_at_ms,9223372036854775807)>?1`
+const messageUnexpired = `SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?1)`
 
-const claimDueSQL = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_claim WHERE d.channel_id=?` + claimFilter
-const claimTestDueSQL = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_test_claim WHERE d.channel_id=? AND d.kind='test'` + claimFilter
+const claimFilter = `
+    AND d.status IN ('pending','retry') AND d.available_at_ms<=?1 AND d.attempt_count<d.max_attempts
+    AND ` + deliveryUnexpired + ` AND EXISTS(` + messageUnexpired + `)
+    ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT ?3`
+
+const claimDueSQL = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_claim WHERE d.channel_id=?2` + claimFilter
+const claimTestDueSQL = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries_test_claim WHERE d.channel_id=?2 AND d.kind='test'` + claimFilter
 
 type cachedPolicy struct {
 	raw    string
@@ -114,9 +119,9 @@ func (s QueueStore) claimSQL(test bool) string {
 		if test {
 			filter = " AND d.kind='test'"
 		}
-		due = s.DB.LockedIDs(`SELECT d.id FROM deliveries d WHERE d.channel_id=?` + filter + claimFilter)
+		due = s.DB.LockedIDs(`SELECT d.id FROM deliveries d WHERE d.channel_id=?2` + filter + claimFilter)
 	}
-	return `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?,lease_token=` + s.DB.leaseToken() + `,lease_until_ms=?,first_attempt_at_ms=coalesce(first_attempt_at_ms,?),updated_at_ms=? WHERE id IN (` + due + `) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,retry_policy_id`
+	return `UPDATE deliveries SET status='processing',attempt_count=attempt_count+1,lease_owner=?4,lease_token=` + s.DB.leaseToken() + `,lease_until_ms=?5,first_attempt_at_ms=coalesce(first_attempt_at_ms,?1),updated_at_ms=?1 WHERE id IN (` + due + `) RETURNING id,message_id,channel_id,kind,provider_type_snapshot,rendered_payload_json,lease_token,attempt_count,max_attempts,lease_until_ms,retry_policy_id`
 }
 
 func (s QueueStore) ClaimDue(ctx context.Context, channelID, owner string, limit int, now, leaseUntil time.Time) ([]queue.ClaimedDelivery, error) {
@@ -308,8 +313,7 @@ func (s QueueStore) claimArgs(req queue.ClaimRequest) (time.Time, []any) {
 		now = s.Clock.Now()
 		until = now.Add(req.LeaseUntil.Sub(req.Now))
 	}
-	ms := millis(now)
-	return now, []any{req.Owner, millis(until), ms, ms, req.ChannelID, ms, ms, req.Limit}
+	return now, []any{millis(now), req.ChannelID, req.Limit, req.Owner, millis(until)}
 }
 
 func (c *queueCycle) channelArgs() []any {
@@ -474,7 +478,7 @@ func scheduledDeliveries(d *Database, test bool, condition string) string {
 func nextWakeSQL(d *Database) string {
 	first := func(status string, test bool) string {
 		return `(SELECT d.available_at_ms` + scheduledDeliveries(d, test, "d.status='"+status+"'") + `
-            AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?1))
+            AND d.attempt_count<d.max_attempts AND ` + deliveryUnexpired + ` AND EXISTS(` + messageUnexpired + `)
             ORDER BY d.available_at_ms LIMIT 1)`
 	}
 	due := func(status string) string {
@@ -510,7 +514,7 @@ func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Tim
 func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, error) {
 	const due = `d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND d.available_at_ms<=?1`
 	const active = `c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?1)`
-	const live = `(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?1)) IS NOT NULL`
+	const live = deliveryUnexpired + ` AND (` + messageUnexpired + `) IS NOT NULL`
 	const limit = 128
 	// 仅限制扫描的候选数。停用、熔断或消息过期时保留 NULL 占位，
 	// 防止为了凑够一页有效结果，先遍历整段无法投递的积压。

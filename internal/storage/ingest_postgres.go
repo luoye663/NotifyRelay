@@ -42,7 +42,7 @@ func newArrayInsert(prefix, row string) arrayInsert {
 		switch strings.TrimSpace(name) {
 		case "channel_config_version", "template_version", "priority", "max_attempts":
 			zero, cast = 0, "integer"
-		case "scheduled_at_ms", "expires_at_ms", "available_at_ms", "created_at_ms", "updated_at_ms":
+		case "scheduled_at_ms", "expires_at_ms", "message_expires_at_ms", "available_at_ms", "created_at_ms", "updated_at_ms":
 			zero, cast = int64(0), "bigint"
 		}
 		insert.types = append(insert.types, zero)

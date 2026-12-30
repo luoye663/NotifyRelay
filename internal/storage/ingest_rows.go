@@ -8,8 +8,8 @@ import (
 const (
 	messageInsert    = `INSERT INTO messages(id,api_token_id,token_name_snapshot,caller_ip,request_id,source,group_key,route_key,idempotency_key,idempotency_hash,title,content,content_format,level,url,tags_json,metadata_json,matched_rules_json,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms) VALUES `
 	messageRow       = `(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-	deliveryInsert   = `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id) VALUES `
-	deliveryRow      = `(?,?,?,?,'normal',?,?,?,?,'pending',?,?,?,?,?,?,?,?)`
+	deliveryInsert   = `INSERT INTO deliveries(id,message_id,channel_id,template_id,kind,channel_name_snapshot,provider_type_snapshot,channel_config_version,template_version,status,priority,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,retry_policy_id,message_expires_at_ms) VALUES `
+	deliveryRow      = `(?,?,?,?,'normal',?,?,?,?,'pending',?,?,?,?,?,?,?,?,?)`
 	maxIngestPayload = 1 << 20
 )
 
@@ -105,12 +105,13 @@ func (p *ingestPlan) writes(pg bool) []ingestSQL {
 			matched = encoded(m.MatchedRules)
 		}
 		created, scheduled := millis(in.Created), millis(in.Scheduled)
+		expires := nullableMillis(in.ExpiresAt)
 		size := len(in.Content) + len(in.Title) + len(in.URL) + len(tags) + len(metadata) + len(matched)
-		messages.add(size, m.ID, cmd.Auth.ID, cmd.Auth.Name, cmd.CallerIP, m.RequestID, in.Source, in.GroupKey, in.RouteKey, nullString(in.IdempotencyKey), nullString(in.IdempotencyHash), in.Title, in.Content, in.ContentFormat, in.Level, in.URL, tags, metadata, matched, m.Status, scheduled, nullableMillis(in.ExpiresAt), created, created)
+		messages.add(size, m.ID, cmd.Auth.ID, cmd.Auth.Name, cmd.CallerIP, m.RequestID, in.Source, in.GroupKey, in.RouteKey, nullString(in.IdempotencyKey), nullString(in.IdempotencyHash), in.Title, in.Content, in.ContentFormat, in.Level, in.URL, tags, metadata, matched, m.Status, scheduled, expires, created, created)
 		for i := range m.Deliveries {
 			d := &m.Deliveries[i]
 			t := &d.Target
-			deliveries.add(len(d.PayloadJSON), d.ID, m.ID, t.ChannelID, t.TemplateID, t.Channel.Name, t.Channel.ProviderType, t.Channel.ConfigVersion, t.Template.Version, t.DeliveryPriority, d.PayloadJSON, d.PayloadHash, d.MaxAttempts, scheduled, created, created, p.policy)
+			deliveries.add(len(d.PayloadJSON), d.ID, m.ID, t.ChannelID, t.TemplateID, t.Channel.Name, t.Channel.ProviderType, t.Channel.ConfigVersion, t.Template.Version, t.DeliveryPriority, d.PayloadJSON, d.PayloadHash, d.MaxAttempts, scheduled, created, created, p.policy, expires)
 		}
 		for i := range m.Digests {
 			d := &m.Digests[i]

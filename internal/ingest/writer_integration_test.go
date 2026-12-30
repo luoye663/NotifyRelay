@@ -141,6 +141,7 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	}
 	err = db.Read.QueryRow(`SELECT count(*) FROM messages m JOIN deliveries d ON d.message_id=m.id
  WHERE m.title LIKE 'batch-%' AND coalesce(m.expires_at_ms,0)=CASE WHEN m.title IN ('batch-127','batch-499') THEN CAST(? AS BIGINT) ELSE 0 END
+ AND d.message_expires_at_ms IS NOT DISTINCT FROM m.expires_at_ms
  AND coalesce(m.idempotency_key,'')=CASE m.title WHEN 'batch-128' THEN 'batch-key' WHEN 'batch-499' THEN 'last-key' ELSE '' END
  AND (m.idempotency_hash IS NULL)=(m.idempotency_key IS NULL)`, expires.UnixMilli()).Scan(&count)
 	if err != nil || count != 500 {
