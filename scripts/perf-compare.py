@@ -18,6 +18,18 @@ CASES = {
         ("queue", "PostgresQueueLatency/1ms", 5000),
         ("queue", "PostgresQueueLatency/5ms", 5000),
     ],
+    "scheduling": [
+        ("app", "QueueStartup/Agent", 4096),
+        ("app", "QueueStartup/Device", 4096),
+        ("app", "QueueStartup/Skew", 4096),
+        ("queue", "PostgresQueueControls/Analyzed", 5000),
+        ("queue", "PostgresQueueControls/EightByFour", 5000),
+        ("queue", "PostgresQueueControls/OneBy64", 5000),
+        ("queue", "PostgresExpiryLatency/1ms", 5000),
+        ("queue", "PostgresExpiryLatency/5ms", 5000),
+        ("queue", "PostgresQueueTrickle/1ms", 100),
+        ("queue", "PostgresQueueTrickle/5ms", 100),
+    ],
     "http": [
         ("app", "HTTPIngest/" + name, count)
         for name, count in [

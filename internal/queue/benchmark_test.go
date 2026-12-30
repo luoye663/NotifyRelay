@@ -32,7 +32,7 @@ func BenchmarkFakeBacklogEightChannels(b *testing.B) {
 
 // 同一通道前半段已过期，后半段仍可发送。单独记录有效任务的完成时间。
 func BenchmarkQueueExpiryBurst(b *testing.B) {
-	benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32, expired: b.N})
+	benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32, expired: true})
 }
 
 // 每次只放行一条任务，从更新可领取时间到结果提交，测量低负载延迟。
@@ -41,12 +41,27 @@ func BenchmarkQueueLowLoad(b *testing.B) {
 }
 
 func BenchmarkPostgresQueueLatency(b *testing.B) {
+	benchmarkPostgresLatency(b, backlog{channels: 1, concurrency: 32})
+}
+
+func BenchmarkPostgresExpiryLatency(b *testing.B) {
+	benchmarkPostgresLatency(b, backlog{channels: 1, concurrency: 32, expired: true})
+}
+
+// 消息预先存在。上一条写回后再插入下一条待发任务，测量经常清空队列的通道。
+func BenchmarkPostgresQueueTrickle(b *testing.B) {
+	benchmarkPostgresLatency(b, backlog{channels: 1, concurrency: 32, insertEach: true})
+}
+
+func benchmarkPostgresLatency(b *testing.B, spec backlog) {
 	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") == "" {
 		b.Skip("requires PostgreSQL")
 	}
 	for _, rtt := range []time.Duration{time.Millisecond, 5 * time.Millisecond} {
 		b.Run(rtt.String(), func(b *testing.B) {
-			benchmarkFakeBacklog(b, backlog{channels: 1, concurrency: 32, rtt: rtt})
+			workload := spec
+			workload.rtt = rtt
+			benchmarkFakeBacklog(b, workload)
 		})
 	}
 }
@@ -62,9 +77,9 @@ func BenchmarkPostgresQueueControls(b *testing.B) {
 }
 
 type backlog struct {
-	channels, concurrency, expired int
-	analyze, single                bool
-	rtt                            time.Duration
+	channels, concurrency                int
+	analyze, expired, single, insertEach bool
+	rtt                                  time.Duration
 }
 
 type benchmarkStore struct {
@@ -106,10 +121,10 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 	if db.Postgres() {
 		idExpr = "lpad(n::text,26,'0')"
 	}
-	if spec.expired > 0 {
+	if spec.expired {
 		if _, err = db.Write.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
  INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,expires_at_ms,created_at_ms,updated_at_ms)
- SELECT 'old-'||n,-n,'expired','routed',0,1,0,0 FROM seq`, spec.expired); err != nil {
+ SELECT 'old-'||n,-n,'expired','routed',0,1,0,0 FROM seq`, b.N); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -118,13 +133,15 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
  SELECT `+idExpr+`,n,'load','routed',1,1,1 FROM seq`, b.N); err != nil {
 		b.Fatal(err)
 	}
-	if _, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
+	if !spec.insertEach {
+		if _, err = db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
  SELECT id,id,'fake-' || (cast(request_id as integer) % ?),'fake','fake',1,'pending','{"body":"load"}','hash',3,scheduled_at_ms,1,1 FROM messages`, spec.channels); err != nil {
-		b.Fatal(err)
-	}
-	if spec.single {
-		if _, err = db.Write.Exec("UPDATE deliveries SET available_at_ms=?", time.Now().Add(time.Hour).UnixMilli()); err != nil {
 			b.Fatal(err)
+		}
+		if spec.single {
+			if _, err = db.Write.Exec("UPDATE deliveries SET available_at_ms=?", time.Now().Add(time.Hour).UnixMilli()); err != nil {
+				b.Fatal(err)
+			}
 		}
 	}
 	if spec.analyze {
@@ -156,13 +173,14 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 	var count atomic.Int64
 	var start time.Time
 	finished := make([]time.Duration, b.N)
+	oneAtATime := spec.single || spec.insertEach
 	m.SetOnCompleted(func(c queue.Completion) {
 		i := count.Add(1)
 		if i > int64(b.N) {
 			b.Error("unexpected completion")
 			return
 		}
-		if spec.single {
+		if oneAtATime {
 			one <- time.Now()
 		} else {
 			finished[i-1] = time.Since(start)
@@ -178,12 +196,17 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 		b.Fatal(err)
 	}
 	defer m.Close(context.Background())
-	for i := 0; spec.single && i < b.N; i++ {
+	release := "UPDATE deliveries SET available_at_ms=1 WHERE id=?"
+	if spec.insertEach {
+		release = `INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
+ SELECT id,id,'fake-0','fake','fake',1,'pending','{"body":"load"}','hash',3,1,1,1 FROM messages WHERE id=?`
+	}
+	for i := 0; oneAtATime && i < b.N; i++ {
 		b.StopTimer()
 		time.Sleep(24 * time.Millisecond)
 		b.StartTimer()
 		sent := time.Now()
-		if _, err := db.Write.Exec("UPDATE deliveries SET available_at_ms=1 WHERE id=?", fmt.Sprintf("%026d", i+1)); err != nil {
+		if _, err := db.Write.Exec(release, fmt.Sprintf("%026d", i+1)); err != nil {
 			b.Fatal(err)
 		}
 		m.Wake("fake-0")
@@ -200,7 +223,7 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 		b.Error("queue drain timed out")
 	}
 	// 计时包含清理排空。有效任务的 P95 不受最后几批清理和停机的影响。
-	if spec.expired > 0 {
+	if spec.expired {
 		for {
 			var pending int
 			if err := db.Read.QueryRow("SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1").Scan(&pending); err != nil {
@@ -227,7 +250,7 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 		b.ReportMetric(float64(ping.Microseconds()), "ping-us")
 		b.ReportMetric(float64(wire.Median()), "rounds/tx")
 	}
-	if spec.expired > 0 {
+	if spec.expired {
 		var cancelled, expired int
 		var last int64
 		if err := db.Read.QueryRow(`SELECT count(*),coalesce(max(d.completed_at_ms),0),
@@ -235,8 +258,8 @@ func benchmarkFakeBacklog(b *testing.B, spec backlog) {
 		    FROM deliveries d WHERE d.status='cancelled' AND d.last_error_code='MESSAGE_EXPIRED' AND d.attempt_count=0`).Scan(&cancelled, &last, &expired); err != nil {
 			b.Fatal(err)
 		}
-		if cancelled != spec.expired || expired != spec.expired {
-			b.Fatalf("expired=%d cancelled=%d want %d", expired, cancelled, spec.expired)
+		if cancelled != b.N || expired != b.N {
+			b.Fatalf("expired=%d cancelled=%d want %d", expired, cancelled, b.N)
 		}
 		b.ReportMetric(float64(last-start.UnixMilli()), "expiry-ms")
 	}
