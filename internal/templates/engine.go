@@ -214,11 +214,15 @@ func (e *Engine) Render(id string, version int, draft Draft, message TemplateMes
 	if err != nil {
 		return providers.TemplateOutput{}, err
 	}
-	data, err := renderData(message, draft.VariableDefinitions)
+	data, err := renderData(&message, draft.VariableDefinitions)
 	if err != nil {
 		return providers.TemplateOutput{}, err
 	}
 	output, err := item.render(data, &message)
+	if len(draft.VariableDefinitions) == 0 {
+		clear(data)
+		renderFields.Put(data)
+	}
 	if err == nil && requiresJSON(draft.Format) && !json.Valid([]byte(output.Body)) {
 		return output, errors.New("template: line 1 column 1: rendered body is invalid JSON")
 	}
@@ -302,13 +306,22 @@ func collectFields(node parse.Node, names map[string]bool) {
 	}
 }
 
-func renderData(message TemplateMessage, definitions []VariableDefinition) (map[string]any, error) {
-	data := map[string]any{
-		"ID": message.ID, "Title": message.Title, "Content": message.Content,
-		"ContentFormat": message.ContentFormat, "Level": message.Level, "Source": message.Source,
-		"RouteKey": message.RouteKey, "URL": message.URL, "Tags": message.Tags,
-		"Metadata": message.Metadata, "CreatedAt": message.CreatedAt, "ScheduledAt": message.ScheduledAt,
+// 只复用内置字段数量固定的映射。单次渲染独占，执行结束后无论成功或失败
+// 都清空消息引用。带自定义变量的映射独立分配，以免池中保留大容量映射。
+var renderFields sync.Pool
+
+func renderData(message *TemplateMessage, definitions []VariableDefinition) (map[string]any, error) {
+	var data map[string]any
+	if len(definitions) == 0 {
+		data, _ = renderFields.Get().(map[string]any)
 	}
+	if data == nil {
+		data = make(map[string]any, 12+len(definitions))
+	}
+	data["ID"], data["Title"], data["Content"] = message.ID, message.Title, message.Content
+	data["ContentFormat"], data["Level"], data["Source"] = message.ContentFormat, message.Level, message.Source
+	data["RouteKey"], data["URL"], data["Tags"] = message.RouteKey, message.URL, message.Tags
+	data["Metadata"], data["CreatedAt"], data["ScheduledAt"] = message.Metadata, message.CreatedAt, message.ScheduledAt
 	for _, definition := range definitions {
 		value, exists := message.Metadata[definition.Name]
 		if !exists && definition.HasDefault {
@@ -537,12 +550,9 @@ func messageFuncs(message *TemplateMessage) map[string]any {
 }
 
 func metadata(values map[string]any, path string) any {
-	parts := strings.Split(path, ".")
-	if path == "" || len(parts) > 8 {
-		return nil
-	}
 	var current any = values
-	for _, part := range parts {
+	for range 8 {
+		part, remaining, more := strings.Cut(path, ".")
 		object, ok := current.(map[string]any)
 		if !ok || part == "" {
 			return nil
@@ -551,8 +561,12 @@ func metadata(values map[string]any, path string) any {
 		if !ok {
 			return nil
 		}
+		if !more {
+			return current
+		}
+		path = remaining
 	}
-	return current
+	return nil
 }
 
 var markdownReplacer = strings.NewReplacer("\\", `\\`, "_", `\_`, "*", `\*`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "~", `\~`, "`", "\\`", ">", `\>`, "#", `\#`, "+", `\+`, "-", `\-`, "=", `\=`, "|", `\|`, "{", `\{`, "}", `\}`, ".", `\.`, "!", `\!`)
