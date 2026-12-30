@@ -736,6 +736,7 @@ paths:
   /api/admin/v1/dashboard/digests:
     get:
       operationId: getDigestDashboard
+      description: Digest totals include sampled_at_ms and refresh_after_ms. The server reuses each sample for up to 60 seconds.
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/templates:
@@ -941,7 +942,11 @@ paths:
   /api/admin/v1/dashboard:
     get:
       operationId: getDashboard
-      description: recent_failures lists up to five retained deliveries in dead or retry status, ordered by most recent update.
+      description: >
+        sampled_at_ms gives the start of the overview sample in Unix milliseconds.
+        refresh_after_ms is its remaining lifetime, at most 60000 ms.
+        Storage protection uses the latest disk monitor reading and current settings.
+        recent_failures lists up to five retained deliveries in dead or retry status, ordered by most recent update.
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/dashboard/trends:
@@ -952,6 +957,8 @@ paths:
         Each bucket contains start_ms, ingest and no_route for external messages, and deliveries,
         succeeded and dead for delivery tasks. Counts use creation time and current status of
         retained records. Seven days uses 14 buckets, other ranges use 12.
+        Ranges are sampled independently. sampled_at_ms equals to_ms and
+        refresh_after_ms gives the time until the next sample, up to 60000 ms.
       parameters:
         - name: range
           in: query

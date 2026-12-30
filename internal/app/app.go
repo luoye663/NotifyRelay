@@ -99,7 +99,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	diskMonitor.Refresh(context.Background())
 	application.disk = diskMonitor
 	settingsStore := storage.ManagementStore{
-		DB: db, Secrets: secretManager, Disk: diskMonitor,
+		DB: db, Secrets: secretManager,
 		Defaults: management.Settings{
 			PushEnabled: opts.Push.Enabled, PushPublicAddr: opts.Push.PublicAddr,
 			CompletedDays: 7, DeadDays: 30, AuditDays: 90,
@@ -201,6 +201,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestService := digest.NewService(digestStore, timeSource)
 	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
+	managementService.Disk = diskMonitor
 	managementService.AgentPush = true
 	budget := operations.NewIngestBudget(opts.IngestMemoryBudgetMiB, runtimeSettings.IngestMemoryBudgetMiB)
 	managementService.IngestBudget = budget
@@ -239,6 +240,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	templateService.SetOnChange(routeRegistry.Reload)
 	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity, budget)
 	application.ingest.SetMetrics(metrics)
+	maintenanceService.SetIngestDepth(application.ingest.Depth)
 	application.ingest.SetOnCommitted(func(channelIDs []string, digestChanged bool) {
 		queueManager.Wake(channelIDs...)
 		if digestChanged {

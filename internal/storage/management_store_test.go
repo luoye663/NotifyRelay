@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/domain"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/operations"
@@ -101,13 +102,21 @@ func TestDashboardUsesSharedDatabaseSizeProtection(t *testing.T) {
 	db := openTestDatabase(t)
 	monitor := operations.NewDiskMonitor(db.Path, managementDiskProbe{snapshot: operations.DiskSnapshot{DatabaseBytes: 100, FreeBytes: 1000, TotalBytes: 1000}})
 	monitor.Refresh(context.Background())
-	store := ManagementStore{DB: db, Disk: monitor, Defaults: management.Settings{MaxDatabaseBytes: 100, MinFreeDiskBytes: 1, MinFreeDiskPercent: 1, Timezone: "UTC"}}
-	result, err := store.Dashboard(context.Background(), time.Now())
+	store := ManagementStore{DB: db, Defaults: management.Settings{MaxDatabaseBytes: 100, MinFreeDiskBytes: 1, MinFreeDiskPercent: 1, Timezone: "UTC"}}
+	service := management.New(store, clock.System{})
+	service.Disk = monitor
+	result, err := service.Dashboard(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !result.StorageProtected || result.StorageProtectionReason != "database_size" {
 		t.Fatalf("dashboard protection=%+v", result)
+	}
+	service.Disk = operations.NewDiskMonitor(db.Path, managementDiskProbe{snapshot: operations.DiskSnapshot{DatabaseBytes: 90, FreeBytes: 1000, TotalBytes: 1000}})
+	service.Disk.Refresh(t.Context())
+	next, err := service.Dashboard(t.Context())
+	if err != nil || next.StorageProtected || next.DatabaseBytes != 90 || next.SampledAtMS != result.SampledAtMS {
+		t.Fatalf("capacity while cached: %+v err=%v", next, err)
 	}
 }
 

@@ -60,7 +60,8 @@ export function DashboardPage() {
   const [loading, setLoading] = React.useState(true);
   const [range, setRange] = React.useState<RuntimeRange>("24h");
   const [trends, setTrends] = React.useState<DashboardTrends>();
-  const [updated, setUpdated] = React.useState(0);
+  const updated = data?.sampled_at_ms ?? 0;
+  const [refreshAt, setRefreshAt] = React.useState(0);
   const [refreshing, setRefreshing] = React.useState(false);
   const [manual, refreshRuntime] = React.useReducer((n) => n + 1, 0);
   const [error, setError] = React.useState("");
@@ -97,7 +98,6 @@ export function DashboardPage() {
       const errors: string[] = [];
       if (dashboard.status === "fulfilled") {
         setData(dashboard.value);
-        setUpdated(Date.now());
       } else errors.push(tr("dashboard.cannotLoadOverview"));
       if (traffic.status === "fulfilled") setTrends(traffic.value);
       else errors.push(tr("dashboard.cannotLoadTrends"));
@@ -108,6 +108,13 @@ export function DashboardPage() {
           ? errors.join(tr("common.comma")) + tr("dashboard.tryAgain")
           : "",
       );
+      // 同一轮多个统计共享下一次刷新。用服务端返回的剩余时长，避免依赖浏览器校时。
+      const delay = Math.min(
+        ...[dashboard, traffic, digests].map((r) =>
+          r.status === "fulfilled" ? r.value.refresh_after_ms : 15000,
+        ),
+      );
+      setRefreshAt(performance.now() + Math.max(1000, delay));
       setLoading(false);
       setRefreshing(false);
       dashboardControllerRef.current = undefined;
@@ -153,14 +160,20 @@ export function DashboardPage() {
     const tick = () => {
       if (!document.hidden) void loadDashboard(true);
     };
-    const timer = window.setInterval(tick, 30000);
     document.addEventListener("visibilitychange", tick);
     return () => {
       dashboardControllerRef.current?.abort();
-      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
   }, [loadDashboard]);
+
+  React.useEffect(() => {
+    if (!refreshAt) return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) void loadDashboard(true);
+    }, refreshAt - performance.now());
+    return () => window.clearTimeout(timer);
+  }, [loadDashboard, refreshAt]);
 
   React.useEffect(() => {
     let active = true;
@@ -198,7 +211,8 @@ export function DashboardPage() {
 
   const connected = useEventInvalidation(() => loadDashboard(true), {
     refreshOnInitialOpen: false,
-    debounceMS: 5000,
+    // 投递事件不改变已采样的统计，磁盘告警需要立即读取最新保护状态。
+    events: ["system.warning"],
   });
 
   const deliveryEntries = Object.entries(data?.deliveries ?? {});

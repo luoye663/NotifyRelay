@@ -633,7 +633,7 @@
   "dashboard.cannotLoadRuntimeMetrics": "Cannot load runtime metrics",
   "dashboard.messageFlow": "Message flow",
   "dashboard.monitorSystemHealthAndMessageFlow": "Monitor system health and message flow from ingestion through queuing and delivery.",
-  "dashboard.updated": "Updated",
+  "dashboard.updated": "Overview sampled (up to 60s between samples)",
   "dashboard.liveStreamConnected": "Live stream connected",
   "dashboard.polling": "Polling",
   "dashboard.storageProtectionActive": "Storage protection active",

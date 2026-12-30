@@ -54,7 +54,7 @@ PG_CORE_TESTS = Postgres SignalContextShutsDownServer AdminQueryInjectionInputs 
 	QueueScheduleQueries CompleteAndClaim ConcurrentChannelCompletions GroupedCycleIsolates AgentRefillRequires RetryCancelReplay RecoverExpiredMarks \
 	ExpiredBacklogIsBounded QueueExpiryCleans DisabledChannelClaimsOnlyTest RecoverExpiredCancels ManagementMessagesCursor ManagementSettingsTurnstile TrendBuckets DashboardCounts RuntimeStoreRecords \
 	RouteSetConcurrent RouteSetPreviewAndPublish RouteSetCanvasLayout DistributedDelivery RegistrationRotation EmbeddedPortRollback \
-	CrashRecovery DisableResumeAndRebind InboxWindowAndReceipt RetentionDigestOutcomes RetentionDeletesInBatches
+	CrashRecovery DisableResumeAndRebind InboxWindowAndReceipt ReceiptBatchIsolation RetentionDigestOutcomes RetentionDeletesInBatches
 empty :=
 space := $(empty) $(empty)
 test-postgres:

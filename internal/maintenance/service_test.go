@@ -27,7 +27,7 @@ func testService(t *testing.T) (*Service, *storage.Database) {
 	return newTestService(t, config.Database{Driver: config.SQLite})
 }
 
-func newTestService(t *testing.T, options config.Database) (*Service, *storage.Database) {
+func newTestService(t testing.TB, options config.Database) (*Service, *storage.Database) {
 	t.Helper()
 	directory := t.TempDir()
 	db, err := storage.OpenWith(context.Background(), directory, options)
@@ -129,6 +129,16 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	if _, err := tx.Exec(`UPDATE digest_buckets SET lease_owner='owner',lease_token='lease',lease_until_ms=? WHERE id='bucket-processing'`, now.Add(time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	// 第一页全部受未结束的摘要保护，后面仍有到期记录，清理游标必须继续推进。
+	if _, err := tx.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
+	 INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms)
+	 SELECT 'held-'||n,'request','content','aggregated',?,?,? FROM seq`, retentionPage, old31-1, old31-1, old31-1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO message_digest_targets(message_id,bucket_id,route_target_id,created_at_ms)
+	 SELECT id,'bucket-open','retention-target',updated_at_ms FROM messages WHERE id LIKE 'held-%'`); err != nil {
+		t.Fatal(err)
+	}
 	insertRetentionMessage(t, tx, "src-cancelled-bucket", "aggregated", "api", old8)
 	insertRetentionBucket(t, tx, "bucket-cancelled", "cancelled", "", old8)
 	linkRetentionDigest(t, tx, "src-cancelled-bucket", "bucket-cancelled", old8)
@@ -191,7 +201,7 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	for _, id := range []string{"bucket-success", "bucket-dead-old", "bucket-cancelled"} {
 		assertRowCount(t, db, "digest_buckets", id, 0)
 	}
-	for _, id := range []string{"src-dead-young", "out-dead-young", "src-open", "src-processing", "src-error", "active-lease"} {
+	for _, id := range []string{"src-dead-young", "out-dead-young", "src-open", "src-processing", "src-error", "active-lease", "held-1"} {
 		assertRowCount(t, db, "messages", id, 1)
 	}
 	for _, id := range []string{"bucket-dead-young", "bucket-open", "bucket-processing", "bucket-error"} {

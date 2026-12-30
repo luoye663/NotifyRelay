@@ -37,6 +37,7 @@ type Checkpoint struct {
 
 type Service struct {
 	db              *storage.Database
+	ingestDepth     func() int
 	dataDir         string
 	clock           clock.Clock
 	settings        func(context.Context) (management.Settings, error)
@@ -110,13 +111,16 @@ func (s *Service) Close(ctx context.Context) error {
 
 func (s *Service) loop(ctx context.Context, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
+	// 大批历史清理独立执行，避免拖延磁盘保护、队列指标和 WAL 检查点。
+	cleanupCtx, cancel := context.WithCancel(ctx)
+	var cleanup sync.WaitGroup
+	cleanup.Go(func() { s.retentionLoop(cleanupCtx) })
+	defer func() { cancel(); cleanup.Wait() }()
 	diskTicker := time.NewTicker(30 * time.Second)
 	checkpointTicker := time.NewTicker(5 * time.Minute)
-	cleanTicker := time.NewTicker(time.Hour)
 	optimizeTicker := time.NewTicker(24 * time.Hour)
 	defer diskTicker.Stop()
 	defer checkpointTicker.Stop()
-	defer cleanTicker.Stop()
 	defer optimizeTicker.Stop()
 	s.RefreshDisk(ctx)
 	for {
@@ -133,10 +137,6 @@ func (s *Service) loop(ctx context.Context, stop <-chan struct{}, done chan<- st
 			}
 			if _, err := s.Checkpoint(ctx); err != nil && ctx.Err() == nil {
 				s.logger.Warn("WAL checkpoint failed", "component", "maintenance", "error_code", "CHECKPOINT_FAILED")
-			}
-		case <-cleanTicker.C:
-			if _, err := s.RunRetentionOnce(ctx); err != nil && ctx.Err() == nil {
-				s.logger.Warn("retention cleanup failed", "component", "maintenance", "error_code", "RETENTION_FAILED")
 			}
 		case <-optimizeTicker.C:
 			if s.db.Postgres() {
@@ -240,78 +240,6 @@ func (s *Service) IntegrityCheck(ctx context.Context) (string, error) {
 		err = fmt.Errorf("integrity_check returned %q", result)
 	}
 	return result, err
-}
-
-func (s *Service) RunRetentionOnce(ctx context.Context) (int, error) {
-	settings, err := s.settings(ctx)
-	if err != nil {
-		return 0, err
-	}
-	now := s.clock.Now()
-	completedBefore := now.AddDate(0, 0, -settings.CompletedDays).UnixMilli()
-	deadBefore := now.AddDate(0, 0, -settings.DeadDays).UnixMilli()
-	// 先清理已结束的摘要，解除对输出消息和样本的引用。
-	buckets := s.db.LockedIDs(`
-SELECT b.id FROM digest_buckets b
-WHERE b.status IN ('flushed','cancelled')
-  AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status IN ('pending','retry','processing'))
-  AND ((EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status='dead') AND b.updated_at_ms<?)
-       OR (NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=b.output_message_id AND d.status='dead') AND b.updated_at_ms<?))
-ORDER BY b.updated_at_ms,b.id LIMIT 1000`)
-	for {
-		result, deleteErr := s.db.Write.ExecContext(ctx, `DELETE FROM digest_buckets WHERE id IN (`+buckets+`)`, deadBefore, completedBefore)
-		if deleteErr != nil {
-			return 0, deleteErr
-		}
-		deleted, _ := result.RowsAffected()
-		if deleted < 1000 {
-			break
-		}
-	}
-	// 死信重放会在消息上持有外键锁。清理时跳过这些消息，防止按旧快照选中后
-	// 等待重放事务提交，再级联删除刚创建的待投递任务。
-	messages := s.db.LockedIDs(`
-SELECT m.id FROM messages m
-WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status IN ('pending','retry','processing'))
-  AND NOT EXISTS (SELECT 1 FROM deliveries d JOIN push_inbox i ON i.delivery_id=d.id
-                  WHERE d.message_id=m.id AND i.cancelled=0 AND i.ack_ms IS NULL AND i.expires_ms>?)
-  AND NOT EXISTS (SELECT 1 FROM message_digest_targets dt WHERE dt.message_id=m.id)
-  AND NOT EXISTS (SELECT 1 FROM digest_bucket_items i WHERE i.message_id=m.id)
-  AND ((m.status IN ('completed','cancelled','no_route','aggregated') AND m.updated_at_ms<?)
-       OR (m.status IN ('failed','partial') AND EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?)
-       OR (m.status IN ('failed','partial') AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=m.id AND d.status='dead') AND m.updated_at_ms<?))
-ORDER BY m.updated_at_ms,m.id LIMIT 1000`)
-	total := 0
-	for {
-		deleted := 0
-		err := storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
-			result, execErr := tx.ExecContext(ctx, `DELETE FROM messages WHERE id IN (`+messages+`)`, now.UnixMilli(), completedBefore, deadBefore, completedBefore)
-			if execErr != nil {
-				return execErr
-			}
-			rows, _ := result.RowsAffected()
-			deleted = int(rows)
-			return nil
-		})
-		if err != nil {
-			return total, err
-		}
-		total += deleted
-		if deleted < 1000 {
-			break
-		}
-	}
-	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM push_devices WHERE pair_until_ms<=?`, now.UnixMilli()); err != nil {
-		return total, err
-	}
-	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at_ms<?`, now.AddDate(0, 0, -settings.AuditDays).UnixMilli()); err != nil {
-		return total, err
-	}
-	if _, err = s.db.Write.ExecContext(ctx, `DELETE FROM retry_policies WHERE active=0 AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.retry_policy_id=retry_policies.id)`); err != nil {
-		return total, err
-	}
-	_, err = s.db.Write.ExecContext(ctx, `DELETE FROM admin_sessions WHERE expires_at_ms<=?`, now.UnixMilli())
-	return total, err
 }
 
 func (s *Service) Running() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.running }

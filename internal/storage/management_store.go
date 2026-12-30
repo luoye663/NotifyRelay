@@ -16,7 +16,6 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/domain"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/observability"
-	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
 )
@@ -25,7 +24,6 @@ type ManagementStore struct {
 	DB       *Database
 	Defaults management.Settings
 	Secrets  *secrets.Manager
-	Disk     *operations.DiskMonitor
 }
 
 const messageSelect = `SELECT m.id,m.token_name_snapshot,m.caller_ip,m.request_id,m.source,m.group_key,m.route_key,m.title,m.content,m.content_format,m.level,m.url,m.status,m.tags_json,m.metadata_json,m.matched_rules_json,m.scheduled_at_ms,m.expires_at_ms,m.created_at_ms,m.updated_at_ms FROM messages m`
@@ -315,6 +313,26 @@ func (s ManagementStore) AuditLogs(ctx context.Context, opts management.ListOpti
 	return page, rows.Err()
 }
 
+// 每个时间段各扫描一段覆盖索引，避免为百万条明细计算分组、排序和写临时表。
+// 只拼接固定的桶序号和占位符，范围端点全部使用绑定参数。消息与投递分开计算，
+// 一条消息的多个通道和重放不能重复计入接入量。
+func trendSQL(count int) string {
+	var query strings.Builder
+	for i := range count {
+		if i > 0 {
+			query.WriteString(" UNION ALL ")
+		}
+		bounds := fmt.Sprintf(" BETWEEN ?%d AND ?%d", 2*i+1, 2*i+2)
+		fmt.Fprintf(&query, `SELECT %d, count(*),count(*) FILTER (WHERE status='no_route'),0,0,0
+ FROM messages WHERE api_token_id IS NOT NULL AND created_at_ms%s UNION ALL
+ SELECT %d,0,0,count(*),count(*) FILTER (WHERE status='succeeded'),count(*) FILTER (WHERE status='dead')
+ FROM deliveries WHERE created_at_ms%s`, i, bounds, i, bounds)
+	}
+	return query.String()
+}
+
+var trendQueries = map[int]string{12: trendSQL(12), 14: trendSQL(14)}
+
 func (s ManagementStore) Trends(ctx context.Context, now time.Time, history time.Duration) (management.Trends, error) {
 	// 与列表的起止毫秒（含两端）保持一致。七天按半天分组，其他范围均分为 12 段。
 	count := 12
@@ -328,16 +346,13 @@ func (s ManagementStore) Trends(ctx context.Context, now time.Time, history time
 	to := now.UnixMilli()
 	from := to - history.Milliseconds() + 1
 	result := management.Trends{FromMS: from, ToMS: to, Buckets: make([]management.TrendBucket, count)}
+	args := make([]any, 0, 2*count)
 	for i := range result.Buckets {
-		result.Buckets[i].StartMS = from + int64(i)*step
+		start := from + int64(i)*step
+		result.Buckets[i].StartMS = start
+		args = append(args, start, start+step-1)
 	}
-	// 分开聚合，避免一条消息的多个通道或重放任务重复计入接入量。
-	rows, err := s.DB.Read.QueryContext(ctx, `
-		SELECT (created_at_ms-?1)/?2 AS slot, count(*),count(*) FILTER (WHERE status='no_route'),0,0,0
-		FROM messages WHERE api_token_id IS NOT NULL AND created_at_ms BETWEEN ?1 AND ?3 GROUP BY slot
-		UNION ALL
-		SELECT (created_at_ms-?1)/?2 AS slot, 0,0,count(*),count(*) FILTER (WHERE status='succeeded'),count(*) FILTER (WHERE status='dead')
-		FROM deliveries WHERE created_at_ms BETWEEN ?1 AND ?3 GROUP BY slot`, from, step, to)
+	rows, err := s.DB.Read.QueryContext(ctx, trendQueries[count], args...)
 	if err != nil {
 		return result, err
 	}
@@ -378,6 +393,9 @@ func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (manageme
 		}
 		result.Deliveries[status] = count
 	}
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
 	rows.Close()
 	var oldest sql.NullInt64
 	if err := s.DB.Read.QueryRowContext(ctx, `SELECT count(*),min(created_at_ms) FROM deliveries WHERE status IN ('pending','retry','processing')`).Scan(&result.Pending, &oldest); err != nil {
@@ -386,7 +404,7 @@ func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (manageme
 	if oldest.Valid {
 		result.OldestPendingAt = managementTime(oldest.Int64)
 	}
-	result.RecentFailures, err = queryMaps(ctx, s.DB.Read, `SELECT id,channel_name_snapshot AS channel_name,status,last_error_code,updated_at_ms FROM deliveries WHERE status IN ('dead','retry') ORDER BY updated_at_ms DESC,id DESC LIMIT 5`)
+	result.RecentFailures, err = queryMaps(ctx, s.DB.Read, `SELECT id,channel_name_snapshot AS channel_name,status,last_error_code,updated_at_ms FROM deliveries`+s.DB.index("idx_deliveries_dead")+` WHERE status IN ('dead','retry') ORDER BY updated_at_ms DESC,id DESC LIMIT 5`)
 	if err != nil {
 		return result, err
 	}
@@ -397,16 +415,6 @@ func (s ManagementStore) Dashboard(ctx context.Context, now time.Time) (manageme
 	result.Warnings, err = queryMaps(ctx, s.DB.Read, `SELECT id,action,resource_type,resource_id,summary_json,created_at_ms FROM audit_logs WHERE actor_type='system' OR action LIKE '%error%' OR action LIKE '%failed%' ORDER BY created_at_ms DESC LIMIT 10`)
 	if err != nil {
 		return result, err
-	}
-	if s.Disk != nil {
-		disk := s.Disk.Snapshot()
-		result.DatabaseBytes, result.WALBytes, result.DiskFreeBytes = disk.DatabaseBytes, disk.WALBytes, disk.FreeBytes
-		settings, settingsErr := s.Settings(ctx)
-		if settingsErr != nil {
-			return result, settingsErr
-		}
-		protection := operations.EvaluateStorage(disk, settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
-		result.StorageProtected, result.StorageProtectionReason = protection.Critical, protection.Reason
 	}
 	return result, nil
 }

@@ -73,12 +73,17 @@ export interface TrendBucket {
   succeeded: number;
   dead: number;
 }
-export interface DashboardTrends {
+export interface StatisticSample {
+  sampled_at_ms: number;
+  refresh_after_ms: number;
+}
+
+export interface DashboardTrends extends StatisticSample {
   from_ms: number;
   to_ms: number;
   buckets: TrendBucket[];
 }
-export interface DashboardData {
+export interface DashboardData extends StatisticSample {
   ingest: { "1h": number; "24h": number };
   deliveries: Record<string, number>;
   pending: number;

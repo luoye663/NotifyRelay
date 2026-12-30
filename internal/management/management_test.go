@@ -40,19 +40,31 @@ type advancingClock struct{ now time.Time }
 
 func (c *advancingClock) Now() time.Time { return c.now }
 
-func TestDashboardCachesForFiveSeconds(t *testing.T) {
+func TestDashboardCacheFreshness(t *testing.T) {
 	store := &countingDashboardStore{clockStore: clockStore{}}
 	c := &advancingClock{now: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)}
 	service := New(store, c)
-	for i := 0; i < 2; i++ {
-		if _, err := service.Dashboard(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+	var clients sync.WaitGroup
+	start := make(chan struct{})
+	for range 12 {
+		clients.Go(func() {
+			<-start
+			if _, err := service.Dashboard(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
 	}
+	close(start)
+	clients.Wait()
 	if store.calls != 1 {
 		t.Fatalf("calls=%d want 1", store.calls)
 	}
-	c.now = c.now.Add(5 * time.Second)
+	c.now = c.now.Add(59 * time.Second)
+	value, err := service.Dashboard(t.Context())
+	if err != nil || value.SampledAtMS != store.dashboardAt.UnixMilli() || value.RefreshAfterMS != 1000 || store.calls != 1 {
+		t.Fatalf("cache hit=%+v calls=%d err=%v", value, store.calls, err)
+	}
+	c.now = c.now.Add(time.Second)
 	if _, err := service.Dashboard(context.Background()); err != nil {
 		t.Fatal(err)
 	}
