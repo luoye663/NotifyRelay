@@ -131,7 +131,7 @@ func (s IngestStore) preparePlan(commands []ingest.PreparedCommand, settings man
 		if s.DB.Postgres() {
 			// addChannel 已去重。按数据库的排序规则依次取共享锁，避免按请求的
 			// 随机顺序加锁，也避免小批次的通用计划随着通道数增长退化为全表扫描。
-			query = `SELECT c.id,c.enabled FROM (SELECT unnest(?::text[]) AS cid ORDER BY cid) ids
+			query = `SELECT c.id,c.enabled FROM (SELECT ` + pgIngestChannelIDs + ` AS cid ORDER BY cid) ids
                 CROSS JOIN LATERAL (SELECT id,enabled FROM channels WHERE id=ids.cid AND archived_at_ms IS NULL FOR SHARE) c`
 		}
 		reads = append(reads, ingestSQL{query: query, args: []any{s.channelIDParam(channels)}, scan: func(row scanner) error {

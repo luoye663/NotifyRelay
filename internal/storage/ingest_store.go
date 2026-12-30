@@ -19,6 +19,10 @@ const (
 
 const DefaultMaxOpenDigestBuckets = 10000
 
+// 直发和入库通常只涉及少数通道。让 unnest 在执行时取得数组，避免 PostgreSQL
+// 因为小数组的行数估算偏低而重复规划同一个按主键查找的语句。
+const pgIngestChannelIDs = `unnest((SELECT ?::text[]))`
+
 type IngestStore struct {
 	DB                   *Database
 	MaxOpenDigestBuckets int
@@ -39,7 +43,7 @@ func (s IngestStore) DirectShortIDs(ctx context.Context, allowed []string) (map[
         FROM json_each(?) ids JOIN channel_short_ids a ON a.channel_id=ids.value AND a.active=1`
 	if s.DB.Postgres() {
 		// 每个通道至多一个启用的短 ID。逐个探测部分唯一索引，避免为小白名单扫描整个表。
-		query = `SELECT a.short_id,a.channel_id FROM unnest(?::text[]) ids(cid)
+		query = `SELECT a.short_id,a.channel_id FROM ` + pgIngestChannelIDs + ` ids(cid)
             CROSS JOIN LATERAL (SELECT short_id,channel_id FROM channel_short_ids WHERE channel_id=ids.cid AND active=1 LIMIT 1) a`
 	}
 	rows, err := s.DB.Read.QueryContext(ctx, query, s.channelIDParam(allowed))
@@ -65,7 +69,7 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 	source, filter := "channels c", " WHERE c.id IN(SELECT value FROM json_each(?))"
 	if s.DB.Postgres() {
 		// 即使建库初期缓存了计划，也只按主键查找已授权的目标，再为其匹配模板。
-		source, filter = `unnest(?::text[]) ids(cid) CROSS JOIN LATERAL (SELECT * FROM channels WHERE id=ids.cid LIMIT 1) c`, ""
+		source, filter = pgIngestChannelIDs+` ids(cid) CROSS JOIN LATERAL (SELECT * FROM channels WHERE id=ids.cid LIMIT 1) c`, ""
 	}
 	// 保留缺少模板或已归档的授权通道，以便接入层给出准确的配置错误。
 	// Fake 原来没有内置模板，已有自定义模板仍优先于新增的兜底模板。
