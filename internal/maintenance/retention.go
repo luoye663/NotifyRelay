@@ -57,15 +57,12 @@ type historyTable struct {
 func (s *Service) pruneHistory(ctx context.Context, table historyTable, before int64, waits *int64) (int, error) {
 	page := `SELECT id,updated_at_ms FROM ` + table.table + ` WHERE ` + table.terminal + `
  AND updated_at_ms<? AND (updated_at_ms,id)>(?,?) ORDER BY updated_at_ms,id LIMIT ?`
-	// 两次查询间可能发生重放或状态更新。删除语句按主键重查资格，并跳过
-	// PostgreSQL 中已被重放事务外键锁保护的消息，不等待后再按旧快照级联删除。
-	ids := s.db.LockedIDs(`SELECT t.id FROM ` + table.table + ` t WHERE t.id IN
- (SELECT value FROM ` + s.db.JSONEach() + `(?)) AND ` + table.terminal + ` AND ` + table.eligible)
-	remove := `DELETE FROM ` + table.table + ` WHERE id IN (` + ids + `)`
 	total := 0
 	at, last := int64(math.MinInt64), ""
-	keys := make([]string, 0, retentionPage)
-	args := append([]any{nil}, table.args...)
+	// 大部分定时清理找不到到期记录，第一页有候选时再分配缓冲和构造删除语句。
+	var keys []string
+	var remove string
+	var args []any
 	for {
 		limit, err := s.retentionLimit(ctx, waits)
 		if err != nil {
@@ -81,6 +78,9 @@ func (s *Service) pruneHistory(ctx context.Context, table historyTable, before i
 				rows.Close()
 				return total, err
 			}
+			if keys == nil {
+				keys = make([]string, 0, retentionPage)
+			}
 			keys = append(keys, last)
 		}
 		if err := rows.Err(); err != nil {
@@ -88,6 +88,14 @@ func (s *Service) pruneHistory(ctx context.Context, table historyTable, before i
 		}
 		if len(keys) == 0 {
 			return total, nil
+		}
+		if remove == "" {
+			// 两次查询间可能发生重放或状态更新。删除语句按主键重查资格，并跳过
+			// PostgreSQL 中已被重放事务外键锁保护的消息，不等待后再按旧快照级联删除。
+			ids := s.db.LockedIDs(`SELECT t.id FROM ` + table.table + ` t WHERE t.id IN
+ (SELECT value FROM ` + s.db.JSONEach() + `(?)) AND ` + table.terminal + ` AND ` + table.eligible)
+			remove = `DELETE FROM ` + table.table + ` WHERE id IN (` + ids + `)`
+			args = append([]any{nil}, table.args...)
 		}
 		raw, err := json.Marshal(keys)
 		if err != nil {
