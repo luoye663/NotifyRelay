@@ -367,6 +367,43 @@ type routeLoad []routing.Rule
 
 func (r routeLoad) LoadEnabled(context.Context) ([]routing.Rule, error) { return r, nil }
 
+// 三组规则都只命中最后一条，分别覆盖来源、短列表和必须逐条检查的正文条件。
+func BenchmarkRouteMatch(b *testing.B) {
+	for _, name := range []string{"Source", "ShortList", "Contains"} {
+		b.Run(name, func(b *testing.B) {
+			rules := make(routeLoad, routing.MaxEnabledRules)
+			for i := range rules {
+				key := fmt.Sprintf("service-%d", i)
+				required := routing.Condition{Field: "source", Op: "eq", Value: key}
+				switch name {
+				case "ShortList":
+					required = routing.Condition{Field: "route_key", Op: "in", Value: []string{"common", key, "other"}}
+				case "Contains":
+					required = routing.Condition{Field: "content", Op: "contains", Value: "[" + key + "]"}
+				}
+				rules[i] = routing.Rule{
+					ID: key, Name: key, Priority: i, Enabled: true,
+					Match:   routing.MatchSpec{All: []routing.Condition{required}},
+					Targets: []routing.Target{{ChannelID: "ch", TemplateID: key, Enabled: true, DeliveryMode: "immediate"}},
+				}
+			}
+			registry := routing.NewRegistry(rules)
+			if err := registry.Reload(b.Context()); err != nil {
+				b.Fatal(err)
+			}
+			id := rules[len(rules)-1].ID
+			msg := routing.Message{Source: id, RouteKey: id, Content: "alert [" + id + "]"}
+			b.ReportAllocs()
+			for b.Loop() {
+				got := registry.Match(msg)
+				if len(got.MatchedIDs) != 1 || got.MatchedIDs[0] != id || len(got.Targets) != 1 || got.Targets[0].TemplateID != id {
+					b.Fatal("unexpected route", got.MatchedIDs)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkRouteRender(b *testing.B) {
 	rules := make(routeLoad, 200)
 	for i := range rules {

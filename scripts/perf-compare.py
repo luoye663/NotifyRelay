@@ -52,6 +52,9 @@ CASES = {
     ],
     "sender": [("app", f"HTTPSender/Concurrency{n}", 50) for n in (8, 32, 64)],
     "component": [
+        ("app", "RouteMatch/Source", 30000),
+        ("app", "RouteMatch/ShortList", 30000),
+        ("app", "RouteMatch/Contains", 30000),
         ("app", "RouteRender", 10000),
         ("app", "WebhookRender/Default", 30000),
         ("app", "WebhookRender/Custom", 30000),
@@ -133,7 +136,7 @@ def cases(args):
                 if backend == "sqlite" and (scene.startswith("Postgres") or scene.endswith("ms")):
                     continue
                 if backend == "postgres" and (
-                    pkg == "agent" or scene == "RouteRender" or scene.startswith("WebhookRender/")
+                    pkg == "agent" or scene == "RouteRender" or scene.startswith(("RouteMatch/", "WebhookRender/"))
                 ):
                     continue
                 yield backend, pkg, scene, count
