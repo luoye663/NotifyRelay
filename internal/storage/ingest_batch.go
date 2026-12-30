@@ -144,15 +144,21 @@ func (s IngestStore) preparePlan(commands []ingest.PreparedCommand, settings man
 		for key := range keys {
 			args = append(args, key.token, key.key)
 		}
-		// 按复合唯一索引逐键点查，避免把不同令牌的同名键合并。
+		// 必须同时匹配令牌和幂等键。同一键最多命中一条消息。PostgreSQL 新库
+		// 可能缓存扫描全表的哈希连接，相关子查询限制每个键只取一行，
+		// 让表增长且统计信息尚未刷新时也能沿复合唯一索引点查。
+		const match = `m.api_token_id=w.token AND m.idempotency_key=w.k AND m.idempotency_key IS NOT NULL`
+		lookup := `JOIN messages m ON ` + match
+		if s.DB.Postgres() {
+			lookup = `CROSS JOIN LATERAL (SELECT id,idempotency_hash,status FROM messages m WHERE ` + match + ` LIMIT 1) m`
+		}
 		for len(args) > 0 {
 			n := min(len(args)/2, 256)
 			reads = append(reads, ingestSQL{query: `WITH wanted(token,k) AS (VALUES ` + valueRows("(?,?)", n) + `)
-                SELECT m.api_token_id,m.idempotency_key,m.id,coalesce(m.idempotency_hash,''),m.status,
+                SELECT w.token,w.k,m.id,coalesce(m.idempotency_hash,''),m.status,
                     (SELECT count(*) FROM deliveries d WHERE d.message_id=m.id),
                     (SELECT count(*) FROM message_digest_targets t WHERE t.message_id=m.id)
-                FROM wanted w JOIN messages m ON m.api_token_id=w.token AND m.idempotency_key=w.k
-                WHERE m.idempotency_key IS NOT NULL`, args: args[:2*n], scan: p.readKey})
+                FROM wanted w ` + lookup, args: args[:2*n], scan: p.readKey})
 			args = args[2*n:]
 		}
 	}

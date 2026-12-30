@@ -40,11 +40,19 @@ func (p *ingestPlan) readBuckets(db *Database, reads []ingestSQL, keys map[bucke
 	}
 	for len(args) > 0 {
 		n := min(len(args)/3, 128)
+		const columns = `b.route_target_id,b.aggregation_key,b.window_start_ms,b.id,b.status,b.window_end_ms,
+                 b.item_count,b.stored_count,b.dropped_count,b.max_items`
+		const match = `b.route_target_id=w.target AND b.aggregation_key=w.k AND b.window_start_ms=w.start_ms`
+		from := `wanted w JOIN digest_buckets b ON ` + match + ` ORDER BY b.id` + db.forUpdate()
+		if db.Postgres() && n > 1 {
+			// 新库上缓存的哈希连接可能在表增长后继续扫描全部历史桶。先逐键查
+			// 唯一索引，再按桶 ID 排序并依次锁定最新行，避免按随机输入顺序加锁。
+			from = `(SELECT (SELECT b.id FROM digest_buckets b WHERE ` + match + `) AS id
+                    FROM wanted w ORDER BY id) ids
+                    CROSS JOIN LATERAL (SELECT ` + columns + ` FROM digest_buckets b WHERE b.id=ids.id FOR UPDATE) b`
+		}
 		query := `WITH wanted(target,k,start_ms) AS (VALUES ` + valueRows("(?,?,CAST(? AS BIGINT))", n) + `)
-          SELECT b.route_target_id,b.aggregation_key,b.window_start_ms,b.id,b.status,b.window_end_ms,
-                 b.item_count,b.stored_count,b.dropped_count,b.max_items
-          FROM wanted w JOIN digest_buckets b ON b.route_target_id=w.target AND b.aggregation_key=w.k AND b.window_start_ms=w.start_ms
-          ORDER BY b.id` + db.forUpdate()
+          SELECT ` + columns + ` FROM ` + from
 		reads = append(reads, ingestSQL{query: query, args: args[:3*n], scan: p.readBucket})
 		args = args[n*3:]
 	}
