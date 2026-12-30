@@ -629,9 +629,17 @@ func (r *runtime) run(ctx context.Context) {
 		if len(items) > 0 {
 			r.mu.Lock()
 			r.launchLocked(items)
-			immediate = r.inflight < r.channel.MaxConcurrency
+			full = r.inflight >= r.channel.MaxConcurrency
 			r.mu.Unlock()
-			continue
+			if full {
+				continue
+			}
+			// 本地领取未满时先查下一次到期时间，避免为剩余名额再开一次空写事务。
+			// 远程领取还受节点名额限制，继续由下一轮在预留前检查到期时间。
+			if r.remote() || len(items) == allowed {
+				immediate = true
+				continue
+			}
 		}
 		next, ok, err := r.manager.store.NextWake(ctx, r.channel.ID, now)
 		if err != nil {

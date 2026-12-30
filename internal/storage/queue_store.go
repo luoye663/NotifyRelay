@@ -357,6 +357,10 @@ type queueRows interface {
 }
 
 func (s QueueStore) readClaims(c *queueCycle, rows queueRows, now time.Time) error {
+	// 轻载时补领经常没有结果，确认至少有一行后才按通道并发上限分配。
+	if !rows.Next() {
+		return rows.Err()
+	}
 	c.items = make([]queue.ClaimedDelivery, 0, min(c.req.Limit, 64))
 	// Scan 每次覆盖同一组字段，追加时复制结果，避免每条投递分配扫描参数。
 	var item queue.ClaimedDelivery
@@ -367,7 +371,7 @@ func (s QueueStore) readClaims(c *queueCycle, rows queueRows, now time.Time) err
 	if !pg {
 		fields = fields[:len(fields)-1]
 	}
-	for rows.Next() {
+	for {
 		if err := rows.Scan(fields...); err != nil {
 			return err
 		}
@@ -381,8 +385,10 @@ func (s QueueStore) readClaims(c *queueCycle, rows queueRows, now time.Time) err
 		}
 		item.LeaseUntil, item.StartedAt = fromMillis(lease), now
 		c.items = append(c.items, item)
+		if !rows.Next() {
+			return rows.Err()
+		}
 	}
-	return rows.Err()
 }
 
 func (c *queueCycle) attemptStatements() (policies, attempts queueStatement) {

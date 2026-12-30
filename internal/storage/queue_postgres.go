@@ -12,6 +12,14 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 )
 
+var (
+	pgClaimChannel = postgres.Bind(claimChannelSQL + " FOR SHARE")
+	// 投递与通道待领计数由同一事务更新。写回后计数为零，省去空补领的一轮往返。
+	// 首次领取仍直接检查投递，写回与新任务入队交错时，由入队通知再次唤醒。
+	pgRefillChannel = postgres.Bind(claimChannelSQL + `
+	    AND (SELECT pending_retry_count FROM channel_queue_counts WHERE channel_id=?1)>0 FOR SHARE`)
+)
+
 // postgresCycle 按依赖关系划分往返。批内 SQL 仍按顺序独立执行，尤其不能把
 // 锁消息和汇总合为同一语句，否则等待锁后看不到另一通道刚提交的投递状态。
 func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion, c *queueCycle) error {
@@ -35,7 +43,11 @@ func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion,
 	var enabled, authorized bool
 	if refill {
 		// 必须在健康状态写回后验证熔断、执行组和配置版本。无授权时仍要提交原批结果。
-		first.Queue(postgres.Bind(claimChannelSQL+" FOR SHARE"), c.channelArgs()...).QueryRow(func(row pgx.Row) error {
+		query := pgClaimChannel
+		if len(items) > 0 {
+			query = pgRefillChannel
+		}
+		first.Queue(query, c.channelArgs()...).QueryRow(func(row pgx.Row) error {
 			err := row.Scan(&enabled)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
@@ -94,12 +106,13 @@ const pgLockClaimedMessages = `SELECT m.id
  FROM (SELECT DISTINCT unnest($1::text[]) AS mid ORDER BY mid) AS b
  CROSS JOIN LATERAL (SELECT id FROM messages WHERE id=b.mid FOR NO KEY UPDATE) AS m`
 
-// 只在这一条语句内按主键解析并使用物理行地址。上一步已锁住消息，不会在
-// 定位和更新之间换行版本。ctid 不跨语句保存，也不作为业务标识。
+// 从去重后的消息 ID 出发，逐个查主键。先构造地址数组再做 ANY 匹配时，
+// 空表上缓存的计划可能在表增长后仍扫描整张消息表。上一步已锁住消息，
+// 定位和更新之间不会换行版本，物理地址 ctid 仅在本条语句内使用。
 const pgReconcileClaimedMessages = `UPDATE messages SET status=` + messageStatus + `,updated_at_ms=$1
- WHERE ctid=ANY(ARRAY(
-    SELECT (SELECT x.ctid FROM messages x WHERE x.id=b.mid) FROM unnest($2::text[]) AS b(mid)
- ))`
+ FROM (SELECT DISTINCT unnest($2::text[]) AS mid) b
+ CROSS JOIN LATERAL (SELECT x.ctid AS tid FROM messages x WHERE x.id=b.mid LIMIT 1) t
+ WHERE messages.ctid=t.tid`
 
 // 相邻投递通常使用同一个策略。首行和策略切换时下发完整 JSON，后续行沿用已校验的内容。
 func postgresClaimSQL(claim string) string {
