@@ -52,6 +52,7 @@ type Channel struct {
 	AgentGroup                   string
 	ID, ProviderType, ConfigJSON string
 	Enabled                      bool
+	IdleAtLoad                   bool // 载入通道时没有待领、重试或在途投递
 	RatePerSecond                float64
 	Burst, MaxConcurrency        int
 	TimeoutMS                    int
@@ -203,6 +204,8 @@ type Manager struct {
 	workCancel   context.CancelFunc
 	mu           sync.Mutex
 	runtimes     map[string]*runtime
+	idle         map[string]Channel
+	reloadWake   map[string]struct{}
 	schedulers   sync.WaitGroup
 	workers      sync.WaitGroup
 	maintenance  sync.WaitGroup
@@ -302,12 +305,19 @@ func (m *Manager) Ready() bool { return m.running.Load() }
 func (m *Manager) Reload(ctx context.Context) error {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
+	// 读库期间沿用当前调度器。快照之后提交的任务可能属于新通道，
+	// 记录收到的唤醒，在切换时一并交给新的调度器，避免等到下次定期对账。
+	m.mu.Lock()
+	m.reloadWake = make(map[string]struct{})
+	m.mu.Unlock()
 	channels, err := m.store.ListChannels(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	woken := m.reloadWake
+	m.reloadWake = nil
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.running.Load() {
 		return nil
 	}
@@ -318,15 +328,27 @@ func (m *Manager) Reload(ctx context.Context) error {
 	if m.dispatcher != nil {
 		m.dispatcher.SyncChannels(channels)
 	}
-	m.runtimes = make(map[string]*runtime, len(channels))
+	m.runtimes = make(map[string]*runtime)
+	m.idle = nil
 	for _, channel := range channels {
-		rctx, cancel := context.WithCancel(m.ctx)
-		r := &runtime{ctx: rctx, channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), health: runtimeHealth{failures: channel.ConsecutiveFailures}, wake: make(chan struct{}, 1)}
-		m.runtimes[channel.ID] = r
-		m.schedulers.Add(1)
-		go func() { defer m.schedulers.Done(); r.run(rctx) }()
+		if _, changed := woken[channel.ID]; channel.IdleAtLoad && !changed {
+			if m.idle == nil {
+				m.idle = make(map[string]Channel, len(channels))
+			}
+			m.idle[channel.ID] = channel
+			continue
+		}
+		m.startChannelLocked(channel)
 	}
 	return nil
+}
+
+// 仅在持有 m.mu 且管理器运行时调用。空通道在首次唤醒时才创建令牌桶和调度协程。
+func (m *Manager) startChannelLocked(channel Channel) {
+	ctx, cancel := context.WithCancel(m.ctx)
+	r := &runtime{ctx: ctx, channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), health: runtimeHealth{failures: channel.ConsecutiveFailures}, wake: make(chan struct{}, 1)}
+	m.runtimes[channel.ID] = r
+	m.schedulers.Go(func() { r.run(ctx) })
 }
 
 func (m *Manager) Close(ctx context.Context) error {
@@ -339,6 +361,7 @@ func (m *Manager) Close(ctx context.Context) error {
 		r.cancel()
 	}
 	m.runtimes = map[string]*runtime{}
+	m.idle = nil
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -372,8 +395,14 @@ func (m *Manager) Wake(channelIDs ...string) {
 		return
 	}
 	for _, id := range channelIDs {
+		if m.reloadWake != nil {
+			m.reloadWake[id] = struct{}{}
+		}
 		if r := m.runtimes[id]; r != nil {
 			r.notify()
+		} else if ch, ok := m.idle[id]; ok {
+			delete(m.idle, id)
+			m.startChannelLocked(ch)
 		}
 	}
 }
@@ -970,7 +999,12 @@ func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion
 func (r *runtime) completed(out sendOutcome, completion Completion) {
 	item, result, now := out.item, out.result, out.finished
 	if completion.Outcome == "retry" {
-		r.manager.signalExpiryChange()
+		if r.ctx.Err() != nil {
+			// 热更新后，旧调度器的在途投递仍可完成。重试要交给当前通道安排。
+			r.manager.Wake(r.channel.ID)
+		} else {
+			r.manager.signalExpiryChange()
+		}
 	}
 	if item.slot != nil {
 		item.slot.Commit(completion)

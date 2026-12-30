@@ -21,8 +21,19 @@ type QueueStore struct {
 	Clock clock.Clock
 }
 
+// 按通道索引的顺序查第一条。积压集中在少数通道时，PostgreSQL 会高估
+// 任一通道的命中率。只写 LIMIT 1 可能让每个空通道顺序扫描整张投递表。
+const firstChannelDelivery = ` ORDER BY d.status,d.available_at_ms LIMIT 1`
+
 func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,(c.agent_groups ->> 0),c.provider_type,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,coalesce(cs.cipher_version,0),cs.nonce,cs.ciphertext,c.consecutive_failures FROM channels c LEFT JOIN channel_secrets cs ON cs.channel_id=c.id WHERE c.archived_at_ms IS NULL ORDER BY c.id`)
+	// 一次载入所有通道时顺带探测各通道的首条活跃投递。未来到期和正在
+	// 处理的任务也需要调度，避免启动后遗漏定时发送或超时重试。
+	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,(c.agent_groups ->> 0),c.provider_type,c.enabled,c.config_json,
+	    c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,coalesce(cs.cipher_version,0),
+	    cs.nonce,cs.ciphertext,c.consecutive_failures,
+	    (SELECT 1 FROM deliveries d`+s.DB.index("idx_deliveries_channel_due")+`
+	     WHERE d.channel_id=c.id AND d.status IN ('pending','retry','processing')`+firstChannelDelivery+`) IS NULL
+	    FROM channels c LEFT JOIN channel_secrets cs ON cs.channel_id=c.id WHERE c.archived_at_ms IS NULL ORDER BY c.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +42,7 @@ func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	for rows.Next() {
 		var item queue.Channel
 		var enabled int
-		if err := rows.Scan(&item.ID, &item.AgentGroup, &item.ProviderType, &enabled, &item.ConfigJSON, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext, &item.ConsecutiveFailures); err != nil {
+		if err := rows.Scan(&item.ID, &item.AgentGroup, &item.ProviderType, &enabled, &item.ConfigJSON, &item.ConfigVersion, &item.RatePerSecond, &item.Burst, &item.MaxConcurrency, &item.TimeoutMS, &item.CipherVersion, &item.Nonce, &item.Ciphertext, &item.ConsecutiveFailures, &item.IdleAtLoad); err != nil {
 			return nil, err
 		}
 		item.Enabled = enabled == 1
@@ -501,7 +512,7 @@ func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, e
 		if test {
 			index, filter = "idx_deliveries_test_due", " AND d.kind='test'"
 		}
-		return `(SELECT 1 FROM deliveries d` + s.DB.index(index) + ` WHERE d.channel_id=c.id` + filter + ` AND ` + due + ` AND ` + live + ` LIMIT 1)`
+		return `(SELECT 1 FROM deliveries d` + s.DB.index(index) + ` WHERE d.channel_id=c.id` + filter + ` AND ` + due + ` AND ` + live + firstChannelDelivery + ")"
 	}
 	ids, _, err = s.dueChannels(ctx, now, `SELECT c.id FROM channels c WHERE `+active+`
 		AND (CASE WHEN c.enabled=1 THEN `+first(false)+` ELSE `+first(true)+` END) IS NOT NULL`)
