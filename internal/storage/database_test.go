@@ -13,6 +13,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
@@ -123,6 +124,87 @@ func TestPendingCounterMigrationInitializesExistingDatabase(t *testing.T) {
 	if counter != 2 || counter != actual {
 		t.Fatalf("counter=%d actual=%d", counter, actual)
 	}
+}
+
+// 只载入指定版本之前（含该版本）的真实迁移，保留对应后端的授权和触发器。
+func migrateThrough(t *testing.T, db *Database, version int) {
+	t.Helper()
+	files := db.files()
+	entries, err := migrationFiles(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fstest.MapFS{}
+	for _, entry := range entries {
+		if entry.version > version {
+			break
+		}
+		data, err := fs.ReadFile(files, entry.filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[entry.filename] = &fstest.MapFile{Data: data}
+	}
+	if db.Postgres() {
+		err = db.migratePostgres(t.Context(), old, nil)
+	} else {
+		err = migrateFS(t.Context(), db.Write, old)
+	}
+	if err != nil {
+		t.Fatalf("migrate through %04d: %v", version, err)
+	}
+}
+
+func TestExistingInstallQueueMigration(t *testing.T) {
+	ctx := t.Context()
+	db, err := ConnectWith(ctx, t.TempDir(), testdb.Options(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// 从拆分历史和活跃索引之前的结构开始。升级不能使旧租约失效或丢失待领任务。
+	if db.Postgres() {
+		migrateThrough(t, db, 2)
+	} else {
+		migrateThrough(t, db, 24)
+	}
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "c", "first", "normal", true, 3, now)
+	seedQueueDelivery(t, db, "d", "lost", "normal", true, 3, now.Add(-time.Minute))
+	store := QueueStore{DB: db}
+	batch, err := store.ClaimDue(ctx, "c", "a", 1, now, now.Add(time.Minute))
+	if err != nil || len(batch) != 1 {
+		t.Fatalf("claim before migration: %v %v", batch, err)
+	}
+	lost, err := store.ClaimDue(ctx, "d", "a", 1, now.Add(-time.Minute), now.Add(-time.Second))
+	if err != nil || len(lost) != 1 {
+		t.Fatalf("expired claim: %v %v", lost, err)
+	}
+	seedAdditionalDelivery(t, db, "c", "next", "normal", 3, now, nil)
+	for range 2 {
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPendingCounter(t, db, 1)
+	due, err := store.DiscoverDue(ctx, now)
+	if err != nil || len(due) != 1 || due[0] != "c" {
+		t.Fatalf("due after migration: %v %v", due, err)
+	}
+	result := queue.Completion{ChannelID: "c", MessageID: batch[0].MessageID, DeliveryID: "first", LeaseToken: batch[0].LeaseToken, FinishedAt: now, Outcome: "success"}
+	req := queue.ClaimRequest{ChannelID: "c", Owner: "a", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)}
+	next, err := store.CompleteAndClaim(ctx, []queue.Completion{result}, req)
+	if err != nil || len(next) != 1 || next[0].ID != "next" {
+		t.Fatalf("refill after migration: %v %v", next, err)
+	}
+	assertPendingCounter(t, db, 0)
+	if n, err := store.RecoverExpired(ctx, now, 1000, func(int, retrypolicy.Policy) time.Duration { return time.Second }); err != nil || n != 1 {
+		t.Fatalf("recover after migration: %d %v", n, err)
+	}
+	assertPendingCounter(t, db, 1)
+	assertDeliveryStatus(t, db.Read, "first", "succeeded")
+	assertDeliveryStatus(t, db.Read, "next", "processing")
+	assertDeliveryStatus(t, db.Read, "lost", "retry")
 }
 
 func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
@@ -268,24 +350,7 @@ func TestRetryPolicyMigrationUpgradesExistingDeliveries(t *testing.T) {
 	}
 	defer database.Close()
 
-	files := fstest.MapFS{}
-	items, err := migrationFiles(embeddedMigrations())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range items {
-		if item.version > 5 {
-			continue
-		}
-		script, err := fs.ReadFile(embeddedMigrations(), item.filename)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[item.filename] = &fstest.MapFile{Data: script}
-	}
-	if err := migrateFS(ctx, database.Write, fs.FS(files)); err != nil {
-		t.Fatalf("migrate through 0005: %v", err)
-	}
+	migrateThrough(t, database, 5)
 	for _, statement := range []string{
 		`INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('channel','channel','fake',1,1,1,1)`,
 		`INSERT INTO messages(id,request_id,content,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('message','request','body',1,1,1)`,
@@ -516,25 +581,7 @@ func TestAgentV4Migration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	migrations := embeddedMigrations()
-	entries, err := migrationFiles(migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := fstest.MapFS{}
-	for _, entry := range entries {
-		if entry.version >= 22 {
-			break
-		}
-		data, err := fs.ReadFile(migrations, entry.filename)
-		if err != nil {
-			t.Fatal(err)
-		}
-		old[entry.filename] = &fstest.MapFile{Data: data}
-	}
-	if err = migrateFS(ctx, db.Write, old); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, db, 21)
 	if _, err = db.Write.Exec(`
     INSERT INTO agent_identity VALUES(1,1,x'10',x'20');
     INSERT INTO agents(id,group_id,name,config,auth_public_key,spki) VALUES('remote','default','old','{"delivery":true}',zeroblob(32),'oldpin');

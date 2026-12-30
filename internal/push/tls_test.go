@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -209,7 +210,12 @@ func testMaxPushAndReplay(t *testing.T, mode string) {
 	padding := strings.Repeat("x", wire.MaxBody)
 	msg.Body = padding[:wire.MaxBody-1024]
 	msg.Body = padding[:len(msg.Body)+wire.MaxBody-proto.Size(msg)]
-	if _, err := db.Write.Exec("UPDATE deliveries SET rendered_payload_json=json_set(rendered_payload_json,'$.body',?) WHERE id=?", msg.Body, msg.DeliveryId); err != nil {
+	// 两个后端写入相同的渲染载荷，序列号和投递时间仍由收件箱查询填充。
+	payload, err := json.Marshal(&pb.Push{Title: msg.Title, Body: msg.Body, Action: msg.Action})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Write.Exec("UPDATE deliveries SET rendered_payload_json=? WHERE id=?", string(payload), msg.DeliveryId); err != nil {
 		t.Fatal(err)
 	}
 	// 先通过 TCP 激活，切换到新线路后仍需收到同一投递，并且只统计一次线路切换。
