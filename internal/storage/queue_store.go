@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -476,26 +477,56 @@ func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Tim
 	return fromMillis(due.Int64), true, nil
 }
 
+// 对账先按全局到期索引取一小批。命中很少时无需遍历所有通道，积压多时
+// 改为逐通道寻找首条有效投递，避免读取每一条消息后再去重。
 func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, error) {
-	rows, err := s.DB.Read.QueryContext(ctx, `SELECT DISTINCT channel_id FROM (
-SELECT d.channel_id FROM deliveries d`+s.DB.index("idx_deliveries_due")+` JOIN channels c ON c.id=d.channel_id JOIN messages m ON m.id=d.message_id
-WHERE c.archived_at_ms IS NULL AND c.enabled=1 AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)
-UNION ALL
-SELECT d.channel_id FROM deliveries d`+s.DB.index("idx_deliveries_test_due")+` JOIN channels c ON c.id=d.channel_id JOIN messages m ON m.id=d.message_id
-WHERE c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))`, millis(now), millis(now), millis(now), millis(now), millis(now), millis(now))
+	const due = `d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND d.available_at_ms<=?1`
+	const active = `c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?1)`
+	const live = `(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?1)) IS NOT NULL`
+	const limit = 128
+	// 仅限制扫描的候选数。停用、熔断或消息过期时保留 NULL 占位，
+	// 防止为了凑够一页有效结果，先遍历整段无法投递的积压。
+	ids, scanned, err := s.dueChannels(ctx, now, `SELECT c.id FROM deliveries d`+s.DB.index("idx_deliveries_due")+`
+	  LEFT JOIN channels c ON c.id=d.channel_id AND `+active+` AND (c.enabled=1 OR d.kind='test')
+	  AND `+live+` WHERE `+due+` LIMIT `+strconv.Itoa(limit))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
+	if scanned < limit {
+		slices.Sort(ids)
+		return slices.Compact(ids), nil
 	}
-	return ids, rows.Err()
+	first := func(test bool) string {
+		index, filter := "idx_deliveries_channel_due", ""
+		if test {
+			index, filter = "idx_deliveries_test_due", " AND d.kind='test'"
+		}
+		return `(SELECT 1 FROM deliveries d` + s.DB.index(index) + ` WHERE d.channel_id=c.id` + filter + ` AND ` + due + ` AND ` + live + ` LIMIT 1)`
+	}
+	ids, _, err = s.dueChannels(ctx, now, `SELECT c.id FROM channels c WHERE `+active+`
+		AND (CASE WHEN c.enabled=1 THEN `+first(false)+` ELSE `+first(true)+` END) IS NOT NULL`)
+	return ids, err
+}
+
+func (s QueueStore) dueChannels(ctx context.Context, now time.Time, query string) ([]string, int, error) {
+	rows, err := s.DB.Read.QueryContext(ctx, query, millis(now))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var ids []string
+	var id sql.NullString
+	scanned := 0
+	for rows.Next() {
+		if err := rows.Scan(&id); err != nil {
+			return nil, 0, err
+		}
+		scanned++
+		if id.Valid {
+			ids = append(ids, id.String)
+		}
+	}
+	return ids, scanned, rows.Err()
 }
 
 func (s QueueStore) NextLeaseExpiry(ctx context.Context) (time.Time, bool, error) {
@@ -599,10 +630,24 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 	writes = append(writes,
 		queueStatement{query: queries.delivery, args: deliveries, missing: queue.ErrStaleLease},
 		queueStatement{query: queries.attempt, args: attempts, missing: sql.ErrNoRows})
-	for _, item := range items {
-		if item.PersistHealth || item.Outcome != "success" {
-			writes = append(writes, channelHealthWrite(item))
+	// 同通道连续失败已由调度器逐项计算健康状态，数据库只需写入最后一次错误和
+	// 最长阻塞期限。遇到成功或切换通道必须分段，保留成功清除过期熔断的语义。
+	for i := 0; i < len(items); i++ {
+		if items[i].Outcome == "success" && !items[i].PersistHealth {
+			continue
 		}
+		blocked := items[i].BlockedUntil
+		if items[i].Outcome != "success" {
+			for i+1 < len(items) && items[i+1].ChannelID == items[i].ChannelID && items[i+1].Outcome != "success" {
+				i++
+				if items[i].BlockedUntil.After(blocked) {
+					blocked = items[i].BlockedUntil
+				}
+			}
+		}
+		last := items[i]
+		last.BlockedUntil = blocked
+		writes = append(writes, channelHealthWrite(last))
 	}
 	if len(messageIDs) == len(items) {
 		return append(writes, queueStatement{query: pgLockClaimedMessages, args: []any{messageIDs}},
@@ -695,78 +740,6 @@ func channelHealthWrite(item queue.Completion) queueStatement {
 	    blocked_until_ms=CASE WHEN CAST(? AS BIGINT) IS NULL THEN blocked_until_ms WHEN blocked_until_ms IS NULL OR blocked_until_ms<? THEN ? ELSE blocked_until_ms END,
 	    last_error_at_ms=?,last_error_code=nullif(?,''),last_error_message=nullif(?,''),updated_at_ms=? WHERE id=?`,
 		args: []any{item.HealthStatus, item.ConsecutiveFailures, blocked, blocked, blocked, finished, providerText(item.ErrorCode), safeError(item.ErrorMessage), finished, item.ChannelID}}
-}
-
-func (s QueueStore) RecoverExpired(ctx context.Context, now time.Time, limit int, backoff func(int, retrypolicy.Policy) time.Duration) (int, error) {
-	count := 0
-	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT d.id,d.attempt_count,d.max_attempts,d.lease_token,CASE WHEN m.expires_at_ms IS NOT NULL AND m.expires_at_ms<=? THEN 1 ELSE 0 END,rp.policy_json FROM deliveries d JOIN messages m ON m.id=d.message_id JOIN retry_policies rp ON rp.id=d.retry_policy_id WHERE d.status='processing' AND d.lease_until_ms<? ORDER BY d.lease_until_ms LIMIT ?`+s.DB.skipDeliveries(), millis(now), millis(now), limit)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		type expired struct {
-			id, token    string
-			attempt, max int
-			expired      bool
-			policy       retrypolicy.Policy
-		}
-		items := []expired{}
-		for rows.Next() {
-			var i expired
-			var raw string
-			if err := rows.Scan(&i.id, &i.attempt, &i.max, &i.token, &i.expired, &raw); err != nil {
-				return err
-			}
-			if err := json.Unmarshal([]byte(raw), &i.policy); err != nil {
-				return err
-			}
-			if err := i.policy.Validate(); err != nil {
-				return err
-			}
-			items = append(items, i)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		ids := make([]any, 0, len(items))
-		for _, i := range items {
-			status := "retry"
-			available := millis(now.Add(backoff(i.attempt, i.policy)))
-			var completed any
-			errorCode, errorMessage := "LEASE_EXPIRED", "delivery lease expired"
-			if i.expired {
-				status, available, completed = "cancelled", millis(now), millis(now)
-				errorCode, errorMessage = "MESSAGE_EXPIRED", "message expired"
-			} else if i.attempt >= i.max {
-				status = "dead"
-				available = millis(now)
-				completed = millis(now)
-			}
-			result, err := tx.ExecContext(ctx, `UPDATE deliveries SET status=?,available_at_ms=?,lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,completed_at_ms=?,last_error_code=?,last_error_message=?,updated_at_ms=? WHERE id=? AND status='processing' AND lease_token=?`, status, available, completed, errorCode, errorMessage, millis(now), i.id, i.token)
-			if err != nil {
-				return err
-			}
-			affected, _ := result.RowsAffected()
-			if affected == 0 {
-				continue
-			}
-			count++
-			_, err = tx.ExecContext(ctx, `UPDATE delivery_attempts SET finished_at_ms=?,duration_ms=?-started_at_ms,outcome='abandoned',retryable=1,error_message='delivery lease expired',provider_code='LEASE_EXPIRED' WHERE delivery_id=? AND lease_token=? AND outcome='running'`, millis(now), millis(now), i.id, i.token)
-			if err != nil {
-				return err
-			}
-			ids = append(ids, i.id)
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-		return s.DB.reconcileMessages(ctx, tx, ids, millis(now))
-	})
-	if err != nil {
-		return 0, err
-	}
-	return count, nil
 }
 
 func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.Page, error) {

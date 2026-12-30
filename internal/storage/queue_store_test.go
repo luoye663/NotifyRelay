@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,6 +110,40 @@ func TestQueueScheduleQueriesCoverFutureExpiryBlockAndLease(t *testing.T) {
 	if err != nil || !ok || !lease.Equal(now.Add(30*time.Second)) {
 		t.Fatalf("NextLeaseExpiry = %v,%v,%v", lease, ok, err)
 	}
+}
+
+func TestQueueScheduleDiscoveryWithSparseAndBackloggedChannels(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.UnixMilli(1_800_000_000_000)
+	seedQueueDelivery(t, db, "hot", "ready", "normal", true, 3, now)
+	seedAdditionalDelivery(t, db, "hot", "duplicate", "normal", 3, now, nil)
+	seedQueueDelivery(t, db, "muted", "disabled", "normal", false, 3, now)
+	seedQueueDelivery(t, db, "probe", "test", "test", false, 3, now)
+	seedQueueDelivery(t, db, "blocked", "blocked", "normal", true, 3, now)
+	seedQueueDelivery(t, db, "again", "retry", "normal", true, 3, now)
+	if _, err := db.Write.Exec(`UPDATE channels SET blocked_until_ms=? WHERE id='blocked'`, millis(now)+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Write.Exec(`UPDATE deliveries SET status='retry' WHERE id='retry'`); err != nil {
+		t.Fatal(err)
+	}
+	s := QueueStore{DB: db}
+	check := func() {
+		t.Helper()
+		ids, err := s.DiscoverDue(t.Context(), now)
+		slices.Sort(ids)
+		if err != nil || !slices.Equal(ids, []string{"again", "hot", "probe"}) {
+			t.Fatalf("due channels=%v err=%v", ids, err)
+		}
+	}
+	check()
+	// 一条通道的积压超过一页后，其他通道仍须被唤醒，停用通道仅允许测试投递。
+	if _, err := db.Write.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<129)
+	    INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
+	    SELECT 'more-'||n,'message-ready','hot','hot','fake',1,'pending','{}','hash',3,1,1,1 FROM seq`); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 func TestClaimDueIsExclusiveAcrossOneHundredWorkersAndStaleCompletionIsIgnored(t *testing.T) {
@@ -318,13 +353,20 @@ func TestRecoverExpiredCancelsMessageThatExpiredWhileProcessing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 同批中分别有消息到期、重试耗尽、可重试和租约仍有效的任务。
+	seedAdditionalDelivery(t, db, "channel", "spent", "normal", 1, now, nil)
+	seedAdditionalDelivery(t, db, "channel", "again", "normal", 3, now, nil)
+	seedAdditionalDelivery(t, db, "channel", "active", "normal", 3, now, nil)
 	store := QueueStore{DB: db}
-	items, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
-	if err != nil || len(items) != 1 {
+	items, err := store.ClaimDue(context.Background(), "channel", "owner", 4, now, now.Add(time.Minute))
+	if err != nil || len(items) != 4 {
 		t.Fatalf("claim: %v %+v", err, items)
 	}
+	if _, err = db.Write.Exec(`UPDATE deliveries SET lease_until_ms=? WHERE id='active'`, millis(now.Add(3*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
 	count, err := store.RecoverExpired(context.Background(), now.Add(2*time.Minute), 10, func(int, retrypolicy.Policy) time.Duration { return time.Second })
-	if err != nil || count != 1 {
+	if err != nil || count != 3 {
 		t.Fatalf("recover: %d %v", count, err)
 	}
 	item, err := store.Get(context.Background(), "delivery")
@@ -333,6 +375,15 @@ func TestRecoverExpiredCancelsMessageThatExpiredWhileProcessing(t *testing.T) {
 	}
 	if item.Status != "cancelled" || item.LastErrorCode != "MESSAGE_EXPIRED" || item.Attempts[0].Outcome != "abandoned" {
 		t.Fatalf("delivery=%+v", item)
+	}
+	assertDeliveryStatus(t, db.Read, "spent", "dead")
+	assertDeliveryStatus(t, db.Read, "again", "retry")
+	assertDeliveryStatus(t, db.Read, "active", "processing")
+	assertPendingCounter(t, db, 1)
+	var abandoned, running int
+	err = db.Read.QueryRow(`SELECT count(*) FILTER(WHERE outcome='abandoned'), count(*) FILTER(WHERE delivery_id='active' AND outcome='running') FROM delivery_attempts`).Scan(&abandoned, &running)
+	if err != nil || abandoned != 3 || running != 1 {
+		t.Fatalf("attempts abandoned=%d running=%d err=%v", abandoned, running, err)
 	}
 }
 
@@ -679,14 +730,18 @@ func TestCompleteAndClaimHonorsBlockAndRollsBackInvalidPolicy(t *testing.T) {
 	db := openTestDatabase(t)
 	now := time.Now().Truncate(time.Millisecond)
 	seedQueueDelivery(t, db, "channel", "first", "normal", true, 3, now.Add(-time.Second))
+	seedAdditionalDelivery(t, db, "channel", "second", "normal", 3, now.Add(-time.Second), nil)
 	seedAdditionalDelivery(t, db, "channel", "next", "normal", 3, now, nil)
 	store := QueueStore{DB: db}
-	req := queue.ClaimRequest{ChannelID: "channel", Owner: "worker", Limit: 1, Now: now, LeaseUntil: now.Add(time.Minute)}
+	req := queue.ClaimRequest{ChannelID: "channel", Owner: "worker", Limit: 2, Now: now, LeaseUntil: now.Add(time.Minute)}
 	first, err := store.CompleteAndClaim(t.Context(), nil, req)
-	if err != nil || len(first) != 1 || first[0].ID != "first" {
+	if err != nil || len(first) != 2 {
 		t.Fatalf("initial claim=%+v err=%v", first, err)
 	}
-	batch := []queue.Completion{{DeliveryID: "first", ChannelID: "channel", LeaseToken: first[0].LeaseToken, FinishedAt: now, Outcome: "permanent_failure", HealthStatus: "degraded", ConsecutiveFailures: 1}}
+	batch := []queue.Completion{
+		{DeliveryID: first[0].ID, ChannelID: "channel", LeaseToken: first[0].LeaseToken, FinishedAt: now, Outcome: "permanent_failure", HealthStatus: "degraded", ConsecutiveFailures: 1, ErrorCode: "FIRST"},
+		{DeliveryID: first[1].ID, ChannelID: "channel", LeaseToken: first[1].LeaseToken, FinishedAt: now, Outcome: "permanent_failure", HealthStatus: "error", ConsecutiveFailures: 2, ErrorCode: "LAST"},
+	}
 	if _, err := db.Write.Exec("UPDATE retry_policies SET policy_json='{}'"); err != nil {
 		t.Fatal(err)
 	}
@@ -696,11 +751,21 @@ func TestCompleteAndClaimHonorsBlockAndRollsBackInvalidPolicy(t *testing.T) {
 	}
 	assertDeliveryStatus(t, db.Read, "first", "processing")
 	assertDeliveryStatus(t, db.Read, "next", "pending")
+	assertDeliveryStatus(t, db.Read, "second", "processing")
+	// 连续失败以最后一次错误为准，但较短的 Retry-After 不能缩短已有熔断。
 	batch[0].BlockedUntil = now.Add(time.Minute)
+	batch[1].BlockedUntil = now.Add(time.Second)
 	if items, err := store.CompleteAndClaim(t.Context(), batch, req); err != nil || len(items) != 0 {
 		t.Fatalf("blocked claim=%+v err=%v", items, err)
 	}
+	var blocked int64
+	var failures int
+	var code string
+	if err := db.Read.QueryRow(`SELECT blocked_until_ms,consecutive_failures,last_error_code FROM channels WHERE id='channel'`).Scan(&blocked, &failures, &code); err != nil || blocked != millis(batch[0].BlockedUntil) || failures != 2 || code != "LAST" {
+		t.Fatalf("blocked=%d failures=%d code=%s err=%v", blocked, failures, code, err)
+	}
 	assertDeliveryStatus(t, db.Read, "first", "dead")
+	assertDeliveryStatus(t, db.Read, "second", "dead")
 	assertDeliveryStatus(t, db.Read, "next", "pending")
 	assertPendingCounter(t, db, 1)
 }
