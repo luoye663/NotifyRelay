@@ -18,6 +18,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/domain"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
@@ -146,14 +147,15 @@ type Dashboard struct {
 }
 
 type Settings struct {
-	UpdateInterval      int    `json:"update_check_interval_minutes"`
-	AgentWSSInnerTLS    bool   `json:"agent_wss_inner_tls"`
-	PushTransportMode   string `json:"push_transport_mode"`
-	PushWSSURL          string `json:"push_wss_url"`
-	PushWSSInnerTLS     bool   `json:"push_wss_inner_tls"`
-	PushWSSMaxHeartbeat int    `json:"push_wss_max_heartbeat"`
-	PushEnabled         bool   `json:"push_enabled"`
-	PushPublicAddr      string `json:"push_public_addr"`
+	IngestMemoryBudgetMiB int    `json:"ingest_memory_budget_mib"`
+	UpdateInterval        int    `json:"update_check_interval_minutes"`
+	AgentWSSInnerTLS      bool   `json:"agent_wss_inner_tls"`
+	PushTransportMode     string `json:"push_transport_mode"`
+	PushWSSURL            string `json:"push_wss_url"`
+	PushWSSInnerTLS       bool   `json:"push_wss_inner_tls"`
+	PushWSSMaxHeartbeat   int    `json:"push_wss_max_heartbeat"`
+	PushEnabled           bool   `json:"push_enabled"`
+	PushPublicAddr        string `json:"push_public_addr"`
 	// RetentionDays and BacklogWarningThreshold only read stage-11 JSON and
 	// requests. New responses persist the explicit stage-12 fields below.
 	RetentionDays                int                `json:"retention_days,omitempty"`
@@ -204,6 +206,7 @@ type Store interface {
 }
 
 type Service struct {
+	IngestBudget      *operations.IngestBudget
 	AgentPush         bool
 	store             Store
 	clock             clock.Clock
@@ -356,6 +359,9 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return value, err
 }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
+	if n := value.IngestMemoryBudgetMiB; n != 0 && (n < 16 || n > 4096) {
+		return Settings{}, ErrInvalid
+	}
 	value.PushPublicAddr = strings.TrimSpace(value.PushPublicAddr)
 	value.PushWSSURL = strings.TrimSpace(value.PushWSSURL)
 	if value.PushTransportMode == "" && value.PushWSSMaxHeartbeat == 0 {
@@ -431,6 +437,15 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 	// 此时不持有设置缓存锁，避免阻塞普通消息接入和 HTTP 探活。
 	s.settingsWriteMu.Lock()
 	defer s.settingsWriteMu.Unlock()
+	if s.IngestBudget != nil && !s.IngestBudget.Snapshot().Editable {
+		previous, err := s.Settings(ctx)
+		if err != nil {
+			return Settings{}, err
+		}
+		if previous.IngestMemoryBudgetMiB != value.IngestMemoryBudgetMiB {
+			return Settings{}, ErrInvalid
+		}
+	}
 	s.settingsMu.Lock()
 	prepare, callback := s.prepareSettings, s.onSettingsChanged
 	s.settingsMu.Unlock()
@@ -451,6 +466,9 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 	}
 	s.settingsMu.Lock()
 	s.settings, s.settingsSet = updated, true
+	if s.IngestBudget != nil {
+		s.IngestBudget.Apply(updated.IngestMemoryBudgetMiB)
+	}
 	s.settingsMu.Unlock()
 	if callback != nil {
 		if callbackErr := callback(ctx, updated); callbackErr != nil {

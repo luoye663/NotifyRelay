@@ -126,9 +126,10 @@ API 的系统提示统一使用英文。程序应按 HTTP 状态码、`error.cod
 | `401` | 检查令牌内容、启用状态及有效期（同 IP 多次无效令牌会触发限流） |
 | `403` | 检查 `error.details.required_scope` 所需权限，或确认 `channel_ids` 在允许列表中 |
 | `409` | 核对幂等键对应的原始内容；`CHANNEL_DISABLED` / `CHANNEL_ARCHIVED` 表示通道不可用 |
+| `413` | `BODY_TOO_LARGE` 表示请求体超限。`INGEST_MEMORY_LIMIT_EXCEEDED` 表示单个请求解码或展开后的估算内存超过接入预算，请拆分批次或减少目标与模板输出 |
 | `422 DIRECT_TEMPLATE_UNAVAILABLE` | 为对应平台创建或启用消息模板 |
 | `429` | 查看 `X-RateLimit-*` 与 `Retry-After`；`burst_exceeded` 时拆分批次或调大突发容量 |
-| `503` | 检查服务就绪状态、积压和磁盘空间，按 `Retry-After` 退避重试（保留原幂等键） |
+| `503` | `QUEUE_INGEST_OVERLOADED` 表示队列或并发内存预算暂满，`INGEST_PROTECTED` 表示存储保护生效。按 `Retry-After` 退避重试并保留原幂等键 |
 
 ## 从 v1 迁移
 

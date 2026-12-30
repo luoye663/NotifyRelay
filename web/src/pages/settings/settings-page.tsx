@@ -45,6 +45,76 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert, PageHeader } from "@/components/shared/page-header";
 import { SecretInput } from "@/components/shared/secret-input";
 
+function IngestMemorySetting({
+  model,
+  update,
+}: {
+  model: SettingsData;
+  update: (patch: Partial<SettingsData>) => void;
+}) {
+  const memory = model.ingest_memory;
+  if (!memory) return null;
+  const limit = (bytes: number) =>
+    bytes ? formatBytes(bytes) : tr("settings.memoryUnlimited");
+  const cgroup =
+    memory.cgroup_status === "unknown"
+      ? tr("settings.memoryUnknown")
+      : limit(memory.cgroup_bytes);
+  return (
+    <div className="col-span-full space-y-2 border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label htmlFor={memory.editable ? "set-ingest-budget" : undefined}>
+          {tr("settings.memoryBudget")}
+        </Label>
+        <span className="text-caption tabular-nums">
+          {tr("settings.memoryUsage", {
+            used: formatBytes(memory.used_bytes),
+            budget: formatBytes(memory.budget_bytes),
+            source: tr("settings.memorySource." + memory.source),
+          })}
+        </span>
+      </div>
+      <p className="text-caption text-muted-foreground tabular-nums">
+        {tr("settings.memoryLimits", {
+          cgroup,
+          go: limit(memory.go_limit_bytes),
+        })}
+      </p>
+      {memory.editable && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id="set-ingest-budget"
+            type="number"
+            min={16}
+            max={4096}
+            className="w-36 tabular-nums"
+            value={model.ingest_memory_budget_mib || ""}
+            placeholder={tr("settings.memoryAuto")}
+            onChange={(e) =>
+              update({ ingest_memory_budget_mib: Number(e.target.value) })
+            }
+          />
+          <span className="text-caption">MiB</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!model.ingest_memory_budget_mib}
+            onClick={() => update({ ingest_memory_budget_mib: 0 })}
+          >
+            {tr("settings.memoryRestore")}
+          </Button>
+        </div>
+      )}
+      <p className="text-caption text-muted-foreground break-words">
+        {tr(
+          memory.editable ? "settings.memoryEditable" : "settings.memoryLocked",
+        )}
+      </p>
+    </div>
+  );
+}
+
 const SECTIONS = [
   {
     id: "retention-settings",
@@ -780,6 +850,7 @@ export function SettingsPage() {
                       }
                     />
                   </div>
+                  <IngestMemorySetting model={model} update={updateModel} />
                 </CardContent>
               </Card>
 

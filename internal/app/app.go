@@ -65,9 +65,10 @@ type App struct {
 }
 
 type Options struct {
-	AgentSocket string
-	Push        push.Options
-	DiskProbe   operations.DiskProbe
+	IngestMemoryBudgetMiB int
+	AgentSocket           string
+	Push                  push.Options
+	DiskProbe             operations.DiskProbe
 }
 
 func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config, options ...Options) (*App, error) {
@@ -198,6 +199,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
 	managementService.AgentPush = true
+	budget := operations.NewIngestBudget(opts.IngestMemoryBudgetMiB, runtimeSettings.IngestMemoryBudgetMiB)
+	managementService.IngestBudget = budget
+	metrics.TrackIngestMemory(budget)
 	managementService.SetPrepareSettings(application.agents.PreparePolicy)
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
@@ -230,7 +234,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		return errors.Join(routeRegistry.Reload(ctx), queueManager.Reload(ctx))
 	})
 	templateService.SetOnChange(routeRegistry.Reload)
-	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
+	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity, budget)
 	application.ingest.SetMetrics(metrics)
 	application.ingest.SetOnCommitted(func(channelIDs []string, digestChanged bool) {
 		queueManager.Wake(channelIDs...)

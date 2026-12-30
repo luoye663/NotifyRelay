@@ -59,6 +59,7 @@ type MessageInput struct {
 
 type Options struct{ AlsoApplyRoutes bool }
 type Command struct {
+	Memory               *Reservation
 	queuedAt             time.Time
 	Auth                 auth.TokenMetadata
 	Inputs               []MessageInput

@@ -816,6 +816,9 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 	if value["agent_wss_inner_tls"] != true || value["push_wss_inner_tls"] != true || value["push_transport_mode"] != "tcp" || value["push_wss_max_heartbeat"] != float64(60) {
 		t.Fatal("unsafe push defaults")
 	}
+	value["ingest_memory_budget_mib"] = 15
+	settings(value, 422)
+	value["ingest_memory_budget_mib"] = 96
 	value["agent_wss_inner_tls"] = false
 	settings(value, 422)
 	if settings(nil, 200)["agent_wss_inner_tls"] != true {
@@ -839,11 +842,11 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 	if _, ok := value["confirm_wss_proxy_access"]; ok {
 		t.Fatal("retained confirmation")
 	}
-	for _, key := range []string{"agent_wss_inner_tls", "push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat"} {
+	for _, key := range []string{"ingest_memory_budget_mib", "agent_wss_inner_tls", "push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat"} {
 		delete(value, key)
 	}
 	saved := settings(value, 200)
-	if saved["agent_wss_inner_tls"] != false || saved["push_transport_mode"] != "wss" || saved["push_wss_inner_tls"] != false || saved["push_wss_url"] != "wss://push.example.org/v2/push" {
+	if saved["ingest_memory_budget_mib"] != float64(96) || saved["agent_wss_inner_tls"] != false || saved["push_transport_mode"] != "wss" || saved["push_wss_inner_tls"] != false || saved["push_wss_url"] != "wss://push.example.org/v2/push" {
 		t.Fatal("older client overwrote transport policy")
 	}
 	saved["push_transport_mode"] = "auto"

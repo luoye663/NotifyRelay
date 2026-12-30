@@ -16,6 +16,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/faultinject"
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/templates"
@@ -30,6 +31,7 @@ type Store interface {
 }
 
 type Writer struct {
+	budget      *operations.IngestBudget
 	store       Store
 	routes      *routing.Registry
 	templates   *templates.Engine
@@ -50,18 +52,30 @@ type Writer struct {
 func (w *Writer) SetMetrics(metrics *observability.Metrics)    { w.metrics = metrics }
 func (w *Writer) SetOnCommitted(callback func([]string, bool)) { w.onCommitted = callback }
 
-func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int) *Writer {
+func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int, budgets ...*operations.IngestBudget) *Writer {
 	if capacity <= 0 || capacity > QueueCapacity {
 		capacity = QueueCapacity
 	}
 	writer := &Writer{store: store, routes: routes, templates: engine, providers: providersRegistry, clock: timeSource, ids: generator, queue: make(chan Command, capacity), accepting: true, done: make(chan struct{})}
+	if len(budgets) > 0 {
+		writer.budget = budgets[0]
+	} else {
+		writer.budget = operations.NewIngestBudget(0, 0)
+	}
 	go writer.run()
 	return writer
 }
 func (w *Writer) Submit(command Command) error {
+	if command.Memory == nil {
+		command.Memory = w.Reserve()
+	}
+	if err := command.Memory.reserveInputs(command.Inputs); err != nil {
+		return err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.accepting {
+		command.Memory.Release()
 		return ErrClosed
 	}
 	command.queuedAt = time.Now()
@@ -72,6 +86,7 @@ func (w *Writer) Submit(command Command) error {
 		}
 		return nil
 	default:
+		command.Memory.Release()
 		return ErrOverloaded
 	}
 }
@@ -219,6 +234,7 @@ func (w *Writer) process(commands []Command) {
 		w.metrics.IngestDepth.Set(float64(len(w.queue)))
 	}
 	for index, command := range commands {
+		command.Memory.Release()
 		command.ResultCh <- results[index]
 	}
 }
@@ -301,6 +317,10 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		routeTime += time.Since(start)
 		start = time.Now()
 		for _, target := range targets {
+			// 每次展开前先预留目标快照、ID 和 SQL 参数，渲染后再按实际编码长度追加。
+			if result.Err = command.Memory.grow(1536); result.Err != nil {
+				return result
+			}
 			if target.Channel.Archived || target.Template.Archived || !target.Template.Enabled {
 				result.Err = ErrValidation
 				return result
@@ -319,6 +339,9 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 			delivery, err := w.render(context.Background(), messageID, normalized, target)
 			if err != nil {
 				result.Err = err
+				return result
+			}
+			if result.Err = command.Memory.grow(int64(len(delivery.PayloadJSON)) * 2); result.Err != nil {
 				return result
 			}
 			message.Deliveries = append(message.Deliveries, delivery)

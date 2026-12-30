@@ -21,6 +21,15 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | `APP_METRICS_TOKEN` | `--metrics-token` | 空 | 设置后抓取 `/metrics` 需携带 Bearer 令牌 |
 | `APP_MASTER_KEY` | `--master-key` | 自动生成文件 | 32 字节随机主密钥的 Base64 编码 |
 | `APP_ALLOW_PRIVATE_WEBHOOK_TARGETS` | `--allow-private-webhook-targets` | `false` | Webhook、群机器人和自建推送服务访问私网的初始开关 |
+| `APP_INGEST_MEMORY_BUDGET_MIB` | 无 | 空 | 主服务接入预算，16–4096 MiB，覆盖自动值与控制台设置 |
+
+### 接入内存预算
+
+在「系统设置 → 队列与存储」查看生效预算、估算占用、来源和启动时检测到的限制。Linux 会读取当前进程所在 cgroup v1/v2 及可见父级的最小内存限制。自动预算取该限制的 18.75%、Go 运行时软限制 `GOMEMLIMIT` 的 25% 和 256 MiB 中的最小值。计算时忽略无限制的项。两项都没有已知限制时默认 48 MiB，检测失败会单独标注。
+
+没有检测到外部限制时，可在控制台填写 16–4096 MiB 或恢复自动。保存后新请求使用新额度，已接收请求继续处理。有外部限制或环境变量覆盖时该项只读。可在部署环境设置 `APP_INGEST_MEMORY_BUDGET_MIB=64` 并重启主服务。使用 Compose 时修改 `.env` 后运行 `docker compose up -d` 重新创建主服务。清除覆盖后重新按上述规则选择预算。
+
+预算包含请求解码、排队中的消息、路由展开和渲染后的载荷估算。为数据库、投递和其他服务开销预留额外内存。`/metrics` 提供 `notifyrelay_ingest_memory_budget_bytes`、`notifyrelay_ingest_memory_used_bytes` 和 `notifyrelay_ingest_memory_rejected_total`。
 
 ### 数据库
 

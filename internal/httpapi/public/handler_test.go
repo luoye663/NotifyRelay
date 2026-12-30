@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/storage"
@@ -265,7 +267,7 @@ func newHTTPIngestHarness(t *testing.T, burst int) (http.Handler, *storage.Datab
 	return api.Routes(), db, token
 }
 
-func newIngestAPI(t *testing.T, burst int) (*Handler, *storage.Database, string) {
+func newIngestAPI(t testing.TB, burst int, budget ...*operations.IngestBudget) (*Handler, *storage.Database, string) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := storage.Open(ctx, t.TempDir())
@@ -296,7 +298,7 @@ func newIngestAPI(t *testing.T, burst int) (*Handler, *storage.Database, string)
 	if err = registry.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), ingest.QueueCapacity)
+	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), ingest.QueueCapacity, budget...)
 	t.Cleanup(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -773,7 +775,7 @@ func TestDirectShortIDsAndRouteTargets(t *testing.T) {
 	send(`["My-phone","phone-id"]`, "same", false, 202, `"delivery_count":1`)
 	send(`["phone-id"]`, "same", false, 202, `"deduplicated":true`)
 	for _, id := range []string{"手机", "my-phone", "old", "unknown", "group", "channel"} {
-		send(fmt.Sprintf("[%q]", id), "", false, 403, "勿填通道名称")
+		send(fmt.Sprintf("[%q]", id), "", false, 403, `"code":"DIRECT_CHANNEL_DENIED"`)
 	}
 	send(`["My-phone"]`, "", true, 403, "messages:send:routes-and-direct")
 	batch := performPublicRequest(handler, token, "/messages/batch", []byte(`{"atomic":true,"messages":[{"content":"ok","channel_ids":["My-phone"]},{"content":"bad","channel_ids":["group"]}]}`), "")
@@ -839,4 +841,126 @@ func TestDirectConfigurationErrors(t *testing.T) {
 	if got.Code != 403 || !strings.Contains(got.Body.String(), `"required_scope":"messages:send:direct"`) {
 		t.Fatalf("missing direct scope: %d %s", got.Code, got.Body.String())
 	}
+}
+
+func TestIngestMemoryLimitAndRecovery(t *testing.T) {
+	budget := operations.NewIngestBudget(16, 0)
+	api, db, token := newIngestAPI(t, 1000, budget)
+	handler := api.RoutesV2()
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/messages/batch", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.ContentLength = -1
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	// 分别在解码及逐条渲染过程中耗尽预算。原子批量不能留下部分消息。
+	item := `{"route_key":"immediate","content":"` + strings.Repeat("a", 64<<10) + `"}`
+	for _, n := range []int{96, 64} {
+		res := post(`{"messages":[` + strings.Repeat(item+",", n-1) + item + `]}`)
+		if res.Code != 413 || !strings.Contains(res.Body.String(), "INGEST_MEMORY_LIMIT_EXCEEDED") || budget.Snapshot().UsedBytes != 0 {
+			t.Fatalf("n=%d status=%d %s budget=%+v", n, res.Code, res.Body, budget.Snapshot())
+		}
+	}
+	var count int
+	if err := db.Read.QueryRow("SELECT count(*) FROM messages").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partially committed: %d %v", count, err)
+	}
+	if res := post(`{"messages":[{"content":"ok"}]}`); res.Code != 202 || budget.Snapshot().UsedBytes != 0 {
+		t.Fatal(res.Code, res.Body, budget.Snapshot())
+	}
+}
+
+func TestIngestBudgetHeldAfterHTTPDisconnect(t *testing.T) {
+	api, _, token := newIngestAPI(t, 1000)
+	budget := operations.NewIngestBudget(16, 0)
+	store := &httpBlockingStore{started: make(chan struct{}), release: make(chan struct{})}
+	writer := ingest.NewWriter(store, routing.NewRegistry(httpEmptyLoader{}), templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, ids.NewULIDGenerator(), 1, budget)
+	handler := New(api.auth, writer, clock.System{}).Routes()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/messages", strings.NewReader(`{"content":"test"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	returned := make(chan struct{})
+	go func() { handler.ServeHTTP(httptest.NewRecorder(), req); close(returned) }()
+	<-store.started
+	cancel()
+	<-returned
+	state := budget.Snapshot()
+	if state.UsedBytes == 0 || !budget.TryReserve(state.BudgetBytes-state.UsedBytes, state.BudgetBytes) {
+		t.Error(state)
+	}
+	other := performPublicRequest(handler, token, "/messages", []byte(`{"content":"retry"}`), "")
+	if other.Code != 503 || other.Header().Get("Retry-After") != "1" || !strings.Contains(other.Body.String(), "QUEUE_INGEST_OVERLOADED") {
+		t.Error(other.Code, other.Body)
+	}
+	budget.Release(state.BudgetBytes - state.UsedBytes)
+	close(store.release)
+	if err := writer.Close(t.Context()); err != nil || budget.Snapshot().UsedBytes != 0 {
+		t.Fatal(err, budget.Snapshot())
+	}
+}
+
+// 每轮 32 个 1.5 MiB 的并发请求，随后用同一令牌验证小请求立即恢复。
+func BenchmarkHTTPOverload(b *testing.B) {
+	budget := operations.NewIngestBudget(0, 0)
+	api, db, token := newIngestAPI(b, 1000000, budget)
+	server := httptest.NewServer(middleware.APIBodyLimit(http.StripPrefix("/api/v2", api.RoutesV2())))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 20 * time.Second
+	item := `{"route_key":"immediate","content":"` + strings.Repeat("a", 64<<10) + `"}`
+	payload := `{"messages":[` + strings.Repeat(item+",", 23) + item + `]}`
+	post := func(body string) int {
+		req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, server.URL+"/api/v2/messages/batch", strings.NewReader(body))
+		if err != nil {
+			b.Error(err)
+			return 0
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Expect", "100-continue")
+		res, err := client.Do(req)
+		if err != nil {
+			b.Error(err)
+			return 0
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode == 503 && (res.Header.Get("Retry-After") != "1" || !bytes.Contains(data, []byte("QUEUE_INGEST_OVERLOADED"))) {
+			b.Error(err, res.StatusCode, string(data))
+		}
+		return res.StatusCode
+	}
+	var accepted, busy int
+	b.ResetTimer()
+	for range b.N {
+		codes := make(chan int, 32)
+		for range cap(codes) {
+			go func() { codes <- post(payload) }()
+		}
+		for range cap(codes) {
+			switch code := <-codes; code {
+			case 202:
+				accepted++
+			case 503:
+				busy++
+			default:
+				b.Errorf("unexpected status %d", code)
+			}
+		}
+		if budget.Snapshot().UsedBytes != 0 || post(`{"messages":[{"content":"ok"}]}`) != 202 {
+			b.Fatal("failed to recover", budget.Snapshot())
+		}
+	}
+	b.StopTimer()
+	var count int
+	if err := db.Read.QueryRow("SELECT count(*) FROM messages").Scan(&count); err != nil || count != 24*accepted+b.N {
+		b.Fatal(count, accepted, err)
+	}
+	b.ReportMetric(float64(accepted)/float64(b.N), "accepted/round")
+	b.ReportMetric(float64(busy)/float64(b.N), "busy/round")
+	b.ReportMetric(float64(budget.Snapshot().BudgetBytes), "budget-B")
+	b.ReportMetric(float64(budget.Snapshot().CgroupBytes), "cgroup-B")
 }

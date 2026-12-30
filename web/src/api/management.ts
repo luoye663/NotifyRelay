@@ -168,6 +168,17 @@ export interface SettingsData {
   update_check_interval_minutes?: number;
   runtime_sample_interval_seconds: number;
   runtime_history_retention_hours: number;
+  ingest_memory_budget_mib?: number;
+  ingest_memory?: {
+    source:
+      "default" | "cap" | "cgroup" | "gomemlimit" | "environment" | "settings";
+    cgroup_status: "limited" | "unlimited" | "unknown";
+    cgroup_bytes: number;
+    go_limit_bytes: number;
+    budget_bytes: number;
+    used_bytes: number;
+    editable: boolean;
+  };
   max_pending_deliveries: number;
   max_open_digest_buckets: number;
   max_database_bytes: number;
@@ -298,7 +309,7 @@ export const managementAPI = {
   ) =>
     apiRequest<SettingsData>("/settings", {
       method: "PUT",
-      body: JSON.stringify(value),
+      body: JSON.stringify({ ...value, ingest_memory: undefined }),
     }),
   reauth: (password: string) =>
     apiRequest<{ token: string; expires_in_seconds: number }>("/auth/re-auth", {

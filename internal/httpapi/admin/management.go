@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/luoye663/NotifyRelay/internal/httpapi/response"
 	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/push"
 )
 
@@ -154,6 +155,7 @@ func (h *Handler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 // 监听地址由部署参数决定，运行状态来自当前进程。两者不接受客户端覆盖。
 type settingsView struct {
+	IngestMemory *operations.IngestMemory `json:"ingest_memory,omitempty"`
 	management.Settings
 	ConfirmWSSProxyAccess bool   `json:"confirm_wss_proxy_access,omitempty"`
 	PushWSBind            string `json:"push_ws_bind"`
@@ -167,6 +169,10 @@ type settingsView struct {
 
 func (h *Handler) settingsView(item management.Settings) settingsView {
 	view := settingsView{Settings: item.Public()}
+	if budget := h.management.IngestBudget; budget != nil {
+		m := budget.Snapshot()
+		view.IngestMemory = &m
+	}
 	if h.push != nil {
 		view.PushBind, view.PushWSBind = h.push.Bind(), h.push.WSBind()
 		view.PushTCPListening, view.PushWSListening = h.push.Listening()
@@ -195,7 +201,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item := settingsView{Settings: management.Settings{
-		UpdateInterval: current.UpdateInterval, AgentWSSInnerTLS: current.AgentWSSInnerTLS, PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
+		IngestMemoryBudgetMiB: current.IngestMemoryBudgetMiB, UpdateInterval: current.UpdateInterval, AgentWSSInnerTLS: current.AgentWSSInnerTLS, PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
 		PushTransportMode: current.PushTransportMode, PushWSSURL: current.PushWSSURL,
 		PushWSSInnerTLS: current.PushWSSInnerTLS, PushWSSMaxHeartbeat: current.PushWSSMaxHeartbeat,
 	}}
