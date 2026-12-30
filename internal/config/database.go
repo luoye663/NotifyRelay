@@ -24,7 +24,10 @@ type Database struct {
 }
 
 func LoadDatabase(lookup LookupEnv) (Database, error) {
-	db := Database{Driver: SQLite, MaxOpen: 20, MaxIdle: 5}
+	// 连接按需创建。短时并发回落后保留已预热的 PostgreSQL 连接，避免下一批
+	// 重新建连和准备语句。调高最大连接数时，仍默认至多保留 20 条空闲连接。
+	const defaultPoolSize = 20
+	db := Database{Driver: SQLite, MaxOpen: defaultPoolSize, MaxIdle: defaultPoolSize}
 	if lookup == nil {
 		return db, nil
 	}

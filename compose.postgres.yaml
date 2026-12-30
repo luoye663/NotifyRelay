@@ -7,7 +7,7 @@ services:
       APP_DATABASE_URL_FILE: /run/notifyrelay-postgres/database.url
       APP_DATABASE_MAINTENANCE_URL_FILE: ${APP_DATABASE_MAINTENANCE_URL_FILE:-}
       APP_DB_MAX_OPEN_CONNS: ${APP_DB_MAX_OPEN_CONNS:-20}
-      APP_DB_MAX_IDLE_CONNS: ${APP_DB_MAX_IDLE_CONNS:-5}
+      APP_DB_MAX_IDLE_CONNS: ${APP_DB_MAX_IDLE_CONNS:-}
     volumes:
       - type: bind
         source: ${NOTIFYRELAY_POSTGRES_CONFIG_DIR:-./.env.postgres}

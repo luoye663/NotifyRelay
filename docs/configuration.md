@@ -41,7 +41,7 @@ NotifyRelay 的配置分为两类：启动时生效的**进程配置**（环境�
 | `APP_DATABASE_URL` 或 `APP_DATABASE_URL_FILE` | 空 | PostgreSQL 业务连接 URL 或存放 URL 的文件路径，二选一 |
 | `APP_DATABASE_MAINTENANCE_URL` 或 `APP_DATABASE_MAINTENANCE_URL_FILE` | 使用业务连接 | 迁移、授权、备份和恢复。主机、端口与数据库名必须和业务连接一致 |
 | `APP_DB_MAX_OPEN_CONNS` | `20` | PostgreSQL 业务池最大连接数，至少 1。主服务锁和维护连接另计 |
-| `APP_DB_MAX_IDLE_CONNS` | `5` | 允许 0 至最大连接数。未配置时取 5 和最大连接数中的较小值 |
+| `APP_DB_MAX_IDLE_CONNS` | `20` | 未设置时取 20 和最大连接数中的较小值。允许 0 至最大连接数，0 表示不保留空闲连接 |
 
 连接串仅通过环境变量或文件提供。远程连接需要 `sslmode=verify-full`。详见 [PostgreSQL 部署与恢复](postgresql.md)。
 
