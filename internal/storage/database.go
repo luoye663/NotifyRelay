@@ -20,7 +20,7 @@ import (
 const Filename = "notifyrelay.db"
 
 type Database struct {
-	wakeSQL         string
+	queueQueries    queueQueries
 	Read            *sql.DB
 	Write           *sql.DB
 	Path            string // SQLite 文件路径，PostgreSQL 使用 DataDir 保存密钥和备份。
@@ -86,7 +86,7 @@ func ConnectWith(ctx context.Context, dataDir string, options config.Database) (
 			return nil, err
 		}
 		db := &Database{Read: pool, Write: pool, DataDir: filepath.Dir(path), Options: options}
-		db.wakeSQL = nextWakeSQL(db)
+		db.queueQueries = buildQueueQueries(db)
 		return db, nil
 	}
 	if options.Driver != config.SQLite {
@@ -118,7 +118,7 @@ func ConnectWith(ctx context.Context, dataDir string, options config.Database) (
 	}
 
 	db := &Database{Read: readDB, Write: writeDB, Path: path, DataDir: filepath.Dir(path), Options: options}
-	db.wakeSQL = nextWakeSQL(db)
+	db.queueQueries = buildQueueQueries(db)
 	return db, nil
 }
 

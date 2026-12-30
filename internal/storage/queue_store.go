@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +51,29 @@ const claimTestDueSQL = `SELECT d.id FROM deliveries d INDEXED BY idx_deliveries
 type cachedPolicy struct {
 	raw    string
 	policy retrypolicy.Policy
+}
+
+type queueQueries struct {
+	wake, claim, testClaim string
+	complete               map[int]completionSQL
+}
+
+type completionSQL struct {
+	delivery, attempt, lock, reconcile string
+}
+
+// 两个数据库各只生成一次调度 SQL。写回仅保留常用批量形状，零散尾批即时构造。
+func buildQueueQueries(db *Database) queueQueries {
+	s := QueueStore{DB: db}
+	q := queueQueries{wake: nextWakeSQL(db), claim: s.claimSQL(false), testClaim: s.claimSQL(true), complete: make(map[int]completionSQL, 7)}
+	if db.Postgres() {
+		q.claim = postgresClaimSQL(q.claim)
+		q.testClaim = postgresClaimSQL(q.testClaim)
+	}
+	for n := 1; n <= 64; n *= 2 {
+		q.complete[n] = s.buildCompletionSQL(n)
+	}
+	return q
 }
 
 func (s QueueStore) claimSQL(test bool) string {
@@ -151,11 +174,11 @@ func (s QueueStore) sqliteCycles(ctx context.Context, batch []queue.Completion, 
 		if c.req.Limit <= 0 {
 			continue
 		}
-		claim, err = s.DB.prepareWrite(ctx, s.claimSQL(false))
+		claim, err = s.DB.prepareWrite(ctx, s.DB.queueQueries.claim)
 		if err != nil {
 			return err
 		}
-		testClaim, err = s.DB.prepareWrite(ctx, s.claimSQL(true))
+		testClaim, err = s.DB.prepareWrite(ctx, s.DB.queueQueries.testClaim)
 		if err != nil {
 			return err
 		}
@@ -242,7 +265,7 @@ func (s QueueStore) sqliteClaim(tx *sql.Tx, c *queueCycle, claim, testClaim *sql
 	if err != nil {
 		return err
 	}
-	if err := c.readClaims(rows, now); err != nil {
+	if err := s.readClaims(c, rows, now); err != nil {
 		rows.Close()
 		return err
 	}
@@ -269,13 +292,28 @@ type queueRows interface {
 	Err() error
 }
 
-func (c *queueCycle) readClaims(rows queueRows, now time.Time) error {
+func (s QueueStore) readClaims(c *queueCycle, rows queueRows, now time.Time) error {
 	c.items = make([]queue.ClaimedDelivery, 0, min(c.req.Limit, 64))
+	// Scan 每次覆盖同一组字段，追加时复制结果，避免每条投递分配扫描参数。
+	var item queue.ClaimedDelivery
+	var lease int64
+	var raw, previous string
+	fields := []any{&item.ID, &item.MessageID, &item.ChannelID, &item.Kind, &item.ProviderType, &item.PayloadJSON, &item.LeaseToken, &item.AttemptNo, &item.MaxAttempts, &lease, &item.RetryPolicyID, &raw}
+	pg := s.DB.Postgres()
+	if !pg {
+		fields = fields[:len(fields)-1]
+	}
 	for rows.Next() {
-		var item queue.ClaimedDelivery
-		var lease int64
-		if err := rows.Scan(&item.ID, &item.MessageID, &item.ChannelID, &item.Kind, &item.ProviderType, &item.PayloadJSON, &item.LeaseToken, &item.AttemptNo, &item.MaxAttempts, &lease, &item.RetryPolicyID); err != nil {
+		if err := rows.Scan(fields...); err != nil {
 			return err
+		}
+		if pg && (len(c.items) == 0 || item.RetryPolicyID != previous) {
+			policy, err := s.decodePolicy(raw)
+			if err != nil {
+				return err
+			}
+			item.RetryPolicy = policy
+			previous = item.RetryPolicyID
 		}
 		item.LeaseUntil, item.StartedAt = fromMillis(lease), now
 		c.items = append(c.items, item)
@@ -297,11 +335,27 @@ func (c *queueCycle) attemptStatements() (policies, attempts queueStatement) {
 			agent = c.req.AgentIDs[i]
 		}
 		now := millis(item.StartedAt)
-		attempts.args = append(attempts.args, agent, fmt.Sprintf("%s:%d", item.ID, item.AttemptNo), item.ID, item.AttemptNo, item.LeaseToken, now, now)
+		attempts.args = append(attempts.args, agent, item.ID+":"+strconv.Itoa(item.AttemptNo), item.ID, item.AttemptNo, item.LeaseToken, now, now)
 	}
 	policies.query = `SELECT id,policy_json FROM retry_policies WHERE id IN (` + valueRows("?", len(policies.args)) + ")"
 	attempts.query = `INSERT INTO delivery_attempts(agent_id,id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms) VALUES ` + valueRows("(?,?,?,?,?,?,'running',?)", len(c.items))
 	return policies, attempts
+}
+
+// 策略快照只读。以实际 JSON 为键，数据库修复或替换后也不会沿用旧内容。
+func (s QueueStore) decodePolicy(raw string) (retrypolicy.Policy, error) {
+	if cached := s.DB.lastPolicy.Load(); cached != nil && cached.raw == raw {
+		return cached.policy, nil
+	}
+	var policy retrypolicy.Policy
+	if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+		return policy, err
+	}
+	if err := policy.Validate(); err != nil {
+		return policy, err
+	}
+	s.DB.lastPolicy.Store(&cachedPolicy{raw, policy})
+	return policy, nil
 }
 
 func (s QueueStore) readPolicies(rows queueRows, items []queue.ClaimedDelivery) error {
@@ -311,19 +365,10 @@ func (s QueueStore) readPolicies(rows queueRows, items []queue.ClaimedDelivery) 
 		if err := rows.Scan(&id, &raw); err != nil {
 			return err
 		}
-		// 策略快照只读。以实际 JSON 为键，数据库修复或替换后也不会沿用旧内容。
-		if cached := s.DB.lastPolicy.Load(); cached != nil && cached.raw == raw {
-			policies[id] = cached.policy
-			continue
-		}
-		var policy retrypolicy.Policy
-		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+		policy, err := s.decodePolicy(raw)
+		if err != nil {
 			return err
 		}
-		if err := policy.Validate(); err != nil {
-			return err
-		}
-		s.DB.lastPolicy.Store(&cachedPolicy{raw, policy})
 		policies[id] = policy
 	}
 	if err := rows.Err(); err != nil {
@@ -359,7 +404,7 @@ func nextWakeSQL(d *Database) string {
 
 func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Time) (time.Time, bool, error) {
 	var blocked, pending, retry sql.NullInt64
-	err := s.DB.Read.QueryRowContext(ctx, s.DB.wakeSQL, millis(now), channelID).Scan(&blocked, &pending, &retry)
+	err := s.DB.Read.QueryRowContext(ctx, s.DB.queueQueries.wake, millis(now), channelID).Scan(&blocked, &pending, &retry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
@@ -463,25 +508,10 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 		deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, status, available, finished, providerText(item.ProviderMessageID), code, message, item.HTTPStatus)
 		attempts = append(attempts, item.ProviderDurationMS, item.DeliveryID, item.LeaseToken, finished, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, providerText(item.ErrorCode), providerText(item.ProviderMessageID), safeError(item.ErrorMessage), safeExcerpt(item.ResponseExcerpt))
 	}
-	deliveryRow, attemptRow := "(?,?,?,?,?,?,?,?,?)", "(?,?,?,?,?,?,?,?,?,?,?,?)"
-	if s.DB.Postgres() {
-		// VALUES 作为独立临时表时不能从目标列推断类型，尤其是整批都为 NULL 的列。
-		deliveryRow = "(?,?,?,?::bigint,?::bigint,?,?,?,?::integer)"
-		attemptRow = "(?::bigint,?,?,?::bigint,?,?::integer,?::bigint,?::integer,?,?,?,?)"
+	queries, ok := s.DB.queueQueries.complete[len(items)]
+	if !ok {
+		queries = s.buildCompletionSQL(len(items))
 	}
-	deliveryUpdate := `WITH b(did,token,state,available,finished,provider_id,code,message,http) AS (VALUES ` + valueRows(deliveryRow, len(items)) + `)
-            UPDATE deliveries SET status=b.state,available_at_ms=coalesce(b.available,available_at_ms),
-                lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,
-                completed_at_ms=CASE WHEN b.state!='retry' THEN b.finished END,
-                provider_message_id=nullif(b.provider_id,''),last_error_code=nullif(b.code,''),
-                last_error_message=nullif(b.message,''),last_http_status=nullif(b.http,0),updated_at_ms=b.finished
-            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished`
-	attemptUpdate := `WITH b(provider_ms,did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES ` + valueRows(attemptRow, len(items)) + `)
-            UPDATE delivery_attempts SET provider_duration_ms=b.provider_ms,finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
-                outcome=b.state,retryable=b.can_retry,retry_after_ms=b.after_ms,http_status=nullif(b.http,0),
-                provider_code=nullif(b.code,''),provider_message_id=nullif(b.provider_id,''),
-                error_message=nullif(b.message,''),response_excerpt=nullif(b.excerpt,'')
-            FROM b WHERE delivery_id=b.did AND lease_token=b.token AND outcome='running'`
 	writes := make([]queueStatement, 0, 6)
 	if s.DB.Postgres() {
 		if lock := completionChannelLock(items, refill); lock.query != "" {
@@ -489,18 +519,45 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 		}
 	}
 	writes = append(writes,
-		queueStatement{query: deliveryUpdate, args: deliveries, missing: queue.ErrStaleLease},
-		queueStatement{query: attemptUpdate, args: attempts, missing: sql.ErrNoRows})
+		queueStatement{query: queries.delivery, args: deliveries, missing: queue.ErrStaleLease},
+		queueStatement{query: queries.attempt, args: attempts, missing: sql.ErrNoRows})
 	for _, item := range items {
 		if item.PersistHealth || item.Outcome != "success" {
 			writes = append(writes, channelHealthWrite(item))
 		}
 	}
 	if s.DB.Postgres() {
-		writes = append(writes, queueStatement{query: pgMessageLock(len(items)), args: ids[1:]})
+		writes = append(writes, queueStatement{query: queries.lock, args: ids[1:]})
 	}
 	ids[0] = latest
-	return append(writes, queueStatement{query: s.DB.reconcileSQL(len(items)), args: ids})
+	return append(writes, queueStatement{query: queries.reconcile, args: ids})
+}
+
+func (s QueueStore) buildCompletionSQL(n int) completionSQL {
+	deliveryRow, attemptRow := "(?,?,?,?,?,?,?,?,?)", "(?,?,?,?,?,?,?,?,?,?,?,?)"
+	if s.DB.Postgres() {
+		// VALUES 作为独立临时表时不能从目标列推断类型，尤其是整批都为 NULL 的列。
+		deliveryRow = "(?,?,?,?::bigint,?::bigint,?,?,?,?::integer)"
+		attemptRow = "(?::bigint,?,?,?::bigint,?,?::integer,?::bigint,?::integer,?,?,?,?)"
+	}
+	deliveryUpdate := `WITH b(did,token,state,available,finished,provider_id,code,message,http) AS (VALUES ` + valueRows(deliveryRow, n) + `)
+            UPDATE deliveries SET status=b.state,available_at_ms=coalesce(b.available,available_at_ms),
+                lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,
+                completed_at_ms=CASE WHEN b.state!='retry' THEN b.finished END,
+                provider_message_id=nullif(b.provider_id,''),last_error_code=nullif(b.code,''),
+                last_error_message=nullif(b.message,''),last_http_status=nullif(b.http,0),updated_at_ms=b.finished
+            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished`
+	attemptUpdate := `WITH b(provider_ms,did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES ` + valueRows(attemptRow, n) + `)
+            UPDATE delivery_attempts SET provider_duration_ms=b.provider_ms,finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
+                outcome=b.state,retryable=b.can_retry,retry_after_ms=b.after_ms,http_status=nullif(b.http,0),
+                provider_code=nullif(b.code,''),provider_message_id=nullif(b.provider_id,''),
+                error_message=nullif(b.message,''),response_excerpt=nullif(b.excerpt,'')
+            FROM b WHERE delivery_id=b.did AND lease_token=b.token AND outcome='running'`
+	q := completionSQL{delivery: deliveryUpdate, attempt: attemptUpdate, reconcile: s.DB.reconcileSQL(n)}
+	if s.DB.Postgres() {
+		q = postgresCompletionSQL(q, n)
+	}
+	return q
 }
 
 // 停用通道和入队都先锁通道，再变更任务和计数。写回也按此顺序取锁，

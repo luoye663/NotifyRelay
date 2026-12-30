@@ -79,25 +79,42 @@ func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion,
 	})
 }
 
+func postgresCompletionSQL(q completionSQL, n int) completionSQL {
+	q.delivery = postgres.Bind(q.delivery)
+	q.attempt = postgres.Bind(q.attempt)
+	q.lock = postgres.Bind(pgMessageLock(n))
+	q.reconcile = postgres.Bind(q.reconcile)
+	return q
+}
+
+// 相邻投递通常使用同一个策略。首行和策略切换时下发完整 JSON，后续行沿用已校验的内容。
+func postgresClaimSQL(claim string) string {
+	return postgres.Bind(`WITH claimed AS (` + claim + `),
+ numbered AS MATERIALIZED (SELECT claimed.*,row_number() OVER () AS pos FROM claimed),
+ started AS (
+   INSERT INTO delivery_attempts(agent_id,id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms)
+   SELECT coalesce((?9::text[])[pos],''),id||':'||attempt_count,id,attempt_count,lease_token,?3,'running',?3
+   FROM numbered
+ )
+ SELECT n.id,n.message_id,n.channel_id,n.kind,n.provider_type_snapshot,n.rendered_payload_json,
+        n.lease_token,n.attempt_count,n.max_attempts,n.lease_until_ms,n.retry_policy_id,
+        CASE WHEN n.retry_policy_id=lag(n.retry_policy_id) OVER (ORDER BY n.pos) THEN '' ELSE p.policy_json END
+ FROM numbered n LEFT JOIN retry_policies p ON p.id=n.retry_policy_id ORDER BY n.pos`)
+}
+
+// 通道锁和健康检查返回后才取当前时间。领取、写尝试和读取策略同一次往返，
+// MATERIALIZED 固定本批的序号，落库的 Agent 与外层按序绑定的执行器严格对应。
+// 策略缺失或无法解析时整批回滚，不能用内连接静默漏掉已领取的投递。
 func (s QueueStore) postgresClaim(ctx context.Context, tx pgx.Tx, c *queueCycle, enabled bool) error {
 	now, args := s.claimArgs(c.req)
-	rows, err := tx.Query(ctx, postgres.Bind(s.claimSQL(!enabled)), args...)
+	query := s.DB.queueQueries.claim
+	if !enabled {
+		query = s.DB.queueQueries.testClaim
+	}
+	rows, err := tx.Query(ctx, query, append(args, c.req.AgentIDs)...)
 	if err != nil {
 		return err
 	}
-	if err := c.readClaims(rows, now); err != nil {
-		rows.Close()
-		return err
-	}
-	if len(c.items) == 0 {
-		return nil
-	}
-	// 策略读取和尝试记录依赖领取结果，彼此独立，任一失败均回滚整个事务。
-	policies, attempts := c.attemptStatements()
-	var batch pgx.Batch
-	batch.Queue(postgres.Bind(policies.query), policies.args...).Query(func(rows pgx.Rows) error {
-		return s.readPolicies(rows, c.items)
-	})
-	batch.Queue(postgres.Bind(attempts.query), attempts.args...)
-	return tx.SendBatch(ctx, &batch).Close()
+	defer rows.Close()
+	return s.readClaims(c, rows, now)
 }
