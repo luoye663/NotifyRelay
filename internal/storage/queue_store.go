@@ -55,7 +55,12 @@ type cachedPolicy struct {
 
 type queueQueries struct {
 	wake, claim, testClaim string
-	complete               map[int]completionSQL
+	complete               map[completionShape]completionSQL
+}
+
+type completionShape struct {
+	n       int
+	success bool
 }
 
 type completionSQL struct {
@@ -65,13 +70,16 @@ type completionSQL struct {
 // 两个数据库各只生成一次调度 SQL。写回仅保留常用批量形状，零散尾批即时构造。
 func buildQueueQueries(db *Database) queueQueries {
 	s := QueueStore{DB: db}
-	q := queueQueries{wake: nextWakeSQL(db), claim: s.claimSQL(false), testClaim: s.claimSQL(true), complete: make(map[int]completionSQL, 7)}
+	q := queueQueries{wake: nextWakeSQL(db), claim: s.claimSQL(false), testClaim: s.claimSQL(true), complete: make(map[completionShape]completionSQL, 14)}
 	if db.Postgres() {
 		q.claim = postgresClaimSQL(q.claim)
 		q.testClaim = postgresClaimSQL(q.testClaim)
 	}
 	for n := 1; n <= 64; n *= 2 {
-		q.complete[n] = s.buildCompletionSQL(n)
+		for _, success := range []bool{false, true} {
+			shape := completionShape{n, success}
+			q.complete[shape] = s.buildCompletionSQL(shape)
+		}
 	}
 	return q
 }
@@ -492,13 +500,37 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 	if s.DB.Postgres() {
 		messageIDs = make([]string, 0, len(items))
 	}
-	deliveries := make([]any, 0, 10*len(items))
-	attempts := make([]any, 0, 12*len(items))
+	// 整批成功时状态和重试字段相同，用固定 SQL 常量代替逐行传参。
+	// 仍保留各平台返回的状态码、响应摘要、消息编号和每条尝试的耗时。
+	shape := completionShape{n: len(items), success: true}
+	deliveryCols, attemptCols := 6, 9
+	for i := range items {
+		if items[i].Outcome != "success" || items[i].Retryable || !items[i].RetryAfter.IsZero() {
+			shape.success = false
+			deliveryCols, attemptCols = 10, 12
+			break
+		}
+	}
+	deliveries := make([]any, 0, deliveryCols*len(items))
+	attempts := make([]any, 0, attemptCols*len(items))
 	var latest int64
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
+		finished := millis(item.FinishedAt)
+		latest = max(latest, finished)
+		if messageIDs != nil && item.MessageID != "" {
+			messageIDs = append(messageIDs, item.MessageID)
+		}
+		providerID := providerText(item.ProviderMessageID)
+		code, message := providerText(item.ErrorCode), safeError(item.ErrorMessage)
+		if shape.success {
+			deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, finished, providerID, item.HTTPStatus, item.MessageID)
+			attempts = append(attempts, item.ProviderDurationMS, item.DeliveryID, item.LeaseToken, finished, item.HTTPStatus, code, providerID, message, safeExcerpt(item.ResponseExcerpt))
+			continue
+		}
 		status := "dead"
 		var available, retryAfter any
-		code, message := providerText(item.ErrorCode), safeError(item.ErrorMessage)
+		attemptCode, attemptMessage := code, message
 		if item.Outcome == "success" {
 			status, code, message = "succeeded", "", ""
 		} else if item.Outcome == "retry" {
@@ -507,17 +539,12 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 		if !item.RetryAfter.IsZero() {
 			retryAfter = millis(item.RetryAfter)
 		}
-		finished := millis(item.FinishedAt)
-		latest = max(latest, finished)
-		if messageIDs != nil && item.MessageID != "" {
-			messageIDs = append(messageIDs, item.MessageID)
-		}
-		deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, status, available, finished, providerText(item.ProviderMessageID), code, message, item.HTTPStatus, item.MessageID)
-		attempts = append(attempts, item.ProviderDurationMS, item.DeliveryID, item.LeaseToken, finished, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, providerText(item.ErrorCode), providerText(item.ProviderMessageID), safeError(item.ErrorMessage), safeExcerpt(item.ResponseExcerpt))
+		deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, status, available, finished, providerID, code, message, item.HTTPStatus, item.MessageID)
+		attempts = append(attempts, item.ProviderDurationMS, item.DeliveryID, item.LeaseToken, finished, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, attemptCode, providerID, attemptMessage, safeExcerpt(item.ResponseExcerpt))
 	}
-	queries, ok := s.DB.queueQueries.complete[len(items)]
+	queries, ok := s.DB.queueQueries.complete[shape]
 	if !ok {
-		queries = s.buildCompletionSQL(len(items))
+		queries = s.buildCompletionSQL(shape)
 	}
 	writes := make([]queueStatement, 0, 6)
 	if s.DB.Postgres() {
@@ -548,9 +575,13 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 	return append(writes, queueStatement{query: queries.reconcile, args: ids})
 }
 
-func (s QueueStore) buildCompletionSQL(n int) completionSQL {
+func (s QueueStore) buildCompletionSQL(shape completionShape) completionSQL {
+	n := shape.n
 	deliveryRow, attemptRow := "(?,?,?,?,?,?,?,?,?,?)", "(?,?,?,?,?,?,?,?,?,?,?,?)"
-	if s.DB.Postgres() {
+	if shape.success {
+		deliveryRow = "(?,?,'succeeded',CAST(NULL AS BIGINT),CAST(? AS BIGINT),?,'','',CAST(? AS INTEGER),?)"
+		attemptRow = "(CAST(? AS BIGINT),?,?,CAST(? AS BIGINT),'success',0,CAST(NULL AS BIGINT),CAST(? AS INTEGER),?,?,?,?)"
+	} else if s.DB.Postgres() {
 		// VALUES 作为独立临时表时不能从目标列推断类型，尤其是整批都为 NULL 的列。
 		deliveryRow = "(?,?,?,?::bigint,?::bigint,?,?,?,?::integer,?)"
 		attemptRow = "(?::bigint,?,?,?::bigint,?,?::integer,?::bigint,?::integer,?,?,?,?)"

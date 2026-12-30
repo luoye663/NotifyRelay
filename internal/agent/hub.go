@@ -240,6 +240,7 @@ func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []qu
 		return nil
 	}
 	selection := h.selectGroup(group, channel, time.Now())
+	defer clear(selection.available)
 	if selection.total == 0 {
 		if selection.reason == "busy" && wake != nil {
 			h.waitForSlot(group, channel, wake)

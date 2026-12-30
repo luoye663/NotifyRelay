@@ -739,6 +739,12 @@ func (r *runtime) work(item ClaimedDelivery) {
 		r.mu.Lock()
 		r.inflight -= len(batch)
 		if len(next) > 0 {
+			if r.pending == nil {
+				// 写回期间没有其他完成项，补领任务可复用本批缓冲。
+				// 先清掉旧载荷和执行器引用，避免长时间滞留。
+				clear(batch)
+				r.pending = batch[:0]
+			}
 			r.launchLocked(next)
 		} else {
 			r.manager.signalLeaseChange()
@@ -899,7 +905,9 @@ func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion
 	retryable := r.retryable(result, item.RetryPolicy)
 	completion := Completion{DeliveryID: item.ID, MessageID: item.MessageID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
 	if item.slot != nil {
-		completion.ProviderDurationMS = &item.durationMS
+		// 只保留耗时，回调持有结果时不应连带保留整条载荷和租约。
+		duration := item.durationMS
+		completion.ProviderDurationMS = &duration
 	}
 	if result.Err != nil {
 		completion.ErrorMessage = result.Err.Error()

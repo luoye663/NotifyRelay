@@ -99,6 +99,7 @@ type Hub struct {
 	agentInner, pushInner bool
 	waiting               map[string]*slotWaiters
 	byGroup               map[string][]*peer
+	selectionBuffer       selection
 	reservations          uint64
 	db                    *storage.Database
 	push                  *push.Service

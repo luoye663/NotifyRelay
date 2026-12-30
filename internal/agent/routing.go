@@ -215,8 +215,11 @@ type selection struct {
 
 // 扫描一次所属组。在线的最高优先级即使全部忙也不降级。
 // 同批次内 RTT、样本和路由配置使用一致的快照，只调整剩余名额。
-func (h *Hub) selectGroup(group, channel string, now time.Time) selection {
-	s := selection{strategy: h.strategy(group), reason: "offline"}
+// 预留与管理端试算都持有 h.mu，堆只在锁内使用。调用方在取走名额前
+// 登记清空原切片，避免缓冲区持有已经离线的节点。
+func (h *Hub) selectGroup(group, channel string, now time.Time) *selection {
+	s := &h.selectionBuffer
+	*s = selection{strategy: h.strategy(group), reason: "offline", available: s.available[:0]}
 	peers := h.groupPeers(group)
 	priority := math.MaxInt
 	for _, p := range peers {
@@ -288,6 +291,12 @@ func (s *selection) take(seq uint64) *peer {
 	best := s.available[0].p
 	best.used++
 	best.lastReserved = seq
+	if len(s.available) == 1 {
+		if remaining(best) == 0 {
+			s.available = s.available[:0]
+		}
+		return best
+	}
 	if remaining(best) > 0 {
 		heap.Fix(&s.available, 0)
 	} else {
@@ -302,6 +311,7 @@ func (s *selection) take(seq uint64) *peer {
 
 func (h *Hub) choose(group, channel string, now time.Time) (*peer, string) {
 	s := h.selectGroup(group, channel, now)
+	defer clear(s.available)
 	if len(s.available) == 0 {
 		return nil, s.reason
 	}
