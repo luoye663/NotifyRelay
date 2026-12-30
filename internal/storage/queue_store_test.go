@@ -26,7 +26,15 @@ func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {
 		seedAdditionalDelivery(t, db, "channel", id, "normal", 3, now, nil)
 	}
 	store := QueueStore{DB: db}
-	first, err := store.List(context.Background(), queue.ListOptions{Limit: 2})
+	// 同毫秒的不同状态要按 ID 归并。页间的终态记录和其他通道不能改变游标边界。
+	seedQueueDelivery(t, db, "other", "d25", "normal", true, 3, now)
+	seedAdditionalDelivery(t, db, "channel", "d26", "normal", 3, now, nil)
+	if _, err := db.Write.Exec(`UPDATE deliveries SET status=CASE id
+	    WHEN 'd3' THEN 'retry' WHEN 'd2' THEN 'processing' WHEN 'd26' THEN 'succeeded' ELSE status END`); err != nil {
+		t.Fatal(err)
+	}
+	options := queue.ListOptions{Channel: "channel", Status: "backlog", Limit: 2}
+	first, err := store.List(t.Context(), options)
 	if err != nil || len(first.Items) != 2 || first.Items[0].ID != "d4" || first.Items[1].ID != "d3" || first.NextCursor == "" {
 		t.Fatalf("first page = %+v, %v", first, err)
 	}
@@ -37,7 +45,8 @@ func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := store.List(context.Background(), queue.ListOptions{Limit: 2, Cursor: cursor})
+	options.Cursor = cursor
+	second, err := store.List(t.Context(), options)
 	if err != nil || len(second.Items) != 2 || second.Items[0].ID != "d2" || second.Items[1].ID != "d1" {
 		t.Fatalf("second page after update = %+v, %v", second, err)
 	}
@@ -52,7 +61,7 @@ func TestDeliveryListCursorUsesImmutableCreatedAt(t *testing.T) {
 		t.Fatalf("seen = %#v", seen)
 	}
 	filtered, err := store.List(context.Background(), queue.ListOptions{Limit: 10, FromMS: now.UnixMilli(), ToMS: now.UnixMilli()})
-	if err != nil || len(filtered.Items) != 4 {
+	if err != nil || len(filtered.Items) != 6 {
 		t.Fatalf("created_at filter = %+v, %v", filtered, err)
 	}
 	byMessage, err := store.List(context.Background(), queue.ListOptions{Limit: 10, MessageID: "message-d2"})

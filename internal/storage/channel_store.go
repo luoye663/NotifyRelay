@@ -191,7 +191,7 @@ func (s ChannelStore) QueueSummary(ctx context.Context, id string) (channels.Que
 		count(CASE WHEN d.kind<>'test' AND d.status IN ('pending','retry') THEN 1 END),
 		count(CASE WHEN d.kind<>'test' AND d.status='processing' THEN 1 END),
 		count(CASE WHEN d.kind='test' AND d.status IN ('pending','retry') THEN 1 END)
-		FROM channels c LEFT JOIN deliveries d ON d.channel_id=c.id AND d.status IN ('pending','retry','processing')
+		FROM channels c LEFT JOIN deliveries d`+s.DB.index("idx_deliveries_channel_due")+` ON d.channel_id=c.id AND d.status IN ('pending','retry','processing')
 		WHERE c.id=? GROUP BY c.id`, id).Scan(&archived, &result.PendingRetryCount, &result.ProcessingCount, &result.TestPendingCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, channels.ErrNotFound
@@ -218,7 +218,7 @@ func (s ChannelStore) Disable(ctx context.Context, id, pendingPolicy string, rev
 		if err := tx.QueryRowContext(ctx, `SELECT
 			count(CASE WHEN status IN ('pending','retry') THEN 1 END),
 			count(CASE WHEN status='processing' THEN 1 END)
-			FROM deliveries WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry','processing')`, id).Scan(&result.RetainedCount, &result.ProcessingCount); err != nil {
+			FROM deliveries`+s.DB.index("idx_deliveries_channel_due")+` WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry','processing')`, id).Scan(&result.RetainedCount, &result.ProcessingCount); err != nil {
 			return err
 		}
 		// 撤销、停用、取消待发和审计必须在同一事务内完成，未绑定时回滚整个操作。
@@ -291,8 +291,11 @@ func (s ChannelStore) Archive(ctx context.Context, id string, now time.Time, aud
 
 // 先读完 RETURNING 再复用事务连接。分批更新消息，避免大通道停用时逐条往返数据库。
 func (s ChannelStore) cancelPending(ctx context.Context, tx *sql.Tx, channel string, now time.Time, code, message string) (int, error) {
-	rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,last_error_code=?,last_error_message=?,updated_at_ms=?
-		WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry') RETURNING id`, millis(now), code, message, millis(now), channel)
+	// 按活跃索引筛选，再排除已经发出的任务，保留在途租约。
+	rows, err := tx.QueryContext(ctx, `UPDATE deliveries`+s.DB.index("idx_deliveries_channel_due")+`
+		SET status='cancelled',completed_at_ms=?,last_error_code=?,last_error_message=?,updated_at_ms=?
+		WHERE channel_id=? AND kind<>'test' AND status IN ('pending','retry','processing') AND status<>'processing'
+		RETURNING id`, millis(now), code, message, millis(now), channel)
 	if err != nil {
 		return 0, err
 	}

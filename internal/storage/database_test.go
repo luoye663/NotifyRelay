@@ -54,8 +54,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 26 {
-		t.Fatalf("migration count = %d, want 26", count)
+	if count != 27 {
+		t.Fatalf("migration count = %d, want 27", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {
@@ -127,7 +127,7 @@ func TestPendingCounterMigrationInitializesExistingDatabase(t *testing.T) {
 
 func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
 	database := openSQLiteDatabase(t)
-	rows, err := database.Read.Query(`EXPLAIN QUERY PLAN SELECT d.id FROM deliveries d JOIN channels c ON c.id=d.channel_id WHERE d.channel_id=? AND d.status IN ('pending','retry') AND d.available_at_ms<=? ORDER BY d.priority DESC,d.available_at_ms,d.created_at_ms LIMIT 32`, "channel", 1)
+	rows, err := database.Read.Query("EXPLAIN QUERY PLAN "+database.queueQueries.wake, 1, "channel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +140,8 @@ func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
 		}
 		plan.WriteString(detail)
 	}
-	if !strings.Contains(plan.String(), "idx_deliveries_channel_due") {
-		t.Fatalf("claim query plan=%s", plan.String())
+	if !strings.Contains(plan.String(), "idx_deliveries_channel_due") || strings.Contains(plan.String(), "TEMP B-TREE") {
+		t.Fatalf("next wake query plan=%s", plan.String())
 	}
 	if err := rows.Close(); err != nil {
 		t.Fatal(err)

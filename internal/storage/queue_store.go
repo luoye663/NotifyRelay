@@ -457,15 +457,23 @@ func (s QueueStore) readPolicies(rows queueRows, items []queue.ClaimedDelivery) 
 	return nil
 }
 
+// SQLite 需要完整的活跃状态集合才能使用部分索引。单个状态的等值条件要写在
+// 集合之前，才能按到期时间直接取首项，避免遍历其他状态和建立临时排序表。
+func scheduledDeliveries(d *Database, test bool, condition string) string {
+	index, filter := "idx_deliveries_channel_due", ""
+	if test {
+		index, filter = "idx_deliveries_test_due", " AND d.kind='test'"
+	} else if !d.Postgres() {
+		filter = " AND d.status IN ('pending','retry','processing')"
+	}
+	return ` FROM deliveries d` + d.index(index) + ` WHERE d.channel_id=c.id AND ` + condition + filter
+}
+
 // (channel_id,status,available_at_ms) 的前两列必须是等值条件，才能在各状态
 // 找到首条有效投递后停止。禁用通道只取测试投递，熔断时间与到期时间同一快照读取。
 func nextWakeSQL(d *Database) string {
 	first := func(status string, test bool) string {
-		index, filter := "idx_deliveries_channel_due", ""
-		if test {
-			index, filter = "idx_deliveries_test_due", " AND d.kind='test'"
-		}
-		return `(SELECT d.available_at_ms FROM deliveries d` + d.index(index) + ` WHERE d.channel_id=c.id AND d.status='` + status + `'` + filter + `
+		return `(SELECT d.available_at_ms` + scheduledDeliveries(d, test, "d.status='"+status+"'") + `
             AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?1))
             ORDER BY d.available_at_ms LIMIT 1)`
 	}
@@ -517,11 +525,7 @@ func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, e
 		return slices.Compact(ids), nil
 	}
 	first := func(test bool) string {
-		index, filter := "idx_deliveries_channel_due", ""
-		if test {
-			index, filter = "idx_deliveries_test_due", " AND d.kind='test'"
-		}
-		return `(SELECT 1 FROM deliveries d` + s.DB.index(index) + ` WHERE d.channel_id=c.id` + filter + ` AND ` + due + ` AND ` + live + firstChannelDelivery + ")"
+		return `(SELECT 1` + scheduledDeliveries(s.DB, test, due) + ` AND ` + live + firstChannelDelivery + ")"
 	}
 	ids, _, err = s.dueChannels(ctx, now, `SELECT c.id FROM channels c WHERE `+active+`
 		AND (CASE WHEN c.enabled=1 THEN `+first(false)+` ELSE `+first(true)+` END) IS NOT NULL`)
@@ -764,13 +768,16 @@ func channelHealthWrite(item queue.Completion) queueStatement {
 
 func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.Page, error) {
 	where, args := []string{"1=1"}, []any{time.Now().UnixMilli()}
+	mergeBacklog := options.Status == "backlog" && !s.DB.Postgres() && options.MessageID == ""
 	if options.Dead {
 		where = append(where, "d.status='dead'")
 	}
 	// 复用概览中待处理数量和成功率分母的定义，组合筛选不改变任务的实际状态。
 	switch options.Status {
 	case "backlog":
-		where = append(where, "d.status IN ('pending','processing','retry')")
+		if !mergeBacklog {
+			where = append(where, "d.status IN ('pending','retry','processing')")
+		}
 	case "succeeded_or_dead":
 		where = append(where, "d.status IN ('succeeded','dead')")
 	default:
@@ -790,10 +797,29 @@ func (s QueueStore) List(ctx context.Context, options queue.ListOptions) (queue.
 		where, args = append(where, "d.created_at_ms<=?"), append(args, options.ToMS)
 	}
 	if options.Cursor != nil {
-		where, args = append(where, "(d.created_at_ms<? OR (d.created_at_ms=? AND d.id<?))"), append(args, options.Cursor.TimeMS, options.Cursor.TimeMS, options.Cursor.ID)
+		// 与降序排列使用同一个联合边界，以便直接定位到游标，跳过已翻过的历史。
+		where, args = append(where, "(d.created_at_ms,d.id)<(?,?)"), append(args, options.Cursor.TimeMS, options.Cursor.ID)
 	}
 	args = append(args, options.Limit+1)
-	rows, err := s.DB.Read.QueryContext(ctx, deliverySelect+` WHERE `+strings.Join(where, " AND ")+` ORDER BY d.created_at_ms DESC,d.id DESC LIMIT ?`, args...)
+	// 通道历史高度集中时，SQLite 可能为找几条重试或死信扫完整条成功历史。
+	// 单条消息优先按消息索引定位，其余按状态及创建时间定位。
+	query := deliverySelect
+	switch {
+	case options.MessageID != "":
+		query += s.DB.index("idx_deliveries_message")
+	case options.Dead || options.Status != "" && options.Status != "succeeded" && options.Status != "succeeded_or_dead":
+		query += s.DB.index("idx_deliveries_status_created")
+	}
+	query += ` WHERE ` + strings.Join(where, " AND ")
+	if mergeBacklog {
+		// 三段有序范围由 SQLite 归并，一页取满即可停止。直接用 IN 时会先对
+		// 所有积压任务排序。保留同一个筛选条件、参数列表和读取快照。
+		query = `WITH filtered AS NOT MATERIALIZED (` + query + `)
+			SELECT * FROM filtered WHERE status='pending'
+			UNION ALL SELECT * FROM filtered WHERE status='retry'
+			UNION ALL SELECT * FROM filtered WHERE status='processing'`
+	}
+	rows, err := s.DB.Read.QueryContext(ctx, query+` ORDER BY created_at_ms DESC,id DESC LIMIT ?`, args...)
 	if err != nil {
 		return queue.Page{}, err
 	}

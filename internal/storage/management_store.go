@@ -67,7 +67,7 @@ func (s ManagementStore) Messages(ctx context.Context, opts management.ListOptio
 		where, args = append(where, `m.created_at_ms<=?`), append(args, opts.ToMS)
 	}
 	if opts.Cursor != nil {
-		where, args = append(where, `(m.created_at_ms<? OR (m.created_at_ms=? AND m.id<?))`), append(args, opts.Cursor.TimeMS, opts.Cursor.TimeMS, opts.Cursor.ID)
+		where, args = append(where, `(m.created_at_ms,m.id)<(?,?)`), append(args, opts.Cursor.TimeMS, opts.Cursor.ID)
 	}
 	args = append(args, opts.Limit+1)
 	// 同一个只读快照内先翻页再汇总，避免投递写回时消息状态和任务计数错位。
@@ -284,7 +284,7 @@ func (s ManagementStore) AuditLogs(ctx context.Context, opts management.ListOpti
 		where, args = append(where, `created_at_ms<=?`), append(args, opts.ToMS)
 	}
 	if opts.Cursor != nil {
-		where, args = append(where, `(created_at_ms<? OR (created_at_ms=? AND id<?))`), append(args, opts.Cursor.TimeMS, opts.Cursor.TimeMS, opts.Cursor.ID)
+		where, args = append(where, `(created_at_ms,id)<(?,?)`), append(args, opts.Cursor.TimeMS, opts.Cursor.ID)
 	}
 	args = append(args, opts.Limit+1)
 	rows, err := s.DB.Read.QueryContext(ctx, `SELECT id,actor_type,coalesce(actor_id,''),action,resource_type,coalesce(resource_id,''),coalesce(request_id,''),coalesce(ip_address,''),summary_json,created_at_ms FROM audit_logs WHERE `+strings.Join(where, ` AND `)+` ORDER BY created_at_ms DESC,id DESC LIMIT ?`, args...)
