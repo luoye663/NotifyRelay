@@ -144,7 +144,7 @@ func (s *Service) Create(ctx context.Context, input Input, actor Actor) (View, e
 	item.Version = 1
 	item.CreatedAt = now
 	item.UpdatedAt = now
-	if err = s.validateDraft(id, 1, item); err != nil {
+	if err = s.validateDraft(item); err != nil {
 		return View{}, err
 	}
 	audit, err := s.audit(actor, "template.create", id, now)
@@ -184,7 +184,7 @@ func (s *Service) Update(ctx context.Context, id string, input Input, actor Acto
 	}
 	candidate.Version++
 	candidate.UpdatedAt = s.clock.Now()
-	if err = s.validateDraft(id, candidate.Version, candidate); err != nil {
+	if err = s.validateDraft(candidate); err != nil {
 		return View{}, err
 	}
 	audit, err := s.audit(actor, "template.update", id, candidate.UpdatedAt)
@@ -341,7 +341,9 @@ func (s *Service) prepare(input Input) (Template, error) {
 	return Template{Name: name, ProviderType: input.ProviderType, Draft: input.Draft, Enabled: enabled}, nil
 }
 
-func (s *Service) validateDraft(id string, version int, item Template) error {
+func (s *Service) validateDraft(item Template) error {
+	// 待提交的模板可能回滚，走与预览相同的独立编译路径。
+	const id, version = "preview", 0
 	message := SampleMessage()
 	for _, definition := range item.Draft.VariableDefinitions {
 		if definition.HasDefault {

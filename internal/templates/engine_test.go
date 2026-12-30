@@ -1,7 +1,9 @@
 package templates
 
 import (
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -176,6 +178,36 @@ func TestDefaultTemplatesRenderNewlines(t *testing.T) {
 		output, err := engine.Render(item.ID, item.Version, item.Draft, SampleMessage())
 		if err != nil || output.Body != want {
 			t.Errorf("template %s output=%q err=%v, want %q", item.ID, output.Body, err, want)
+		}
+	}
+}
+
+func TestConcurrentTemplateIsolationAndOutputLimit(t *testing.T) {
+	e := NewEngine(time.UTC)
+	draft := Draft{Format: "html", TitleTemplate: `{{ .Title }}`, BodyTemplate: `{{if hasTag "prod"}}{{metadata "host"}}{{end}}`, ExtraTemplateFields: map[string]string{"one": "old"}}
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			name := fmt.Sprintf("worker-%d", i)
+			msg := TemplateMessage{Title: name, Metadata: map[string]any{"host": name}, Tags: []string{"prod"}}
+			for range 8 {
+				output, err := e.Render("published", 1, draft, msg)
+				if err != nil || output.Title != name || output.Body != name || output.Extra["one"] != "old" {
+					t.Errorf("mixed render %s: %+v %v", name, output, err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	draft.ExtraTemplateFields["one"] = "changed"
+	if out, err := e.Render("published", 1, draft, TemplateMessage{}); err != nil || out.Extra["one"] != "changed" {
+		t.Fatal(out, err)
+	}
+	for _, source := range []string{`{{indent 2147483647 "x"}}`, `{{range .Tags}}{{$.Content}}{{end}}`} {
+		_, err := e.Render("preview", 0, Draft{Format: "text", BodyTemplate: source}, TemplateMessage{Tags: make([]string, 20), Content: strings.Repeat("a", 64<<10)})
+		if err == nil || !strings.Contains(err.Error(), "hard limit") {
+			t.Fatal(err)
 		}
 	}
 }

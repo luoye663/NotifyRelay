@@ -2,6 +2,8 @@ package routing
 
 import (
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -119,6 +121,31 @@ func TestAggregationKeyControlledPlaceholdersDefaultsAndUnicode(t *testing.T) {
 	for _, source := range []string{`{{ .Content }}`, `{{ metadata "a..b" }}`, `{{ metadata "a.b.c.d.e.f.g.h.i" }}`, `{{ env "SECRET" }}`} {
 		if _, err := CompileAggregationKey(source); err == nil {
 			t.Errorf("unsafe key template accepted: %s", source)
+		}
+	}
+}
+
+func TestIndexedRoutingMatchesExplanationAcrossPriorities(t *testing.T) {
+	rules := make([]Rule, MaxEnabledRules)
+	for i := range rules {
+		id := strconv.Itoa(i)
+		rules[i] = Rule{ID: id, Name: id, Priority: i, Enabled: true, Match: MatchSpec{All: []Condition{{Field: "route_key", Op: "eq", Value: id}}}, Targets: []Target{{ID: id, ChannelID: "ch", TemplateID: id, Enabled: true, DeliveryMode: "immediate"}}}
+	}
+	rules[63].Match = MatchSpec{Any: []Condition{{Field: "route_key", Op: "eq", Value: "other"}, {Field: "metadata.a.b", Op: "in", Value: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}}}}
+	rules[64].Targets[0].TemplateID = "63"
+	rules[64].StopOnMatch = true
+	rules[128].Match = MatchSpec{None: []Condition{{Field: "route_key", Op: "eq", Value: "other"}}}
+	compiled, err := CompileEnabled(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRegistry(nil)
+	r.publish(compiled)
+	for _, key := range []string{"0", "64", "129", "199", "", "other"} {
+		msg := Message{RouteKey: key, Metadata: map[string]any{"a": map[string]any{"b": "i"}}}
+		fast, full := r.Match(msg), MatchRules(compiled, msg)
+		if !slices.Equal(fast.MatchedIDs, full.MatchedIDs) || !slices.EqualFunc(fast.Targets, full.Targets, func(a, b Target) bool { return a.ID == b.ID }) || len(fast.Rules) > 0 {
+			t.Fatalf("key %q: matches %v want %v", key, fast.MatchedIDs, full.MatchedIDs)
 		}
 	}
 }

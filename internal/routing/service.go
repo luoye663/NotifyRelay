@@ -138,8 +138,10 @@ func (s *Service) Reorder(ctx context.Context, ids []string, actor Actor) error 
 	}
 	return s.registry.Reload(ctx)
 }
-func (s *Service) Test(message Message) MatchResult { return s.registry.Match(message) }
-func (s *Service) Revision() int64                  { return s.registry.Snapshot().Revision }
+func (s *Service) Test(message Message) MatchResult {
+	return MatchRules(s.registry.Snapshot().Rules, message)
+}
+func (s *Service) Revision() int64 { return s.registry.Snapshot().Revision }
 func (s *Service) prepareTargets(rule *Rule, now time.Time) error {
 	for index := range rule.Targets {
 		target := &rule.Targets[index]

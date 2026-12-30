@@ -44,9 +44,8 @@ type Writer struct {
 	done        chan struct{}
 	metrics     *observability.Metrics
 	onCommitted func([]string, bool)
-	// 仅由写入协程使用，按配置原文复用最近一次渲染的公开配置。
-	renderJSON   string
-	renderConfig map[string]any
+	configMu    sync.RWMutex
+	configs     map[string]map[string]any
 }
 
 func (w *Writer) SetMetrics(metrics *observability.Metrics)    { w.metrics = metrics }
@@ -313,7 +312,9 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 			message.MatchedRules = match.MatchedIDs
 			targets = match.Targets
 		}
-		targets = deduplicateTargets(targets)
+		if len(normalized.ChannelIDs) > 0 && normalized.AlsoApplyRoutes {
+			targets = deduplicateTargets(targets)
+		}
 		routeTime += time.Since(start)
 		start = time.Now()
 		for _, target := range targets {
@@ -331,7 +332,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 					result.Err = err
 					return result
 				}
-				key := routing.RenderAggregationKey(target.AggregateKeyTemplate, routeMessage)
+				key := target.AggregationKey(routeMessage)
 				start := time.UnixMilli(FloorWindow(normalized.Scheduled.UnixMilli(), int64(target.AggregateWindowMS)))
 				message.Digests = append(message.Digests, Digest{ID: id, Target: target, AggregationKey: key, WindowStart: start, WindowEnd: start.Add(time.Duration(target.AggregateWindowMS) * time.Millisecond)})
 				continue
@@ -381,18 +382,11 @@ func (w *Writer) render(ctx context.Context, messageID string, input Normalized,
 	if err != nil {
 		return Delivery{}, err
 	}
-	if raw := target.Channel.ConfigJSON; w.renderConfig == nil || raw != w.renderJSON {
-		config := map[string]any{}
-		if raw != "" {
-			decoder := json.NewDecoder(strings.NewReader(raw))
-			decoder.UseNumber()
-			if err := decoder.Decode(&config); err != nil {
-				return Delivery{}, errors.New("channel public configuration is invalid")
-			}
-		}
-		w.renderJSON, w.renderConfig = raw, config
+	config, err := w.publicConfig(target.Channel.ConfigJSON)
+	if err != nil {
+		return Delivery{}, err
 	}
-	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: w.renderConfig}, providers.CompiledTemplate{Value: output})
+	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: config}, providers.CompiledTemplate{Value: output})
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -414,11 +408,46 @@ func (w *Writer) render(ctx context.Context, messageID string, input Normalized,
 	}
 	return Delivery{ID: id, Target: target, PayloadJSON: string(raw), PayloadHash: hex.EncodeToString(hash[:]), MaxAttempts: attempts}, nil
 }
+
+// 公开配置按原文缓存，配置变更自然失效。Provider 只读访问，不缓存解密凭据。
+func (w *Writer) publicConfig(raw string) (map[string]any, error) {
+	w.configMu.RLock()
+	config, ok := w.configs[raw]
+	w.configMu.RUnlock()
+	if ok {
+		return config, nil
+	}
+	config = map[string]any{}
+	if raw != "" {
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&config); err != nil {
+			return nil, errors.New("channel public configuration is invalid")
+		}
+	}
+	if len(raw) <= 64<<10 {
+		w.configMu.Lock()
+		if w.configs == nil {
+			w.configs = make(map[string]map[string]any)
+		}
+		if len(w.configs) >= 64 {
+			for key := range w.configs {
+				delete(w.configs, key)
+				break
+			}
+		}
+		w.configs[raw] = config
+		w.configMu.Unlock()
+	}
+	return config, nil
+}
+
 func deduplicateTargets(items []routing.Target) []routing.Target {
-	seen := map[string]bool{}
-	result := make([]routing.Target, 0, len(items))
+	type targetKey struct{ channel, template string }
+	seen := map[targetKey]bool{}
+	result := items[:0]
 	for _, item := range items {
-		key := item.ChannelID + "\x00" + item.TemplateID
+		key := targetKey{item.ChannelID, item.TemplateID}
 		if !seen[key] {
 			seen[key] = true
 			result = append(result, item)

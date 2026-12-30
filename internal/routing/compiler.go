@@ -66,6 +66,7 @@ type TemplateSnapshot struct {
 }
 
 type Target struct {
+	aggregation aggregationKey
 	// 同一通道的投递配置变更时，仅用于把原画布连线转移到新目标。
 	PreviousID           string           `json:"-"`
 	ID                   string           `json:"id,omitempty"`
@@ -102,7 +103,9 @@ type Rule struct {
 
 type CompiledCondition struct {
 	Condition
-	regex *regexp.Regexp
+	regex        *regexp.Regexp
+	metadataPath []string
+	set          map[string]struct{}
 }
 
 type CompiledRule struct {
@@ -157,7 +160,9 @@ func Compile(rule Rule) (CompiledRule, error) {
 	if result.None, err = compileConditions(rule.Match.None); err != nil {
 		return CompiledRule{}, err
 	}
-	for _, target := range rule.Targets {
+	result.Targets = slices.Clone(rule.Targets)
+	for i := range result.Targets {
+		target := &result.Targets[i]
 		if target.ID != "" {
 			if seenTargetIDs[target.ID] {
 				return CompiledRule{}, invalid("duplicate target")
@@ -178,6 +183,9 @@ func compileConditions(items []Condition) ([]CompiledCondition, error) {
 			return nil, invalid("condition")
 		}
 		compiled := CompiledCondition{Condition: item}
+		if path, ok := strings.CutPrefix(item.Field, "metadata."); ok {
+			compiled.metadataPath = strings.Split(path, ".")
+		}
 		if item.Op == "exists" {
 			if item.Value != nil {
 				return nil, invalid("exists value")
@@ -188,6 +196,12 @@ func compileConditions(items []Condition) ([]CompiledCondition, error) {
 				return nil, invalid("condition value")
 			}
 			compiled.Value = values
+			if len(values) > 8 {
+				compiled.set = make(map[string]struct{}, len(values))
+				for _, s := range values {
+					compiled.set[s] = struct{}{}
+				}
+			}
 		} else {
 			value, ok := item.Value.(string)
 			if !ok {
@@ -228,7 +242,7 @@ func validField(field string) bool {
 	return true
 }
 
-func validateTarget(target Target) error {
+func validateTarget(target *Target) error {
 	if target.ChannelID == "" || target.TemplateID == "" || !slices.Contains([]string{"immediate", "digest"}, target.DeliveryMode) {
 		return invalid("target")
 	}
@@ -241,13 +255,13 @@ func validateTarget(target Target) error {
 	if target.DeliveryMode == "digest" && !slices.Contains([]string{"count_only", "drop_oldest_sample"}, target.AggregateOverflow) {
 		return invalid("digest overflow")
 	}
-	if target.AggregateKeyTemplate != "" {
+	if target.AggregateKeyTemplate != "" || target.DeliveryMode == "digest" {
 		if len([]rune(target.AggregateKeyTemplate)) > 256 {
 			return invalid("aggregation key template")
 		}
-		if _, err := CompileAggregationKey(target.AggregateKeyTemplate); err != nil {
-			return err
-		}
+		var err error
+		target.aggregation, err = CompileAggregationKey(target.AggregateKeyTemplate)
+		return err
 	}
 	return nil
 }
@@ -261,28 +275,41 @@ func applyTargetDefaults(target *Target) {
 	}
 }
 
-func CompileAggregationKey(source string) (*regexp.Regexp, error) {
-	// Aggregation keys intentionally support only documented scalar placeholders.
-	allowed := regexp.MustCompile(`\{\{\s*(\.RouteKey|\.Level|metadata\s+"[A-Za-z0-9_.]+")\s*\}\}`)
-	for _, match := range allowed.FindAllStringSubmatch(source, -1) {
-		if strings.HasPrefix(match[1], "metadata") {
-			key := strings.Trim(strings.TrimSpace(strings.TrimPrefix(match[1], "metadata")), `"`)
-			parts := strings.Split(key, ".")
-			if len(parts) > 8 {
+type aggregationPart struct {
+	literal, field string
+	path           []string
+}
+type aggregationKey []aggregationPart
+
+var aggregationPattern = regexp.MustCompile(`\{\{\s*(\.RouteKey|\.Level|metadata\s+"[A-Za-z0-9_.]+")\s*\}\}`)
+
+// 只允许已声明的标量占位符，在发布规则时就完成切分和路径校验。
+func CompileAggregationKey(source string) (aggregationKey, error) {
+	if strings.TrimSpace(source) == "" {
+		source = `{{ .RouteKey }}|{{ .Level }}|{{ metadata "service" }}`
+	}
+	var key aggregationKey
+	offset := 0
+	for _, loc := range aggregationPattern.FindAllStringSubmatchIndex(source, -1) {
+		part := aggregationPart{literal: source[offset:loc[0]], field: source[loc[2]:loc[3]]}
+		if strings.HasPrefix(part.field, "metadata") {
+			path := strings.Trim(strings.TrimSpace(strings.TrimPrefix(part.field, "metadata")), `"`)
+			part.path = strings.Split(path, ".")
+			if len(part.path) > 8 || slices.Contains(part.path, "") {
 				return nil, invalid("aggregation key metadata path")
 			}
-			for _, part := range parts {
-				if part == "" {
-					return nil, invalid("aggregation key metadata path")
-				}
-			}
 		}
+		key = append(key, part)
+		offset = loc[1]
 	}
-	remainder := allowed.ReplaceAllString(source, "")
+	if offset < len(source) {
+		key = append(key, aggregationPart{literal: source[offset:]})
+	}
+	remainder := aggregationPattern.ReplaceAllString(source, "")
 	if strings.Contains(remainder, "{{") || strings.Contains(remainder, "}}") {
 		return nil, invalid("aggregation key template")
 	}
-	return allowed, nil
+	return key, nil
 }
 
 func stringSlice(value any) ([]string, bool) {
