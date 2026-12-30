@@ -674,8 +674,7 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 		writes = append(writes, channelHealthWrite(last))
 	}
 	if len(messageIDs) == len(items) {
-		return append(writes, queueStatement{query: pgLockClaimedMessages, args: []any{messageIDs}},
-			queueStatement{query: pgReconcileClaimedMessages, args: []any{latest, messageIDs}})
+		return appendPGMessageWrites(writes, messageIDs, latest)
 	}
 	ids := make([]any, 1, len(items)+1)
 	for i := range items {

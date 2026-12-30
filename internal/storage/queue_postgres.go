@@ -142,18 +142,31 @@ func postgresCompletionSQL(q completionSQL, n int) completionSQL {
 	return q
 }
 
-// 新库边入队边投递时，按一长串参数过滤的通用计划可能在表增长后仍逐行比较。
+func appendPGMessageWrites(writes []queueStatement, ids []string, latest int64) []queueStatement {
+	if len(ids) == 1 {
+		// 单条写回直接按主键定位，省去数组展开和去重。该消息仍可能关联
+		// 其他通道或重放记录，必须等拿到锁后再汇总所有投递。
+		return append(writes,
+			queueStatement{query: `SELECT id FROM messages WHERE id=$1 FOR NO KEY UPDATE`, args: []any{ids[0]}},
+			queueStatement{query: `UPDATE messages SET status=` + messageStatus + `,updated_at_ms=$1 WHERE id=$2`, args: []any{latest, ids[0]}})
+	}
+	return append(writes, queueStatement{query: pgLockClaimedMessages, args: []any{ids}},
+		queueStatement{query: pgReconcileClaimedMessages, args: []any{latest, ids}})
+}
+
+// 两处 unnest 都通过非相关子查询在执行时取数组，让行数估算不随批量大小变化，
+// 避免小批次的加锁和汇总每次都生成自定义计划。
 // 按数据库排序去重，逐个主键取锁。加锁和汇总必须是两条语句，确保等待并发
 // 通道释放消息锁后，汇总使用新的 READ COMMITTED 快照。
 const pgLockClaimedMessages = `SELECT m.id
- FROM (SELECT DISTINCT unnest($1::text[]) AS mid ORDER BY mid) AS b
+ FROM (SELECT DISTINCT unnest((SELECT $1::text[])) AS mid ORDER BY mid) AS b
  CROSS JOIN LATERAL (SELECT id FROM messages WHERE id=b.mid FOR NO KEY UPDATE) AS m`
 
 // 从去重后的消息 ID 出发，逐个查主键。先构造地址数组再做 ANY 匹配时，
 // 空表上缓存的计划可能在表增长后仍扫描整张消息表。上一步已锁住消息，
 // 定位和更新之间不会换行版本，物理地址 ctid 仅在本条语句内使用。
 const pgReconcileClaimedMessages = `UPDATE messages SET status=` + messageStatus + `,updated_at_ms=$1
- FROM (SELECT DISTINCT unnest($2::text[]) AS mid) b
+ FROM (SELECT DISTINCT unnest((SELECT $2::text[])) AS mid) b
  CROSS JOIN LATERAL (SELECT x.ctid AS tid FROM messages x WHERE x.id=b.mid LIMIT 1) t
  WHERE messages.ctid=t.tid`
 

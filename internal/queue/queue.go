@@ -798,7 +798,8 @@ func (r *runtime) work(item ClaimedDelivery) {
 func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if store, ok := r.manager.store.(batchCompleter); ok && (r.remote() || len(batch) > 1 || r.channel.MaxConcurrency > 1) {
+	// 并发为 1 的本地通道也可在写回时补领，提交成功后才把唯一名额交给下一条。
+	if store, ok := r.manager.store.(batchCompleter); ok {
 		candidate := r.health
 		items := make([]Completion, len(batch))
 		for i, out := range batch {
