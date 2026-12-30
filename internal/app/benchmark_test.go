@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,8 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/httpapi"
 	"github.com/luoye663/NotifyRelay/internal/ids"
+	"github.com/luoye663/NotifyRelay/internal/providers"
+	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/storage"
@@ -40,7 +43,8 @@ func BenchmarkHTTPIngest(b *testing.B) {
 	for _, load := range []httpLoad{
 		{"Single", 1, 1, 0}, {"Batch100", 100, 1, 0}, {"Batch500", 500, 1, 0},
 		{"Concurrent", 1, 16, 0}, {"Direct", 100, 1, 0}, {"Digest", 100, 1, 0},
-		{"Idempotent", 100, 1, 0}, {"EndToEnd", 100, 4, 0}, {"EndToEndEight", 100, 4, 0},
+		{"Idempotent", 100, 1, 0}, {"IdempotentHistory", 100, 1, 0},
+		{"EndToEnd", 100, 4, 0}, {"EndToEndEight", 100, 4, 0},
 	} {
 		b.Run(load.name, func(b *testing.B) { benchmarkHTTP(b, load) })
 	}
@@ -103,6 +107,10 @@ func seedHTTP(b *testing.B, db *storage.Database, channels int) {
 	}
 }
 
+func (load httpLoad) idempotent() bool {
+	return load.name == "Idempotent" || load.name == "IdempotentHistory"
+}
+
 func (load httpLoad) request() (string, string) {
 	path := "/api/v2/messages"
 	dst := `"route_key":"now"`
@@ -115,7 +123,7 @@ func (load httpLoad) request() (string, string) {
 	messages := make([]string, load.size)
 	for i := range messages {
 		key := ""
-		if load.name == "Idempotent" {
+		if load.idempotent() {
 			key = fmt.Sprintf(`,"idempotency_key":"key-%d"`, i)
 		}
 		if n := load.channels(); n > 1 {
@@ -180,6 +188,43 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	client := server.Client()
 	client.Timeout = 30 * time.Second
 	path, body := load.request()
+	post := func() error {
+		req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, server.URL+path, strings.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+loadToken)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusAccepted {
+			msg, _ := io.ReadAll(res.Body)
+			return fmt.Errorf("HTTP %d: %s", res.StatusCode, msg)
+		}
+		_, err = io.Copy(io.Discard, res.Body)
+		return err
+	}
+	var history int
+	if load.name == "IdempotentHistory" {
+		// 在新库预热同一个查询模板，再扩充历史，覆盖 PostgreSQL 复用早期计划的情况。
+		// 预热产生 100 条可重试的原消息。另加的历史记录只占用幂等键，不产生投递。
+		for range 10 {
+			if err := post(); err != nil {
+				b.Fatal(err)
+			}
+		}
+		for ; history < 100_000; history += 10_000 {
+			if _, err := db.Write.Exec(`WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<9999),
+ history AS (SELECT 'history-'||CAST(n+? AS TEXT) AS id FROM seq)
+ INSERT INTO messages(id,api_token_id,request_id,idempotency_key,idempotency_hash,content,status,scheduled_at_ms,created_at_ms,updated_at_ms)
+ SELECT id,'token',id,id,'hash','load','no_route',1,1,1 FROM history`, history); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
 	elapsed := make([]time.Duration, b.N)
 	var walStart string
 	if db.Postgres() {
@@ -198,27 +243,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 		wg.Go(func() {
 			for i := worker; i < b.N; i += load.clients {
 				start := time.Now()
-				req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, server.URL+path, strings.NewReader(body))
-				if err != nil {
-					b.Error(err)
-					return
-				}
-				req.Header.Set("Authorization", "Bearer "+loadToken)
-				req.Header.Set("Content-Type", "application/json")
-				res, err := client.Do(req)
-				if err != nil {
-					b.Error(err)
-					return
-				}
-				if res.StatusCode != 202 {
-					msg, _ := io.ReadAll(res.Body)
-					res.Body.Close()
-					b.Errorf("HTTP %d: %s", res.StatusCode, msg)
-					return
-				}
-				_, err = io.Copy(io.Discard, res.Body)
-				res.Body.Close()
-				if err != nil {
+				if err := post(); err != nil {
 					b.Error(err)
 					return
 				}
@@ -256,7 +281,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	} else if info, err := os.Stat(db.Path + "-wal"); err == nil {
 		b.ReportMetric(float64(info.Size()), "wal-file-B")
 	}
-	if load.name == "Idempotent" {
+	if load.idempotent() {
 		total = load.size
 	}
 	query := "SELECT count(*) FROM deliveries"
@@ -272,8 +297,8 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	}
 	var messages, targets int
 	err = db.Read.QueryRow("SELECT (SELECT count(*) FROM messages),("+query+")").Scan(&messages, &targets)
-	if err != nil || messages != total || targets != total {
-		b.Fatalf("messages=%d targets=%d want %d err=%v", messages, targets, total, err)
+	if err != nil || messages != total+history || targets != total {
+		b.Fatalf("messages=%d want %d targets=%d want %d err=%v", messages, total+history, targets, total, err)
 	}
 }
 
@@ -307,5 +332,49 @@ func BenchmarkRouteRender(b *testing.B) {
 		if _, err := engine.Render("t", 1, draft, input); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// 使用真实的 Webhook 内置模板和通道请求体模板，计至最终载荷编码。排除数据库和网络。
+func BenchmarkWebhookRender(b *testing.B) {
+	engine := templates.NewEngine(time.UTC)
+	provider, err := builtin.MustRegistry().Provider("generic_webhook")
+	if err != nil {
+		b.Fatal(err)
+	}
+	var draft templates.Draft
+	for _, t := range templates.DefaultTemplates(time.Unix(0, 0)) {
+		if t.ID == "builtin.generic.json" {
+			draft = t.Draft
+			break
+		}
+	}
+	msg := templates.SampleMessage()
+	for _, tc := range []struct{ name, source string }{
+		{"Default", `{{ .Body }}`},
+		{"Custom", `{"payload":{{ .Body }},"title":{{ json .Title }}}`},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			input := providers.RenderInput{Message: msg, Config: map[string]any{"body_template": tc.source}}
+			b.ReportAllocs()
+			var body string
+			for b.Loop() {
+				out, err := engine.Render("builtin.generic.json", 1, draft, msg)
+				if err != nil {
+					b.Fatal(err)
+				}
+				payload, err := provider.Render(b.Context(), input, providers.CompiledTemplate{Value: out})
+				if err != nil {
+					b.Fatal(err)
+				}
+				body = payload.Value.(map[string]any)["body"].(string)
+				if _, err = json.Marshal(payload.Value); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if len(body) == 0 || !json.Valid([]byte(body)) {
+				b.Fatal("invalid request body", body)
+			}
+		})
 	}
 }

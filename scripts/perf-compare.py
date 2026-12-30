@@ -28,6 +28,7 @@ CASES = {
             ("Direct", 40),
             ("Digest", 40),
             ("Idempotent", 40),
+            ("IdempotentHistory", 40),
             ("EndToEnd", 50),
             ("EndToEndEight", 50),
             ("1ms", 30),
@@ -36,6 +37,8 @@ CASES = {
     ],
     "component": [
         ("app", "RouteRender", 10000),
+        ("app", "WebhookRender/Default", 30000),
+        ("app", "WebhookRender/Custom", 30000),
         ("agent", "AgentReserve", 20000),
         # 长连接单次投递在几十微秒量级，覆盖足够多次发送以减少建连后抖动。
         ("agent", "AgentDelivery", 20000),
@@ -96,10 +99,15 @@ def cases(args):
         for pkg, scene, count in CASES[group]:
             if not match.search(scene):
                 continue
+            # 低负载逐条放行，迭代数独立于一次性预置的积压量。
+            if args.backlog_size is not None and group == "queue" and scene != "QueueLowLoad":
+                count = args.backlog_size
             for backend in args.backend:
                 if backend == "sqlite" and (scene.startswith("Postgres") or scene.endswith("ms")):
                     continue
-                if backend == "postgres" and (pkg == "agent" or scene == "RouteRender"):
+                if backend == "postgres" and (
+                    pkg == "agent" or scene == "RouteRender" or scene.startswith("WebhookRender/")
+                ):
                     continue
                 yield backend, pkg, scene, count
 
@@ -113,9 +121,12 @@ def main():
     parser.add_argument("--backend", nargs="+", default=backends, choices=backends)
     parser.add_argument("--groups", nargs="+", default=list(CASES), choices=CASES)
     parser.add_argument("--match", default=".", help="场景名正则表达式")
+    parser.add_argument("--backlog-size", type=int, help="队列积压场景的有效任务数（默认 5000）")
     parser.add_argument("--sqlite-cpus")
     parser.add_argument("--postgres-cpus")
     args = parser.parse_args()
+    if args.backlog_size is not None and args.backlog_size < 1:
+        parser.error("积压任务数必须为正整数")
     selected = list(cases(args))
     if not selected or args.rounds < 1:
         parser.error("请选择至少一个场景和一轮对照")
