@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
@@ -235,6 +236,41 @@ func TestDisabledChannelsAreSkippedAndRetryPolicyIsSnapshotted(t *testing.T) {
 	if !errors.Is(rejected.Err, ingest.ErrNoRoute) {
 		t.Fatalf("route error=%v", rejected.Err)
 	}
+}
+
+type delayedIDs chan string
+
+func (g delayedIDs) New() (string, error) { return <-g, nil }
+
+func TestWriterKeepsSubmitOrderWhenPreparationFinishesOutOfOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockingStore{started: make(chan struct{}), release: make(chan struct{})}
+		close(store.release)
+		g := make(delayedIDs)
+		writer := ingest.NewWriter(store, routing.NewRegistry(emptyLoader{}), templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, g, 2)
+		first, second := make(chan ingest.Result, 1), make(chan ingest.Result, 1)
+		if err := writer.Submit(ingest.Command{Atomic: true, Inputs: []ingest.MessageInput{{Content: "slow"}}, ResultCh: first}); err != nil {
+			t.Fatal(err)
+		}
+		// 第一条还在等待生成 ID，第二条已能返回校验错误。即使合批期限
+		// 已过，也不能越过前一条先提交或提前回复。
+		synctest.Wait()
+		if err := writer.Submit(ingest.Command{Atomic: true, Inputs: []ingest.MessageInput{{Content: ""}}, ResultCh: second}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * ingest.BatchWait)
+		synctest.Wait()
+		if store.persisted() != 0 || len(second) != 0 {
+			t.Fatal("later command overtook the first command")
+		}
+		g <- "first"
+		if err := writer.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if a, b := <-first, <-second; a.Err != nil || !errors.Is(b.Err, ingest.ErrValidation) || store.persisted() != 2 {
+			t.Fatal(a, b)
+		}
+	})
 }
 
 func TestWriterCloseFlushesAndQueueIsBounded(t *testing.T) {

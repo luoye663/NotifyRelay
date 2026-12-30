@@ -162,6 +162,8 @@ func (w *Writer) run() {
 	// 固定窗口按序号复原接收顺序。只有本协程提交事务、唤醒队列并回复调用者。
 	slots := make([]*preparedJob, size)
 	var next uint64
+	var previous int
+	var busyUntil time.Time
 	var commands []Command
 	var prepared []PreparedCommand
 	for {
@@ -178,8 +180,10 @@ func (w *Writer) run() {
 						return
 					}
 				} else {
-					// 没有其他在途请求时立即提交。忙时整个批次共用一个短等待期限。
-					if w.Depth() <= len(commands) {
+					// 轻载立即提交。并发客户端收到上一批响应后会陆续再发请求，
+					// 短时间内参考上一批请求数，避免刚到一个就写一次同步事务。
+					// 仅延续一个等待窗口，空闲后首条请求不受上一批影响。
+					if w.Depth() <= len(commands) && (len(commands) >= previous || commands[0].queuedAt.After(busyUntil)) {
 						break
 					}
 					if timer == nil {
@@ -212,6 +216,10 @@ func (w *Writer) run() {
 			timer.Stop()
 		}
 		w.process(commands, prepared)
+		previous = len(commands)
+		if previous > 1 {
+			busyUntil = time.Now().Add(BatchWait)
+		}
 		clear(commands)
 		clear(prepared)
 		commands, prepared = commands[:0], prepared[:0]
