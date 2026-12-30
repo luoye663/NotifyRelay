@@ -9,12 +9,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
-type QueueStore struct{ DB *Database }
+type QueueStore struct {
+	DB    *Database
+	Clock clock.Clock
+}
 
 func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	rows, err := s.DB.Read.QueryContext(ctx, `SELECT c.id,(c.agent_groups ->> 0),c.provider_type,c.enabled,c.config_json,c.config_version,c.rate_per_second,c.burst,c.max_concurrency,c.timeout_ms,coalesce(cs.cipher_version,0),cs.nonce,cs.ciphertext,c.consecutive_failures FROM channels c LEFT JOIN channel_secrets cs ON cs.channel_id=c.id WHERE c.archived_at_ms IS NULL ORDER BY c.id`)
@@ -35,7 +39,7 @@ func (s QueueStore) ListChannels(ctx context.Context) ([]queue.Channel, error) {
 	return items, rows.Err()
 }
 
-// 部分索引的条件必须与查询一致。过期清理有批次上限，领取时仍需校验有效期。
+// 后台清理允许短暂滞后。普通领取、测试和补领都必须在选取候选时过滤过期任务。
 const claimFilter = `
     AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts
     AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))
@@ -189,38 +193,37 @@ func (s QueueStore) runCycles(ctx context.Context, batch []queue.Completion, cyc
 	})
 }
 
-func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimRequest, claim, testClaim *sql.Stmt, claimed *[]queue.ClaimedDelivery) error {
-	channelID, owner, limit, now, leaseUntil := req.ChannelID, req.Owner, req.Limit, req.Now, req.LeaseUntil
-	// PostgreSQL 先从过期索引找消息，再按 message_id 检查该消息的投递。
-	// 用相关聚合避免新库统计不足时从整个通道开始扫描。其他通道或在途任务
-	// 单独过期时不触发本通道清理。领取本身仍逐条核对有效期。
-	checkExpiry := "TRUE"
-	if s.DB.Postgres() {
-		checkExpiry = `EXISTS(SELECT 1 FROM ` + pgExpiringMessages + ` WHERE m.expires_at_ms<=?2
-            AND (SELECT bool_or(channel_id=?1 AND status IN ('pending','retry'))
-                 FROM deliveries WHERE message_id=m.id))`
-	}
-	// 通道改组与旧调度器退出之间存在短暂间隔。提交领取前再次核对授权，防止旧组拿到新任务的凭据。
-	var enabled, expired bool
-	err := tx.QueryRowContext(ctx, `SELECT enabled,`+checkExpiry+` FROM channels
+const claimChannelSQL = `SELECT enabled FROM channels
         WHERE id=?1 AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?2)
-        AND (?3='' OR ((agent_groups ->> 0)=?3 AND config_version=?4))`+s.DB.forShare(),
-		channelID, millis(now), req.AgentGroup, req.ConfigVersion).Scan(&enabled, &expired)
+        AND (?3='' OR ((agent_groups ->> 0)=?3 AND config_version=?4))`
+
+// 在通道锁和上一批写回完成后刷新时间，避免把等锁前仍有效的消息领走。
+// 调度器预留的租约时长保持不变，直接调用方可以传入固定时间。
+func (s QueueStore) claimArgs(req queue.ClaimRequest) (time.Time, []any) {
+	now := req.Now
+	if s.Clock != nil {
+		now = s.Clock.Now()
+	}
+	until := now.Add(req.LeaseUntil.Sub(req.Now))
+	ms := millis(now)
+	return now, []any{req.Owner, millis(until), ms, ms, req.ChannelID, ms, ms, req.Limit}
+}
+
+func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimRequest, claim, testClaim *sql.Stmt, claimed *[]queue.ClaimedDelivery) error {
+	// 通道改组与旧调度器退出之间存在短暂间隔。提交领取前再次核对授权，防止旧组拿到新任务的凭据。
+	var enabled bool
+	err := tx.QueryRowContext(ctx, claimChannelSQL+s.DB.forShare(), req.ChannelID, millis(req.Now), req.AgentGroup, req.ConfigVersion).Scan(&enabled)
 	if errors.Is(err, sql.ErrNoRows) {
-		return s.cancelExpired(ctx, tx, channelID, millis(now))
+		return nil
 	} else if err != nil {
 		return err
-	}
-	if expired {
-		if err := s.cancelExpired(ctx, tx, channelID, millis(now)); err != nil {
-			return err
-		}
 	}
 	due := claim
 	if !enabled {
 		due = testClaim
 	}
-	rows, err := tx.StmtContext(ctx, due).QueryContext(ctx, owner, millis(leaseUntil), millis(now), millis(now), channelID, millis(now), millis(now), limit)
+	now, args := s.claimArgs(req)
+	rows, err := tx.StmtContext(ctx, due).QueryContext(ctx, args...)
 	if err != nil {
 		return err
 	}
@@ -268,7 +271,7 @@ func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimReques
 	if len(items) == 0 {
 		return nil
 	}
-	args := make([]any, 0, len(items)*7)
+	args = make([]any, 0, len(items)*7)
 	for i, item := range items {
 		agent := ""
 		if i < len(req.AgentIDs) {
@@ -293,28 +296,17 @@ func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Tim
 	if !enabled {
 		dueQuery = `SELECT min(d.available_at_ms) FROM deliveries d` + s.DB.index("idx_deliveries_test_due") + ` WHERE d.channel_id=? AND d.kind='test' AND d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND EXISTS(SELECT 1 FROM messages m WHERE m.id=d.message_id AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))`
 	}
-	var due, expiry sql.NullInt64
+	var due sql.NullInt64
 	if err := s.DB.Read.QueryRowContext(ctx, dueQuery, channelID, millis(now)).Scan(&due); err != nil {
 		return time.Time{}, false, err
 	}
-	if err := s.DB.Read.QueryRowContext(ctx, `SELECT min(m.expires_at_ms) FROM `+s.DB.expiryJoin()+` WHERE m.expires_at_ms IS NOT NULL AND d.channel_id=? AND d.status IN ('pending','retry')`, channelID).Scan(&expiry); err != nil {
-		return time.Time{}, false, err
+	if !due.Valid {
+		return time.Time{}, false, nil
 	}
-	var next time.Time
-	if due.Valid {
-		dueMS := due.Int64
-		if blocked.Valid && blocked.Int64 > dueMS {
-			dueMS = blocked.Int64
-		}
-		next = fromMillis(dueMS)
+	if blocked.Valid && blocked.Int64 > due.Int64 {
+		return fromMillis(blocked.Int64), true, nil
 	}
-	if expiry.Valid {
-		value := fromMillis(expiry.Int64)
-		if next.IsZero() || value.Before(next) {
-			next = value
-		}
-	}
-	return next, !next.IsZero(), nil
+	return fromMillis(due.Int64), true, nil
 }
 
 func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, error) {
@@ -323,10 +315,7 @@ SELECT d.channel_id FROM deliveries d`+s.DB.index("idx_deliveries_due")+` JOIN c
 WHERE c.archived_at_ms IS NULL AND c.enabled=1 AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)
 UNION ALL
 SELECT d.channel_id FROM deliveries d`+s.DB.index("idx_deliveries_test_due")+` JOIN channels c ON c.id=d.channel_id JOIN messages m ON m.id=d.message_id
-WHERE c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?)
-UNION ALL
-SELECT d.channel_id FROM `+s.DB.expiryJoin()+` JOIN channels c ON c.id=d.channel_id
-WHERE c.archived_at_ms IS NULL AND m.expires_at_ms<=? AND d.status IN ('pending','retry'))`, millis(now), millis(now), millis(now), millis(now), millis(now), millis(now), millis(now))
+WHERE c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?) AND d.kind='test' AND d.status IN ('pending','retry') AND d.available_at_ms<=? AND d.attempt_count<d.max_attempts AND (m.expires_at_ms IS NULL OR m.expires_at_ms>?))`, millis(now), millis(now), millis(now), millis(now), millis(now), millis(now))
 	if err != nil {
 		return nil, err
 	}
@@ -799,31 +788,6 @@ func scanDelivery(row scanner) (queue.Delivery, error) {
 	return d, nil
 }
 
-// 限制单次写事务的清理量。剩余过期任务由 NextWake 立即唤醒继续处理。
-func (s QueueStore) cancelExpired(ctx context.Context, tx *sql.Tx, channelID string, now int64) error {
-	expired := s.DB.lockedIDs(`SELECT d.id FROM `+s.DB.expiryJoin()+` WHERE m.expires_at_ms<=? AND d.channel_id=? AND d.status IN ('pending','retry') LIMIT 128`, s.DB.skipDeliveries())
-	rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='MESSAGE_EXPIRED',last_error_message='message expired',updated_at_ms=? WHERE id IN (`+expired+`) RETURNING id`, now, now, now, channelID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var ids []any
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	return s.DB.reconcileMessages(ctx, tx, ids, now)
-}
-
 func (d *Database) reconcileMessage(ctx context.Context, tx *sql.Tx, deliveryID string, now int64) error {
 	return d.reconcileMessages(ctx, tx, []any{deliveryID}, now)
 }
@@ -940,16 +904,4 @@ func safeError(value string) string {
 
 func safeExcerpt(value string) string {
 	return providerText(value[:min(len(value), 2000)])
-}
-
-func (s QueueStore) ExpirePending(ctx context.Context, channel string, now time.Time) (time.Time, error) {
-	var expiry sql.NullInt64
-	err := s.DB.Read.QueryRowContext(ctx, `SELECT min(m.expires_at_ms) FROM `+s.DB.expiryJoin()+` WHERE m.expires_at_ms IS NOT NULL AND d.channel_id=? AND d.status IN ('pending','retry')`, channel).Scan(&expiry)
-	if err != nil || !expiry.Valid {
-		return time.Time{}, err
-	}
-	if expiry.Int64 > millis(now) {
-		return fromMillis(expiry.Int64), nil
-	}
-	return now, WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error { return s.cancelExpired(ctx, tx, channel, millis(now)) })
 }

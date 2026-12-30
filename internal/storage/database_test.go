@@ -53,8 +53,8 @@ func TestOpenCreatesAndMigratesDatabaseIdempotently(t *testing.T) {
 	if err := database.Read.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 23 {
-		t.Fatalf("migration count = %d, want 23", count)
+	if count != 24 {
+		t.Fatalf("migration count = %d, want 24", count)
 	}
 	checks, err := database.Check(ctx, false)
 	if err != nil {
@@ -98,7 +98,7 @@ func TestPendingCounterMigrationInitializesExistingDatabase(t *testing.T) {
 		`DROP INDEX idx_deliveries_test_due`,
 		`DROP INDEX idx_messages_expires`,
 		`DROP TABLE delivery_queue_counters`,
-		`DELETE FROM schema_migrations WHERE version=3`,
+		`DELETE FROM schema_migrations WHERE version IN (3,24)`,
 		`INSERT INTO channels(id,name,provider_type,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('channel','channel','fake',1,1,1,1)`,
 		`INSERT INTO messages(id,request_id,content,scheduled_at_ms,created_at_ms,updated_at_ms) VALUES('message','request','body',1,1,1)`,
 		`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms) VALUES('pending','message','channel','channel','fake',1,'pending','{}','hash',1,1,1,1)`,
@@ -153,7 +153,7 @@ func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
 		t.Fatalf("idx_deliveries_due count=%d", globalDue)
 	}
 
-	rows, err = database.Read.Query(`EXPLAIN QUERY PLAN SELECT d.id FROM messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id WHERE m.expires_at_ms<=? AND d.channel_id=? AND d.status IN ('pending','retry')`, 1, "channel")
+	rows, err = database.Read.Query("EXPLAIN QUERY PLAN "+(QueueStore{DB: database}).expiredCandidates(), 1, expiryBatchSize)
 	if err != nil {
 		t.Fatal(err)
 	}

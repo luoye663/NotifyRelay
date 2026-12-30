@@ -15,19 +15,6 @@ func (d *Database) index(name string) string {
 	return " INDEXED BY " + name
 }
 
-// 入队和重放会将有待投递任务的消息置为 routed。条件与 PostgreSQL 的
-// idx_messages_expires 一致，保留 accepted 以覆盖尚未更新状态的消息。
-const pgExpiringMessages = `(SELECT id,expires_at_ms FROM messages
-    WHERE expires_at_ms IS NOT NULL AND status IN ('accepted','routed')) m`
-
-func (d *Database) expiryJoin() string {
-	if d.Postgres() {
-		return pgExpiringMessages + " JOIN deliveries d ON d.message_id=m.id"
-	}
-	// SQLite 需要从过期时间的部分索引出发，避免每次调度扫描整个通道。
-	return "messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id"
-}
-
 func (d *Database) leaseToken() string {
 	if d.Postgres() {
 		return "replace(gen_random_uuid()::text,'-','')"
@@ -37,15 +24,11 @@ func (d *Database) leaseToken() string {
 
 // LockedIDs 只接受固定模板生成的单表 ID 查询。每批只选取未被其他事务占用的记录。
 func (d *Database) LockedIDs(query string) string {
-	return d.lockedIDs(query, " FOR UPDATE SKIP LOCKED")
-}
-
-// 必须只执行一次带 LIMIT 的加锁子查询，否则并发跳过已锁行时可能超出本批上限。
-func (d *Database) lockedIDs(query, lock string) string {
+	// 必须只执行一次带 LIMIT 的加锁子查询，否则并发跳过已锁行时可能超出本批上限。
 	if !d.Postgres() {
 		return query
 	}
-	return "WITH candidates AS MATERIALIZED (" + query + lock + ") SELECT id FROM candidates"
+	return "WITH candidates AS MATERIALIZED (" + query + " FOR UPDATE SKIP LOCKED) SELECT id FROM candidates"
 }
 
 func (d *Database) skipDeliveries() string {

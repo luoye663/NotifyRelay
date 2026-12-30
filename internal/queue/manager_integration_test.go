@@ -38,6 +38,38 @@ func TestManagerConsumesDisabledTestButLeavesNormalPending(t *testing.T) {
 	assertStatus(t, db, "normal", "pending")
 }
 
+func TestQueueExpiryCleansDisabledAndBlockedChannels(t *testing.T) {
+	db := openQueueDB(t)
+	now := time.Now()
+	seedRuntimeChannel(t, db, "disabled", false, `{}`, 3, now)
+	seedRuntimeChannel(t, db, "blocked", true, `{}`, 3, now)
+	if _, err := db.Write.Exec("UPDATE channels SET blocked_until_ms=? WHERE id='blocked'", now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	// 启动时接管既有积压，随后加入一条即将过期、尚未到重试时间的任务。
+	seedRuntimeDelivery(t, db, "disabled", "old", "normal", now)
+	if _, err := db.Write.Exec("UPDATE messages SET expires_at_ms=? WHERE id='message-old'", now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	manager := newManager(t, db, successProvider())
+	startManager(t, manager)
+	waitStatus(t, db, "old", "cancelled")
+	seedRuntimeDelivery(t, db, "blocked", "later", "normal", now)
+	if _, err := db.Write.Exec("UPDATE deliveries SET status='retry',available_at_ms=? WHERE id='later'", now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Write.Exec("UPDATE messages SET expires_at_ms=? WHERE id='message-later'", time.Now().Add(200*time.Millisecond).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	manager.Wake("blocked")
+	waitStatusWithin(t, db, "later", "cancelled", time.Second)
+	var pending, attempts int
+	if err := db.Read.QueryRow(`SELECT pending_retry_count,(SELECT count(*) FROM delivery_attempts)
+	    FROM delivery_queue_counters WHERE id=1`).Scan(&pending, &attempts); err != nil || pending != 0 || attempts != 0 {
+		t.Fatalf("pending=%d attempts=%d err=%v", pending, attempts, err)
+	}
+}
+
 func TestProviderSendRunsOutsideWriteTransaction(t *testing.T) {
 	db := openQueueDB(t)
 	now := time.Now()

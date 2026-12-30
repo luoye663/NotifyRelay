@@ -122,7 +122,7 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	}
 	application.providers = providerRegistry
 	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
-	queueStore := storage.QueueStore{DB: db}
+	queueStore := storage.QueueStore{DB: db, Clock: timeSource}
 	queueManager := queue.NewManager(queueStore, providerRegistry, secretManager, timeSource, generator, logger, nil)
 	eventBus := events.NewBus()
 	application.updates = update.New(db.DataDir)

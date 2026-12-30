@@ -86,12 +86,15 @@ func TestQueueScheduleQueriesCoverFutureExpiryBlockAndLease(t *testing.T) {
 	if _, err := db.Write.Exec(`UPDATE messages SET expires_at_ms=? WHERE id='message-future'`, millis(expires)); err != nil {
 		t.Fatal(err)
 	}
-	next, ok, err = store.NextWake(context.Background(), "channel", now)
+	next, ok, err = store.NextPendingExpiry(t.Context())
 	if err != nil || !ok || !next.Equal(expires) {
-		t.Fatalf("expiry NextWake = %v,%v,%v", next, ok, err)
+		t.Fatalf("next pending expiry = %v,%v,%v", next, ok, err)
+	}
+	if _, ok, err := store.NextWake(t.Context(), "channel", expires); err != nil || ok {
+		t.Fatalf("expired task woke the sender: %v %v", ok, err)
 	}
 	ids, err = store.DiscoverDue(context.Background(), expires)
-	if err != nil || len(ids) != 1 || ids[0] != "channel" {
+	if err != nil || len(ids) != 0 {
 		t.Fatalf("expired DiscoverDue = %v,%v", ids, err)
 	}
 
@@ -210,6 +213,9 @@ func TestDisabledChannelClaimsOnlyTestAndExpiredDeliveryIsCancelled(t *testing.T
 	if err != nil || item.Status != "pending" {
 		t.Fatalf("normal = %+v %v", item, err)
 	}
+	if n, err := store.ExpirePendingBatch(t.Context(), now); err != nil || n != 1 {
+		t.Fatalf("expire: %d %v", n, err)
+	}
 	item, err = store.Get(context.Background(), "expired")
 	if err != nil || item.Status != "cancelled" {
 		t.Fatalf("expired = %+v %v", item, err)
@@ -289,9 +295,14 @@ func TestRetryCancelReplayAndMessageReconciliationPreserveHistory(t *testing.T) 
 	if _, err := store.Replay(t.Context(), "delivery", actor, now.Add(8*time.Second), "late-replay"); err != nil {
 		t.Fatal(err)
 	}
-	items, err = store.ClaimDue(t.Context(), "channel", "owner", 1, expires, expires.Add(time.Minute))
+	// 预留名额时仍有效，等到事务真正领取时已经到期。
+	store.Clock = clock.Fixed{Time: expires}
+	items, err = store.ClaimDue(t.Context(), "channel", "owner", 1, now.Add(9*time.Second), now.Add(time.Minute))
 	if err != nil || len(items) != 0 {
 		t.Fatalf("expired replay claim: %v %+v", err, items)
+	}
+	if n, err := store.ExpirePendingBatch(t.Context(), expires); err != nil || n != 1 {
+		t.Fatalf("expire replay: %d %v", n, err)
 	}
 	assertDeliveryStatus(t, db.Read, "late-replay", "cancelled")
 	assertPendingCounter(t, db, 0)
@@ -627,12 +638,22 @@ func TestExpiredBacklogIsBoundedAndCannotBeClaimed(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].ID != "valid" {
 		t.Fatalf("claim: %+v %v", items, err)
 	}
-	next, ok, err := store.NextWake(t.Context(), "channel", now)
+	// 领取仅过滤过期任务，清理独立分批完成。计数与实际状态始终一致。
+	assertPendingCounter(t, db, 129)
+	if n, err := store.ExpirePendingBatch(t.Context(), now); err != nil || n != 128 {
+		t.Fatalf("first batch: %d %v", n, err)
+	}
+	assertPendingCounter(t, db, 1)
+	next, ok, err := store.NextPendingExpiry(t.Context())
 	if err != nil || !ok || next.After(now) {
 		t.Fatalf("remaining expiry wake: %v %v %v", next, ok, err)
 	}
-	if _, err := store.ClaimDue(t.Context(), "channel", "owner", 32, now, now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+	if n, err := store.ExpirePendingBatch(t.Context(), now); err != nil || n != 1 {
+		t.Fatalf("last batch: %d %v", n, err)
+	}
+	assertPendingCounter(t, db, 0)
+	if _, ok, err := store.NextPendingExpiry(t.Context()); err != nil || ok {
+		t.Fatalf("unexpected next expiry: %v %v", ok, err)
 	}
 	var n int
 	if err := db.Read.QueryRow("SELECT count(*) FROM messages WHERE status='cancelled'").Scan(&n); err != nil || n != 129 {

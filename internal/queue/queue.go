@@ -45,10 +45,6 @@ type Dispatcher interface {
 	SyncChannels([]Channel)
 	Reserve(group string, limit int, channel string, wake func()) []Slot
 }
-type remoteStore interface {
-	cycleStore
-	ExpirePending(context.Context, string, time.Time) (time.Time, error)
-}
 
 type Channel struct {
 	ConfigVersion                int64
@@ -167,6 +163,8 @@ type Store interface {
 	ClaimDue(context.Context, string, string, int, time.Time, time.Time) ([]ClaimedDelivery, error)
 	NextWake(context.Context, string, time.Time) (time.Time, bool, error)
 	DiscoverDue(context.Context, time.Time) ([]string, error)
+	NextPendingExpiry(context.Context) (time.Time, bool, error)
+	ExpirePendingBatch(context.Context, time.Time) (int, error)
 	NextLeaseExpiry(context.Context) (time.Time, bool, error)
 	Complete(context.Context, Completion) (bool, error)
 	RecoverExpired(context.Context, time.Time, int, func(int, retrypolicy.Policy) time.Duration) (int, error)
@@ -208,6 +206,7 @@ type Manager struct {
 	maintenance  sync.WaitGroup
 	running      atomic.Bool
 	leaseWake    chan struct{}
+	expiryWake   chan struct{}
 	onCompleted  func(Completion)
 	onBatch      func(time.Time)
 	metrics      *observability.Metrics
@@ -245,7 +244,7 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	if err != nil {
 		owner = fmt.Sprintf("worker-%d", time.Now().UnixNano())
 	}
-	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1)}
+	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1), expiryWake: make(chan struct{}, 1)}
 }
 
 func (m *Manager) SetDispatcher(d Dispatcher)                { m.dispatcher = d }
@@ -255,7 +254,7 @@ func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = c
 func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
 
 func (m *Manager) Start(ctx context.Context) error {
-	if _, ok := m.store.(remoteStore); m.dispatcher != nil && !ok {
+	if _, ok := m.store.(cycleStore); m.dispatcher != nil && !ok {
 		return errors.New("agent dispatch requires remote queue storage")
 	}
 	m.mu.Lock()
@@ -281,8 +280,8 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.workCancel()
 		return err
 	}
-	m.maintenance.Add(1)
-	go func() { defer m.maintenance.Done(); m.maintenanceLoop() }()
+	m.maintenance.Go(m.maintenanceLoop)
+	m.maintenance.Go(m.expiryLoop)
 	return nil
 }
 
@@ -348,7 +347,11 @@ func (m *Manager) Close(ctx context.Context) error {
 }
 
 func (m *Manager) Wake(channelIDs ...string) {
-	if m.metrics != nil && len(channelIDs) > 0 {
+	if len(channelIDs) == 0 {
+		return
+	}
+	m.signalExpiryChange()
+	if m.metrics != nil {
 		m.metrics.SchedulerWakeups.WithLabelValues("queue", "notify").Inc()
 	}
 	m.mu.Lock()
@@ -428,6 +431,7 @@ func (m *Manager) maintenanceLoop() {
 			} else if count > 0 {
 				m.logger.Warn("expired delivery leases recovered", "component", "queue", "count", count)
 				m.wakeAll()
+				m.signalExpiryChange()
 			}
 			resetLeaseTimer()
 		case <-reconcile.C:
@@ -509,21 +513,12 @@ func (r *runtime) run(ctx context.Context) {
 		var err error
 		if r.remote() {
 			slots := r.reserve(&req, r.notify)
-			store := r.manager.store.(remoteStore)
+			store := r.manager.store.(cycleStore)
 			if len(slots) == 0 {
 				r.mu.Lock()
 				r.limiter.refund(allowed)
 				r.mu.Unlock()
-				// 无执行名额时只为过期清理设定时器。连接变化或空位释放会主动唤醒等待通道。
-				expiry, expireErr := store.ExpirePending(ctx, r.channel.ID, now)
-				if expireErr != nil {
-					r.manager.logger.Error("pending expiry failed", "error", expireErr)
-					timer, timerC = resetTimer(timer, backoff)
-					backoff = min(5*time.Second, backoff*2)
-				} else if !expiry.IsZero() {
-					timer, timerC = resetTimer(timer, max(0, expiry.Sub(now)))
-				}
-
+				// 节点上线或空位释放会主动唤醒通道。过期清理由全局调度器负责。
 				continue
 			}
 			items, err = claimReserved(ctx, store, nil, req, slots)
@@ -909,6 +904,9 @@ func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion
 
 func (r *runtime) completed(out sendOutcome, completion Completion) {
 	item, result, now := out.item, out.result, out.finished
+	if completion.Outcome == "retry" {
+		r.manager.signalExpiryChange()
+	}
 	if item.slot != nil {
 		item.slot.Commit(completion)
 	}

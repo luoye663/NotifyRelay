@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 )
@@ -64,4 +65,38 @@ func TestPostgresMigrationAtomicity(t *testing.T) {
 	if err := db.Migrate(ctx); err == nil {
 		t.Fatal("older version silently accepted an unknown migration")
 	}
+}
+
+func TestPostgresExpirySkipsLockedDelivery(t *testing.T) {
+	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	db := openTestDatabase(t)
+	now := time.Now()
+	seedQueueDelivery(t, db, "ch", "busy", "normal", true, 3, now)
+	seedAdditionalDelivery(t, db, "ch", "free", "normal", 3, now, &now)
+	if _, err := db.Write.Exec("UPDATE messages SET expires_at_ms=1 WHERE id='message-busy'"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Write.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("SELECT id FROM deliveries WHERE id='busy' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	if n, err := store.ExpirePendingBatch(t.Context(), now); err != nil || n != 1 {
+		t.Fatalf("expire unlocked: n=%d err=%v", n, err)
+	}
+	assertDeliveryStatus(t, db.Read, "busy", "pending")
+	assertDeliveryStatus(t, db.Read, "free", "cancelled")
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.ExpirePendingBatch(t.Context(), now); err != nil || n != 1 {
+		t.Fatalf("expire remaining: n=%d err=%v", n, err)
+	}
+	assertPendingCounter(t, db, 0)
 }
