@@ -673,7 +673,6 @@ func (httpErrorStatusStore) Persist(context.Context, []ingest.PreparedCommand) [
 func (s httpErrorStatusStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
 	return ingest.MessageStatus{}, s.err
 }
-func (httpErrorStatusStore) Protected(context.Context, bool) error { return nil }
 
 type httpEmptyLoader struct{}
 
@@ -703,7 +702,6 @@ func (s *httpBlockingStore) Persist(_ context.Context, commands []ingest.Prepare
 func (s *httpBlockingStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
 	return ingest.MessageStatus{}, nil
 }
-func (s *httpBlockingStore) Protected(context.Context, bool) error { return nil }
 
 func TestMessageCallerSnapshotSurvivesReplayAndTokenRemoval(t *testing.T) {
 	api, db, token := newIngestAPI(t, 1000)

@@ -66,8 +66,13 @@ func (b *insertRows) flush() {
 		if !b.postgres {
 			n = 1 << (bits.Len(uint(n)) - 1)
 		}
-		query := b.prefix + valueRows(b.row, n)
-		b.statements = append(b.statements, ingestSQL{query: query, args: b.args[:n*columns]})
+		args := b.args[:n*columns]
+		if arrays, ok := pgIngestArrays[b.prefix]; ok && b.postgres && n >= 8 {
+			b.statements = append(b.statements, arrays.statement(args, n))
+		} else {
+			query := b.prefix + valueRows(b.row, n)
+			b.statements = append(b.statements, ingestSQL{query: query, args: args})
+		}
 		b.args = b.args[n*columns:]
 		b.count -= n
 	}

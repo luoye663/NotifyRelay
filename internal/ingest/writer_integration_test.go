@@ -128,13 +128,22 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	for index := range inputs {
 		inputs[index] = ingest.MessageInput{Title: fmt.Sprintf("batch-%d", index), Content: "body", RouteKey: "immediate"}
 	}
+	// 跨分片边界混用有值和 NULL，核对批量写入后键、过期时间和投递仍属于同一行。
+	expires := now.Add(time.Hour)
+	inputs[127].ExpiresAt = &expires
+	inputs[128].IdempotencyKey = "batch-key"
+	inputs[499].ExpiresAt = &expires
+	inputs[499].IdempotencyKey = "last-key"
 	batch := submit(t, writer, token, inputs)
 	if len(batch.Messages) != 500 {
 		t.Fatalf("batch results=%d", len(batch.Messages))
 	}
-	_ = db.Read.QueryRow(`SELECT count(*) FROM messages WHERE title LIKE 'batch-%'`).Scan(&count)
-	if count != 500 {
-		t.Fatalf("batch DB count=%d", count)
+	err = db.Read.QueryRow(`SELECT count(*) FROM messages m JOIN deliveries d ON d.message_id=m.id
+ WHERE m.title LIKE 'batch-%' AND coalesce(m.expires_at_ms,0)=CASE WHEN m.title IN ('batch-127','batch-499') THEN CAST(? AS BIGINT) ELSE 0 END
+ AND coalesce(m.idempotency_key,'')=CASE m.title WHEN 'batch-128' THEN 'batch-key' WHEN 'batch-499' THEN 'last-key' ELSE '' END
+ AND (m.idempotency_hash IS NULL)=(m.idempotency_key IS NULL)`, expires.UnixMilli()).Scan(&count)
+	if err != nil || count != 500 {
+		t.Fatalf("valid persisted batch rows=%d err=%v", count, err)
 	}
 }
 
@@ -409,8 +418,7 @@ func (b *blockingStore) Persist(_ context.Context, commands []ingest.PreparedCom
 func (b *blockingStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
 	return ingest.MessageStatus{}, nil
 }
-func (b *blockingStore) Protected(context.Context, bool) error { return nil }
-func (b *blockingStore) persisted() int                        { b.mu.Lock(); defer b.mu.Unlock(); return b.count }
+func (b *blockingStore) persisted() int { b.mu.Lock(); defer b.mu.Unlock(); return b.count }
 
 func batchCommand(t *testing.T, id, key, content string) ingest.PreparedCommand {
 	t.Helper()

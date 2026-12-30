@@ -28,7 +28,6 @@ type Store interface {
 	DirectTargets(context.Context, []string) ([]routing.Target, error)
 	Persist(context.Context, []PreparedCommand) []Result
 	Status(context.Context, string, string) (MessageStatus, error)
-	Protected(context.Context, bool) error
 }
 
 type Writer struct {
@@ -76,6 +75,7 @@ func (w *Writer) Submit(command Command) error {
 		command.Memory = w.Reserve()
 	}
 	if err := command.Memory.reserveInputs(command.Inputs); err != nil {
+		command.Memory.Release()
 		return err
 	}
 	w.mu.Lock()
@@ -226,19 +226,6 @@ func (w *Writer) process(commands []Command, prepared []PreparedCommand) {
 	}
 	onCommitted := w.onCommitted
 	w.mu.Unlock()
-	immediate := false
-	for _, cmd := range prepared {
-		for _, message := range cmd.Messages {
-			immediate = immediate || len(message.Deliveries) > 0
-		}
-	}
-	if err := w.store.Protected(context.Background(), immediate); err != nil {
-		for index := range prepared {
-			if prepared[index].Err == nil {
-				prepared[index].Err = err
-			}
-		}
-	}
 	started := time.Now()
 	results := w.store.Persist(context.Background(), prepared)
 	if w.metrics != nil {

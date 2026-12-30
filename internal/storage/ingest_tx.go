@@ -12,6 +12,7 @@ import (
 
 // 两种后端共用查询、参数和结果校验。每一组语句只依赖上一组的结果。
 type ingestSQL struct {
+	bytes int
 	query string
 	args  []any
 	scan  func(scanner) error
@@ -91,6 +92,7 @@ func (tx ingestTx) run(ctx context.Context, statements []ingestSQL) error {
 		for len(statements) > 0 {
 			size, n := 0, 0
 			for n < len(statements) && size < 2<<20 && n < 64 {
+				size += statements[n].bytes
 				for _, arg := range statements[n].args {
 					if text, ok := arg.(string); ok {
 						size += len(text)

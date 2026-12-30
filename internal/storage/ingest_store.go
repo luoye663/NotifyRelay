@@ -117,42 +117,32 @@ func (s IngestStore) DirectTargets(ctx context.Context, ids []string) ([]routing
 	return ordered, nil
 }
 
-func (s IngestStore) Protected(ctx context.Context, immediate bool) error {
-	settings := management.Settings{MaxPendingDeliveries: maxPendingDeliveries, MaxDatabaseBytes: maxDatabaseBytes, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10}
+// 一个提交批次使用同一份配置检查磁盘和容量。待投递计数仍在写事务内读取。
+func (s IngestStore) ingestSettings(ctx context.Context) (management.Settings, error) {
+	settings := management.Settings{MaxDatabaseBytes: maxDatabaseBytes, MinFreeDiskBytes: 2 << 30, MinFreeDiskPercent: 10}
 	if s.Settings != nil {
 		value, err := s.Settings(ctx)
 		if err != nil {
-			return err
+			return management.Settings{}, err
 		}
 		settings = value
 	}
 	if s.Disk != nil {
 		protection := operations.EvaluateStorage(s.Disk.Snapshot(), settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
 		if protection.Critical {
-			return ingest.ErrProtected
+			return management.Settings{}, ingest.ErrProtected
 		}
 	}
-	return nil
-}
-
-func (s IngestStore) ingestSettings(ctx context.Context) (management.Settings, error) {
-	result := management.Settings{MaxPendingDeliveries: maxPendingDeliveries, MaxOpenDigestBuckets: DefaultMaxOpenDigestBuckets}
-	if s.Settings != nil {
-		value, err := s.Settings(ctx)
-		if err != nil {
-			return management.Settings{}, err
-		}
-		if value.MaxPendingDeliveries > 0 {
-			result.MaxPendingDeliveries = value.MaxPendingDeliveries
-		}
-		if value.MaxOpenDigestBuckets > 0 {
-			result.MaxOpenDigestBuckets = value.MaxOpenDigestBuckets
-		}
+	if settings.MaxPendingDeliveries <= 0 {
+		settings.MaxPendingDeliveries = maxPendingDeliveries
+	}
+	if settings.MaxOpenDigestBuckets <= 0 {
+		settings.MaxOpenDigestBuckets = DefaultMaxOpenDigestBuckets
 	}
 	if s.MaxOpenDigestBuckets > 0 {
-		result.MaxOpenDigestBuckets = s.MaxOpenDigestBuckets
+		settings.MaxOpenDigestBuckets = s.MaxOpenDigestBuckets
 	}
-	return result, nil
+	return settings, nil
 }
 
 func (s IngestStore) Status(ctx context.Context, tokenID, messageID string) (ingest.MessageStatus, error) {
