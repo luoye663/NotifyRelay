@@ -136,6 +136,8 @@ psql -X -v ON_ERROR_STOP=1 -c 'SELECT (SELECT count(*) FROM notifyrelay.messages
 
 [Grafana 升级指南](https://grafana.com/docs/grafana/latest/upgrade-guide/upgrade-v11.0/)建议升级前备份数据库，[GitLab 回退指南](https://docs.gitlab.com/update/package/downgrade/)要求使用与目标版本匹配的备份来撤销结构变更。NotifyRelay 的[控制台在线升级](web-update.md)在旧进程停写后调用该版本的备份命令。正常停机时间包含归档与校验、迁移及就绪检查。只在失败且试运行已写入数据库时还原全量数据。
 
+从 PostgreSQL 基线版升级时，主服务会自动执行 [0002 队列索引迁移](../migrations/postgres/0002_queue_indexes.sql)，重建消息、投递与尝试记录的部分索引。历史记录较多时，索引构建会增加停机时间，可先在备份副本上测量迁移耗时。
+
 | 中断时点 | 启动器的处理 |
 |---|---|
 | 备份失败，或迁移事务尚未提交 | 核对原库后启动旧程序 |

@@ -191,15 +191,30 @@ func (s QueueStore) runCycles(ctx context.Context, batch []queue.Completion, cyc
 
 func (s QueueStore) claim(ctx context.Context, tx *sql.Tx, req queue.ClaimRequest, claim, testClaim *sql.Stmt, claimed *[]queue.ClaimedDelivery) error {
 	channelID, owner, limit, now, leaseUntil := req.ChannelID, req.Owner, req.Limit, req.Now, req.LeaseUntil
+	// PostgreSQL 先从过期索引找消息，再按 message_id 检查该消息的投递。
+	// 用相关聚合避免新库统计不足时从整个通道开始扫描。其他通道或在途任务
+	// 单独过期时不触发本通道清理。领取本身仍逐条核对有效期。
+	checkExpiry := "TRUE"
+	if s.DB.Postgres() {
+		checkExpiry = `EXISTS(SELECT 1 FROM ` + pgExpiringMessages + ` WHERE m.expires_at_ms<=?2
+            AND (SELECT bool_or(channel_id=?1 AND status IN ('pending','retry'))
+                 FROM deliveries WHERE message_id=m.id))`
+	}
 	// 通道改组与旧调度器退出之间存在短暂间隔。提交领取前再次核对授权，防止旧组拿到新任务的凭据。
-	var enabled bool
-	if err := tx.QueryRowContext(ctx, `SELECT enabled FROM channels WHERE id=? AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?) AND (?='' OR ((agent_groups ->> 0)=? AND config_version=?))`+s.DB.forShare(), channelID, millis(now), req.AgentGroup, req.AgentGroup, req.ConfigVersion).Scan(&enabled); errors.Is(err, sql.ErrNoRows) {
+	var enabled, expired bool
+	err := tx.QueryRowContext(ctx, `SELECT enabled,`+checkExpiry+` FROM channels
+        WHERE id=?1 AND archived_at_ms IS NULL AND (blocked_until_ms IS NULL OR blocked_until_ms<=?2)
+        AND (?3='' OR ((agent_groups ->> 0)=?3 AND config_version=?4))`+s.DB.forShare(),
+		channelID, millis(now), req.AgentGroup, req.ConfigVersion).Scan(&enabled, &expired)
+	if errors.Is(err, sql.ErrNoRows) {
 		return s.cancelExpired(ctx, tx, channelID, millis(now))
 	} else if err != nil {
 		return err
 	}
-	if err := s.cancelExpired(ctx, tx, channelID, millis(now)); err != nil {
-		return err
+	if expired {
+		if err := s.cancelExpired(ctx, tx, channelID, millis(now)); err != nil {
+			return err
+		}
 	}
 	due := claim
 	if !enabled {
@@ -406,7 +421,7 @@ func (s QueueStore) prepareCompletions(ctx context.Context, items []queue.Comple
 	if err != nil {
 		return nil, err
 	}
-	reconcile, err := s.queueUpdate(ctx, len(items), reconcileSQL(len(items)))
+	reconcile, err := s.queueUpdate(ctx, len(items), s.DB.reconcileSQL(len(items)))
 	if err != nil {
 		return nil, err
 	}
@@ -813,9 +828,25 @@ func (d *Database) reconcileMessage(ctx context.Context, tx *sql.Tx, deliveryID 
 	return d.reconcileMessages(ctx, tx, []any{deliveryID}, now)
 }
 
-// 单条投递用覆盖索引探测第二条记录，直接映射结果。重放和多通道消息
-// 必须聚合全部投递，含本批以外的历史结果，避免提前标为完成。
-func reconcileSQL(n int) string {
+// 重放和多通道消息必须汇总所有投递，包含本批以外的历史结果。
+const messageStatus = `(SELECT CASE
+            WHEN count(*) FILTER (WHERE status IN ('pending','processing','retry'))>0 THEN 'routed'
+            WHEN count(*) FILTER (WHERE status='cancelled')=count(*) THEN 'cancelled'
+            WHEN count(*) FILTER (WHERE status IN ('succeeded','skipped'))=count(*) THEN 'completed'
+            WHEN count(*) FILTER (WHERE status='dead')=count(*) THEN 'failed'
+            ELSE 'partial' END FROM deliveries WHERE message_id=messages.id)`
+
+// 先取出本批投递对应的消息 ID，便于 PostgreSQL 对小批次按主键查找，
+// 避免加锁和汇总时分别对整张消息表做哈希连接。
+func pgMessageBatch(n int) string {
+	return `id=ANY(ARRAY(SELECT message_id FROM deliveries WHERE id IN (` + valueRows("?", n) + `)))`
+}
+
+func (d *Database) reconcileSQL(n int) string {
+	if d.Postgres() {
+		return `UPDATE messages SET status=` + messageStatus + `,updated_at_ms=? WHERE ` + pgMessageBatch(n)
+	}
+	// SQLite 用覆盖索引探测第二条记录，单条投递时直接映射结果。
 	return `UPDATE messages SET status=CASE
         WHEN NOT EXISTS(SELECT 1 FROM deliveries WHERE message_id=messages.id LIMIT 1 OFFSET 1)
         THEN CASE
@@ -823,12 +854,7 @@ func reconcileSQL(n int) string {
             WHEN d.status='dead' THEN 'failed'
             WHEN d.status='cancelled' THEN 'cancelled'
             ELSE 'routed' END
-        ELSE (SELECT CASE
-            WHEN count(*) FILTER (WHERE status IN ('pending','processing','retry'))>0 THEN 'routed'
-            WHEN count(*) FILTER (WHERE status='cancelled')=count(*) THEN 'cancelled'
-            WHEN count(*) FILTER (WHERE status IN ('succeeded','skipped'))=count(*) THEN 'completed'
-            WHEN count(*) FILTER (WHERE status='dead')=count(*) THEN 'failed'
-            ELSE 'partial' END FROM deliveries WHERE message_id=messages.id)
+        ELSE ` + messageStatus + `
         END, updated_at_ms=?
         FROM deliveries AS d WHERE d.id IN (` + valueRows("?", n) + `) AND messages.id=d.message_id`
 }
@@ -839,9 +865,7 @@ func (d *Database) lockMessages(ctx context.Context, tx *sql.Tx, ids []any) erro
 	if !d.Postgres() || len(ids) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `SELECT id FROM messages WHERE id IN (
-		SELECT message_id FROM deliveries WHERE id IN (`+valueRows("?", len(ids))+`)
-	) ORDER BY id FOR NO KEY UPDATE`, ids...)
+	_, err := tx.ExecContext(ctx, `SELECT id FROM messages WHERE `+pgMessageBatch(len(ids))+` ORDER BY id FOR NO KEY UPDATE`, ids...)
 	return err
 }
 
@@ -849,7 +873,7 @@ func (d *Database) reconcileMessages(ctx context.Context, tx *sql.Tx, ids []any,
 	if err := d.lockMessages(ctx, tx, ids); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, reconcileSQL(len(ids)), append([]any{now}, ids...)...)
+	_, err := tx.ExecContext(ctx, d.reconcileSQL(len(ids)), append([]any{now}, ids...)...)
 	return err
 }
 

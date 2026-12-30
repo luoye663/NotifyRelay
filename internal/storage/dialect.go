@@ -15,9 +15,14 @@ func (d *Database) index(name string) string {
 	return " INDEXED BY " + name
 }
 
+// 入队和重放会将有待投递任务的消息置为 routed。条件与 PostgreSQL 的
+// idx_messages_expires 一致，保留 accepted 以覆盖尚未更新状态的消息。
+const pgExpiringMessages = `(SELECT id,expires_at_ms FROM messages
+    WHERE expires_at_ms IS NOT NULL AND status IN ('accepted','routed')) m`
+
 func (d *Database) expiryJoin() string {
 	if d.Postgres() {
-		return "messages m JOIN deliveries d ON d.message_id=m.id"
+		return pgExpiringMessages + " JOIN deliveries d ON d.message_id=m.id"
 	}
 	// SQLite 需要从过期时间的部分索引出发，避免每次调度扫描整个通道。
 	return "messages m INDEXED BY idx_messages_expires CROSS JOIN deliveries d ON d.message_id=m.id"

@@ -220,6 +220,10 @@ func TestRetryCancelReplayAndMessageReconciliationPreserveHistory(t *testing.T) 
 	db := openTestDatabase(t)
 	now := time.UnixMilli(1_800_000_000_000)
 	seedQueueDelivery(t, db, "channel", "delivery", "normal", true, 3, now)
+	expires := now.Add(10 * time.Second)
+	if _, err := db.Write.Exec(`UPDATE messages SET expires_at_ms=? WHERE id='message-delivery'`, millis(expires)); err != nil {
+		t.Fatal(err)
+	}
 	store := QueueStore{DB: db}
 	items, err := store.ClaimDue(context.Background(), "channel", "owner", 1, now, now.Add(time.Minute))
 	if err != nil || len(items) != 1 {
@@ -281,6 +285,16 @@ func TestRetryCancelReplayAndMessageReconciliationPreserveHistory(t *testing.T) 
 	if messageStatus != "partial" {
 		t.Fatalf("replayed message status=%q", messageStatus)
 	}
+	// 重放让终态消息重新参与过期调度。到达有效期边界时，新增任务必须被清理。
+	if _, err := store.Replay(t.Context(), "delivery", actor, now.Add(8*time.Second), "late-replay"); err != nil {
+		t.Fatal(err)
+	}
+	items, err = store.ClaimDue(t.Context(), "channel", "owner", 1, expires, expires.Add(time.Minute))
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expired replay claim: %v %+v", err, items)
+	}
+	assertDeliveryStatus(t, db.Read, "late-replay", "cancelled")
+	assertPendingCounter(t, db, 0)
 }
 
 func TestRecoverExpiredCancelsMessageThatExpiredWhileProcessing(t *testing.T) {
