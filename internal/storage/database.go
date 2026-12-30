@@ -25,7 +25,7 @@ type Database struct {
 	Path            string // SQLite 文件路径，PostgreSQL 使用 DataDir 保存密钥和备份。
 	DataDir         string
 	Options         config.Database
-	queueStatements sync.Map // SQL 模板到 *sql.Stmt，随写连接池关闭
+	writeStatements sync.Map // SQL 模板到 *sql.Stmt，随写连接池关闭
 	lastPolicy      atomic.Pointer[cachedPolicy]
 	groupMu         sync.Mutex
 	group           *cycleGroup
@@ -175,4 +175,20 @@ func withOptions(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*
 		return err
 	}
 	return tx.Commit()
+}
+
+// 在进入事务之前预编译，避免持有唯一写连接时再次向池申请连接。
+func (d *Database) prepareWrite(ctx context.Context, query string) (*sql.Stmt, error) {
+	if entry, ok := d.writeStatements.Load(query); ok {
+		return entry.(*sql.Stmt), nil
+	}
+	stmt, err := d.Write.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	actual, loaded := d.writeStatements.LoadOrStore(query, stmt)
+	if loaded {
+		stmt.Close()
+	}
+	return actual.(*sql.Stmt), nil
 }

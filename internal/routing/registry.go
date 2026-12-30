@@ -96,10 +96,10 @@ func (r *Registry) Snapshot() *RoutingSnapshot { return r.snapshot.Load() }
 
 func (r *Registry) Match(message Message) MatchResult {
 	s := r.snapshot.Load()
-	return s.match(message)
+	return s.Match(message)
 }
 
-func (s *RoutingSnapshot) match(message Message) MatchResult {
+func (s *RoutingSnapshot) Match(message Message) MatchResult {
 	result := MatchResult{MatchedIDs: []string{}, Targets: []Target{}}
 	seen := map[targetKey]struct{}{}
 	exact := s.byKey[message.RouteKey]

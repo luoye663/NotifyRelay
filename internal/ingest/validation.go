@@ -17,7 +17,7 @@ func Normalize(input MessageInput, now time.Time) (Normalized, error) {
 }
 
 func NormalizeRequest(input MessageInput, options Options, now time.Time) (Normalized, error) {
-	return normalizeRequest(input, options, now, nil)
+	return normalizeRequest(input, options, now, nil, true)
 }
 
 // PostgreSQL 的文本列不接受零字节。入口统一拒绝，避免幂等键和入库内容不一致。
@@ -25,11 +25,11 @@ func validText(value string) bool {
 	return utf8.ValidString(value) && !strings.ContainsRune(value, '\x00')
 }
 
-func normalizeRequest(input MessageInput, options Options, now time.Time, resolveChannel func(string) (string, error)) (Normalized, error) {
+func normalizeRequest(input MessageInput, options Options, now time.Time, resolveChannel func(string) (string, error), hashContent bool) (Normalized, error) {
 	if !validText(input.Title) || utf8.RuneCountInString(input.Title) > 256 {
 		return Normalized{}, validation("title")
 	}
-	if input.Content == "" || !validText(input.Content) || len([]byte(input.Content)) > 64<<10 {
+	if input.Content == "" || !validText(input.Content) || len(input.Content) > 64<<10 {
 		return Normalized{}, validation("content")
 	}
 	if input.ContentFormat == "" {
@@ -126,7 +126,11 @@ func normalizeRequest(input MessageInput, options Options, now time.Time, resolv
 	if input.AlsoApplyRoutes != nil {
 		effectiveAlso = *input.AlsoApplyRoutes
 	}
-	normalized := Normalized{MessageInput: input, AlsoApplyRoutes: effectiveAlso, Scheduled: scheduled, Created: now}
+	normalized := Normalized{MessageInput: input, MetadataJSON: string(metadata), AlsoApplyRoutes: effectiveAlso, Scheduled: scheduled, Created: now}
+	// 无幂等键的实际写入不需要计算摘要。对外的规范化接口仍返回完整摘要。
+	if !hashContent {
+		return normalized, nil
+	}
 	raw, err := canonical(normalized, Options{AlsoApplyRoutes: effectiveAlso})
 	if err != nil {
 		return Normalized{}, err

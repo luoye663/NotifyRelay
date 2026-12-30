@@ -11,6 +11,7 @@ import (
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/management"
@@ -410,3 +411,70 @@ func (b *blockingStore) Status(context.Context, string, string) (ingest.MessageS
 }
 func (b *blockingStore) Protected(context.Context, bool) error { return nil }
 func (b *blockingStore) persisted() int                        { b.mu.Lock(); defer b.mu.Unlock(); return b.count }
+
+func batchCommand(t *testing.T, id, key, content string) ingest.PreparedCommand {
+	t.Helper()
+	input, err := ingest.Normalize(ingest.MessageInput{Content: content, IdempotencyKey: key}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := routing.Target{ChannelID: "channel", TemplateID: "template", Channel: routing.ChannelSnapshot{Name: "Fake", ProviderType: "fake", ConfigVersion: 1}, Template: routing.TemplateSnapshot{Version: 1}}
+	return ingest.PreparedCommand{Auth: auth.TokenMetadata{ID: "token"}, Messages: []ingest.PreparedMessage{{
+		ID: id, RequestID: id, Input: input, Deliveries: []ingest.Delivery{{ID: "d-" + id, Target: target, PayloadJSON: "{}", PayloadHash: "hash", MaxAttempts: 3}},
+	}}}
+}
+
+func TestIngestGroupRollbackIsolatesKeysAndCounts(t *testing.T) {
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), testdb.Options(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seedIngestFixtures(t, db, time.Now())
+	store := storage.IngestStore{DB: db}
+	first := batchCommand(t, "first", "a", "one")
+	broken := batchCommand(t, "broken", "b", "two")
+	broken.Messages[0].Deliveries[0].Target.TemplateID = "missing"
+	next := batchCommand(t, "next", "b", "two")
+	retry := batchCommand(t, "retry", "a", "one")
+	conflict := batchCommand(t, "conflict", "c", "three")
+	conflict.Messages = append(conflict.Messages, batchCommand(t, "unused", "a", "changed").Messages[0])
+	last := batchCommand(t, "last", "c", "three")
+	got := store.Persist(t.Context(), []ingest.PreparedCommand{first, broken, next, retry, conflict, last})
+	if got[1].Err == nil || !errors.Is(got[4].Err, ingest.ErrIdempotencyConflict) {
+		t.Fatalf("failed commands: %+v", got)
+	}
+	for i, want := range map[int]string{0: "first", 2: "next", 3: "first", 5: "last"} {
+		if got[i].Err != nil || len(got[i].Messages) != 1 || got[i].Messages[0].MessageID != want || got[i].Messages[0].Deduplicated != (i == 3) {
+			t.Fatalf("result %d: %+v", i, got)
+		}
+	}
+	var messages, pending int
+	if err = db.Read.QueryRow("SELECT (SELECT count(*) FROM messages),pending_retry_count FROM delivery_queue_counters WHERE id=1").Scan(&messages, &pending); err != nil || messages != 3 || pending != 3 {
+		t.Fatal(messages, pending, err)
+	}
+}
+
+func TestPostgresLostIngestCommitRequiresExplicitRetry(t *testing.T) {
+	opts := testdb.Options(t)
+	if opts.Driver != config.Postgres {
+		t.Skip("requires PostgreSQL")
+	}
+	wire := testdb.DelayPostgres(t, &opts, 0)
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seedIngestFixtures(t, db, time.Now())
+	store := storage.IngestStore{DB: db}
+	wire.DropCommit()
+	first := store.Persist(t.Context(), []ingest.PreparedCommand{batchCommand(t, "first", "a", "one")})[0]
+	if first.Err == nil || len(first.Messages) != 0 {
+		t.Fatalf("unknown commit reported success: %+v", first)
+	}
+	retry := store.Persist(t.Context(), []ingest.PreparedCommand{batchCommand(t, "retry", "a", "one")})[0]
+	if retry.Err != nil || !retry.Messages[0].Deduplicated || retry.Messages[0].MessageID != "first" {
+		t.Fatalf("explicit retry: %+v", retry)
+	}
+}

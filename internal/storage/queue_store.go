@@ -53,22 +53,6 @@ type cachedPolicy struct {
 	policy retrypolicy.Policy
 }
 
-// 在进入事务之前预编译，避免持有唯一写连接时再次向池申请连接。
-func (s QueueStore) prepare(ctx context.Context, query string) (*sql.Stmt, error) {
-	if entry, ok := s.DB.queueStatements.Load(query); ok {
-		return entry.(*sql.Stmt), nil
-	}
-	stmt, err := s.DB.Write.PrepareContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	actual, loaded := s.DB.queueStatements.LoadOrStore(query, stmt)
-	if loaded {
-		stmt.Close()
-	}
-	return actual.(*sql.Stmt), nil
-}
-
 func (s QueueStore) claimSQL(test bool) string {
 	due := claimDueSQL
 	if test {
@@ -167,11 +151,11 @@ func (s QueueStore) sqliteCycles(ctx context.Context, batch []queue.Completion, 
 		if c.req.Limit <= 0 {
 			continue
 		}
-		claim, err = s.prepare(ctx, s.claimSQL(false))
+		claim, err = s.DB.prepareWrite(ctx, s.claimSQL(false))
 		if err != nil {
 			return err
 		}
-		testClaim, err = s.prepare(ctx, s.claimSQL(true))
+		testClaim, err = s.DB.prepareWrite(ctx, s.claimSQL(true))
 		if err != nil {
 			return err
 		}
@@ -181,7 +165,7 @@ func (s QueueStore) sqliteCycles(ctx context.Context, batch []queue.Completion, 
 	// 在进入 SQLite 唯一的写连接前预编译，避免为每种尾批保留大 SQL。
 	if n := len(batch); n > 0 && n <= 64 && n&(n-1) == 0 {
 		for i := range writes {
-			writes[i].stmt, err = s.prepare(ctx, writes[i].query)
+			writes[i].stmt, err = s.DB.prepareWrite(ctx, writes[i].query)
 			if err != nil {
 				return err
 			}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +39,9 @@ type Writer struct {
 	providers   *providers.Registry
 	clock       clock.Clock
 	ids         ids.Generator
-	queue       chan Command
+	queue       chan *preparedJob
+	pending     int
+	sequence    uint64
 	mu          sync.Mutex
 	accepting   bool
 	done        chan struct{}
@@ -48,14 +51,18 @@ type Writer struct {
 	configs     map[string]map[string]any
 }
 
-func (w *Writer) SetMetrics(metrics *observability.Metrics)    { w.metrics = metrics }
-func (w *Writer) SetOnCommitted(callback func([]string, bool)) { w.onCommitted = callback }
+func (w *Writer) SetMetrics(metrics *observability.Metrics) { w.metrics = metrics }
+func (w *Writer) SetOnCommitted(callback func([]string, bool)) {
+	w.mu.Lock()
+	w.onCommitted = callback
+	w.mu.Unlock()
+}
 
 func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int, budgets ...*operations.IngestBudget) *Writer {
 	if capacity <= 0 || capacity > QueueCapacity {
 		capacity = QueueCapacity
 	}
-	writer := &Writer{store: store, routes: routes, templates: engine, providers: providersRegistry, clock: timeSource, ids: generator, queue: make(chan Command, capacity), accepting: true, done: make(chan struct{})}
+	writer := &Writer{store: store, routes: routes, templates: engine, providers: providersRegistry, clock: timeSource, ids: generator, queue: make(chan *preparedJob, capacity), accepting: true, done: make(chan struct{})}
 	if len(budgets) > 0 {
 		writer.budget = budgets[0]
 	} else {
@@ -77,17 +84,21 @@ func (w *Writer) Submit(command Command) error {
 		command.Memory.Release()
 		return ErrClosed
 	}
-	command.queuedAt = time.Now()
-	select {
-	case w.queue <- command:
-		if w.metrics != nil {
-			w.metrics.IngestDepth.Set(float64(len(w.queue)))
-		}
-		return nil
-	default:
+	// pending 包括正在准备和已就绪的命令，避免准备协程把有界队列变成无界缓存。
+	if w.pending >= cap(w.queue) {
 		command.Memory.Release()
 		return ErrOverloaded
 	}
+	command.queuedAt = time.Now()
+	command.acceptedAt = w.clock.Now()
+	command.sequence = w.sequence
+	w.sequence++
+	w.pending++
+	w.queue <- &preparedJob{command: command}
+	if w.metrics != nil {
+		w.metrics.IngestDepth.Set(float64(w.pending))
+	}
+	return nil
 }
 func (w *Writer) Close(ctx context.Context) error {
 	w.mu.Lock()
@@ -113,68 +124,111 @@ func (w *Writer) Ready() bool {
 	return w.accepting
 }
 
-func (w *Writer) Depth() int { return len(w.queue) }
+func (w *Writer) Depth() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pending
+}
+
+type preparedJob struct {
+	command  Command
+	prepared PreparedCommand
+}
 
 func (w *Writer) run() {
 	defer close(w.done)
-	for {
-		first, ok := <-w.queue
-		if !ok {
-			return
-		}
-		commands := []Command{first}
-		messageCount := len(first.Inputs)
-		if len(first.Inputs) > MaxInternalMessages {
-			w.process(commands)
-			continue
-		}
-		timer := time.NewTimer(BatchWait)
-	collect:
-		for len(commands) < MaxInternalCommands && messageCount < MaxInternalMessages {
-			select {
-			case command, ok := <-w.queue:
+	parallel := min(runtime.GOMAXPROCS(0), 8)
+	size := min(cap(w.queue), parallel*4)
+	window := make(chan struct{}, size)
+	ready := make(chan *preparedJob, size)
+	var wg sync.WaitGroup
+	for range parallel {
+		wg.Go(func() {
+			for {
+				// 先占位再接收，保证最早的序号一定能进入窗口，不被后续快请求挤出。
+				window <- struct{}{}
+				job, ok := <-w.queue
 				if !ok {
-					timer.Stop()
-					w.process(commands)
+					<-window
 					return
 				}
-				if len(command.Inputs) > MaxInternalMessages {
-					w.process(commands)
-					w.process([]Command{command})
-					timer.Stop()
-					commands = nil
-					break collect
-				}
-				if messageCount+len(command.Inputs) > MaxInternalMessages {
-					w.process(commands)
-					commands = []Command{command}
-					messageCount = len(command.Inputs)
-					timer.Reset(BatchWait)
-					continue
-				}
-				commands = append(commands, command)
-				messageCount += len(command.Inputs)
-			case <-timer.C:
-				break collect
+				job.prepared = w.prepare(job.command)
+				ready <- job
 			}
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
+		})
+	}
+	go func() { wg.Wait(); close(ready) }()
+
+	// 固定窗口按序号复原接收顺序。只有本协程提交事务、唤醒队列并回复调用者。
+	slots := make([]*preparedJob, size)
+	var next uint64
+	var commands []Command
+	var prepared []PreparedCommand
+	for {
+		count := 0
+		var timer *time.Timer
+	collect:
+		for len(commands) < MaxInternalCommands && count < MaxInternalMessages {
+			index := next % uint64(size)
+			if slots[index] == nil {
+				var job *preparedJob
+				if len(commands) == 0 {
+					job = <-ready
+					if job == nil {
+						return
+					}
+				} else {
+					// 没有其他在途请求时立即提交。忙时整个批次共用一个短等待期限。
+					if w.Depth() <= len(commands) {
+						break
+					}
+					if timer == nil {
+						timer = time.NewTimer(BatchWait)
+					}
+					select {
+					case job = <-ready:
+						if job == nil {
+							break collect
+						}
+					case <-timer.C:
+						break collect
+					}
+				}
+				slots[job.command.sequence%uint64(size)] = job
+				continue
 			}
+			job := slots[index]
+			if len(commands) > 0 && count+len(job.command.Inputs) > MaxInternalMessages {
+				break
+			}
+			slots[index] = nil
+			next++
+			<-window
+			commands = append(commands, job.command)
+			prepared = append(prepared, job.prepared)
+			count += len(job.command.Inputs)
 		}
-		if len(commands) > 0 {
-			w.process(commands)
+		if timer != nil {
+			timer.Stop()
 		}
+		w.process(commands, prepared)
+		clear(commands)
+		clear(prepared)
+		commands, prepared = commands[:0], prepared[:0]
 	}
 }
-func (w *Writer) process(commands []Command) {
-	prepared := make([]PreparedCommand, len(commands))
+
+func (w *Writer) process(commands []Command, prepared []PreparedCommand) {
+	w.mu.Lock()
+	w.pending -= len(commands)
+	if w.metrics != nil {
+		w.metrics.IngestDepth.Set(float64(w.pending))
+	}
+	onCommitted := w.onCommitted
+	w.mu.Unlock()
 	immediate := false
-	for index, command := range commands {
-		prepared[index] = w.prepare(command)
-		for _, message := range prepared[index].Messages {
+	for _, cmd := range prepared {
+		for _, message := range cmd.Messages {
 			immediate = immediate || len(message.Deliveries) > 0
 		}
 	}
@@ -199,26 +253,22 @@ func (w *Writer) process(commands []Command) {
 		if result.Err != nil {
 			continue
 		}
-		committed := false
-		for _, message := range result.Messages {
-			committed = committed || !message.Deduplicated
-		}
-		if !committed {
-			continue
-		}
-		for _, message := range prepared[index].Messages {
+		for i, message := range prepared[index].Messages {
+			if i < len(result.Messages) && result.Messages[i].Deduplicated {
+				continue
+			}
 			for _, delivery := range message.Deliveries {
 				channels[delivery.Target.ChannelID] = struct{}{}
 			}
 			digestChanged = digestChanged || len(message.Digests) > 0
 		}
 	}
-	if w.onCommitted != nil && (len(channels) > 0 || digestChanged) {
+	if onCommitted != nil && (len(channels) > 0 || digestChanged) {
 		ids := make([]string, 0, len(channels))
 		for id := range channels {
 			ids = append(ids, id)
 		}
-		w.onCommitted(ids, digestChanged)
+		onCommitted(ids, digestChanged)
 	}
 	if w.metrics != nil {
 		for index, result := range results {
@@ -230,7 +280,6 @@ func (w *Writer) process(commands []Command) {
 				w.metrics.IngestBatch.Observe(float64(len(commands[index].Inputs)))
 			}
 		}
-		w.metrics.IngestDepth.Set(float64(len(w.queue)))
 	}
 	for index, command := range commands {
 		command.Memory.Release()
@@ -252,43 +301,70 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		result.Err = validation("atomic or messages")
 		return result
 	}
-	result.Messages = make([]PreparedMessage, 0, len(command.Inputs))
-	now := w.clock.Now()
+	result.Messages = make([]PreparedMessage, len(command.Inputs))
+	snapshot := w.routes.Snapshot()
+	var directIDs []string
+	positions := make(map[string]int)
+	start := time.Now()
+	now := command.acceptedAt
 	resolveChannel := w.directResolver(command.Auth)
 	for index, input := range command.Inputs {
 		if index == 0 && command.HeaderIdempotencyKey != "" {
 			input.IdempotencyKey = command.HeaderIdempotencyKey
 		}
-		normalized, err := normalizeRequest(input, command.Options, now, resolveChannel)
+		normalized, err := normalizeRequest(input, command.Options, now, resolveChannel, input.IdempotencyKey != "")
 		if err != nil {
 			result.Err = err
 			return result
 		}
+		if len(normalized.ChannelIDs) > 0 && normalized.AlsoApplyRoutes && !command.Auth.HasScope("messages:send:routes-and-direct") {
+			result.Err = ErrRoutesAndDirectScope
+			return result
+		}
+		for _, id := range normalized.ChannelIDs {
+			if _, ok := positions[id]; !ok {
+				positions[id] = len(directIDs)
+				directIDs = append(directIDs, id)
+			}
+		}
+		result.Messages[index].Input = normalized
+	}
+	// 先逐条完成短 ID 解析和授权，再对整份命令的唯一系统 ID 做一次集合查询。
+	var direct []routing.Target
+	if len(directIDs) > 0 {
+		var err error
+		direct, err = w.store.DirectTargets(context.Background(), directIDs)
+		if err != nil {
+			result.Err = err
+			return result
+		}
+		if len(direct) != len(directIDs) {
+			result.Err = ErrPermission
+			return result
+		}
+	}
+	routeTime += time.Since(start)
+	for i := range result.Messages {
+		message := &result.Messages[i]
+		normalized := message.Input
 		messageID, err := w.ids.New()
 		if err != nil {
 			result.Err = err
 			return result
 		}
-		message := PreparedMessage{ID: messageID, RequestID: command.RequestID, Input: normalized}
+		message.ID, message.RequestID = messageID, command.RequestID
 		routeMessage := routing.Message{Title: normalized.Title, Content: normalized.Content, ContentFormat: normalized.ContentFormat, Level: normalized.Level, Source: normalized.Source, RouteKey: normalized.RouteKey, URL: normalized.URL, Tags: normalized.Tags, Metadata: normalized.Metadata}
 		start := time.Now()
 		targets := []routing.Target{}
 		if len(normalized.ChannelIDs) > 0 {
-			if normalized.AlsoApplyRoutes && !command.Auth.HasScope("messages:send:routes-and-direct") {
-				result.Err = ErrRoutesAndDirectScope
-				return result
-			}
-			direct, err := w.store.DirectTargets(context.Background(), normalized.ChannelIDs)
-			if err != nil {
-				result.Err = err
-				return result
-			}
-			if len(direct) != len(normalized.ChannelIDs) {
-				result.Err = ErrPermission
-				return result
-			}
-			targets = append(targets, direct...)
-			for _, target := range direct {
+			targets = make([]routing.Target, 0, len(normalized.ChannelIDs))
+			for _, id := range normalized.ChannelIDs {
+				target := direct[positions[id]]
+				if target.ChannelID != id {
+					result.Err = ErrPermission
+					return result
+				}
+				targets = append(targets, target)
 				if target.Channel.Archived {
 					result.Err = ErrChannelArchived
 					return result
@@ -303,12 +379,12 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 				}
 			}
 			if normalized.AlsoApplyRoutes {
-				match := w.routes.Match(routeMessage)
+				match := snapshot.Match(routeMessage)
 				message.MatchedRules = match.MatchedIDs
 				targets = append(targets, match.Targets...)
 			}
 		} else {
-			match := w.routes.Match(routeMessage)
+			match := snapshot.Match(routeMessage)
 			message.MatchedRules = match.MatchedIDs
 			targets = match.Targets
 		}
@@ -359,7 +435,9 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		} else {
 			message.Status = "aggregated"
 		}
-		result.Messages = append(result.Messages, message)
+		tags, _ := json.Marshal(normalized.Tags)
+		matched, _ := json.Marshal(message.MatchedRules)
+		message.TagsJSON, message.MatchedRulesJSON = string(tags), string(matched)
 	}
 	return result
 }
