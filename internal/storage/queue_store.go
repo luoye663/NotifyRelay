@@ -486,9 +486,14 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 	if len(items) == 0 {
 		return nil
 	}
-	deliveries := make([]any, 0, 9*len(items))
+	// 调度器保留领取时的消息 ID。写回时与租约一同校验，随后 PostgreSQL
+	// 可直接锁定和汇总消息。仅提供投递 ID 的调用方仍按投递反查。
+	var messageIDs []string
+	if s.DB.Postgres() {
+		messageIDs = make([]string, 0, len(items))
+	}
+	deliveries := make([]any, 0, 10*len(items))
 	attempts := make([]any, 0, 12*len(items))
-	ids := make([]any, 1, len(items)+1)
 	var latest int64
 	for _, item := range items {
 		status := "dead"
@@ -504,8 +509,10 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 		}
 		finished := millis(item.FinishedAt)
 		latest = max(latest, finished)
-		ids = append(ids, item.DeliveryID)
-		deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, status, available, finished, providerText(item.ProviderMessageID), code, message, item.HTTPStatus)
+		if messageIDs != nil && item.MessageID != "" {
+			messageIDs = append(messageIDs, item.MessageID)
+		}
+		deliveries = append(deliveries, item.DeliveryID, item.LeaseToken, status, available, finished, providerText(item.ProviderMessageID), code, message, item.HTTPStatus, item.MessageID)
 		attempts = append(attempts, item.ProviderDurationMS, item.DeliveryID, item.LeaseToken, finished, item.Outcome, boolInt(item.Retryable), retryAfter, item.HTTPStatus, providerText(item.ErrorCode), providerText(item.ProviderMessageID), safeError(item.ErrorMessage), safeExcerpt(item.ResponseExcerpt))
 	}
 	queries, ok := s.DB.queueQueries.complete[len(items)]
@@ -526,6 +533,14 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 			writes = append(writes, channelHealthWrite(item))
 		}
 	}
+	if len(messageIDs) == len(items) {
+		return append(writes, queueStatement{query: pgLockClaimedMessages, args: []any{messageIDs}},
+			queueStatement{query: pgReconcileClaimedMessages, args: []any{latest, messageIDs}})
+	}
+	ids := make([]any, 1, len(items)+1)
+	for i := range items {
+		ids = append(ids, items[i].DeliveryID)
+	}
 	if s.DB.Postgres() {
 		writes = append(writes, queueStatement{query: queries.lock, args: ids[1:]})
 	}
@@ -534,19 +549,19 @@ func (s QueueStore) completionWrites(items []queue.Completion, refill bool) []qu
 }
 
 func (s QueueStore) buildCompletionSQL(n int) completionSQL {
-	deliveryRow, attemptRow := "(?,?,?,?,?,?,?,?,?)", "(?,?,?,?,?,?,?,?,?,?,?,?)"
+	deliveryRow, attemptRow := "(?,?,?,?,?,?,?,?,?,?)", "(?,?,?,?,?,?,?,?,?,?,?,?)"
 	if s.DB.Postgres() {
 		// VALUES 作为独立临时表时不能从目标列推断类型，尤其是整批都为 NULL 的列。
-		deliveryRow = "(?,?,?,?::bigint,?::bigint,?,?,?,?::integer)"
+		deliveryRow = "(?,?,?,?::bigint,?::bigint,?,?,?,?::integer,?)"
 		attemptRow = "(?::bigint,?,?,?::bigint,?,?::integer,?::bigint,?::integer,?,?,?,?)"
 	}
-	deliveryUpdate := `WITH b(did,token,state,available,finished,provider_id,code,message,http) AS (VALUES ` + valueRows(deliveryRow, n) + `)
+	deliveryUpdate := `WITH b(did,token,state,available,finished,provider_id,code,message,http,mid) AS (VALUES ` + valueRows(deliveryRow, n) + `)
             UPDATE deliveries SET status=b.state,available_at_ms=coalesce(b.available,available_at_ms),
                 lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,
                 completed_at_ms=CASE WHEN b.state!='retry' THEN b.finished END,
                 provider_message_id=nullif(b.provider_id,''),last_error_code=nullif(b.code,''),
                 last_error_message=nullif(b.message,''),last_http_status=nullif(b.http,0),updated_at_ms=b.finished
-            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished`
+            FROM b WHERE id=b.did AND status='processing' AND lease_token=b.token AND lease_until_ms>b.finished AND (b.mid='' OR message_id=b.mid)`
 	attemptUpdate := `WITH b(provider_ms,did,token,finished,state,can_retry,after_ms,http,code,provider_id,message,excerpt) AS (VALUES ` + valueRows(attemptRow, n) + `)
             UPDATE delivery_attempts SET provider_duration_ms=b.provider_ms,finished_at_ms=b.finished,duration_ms=b.finished-started_at_ms,
                 outcome=b.state,retryable=b.can_retry,retry_after_ms=b.after_ms,http_status=nullif(b.http,0),

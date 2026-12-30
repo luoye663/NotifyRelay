@@ -87,6 +87,20 @@ func postgresCompletionSQL(q completionSQL, n int) completionSQL {
 	return q
 }
 
+// 新库边入队边投递时，按一长串参数过滤的通用计划可能在表增长后仍逐行比较。
+// 按数据库排序去重，逐个主键取锁。加锁和汇总必须是两条语句，确保等待并发
+// 通道释放消息锁后，汇总使用新的 READ COMMITTED 快照。
+const pgLockClaimedMessages = `SELECT m.id
+ FROM (SELECT DISTINCT unnest($1::text[]) AS mid ORDER BY mid) AS b
+ CROSS JOIN LATERAL (SELECT id FROM messages WHERE id=b.mid FOR NO KEY UPDATE) AS m`
+
+// 只在这一条语句内按主键解析并使用物理行地址。上一步已锁住消息，不会在
+// 定位和更新之间换行版本。ctid 不跨语句保存，也不作为业务标识。
+const pgReconcileClaimedMessages = `UPDATE messages SET status=` + messageStatus + `,updated_at_ms=$1
+ WHERE ctid=ANY(ARRAY(
+    SELECT (SELECT x.ctid FROM messages x WHERE x.id=b.mid) FROM unnest($2::text[]) AS b(mid)
+ ))`
+
 // 相邻投递通常使用同一个策略。首行和策略切换时下发完整 JSON，后续行沿用已校验的内容。
 func postgresClaimSQL(claim string) string {
 	return postgres.Bind(`WITH claimed AS (` + claim + `),

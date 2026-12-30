@@ -753,7 +753,7 @@ func TestConcurrentChannelCompletionsReconcileMessage(t *testing.T) {
 		if err != nil || len(items) != 1 {
 			t.Fatalf("claim %s: items=%d err=%v", id, len(items), err)
 		}
-		batch = append(batch, queue.Completion{DeliveryID: id, ChannelID: id, LeaseToken: items[0].LeaseToken, FinishedAt: now, Outcome: "success"})
+		batch = append(batch, queue.Completion{DeliveryID: id, MessageID: items[0].MessageID, ChannelID: id, LeaseToken: items[0].LeaseToken, FinishedAt: now, Outcome: "success"})
 	}
 	// 同一消息的不同通道同时写回。最后一个提交的事务必须看到其他通道的结果。
 	start := make(chan struct{})
@@ -868,14 +868,21 @@ func TestAgentRefillRequiresValidLeasesAndPreservesRetryAfter(t *testing.T) {
 	}
 	seedAdditionalDelivery(t, db, "ch", "next", "normal", 3, now, nil)
 	batch := []queue.Completion{
-		{DeliveryID: jobs[0].ID, LeaseToken: jobs[0].LeaseToken, ChannelID: "ch", Outcome: "retry", FinishedAt: now, HealthStatus: "degraded", BlockedUntil: now.Add(time.Minute), AvailableAt: now.Add(time.Minute)},
-		{DeliveryID: jobs[1].ID, LeaseToken: jobs[1].LeaseToken, ChannelID: "ch", Outcome: "success", FinishedAt: req.LeaseUntil, PersistHealth: true},
+		{DeliveryID: jobs[0].ID, MessageID: jobs[0].MessageID, LeaseToken: jobs[0].LeaseToken, ChannelID: "ch", Outcome: "retry", FinishedAt: now, HealthStatus: "degraded", BlockedUntil: now.Add(time.Minute), AvailableAt: now.Add(time.Minute)},
+		{DeliveryID: jobs[1].ID, MessageID: jobs[1].MessageID, LeaseToken: jobs[1].LeaseToken, ChannelID: "ch", Outcome: "success", FinishedAt: req.LeaseUntil, PersistHealth: true},
 	}
 	if next, err := store.CompleteAndClaim(t.Context(), batch, req); !errors.Is(err, queue.ErrStaleLease) || len(next) != 0 {
 		t.Fatalf("expired %v %v", next, err)
 	}
 	assertDeliveryStatus(t, db.Read, jobs[0].ID, "processing")
 	batch[1].FinishedAt = now
+	// 即使租约有效，消息与投递不对应也必须回滚整批，不能汇总到另一条消息。
+	batch[1].MessageID = jobs[0].MessageID
+	if next, err := store.CompleteAndClaim(t.Context(), batch, req); !errors.Is(err, queue.ErrStaleLease) || len(next) != 0 {
+		t.Fatalf("mismatched message %v %v", next, err)
+	}
+	assertDeliveryStatus(t, db.Read, jobs[0].ID, "processing")
+	batch[1].MessageID = jobs[1].MessageID
 	if next, err := store.CompleteAndClaim(t.Context(), batch, req); err != nil || len(next) != 0 {
 		t.Fatalf("blocked %v %v", next, err)
 	}

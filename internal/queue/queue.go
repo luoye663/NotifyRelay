@@ -90,6 +90,7 @@ type ClaimedDelivery struct {
 type Completion struct {
 	ProviderDurationMS                                                        *int64
 	DeliveryID, ChannelID, Kind, LeaseToken, Outcome, ErrorCode, ErrorMessage string
+	MessageID                                                                 string
 	ProviderMessageID, ResponseExcerpt                                        string
 	HTTPStatus                                                                int
 	Retryable                                                                 bool
@@ -896,7 +897,7 @@ func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch [
 func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion {
 	item, result, now := out.item, out.result, out.finished
 	retryable := r.retryable(result, item.RetryPolicy)
-	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
+	completion := Completion{DeliveryID: item.ID, MessageID: item.MessageID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
 	if item.slot != nil {
 		completion.ProviderDurationMS = &item.durationMS
 	}
