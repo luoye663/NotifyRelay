@@ -328,7 +328,9 @@ func createFile(ctx context.Context, db *storage.Database, path string) error {
 	if err != nil {
 		return err
 	}
-	_, err = source.ExecContext(ctx, "VACUUM INTO ?", path)
+	// VACUUM INTO 为源和目标分别分配页缓存。只在复制连接上将每份缓存
+	// 限到约 2 MiB，避免在小内存容器里挤占业务写入和 WAL 所需的文件缓存。
+	_, err = source.ExecContext(ctx, "PRAGMA cache_size=-2048; VACUUM INTO ?", path)
 	if err = errors.Join(err, source.Close()); err != nil {
 		return fmt.Errorf("online backup: %w", err)
 	}
