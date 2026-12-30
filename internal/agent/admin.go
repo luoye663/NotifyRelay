@@ -420,10 +420,11 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	h.mu.Lock()
 	o := Overview{AgentInner: h.agentInner, PushInner: h.pushInner, MasterFingerprint: masterFingerprint(h.signer.PublicKey().Bytes()), Groups: []Group{}, Nodes: []Status{}}
 	h.mu.Unlock()
+	// 每个有积压的通道只展开一次分组，同一通道的任务计入它所属的每个组。
 	rows, err := h.db.Read.QueryContext(ctx, `WITH backlog AS (
-        SELECT g.value AS group_id, count(*) AS total
-        FROM deliveries d JOIN channels c ON c.id=d.channel_id, `+h.db.JSONEach()+`(c.agent_groups) g
-        WHERE d.status IN ('pending','retry') AND c.archived_at_ms IS NULL GROUP BY g.value
+        SELECT g.value AS group_id, CAST(sum(d.pending_retry_count) AS BIGINT) AS total
+        FROM `+h.db.ChannelQueueCounts()+` d JOIN channels c ON c.id=d.channel_id, `+h.db.JSONEach()+`(c.agent_groups) g
+        WHERE c.archived_at_ms IS NULL AND d.pending_retry_count>0 GROUP BY g.value
     )
     SELECT a.id,a.name,a.proxy,a.strategy,coalesce(b.total,0) FROM agent_groups a
     LEFT JOIN backlog b ON b.group_id=a.id ORDER BY a.name`)

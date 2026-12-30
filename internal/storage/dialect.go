@@ -60,6 +60,18 @@ func (d *Database) JSONEach() string {
 	return "json_each"
 }
 
+// ChannelQueueCounts 返回按通道汇总的待领和重试数。PostgreSQL 在投递事务里
+// 维护计数，SQLite 沿活跃索引分组，排除仍持有租约的在途任务。
+func (d *Database) ChannelQueueCounts() string {
+	if d.Postgres() {
+		return "channel_queue_counts"
+	}
+	return `(SELECT channel_id,count(*) AS pending_retry_count
+	    FROM deliveries INDEXED BY idx_deliveries_channel_due
+	    WHERE status IN ('pending','retry','processing') AND status<>'processing'
+	    GROUP BY channel_id)`
+}
+
 func AuditID() string {
 	var b [16]byte
 	rand.Read(b[:])
