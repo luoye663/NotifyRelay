@@ -803,12 +803,21 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs[0].finished.LeaseToken = "wrong"
+	if !db.Postgres() {
+		// 模拟前一批正在写回。普通通道和原生通道必须进入同一个待提交组，
+		// 以免调度时序碰巧拆开请求，掩盖整批回滚时的租约隔离错误。
+		db.cycleWriter.Lock()
+	}
 	start := make(chan struct{})
 	var workers sync.WaitGroup
 	for i, c := range inputs {
 		workers.Go(func() {
 			<-start
-			items, err := store.GroupedCycle(t.Context(), []queue.Completion{c.finished}, c.req)
+			claim := store.GroupedCycle
+			if i%2 == 1 {
+				claim = store.CompleteAndClaim
+			}
+			items, err := claim(t.Context(), []queue.Completion{c.finished}, c.req)
 			if i == 0 {
 				if !errors.Is(err, queue.ErrStaleLease) || len(items) != 0 {
 					t.Errorf("stale claim=%v error=%v", items, err)
@@ -821,6 +830,23 @@ func TestGroupedCycleIsolatesStaleLease(t *testing.T) {
 		})
 	}
 	close(start)
+	if !db.Postgres() {
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			db.groupMu.Lock()
+			ready := db.group != nil && len(db.group.requests) == len(inputs)
+			db.groupMu.Unlock()
+			if ready {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Error("channels did not join the waiting batch")
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		db.cycleWriter.Unlock()
+	}
 	workers.Wait()
 	var status string
 	if err := db.Read.QueryRow("SELECT status FROM messages WHERE id='message-b1'").Scan(&status); err != nil || status != "completed" {

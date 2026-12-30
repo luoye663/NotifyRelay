@@ -28,6 +28,7 @@ type Database struct {
 	Options         config.Database
 	writeStatements sync.Map // SQL 模板到 *sql.Stmt，随写连接池关闭
 	lastPolicy      atomic.Pointer[cachedPolicy]
+	cycleWriter     sync.Mutex // SQLite 写回期间，其他通道可以合并下一批
 	groupMu         sync.Mutex
 	group           *cycleGroup
 }
