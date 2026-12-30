@@ -90,9 +90,19 @@ SQLite 按以下步骤排查。
 
 | 阶段 | 统计范围 | 排查方向 |
 |---|---|---|
-| `claim` | 领取任务事务（含空轮询） | 数据库锁等待、连接池等待与任务积压 |
+| `claim` | 领取任务事务（含空领取） | 数据库锁等待、连接池等待与任务积压 |
 | `send` | 单次通道调用（含配置与载荷解析） | 外部平台响应、网络、代理与超时 |
-| `complete` | 批量写回结果（含同事务补领及失败逐条回退） | 写连接竞争、磁盘 IO 与批量大小 |
+| `complete` | 批量写回结果（含同事务补领及失败逐条回退） | 写连接竞争、磁盘 IO、批量大小及 PostgreSQL 往返延迟 |
+
+到期的通知会立即失去领取资格。后台清理器将等待中的过期任务标记为已取消，同时释放队列容量。正常负载下目标为 1 秒内更新，集中到期时可能更久。清理完成前，队列容量上限仍会计入这些任务，接近上限时可能暂时拒绝新消息。
+
+| 指标 | 如何判断 |
+|---|---|
+| `notifyrelay_queue_expired_total` | 后台累计取消的等待任务数，增加表示清理在推进 |
+| `notifyrelay_queue_expiry_lag_seconds` | 最近一次检查时，最早到期且仍在等待的任务已过期多少秒。清空后归零 |
+| `notifyrelay_scheduler_runs_total{component="queue",outcome="expiry_error"}` | 清理调度或事务失败次数。持续增加时，结合 `pending expiry failed` 日志排查数据库锁等待与连接状态 |
+
+PostgreSQL 模式出现 `delivery commit uncertain` 或 `queue transaction commit outcome unknown` 时，主服务没有收到确定的事务结果。先按投递 ID 检查状态，等待在途租约恢复，避免手动重发造成重复投递。
 
 ### 原生推送监控
 

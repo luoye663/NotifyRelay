@@ -17,6 +17,7 @@ flowchart LR
     Admin <--> DB
     DB <--> Digest[摘要处理器]
     DB <--> Queue[通道调度器]
+    DB <--> Expiry[过期清理与租约恢复]
     Queue -->|预留名额后下发任务| Agent[地区 Agent]
     Queue -->|进程内调用| Embedded[内嵌 Agent]
     Agent --> Remote[外部平台]
@@ -34,16 +35,23 @@ flowchart LR
 
 ### 数据访问与并发
 
-[存储层](../internal/storage)使用 Go `database/sql` 共享业务查询、事务和结果映射。查询参数按照 [Go 参数化查询建议](https://go.dev/doc/database/sql-injection)单独绑定。动态筛选列和排序片段由代码固定，批量写入只根据条数生成占位符。[PostgreSQL 驱动](../internal/storage/postgres/driver.go)将共享模板的 `?`、`?1` 转换为 pgx 的 `$1` 等参数。全文检索、租约和锁等差异由[方言函数](../internal/storage/dialect.go)和少量查询分支处理。
+[存储层](../internal/storage)使用 Go `database/sql` 管理连接池。两个后端共用投递状态转换、参数化查询、结果映射与重试策略校验。查询参数按照 [Go 参数化查询建议](https://go.dev/doc/database/sql-injection)单独绑定。动态筛选列和排序片段由代码固定，批量写入只根据条数生成占位符。[PostgreSQL 驱动](../internal/storage/postgres/driver.go)将共享模板的 `?`、`?1` 转换为 pgx 的 `$1` 等参数。全文检索、租约和锁等差异由[方言函数](../internal/storage/dialect.go)和少量查询分支处理。
 
 - SQLite 使用单写连接和四个只读连接，启用外键、WAL 和 `synchronous=FULL`，后台定期执行检查点。全文检索使用 FTS5。
 - [PostgreSQL](postgresql.md) 使用业务连接池和独立的主服务锁。迁移、授权和升级标记在维护事务内提交。调度器用 `FOR UPDATE SKIP LOCKED` 锁定任务，按通道维护待投递计数。多通道同时完成同一消息时，先锁住消息，再读取最新投递结果并汇总。全文检索使用 `simple` 字典和 GIN 索引，分词结果可能与 FTS5 不同。
 
-数据库结构按后端独立演进。PostgreSQL 的 [0001 基线](../migrations/postgres/0001_initial.sql) 对应 SQLite 的 0023。已有 SQLite 数据沿用原迁移记录。
+数据库结构按后端独立演进。PostgreSQL 的 [0001 基线](../migrations/postgres/0001_initial.sql) 对应 SQLite 的 0023。SQLite [0024](../migrations/0024_queue_expiry.sql) 和 PostgreSQL [0002](../migrations/postgres/0002_queue_indexes.sql) 都将过期索引限定在仍有可能投递的消息上。
 
 ## 统一调度
 
 [调度器](../internal/queue/queue.go)先按通道令牌桶确定上限，再由[节点管理器](../internal/agent/hub.go)预留节点名额。普通领取与补领共用同一容量计数。写回协程仅复用本批仍占用的通道名额，存储层在同一事务中更新投递、尝试和通道健康状态，再核对执行组、配置版本及熔断期限，领取新任务。提交后确认旧结果、启动新任务，未使用的令牌和节点名额立即归还。无名额时单独写回。失效租约会使整批回滚，随后逐条核对并重算健康状态。
+
+[PostgreSQL 队列事务](../internal/storage/queue_postgres.go)从业务连接池借用一条连接，通过 pgx 批量发送 SQL。正常写回并补领时，通常只需四轮往返。
+
+1. 开启事务，按顺序锁定通道、写回结果、更新健康状态、汇总消息，再检查通道授权。消息加锁和汇总使用两条独立语句，让汇总在 `READ COMMITTED` 下看到等待锁期间其他通道提交的结果。
+2. 按实际可用名额领取任务，返回租约、载荷和策略 ID。
+3. 批量读取本批涉及的重试策略，按节点预留顺序写入尝试记录。
+4. 确认更新行数和策略均通过校验后，单独发送提交请求。若提交响应丢失，调度器不发送结果确认，也不启动本次领取的任务。租约恢复器会立即重查在途租约，每分钟再对账一次。
 
 [选点逻辑](../internal/agent/routing.go)先确定可用的最高优先级，同级全忙时等待。默认按容量分配，可切换到[延迟优先](agents.md#调度策略)。只有写回成功的投递才会更新内存中的通道与节点耗时记录。调度、管理端查询共用相同的选点规则。
 
@@ -121,6 +129,7 @@ stateDiagram-v2
 ```
 
 - **调度**。每个通道有独立的令牌桶和并发上限。普通投递需要启用通道，测试任务可在启用前运行。调度器根据可用名额、优先级和可发送时间领取任务。
+- **有效期**。普通领取和补领都在选取任务时检查 `expires_at`。[过期清理器](../internal/queue/expiry.go)在启动时检查积压，按最早有效期唤醒，合并入队、重试和重放通知，并每分钟对账。即使通道停用、熔断或节点离线，也会[每批最多取消 128 条等待任务](../internal/storage/queue_expiry.go)，在同一事务内更新消息汇总和待处理计数。
 - **租约**。领取时记录租约和发送尝试，网络调用在数据库事务之外执行。写回时核对租约，防止过期的结果覆盖新尝试。租约失效后，系统根据消息有效期及剩余尝试次数恢复或终止任务。
 - **重试与熔断**。通道将平台响应归类为成功、可重试或永久失败。调度器结合退避、抖动和平台的 `Retry-After` 安排下一次发送。连续失败触发通道熔断，减少对异常平台的请求。
 - **写回与重放**。调度器批量写回，在可用容量和速率限额内合并领取下一批。死信重放会创建新任务，保留原任务、渲染内容及关联关系，便于追踪。

@@ -67,6 +67,8 @@ curl --fail-with-body -i http://127.0.0.1:8080/api/v2/messages \
 | `scheduled_at` / `expires_at` | RFC 3339 时间；定时最多提前 30 天，过期须晚于定时 |
 | 幂等与大小 | 单条请求体 ≤ 1 MiB；请求头 `Idempotency-Key` 或正文 `idempotency_key`（≤ 256 字节无换行，同传须一致），相同键+相同内容复用结果，内容冲突返回 `409` |
 
+设置 `expires_at` 后，任务到期即停止新领取和重试，已领取的投递可继续执行。后台会将等待发送或重试的过期任务分批标记为 `cancelled`，原因是 `MESSAGE_EXPIRED`。查询结果和队列容量统计可能短暂滞后，详见[积压排查](operations.md#排查投递积压)。
+
 ### 纯文本与管道
 
 适合 Shell 脚本或管道快速推送（正文即 `content`）：
