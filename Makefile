@@ -48,10 +48,10 @@ test-go:
 
 # 核心用例按业务分组。只在每个测试新建的独立 PostgreSQL 数据库中运行。
 PG_CORE_TESTS = Postgres SignalContextShutsDownServer AdminQueryInjectionInputs SetupOnlyOnce TokenVaultUnlock \
-	ShortIDOwnership MultipleChannelsSecret DisableCancels WriterIdempotency IngestGroup PendingCounterTracks PendingCounterEnforces \
-	DisabledChannelsAreSkipped NotificationChannelsFromSetup DigestMaxOpenAtomicRace DigestDropOldest DigestConcurrent1500 SeedCloneVersionAndArchive \
+	ShortIDOwnership DirectShortIDs DirectConfigurationErrors DirectIdempotency MultipleChannelsSecret DisableCancels WriterIdempotency IngestGroup PendingCounterTracks PendingCounterEnforces \
+	DisabledChannelsAreSkipped NotificationChannelsFromSetup DigestMaxOpenAtomicRace DigestDropOldest DigestMixedRetries DigestConcurrent1500 SeedCloneVersionAndArchive \
 	FlusherCreatesExactlyOne ClaimLimitRecovery ClaimDueIsExclusive ClaimOrderAndBatch RateLimitAndAuthenticationFailure \
-	QueueScheduleQueries CompleteAndClaim ConcurrentChannelCompletions GroupedCycleIsolates AgentRefillRequires RetryCancelReplay RecoverExpiredMarks \
+	QueueSchedule CompleteAndClaim ConcurrentChannelCompletions GroupedCycleIsolates AgentRefillRequires RetryCancelReplay RecoverExpiredMarks \
 	ExpiredBacklogIsBounded QueueExpiryCleans DisabledChannelClaimsOnlyTest RecoverExpiredCancels ManagementMessagesCursor ManagementSettingsTurnstile TrendBuckets DashboardCounts RuntimeStoreRecords \
 	RouteSetConcurrent RouteSetPreviewAndPublish RouteSetCanvasLayout DistributedDelivery RegistrationRotation EmbeddedPortRollback \
 	CrashRecovery DisableResumeAndRebind InboxWindowAndReceipt ReceiptBatchIsolation RetentionDigestOutcomes RetentionDeletesInBatches
@@ -60,7 +60,7 @@ space := $(empty) $(empty)
 test-postgres:
 	@test -n "$$NOTIFYRELAY_TEST_POSTGRES" || { echo "Set NOTIFYRELAY_TEST_POSTGRES to a test PostgreSQL URL"; exit 1; }
 	$(GO_SQLITE_ENV) go test $(GO_SQLITE_TAGS) -p 4 -count=1 -timeout=3m -run '^Test($(subst $(space),|,$(strip $(PG_CORE_TESTS))))' \
-		./internal/config ./internal/storage ./internal/ingest ./internal/digest ./internal/agent ./internal/push \
+		./internal/config ./internal/storage ./internal/ingest ./internal/httpapi/public ./internal/digest ./internal/agent ./internal/push \
 		./internal/maintenance ./internal/update ./internal/app ./internal/auth ./internal/channels ./internal/queue ./internal/templates
 
 test: test-go ## Run backend and frontend tests

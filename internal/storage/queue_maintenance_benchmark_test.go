@@ -1,0 +1,118 @@
+package storage_test
+
+import (
+	"os"
+	"testing"
+	"time"
+
+	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
+)
+
+func maintenanceFixture(b *testing.B, rtt time.Duration, channels, messages int) (*storage.Database, *testdb.LatencyProbe) {
+	b.Helper()
+	opts := testdb.Options(b)
+	var wire *testdb.LatencyProbe
+	if rtt > 0 {
+		wire = testdb.DelayPostgres(b, &opts, rtt)
+	}
+	db, err := storage.OpenWith(b.Context(), b.TempDir(), opts)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { db.Close() })
+	const numbers = `WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?) `
+	if _, err = db.Write.Exec(numbers+`INSERT INTO channels(id,name,provider_type,enabled,rate_per_second,burst,created_at_ms,updated_at_ms)
+        SELECT 'c-'||n,'Fake','fake',1,10000,10000,1,1 FROM seq`, channels); err != nil {
+		b.Fatal(err)
+	}
+	if _, err = db.Write.Exec(numbers+`INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms)
+        SELECT 'm-'||n,n,'load','routed',1,1,1 FROM seq`, messages); err != nil {
+		b.Fatal(err)
+	}
+	return db, wire
+}
+
+// 每分钟对账一次。覆盖单组积压、多通道稀疏和任务尚未到期三种负载。
+func BenchmarkQueueDiscovery(b *testing.B) {
+	for _, c := range []struct {
+		name                     string
+		channels, messages, want int
+	}{
+		{"Dense", 8, 100000, 8}, {"Sparse", 4096, 8, 8}, {"Idle", 4096, 8, 0},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			db, _ := maintenanceFixture(b, 0, c.channels, c.messages)
+			if _, err := db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
+            SELECT id,id,'c-'||(1+cast(request_id AS INTEGER)%8),'Fake','fake',1,'pending','{}','hash',3,1,1,1 FROM messages`); err != nil {
+				b.Fatal(err)
+			}
+			store := storage.QueueStore{DB: db}
+			now := time.UnixMilli(10)
+			if c.want == 0 {
+				now = time.UnixMilli(0)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				ids, err := store.DiscoverDue(b.Context(), now)
+				if err != nil || len(ids) != c.want {
+					b.Fatalf("matched %d channels, want %d: %v", len(ids), c.want, err)
+				}
+			}
+		})
+	}
+}
+
+// 每次迭代代表一条过期租约。按管理器的 1000 条上限分批，排除预置数据和校验。
+// 固定 -benchtime=1000x 时计时包含首次执行、事务提交和消息汇总。
+func BenchmarkLeaseRecovery(b *testing.B) {
+	b.Run("Local", func(b *testing.B) { benchmarkLeaseRecovery(b, 0) })
+	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") != "" {
+		b.Run("1ms", func(b *testing.B) { benchmarkLeaseRecovery(b, time.Millisecond) })
+	}
+}
+
+func benchmarkLeaseRecovery(b *testing.B, rtt time.Duration) {
+	db, wire := maintenanceFixture(b, rtt, 8, b.N)
+	for _, query := range []string{
+		`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms,attempt_count,lease_owner,lease_token,lease_until_ms)
+        SELECT id,id,'c-'||(1+cast(request_id AS INTEGER)%8),'Fake','fake',1,'processing','{}','hash',3,1,1,1,1,'old',id,5 FROM messages`,
+		`INSERT INTO delivery_attempts(id,delivery_id,attempt_no,lease_token,started_at_ms,outcome,created_at_ms)
+        SELECT id||':1',id,1,id,1,'running',1 FROM deliveries`,
+	} {
+		if _, err := db.Write.Exec(query); err != nil {
+			b.Fatal(err)
+		}
+	}
+	store := storage.QueueStore{DB: db}
+	now := time.UnixMilli(10)
+	backoff := func(int, retrypolicy.Policy) time.Duration { return time.Second }
+	var start int64
+	if wire != nil {
+		start = wire.Total()
+	}
+	transactions := 0
+	b.ReportAllocs()
+	b.ResetTimer()
+	for done := 0; done < b.N; {
+		n, err := store.RecoverExpired(b.Context(), now, 1000, backoff)
+		if err != nil || n != min(1000, b.N-done) {
+			b.Fatalf("recovered %d at %d: %v", n, done, err)
+		}
+		done += n
+		transactions++
+	}
+	b.StopTimer()
+	if wire != nil {
+		b.ReportMetric(float64(wire.Total()-start)/float64(transactions), "rounds/tx")
+	}
+	var retries, attempts, pending, routed int
+	err := db.Read.QueryRow(`SELECT (SELECT count(*) FROM deliveries WHERE status='retry' AND lease_token IS NULL AND available_at_ms=1010),
+        (SELECT count(*) FROM delivery_attempts WHERE outcome='abandoned' AND finished_at_ms=10),
+        (SELECT pending_retry_count FROM delivery_queue_counters WHERE id=1),
+        (SELECT count(*) FROM messages WHERE status='routed' AND updated_at_ms=10)`).Scan(&retries, &attempts, &pending, &routed)
+	if err != nil || retries != b.N || attempts != b.N || pending != b.N || routed != b.N {
+		b.Fatal(retries, attempts, pending, routed, err)
+	}
+}

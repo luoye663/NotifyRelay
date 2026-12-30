@@ -45,6 +45,13 @@ CASES = {
         ("push", "PushReceipt", 80),
     ],
     "history": [("maintenance", "History", 20)],
+    "recovery": [
+        ("storage", "QueueDiscovery/Dense", 10),
+        ("storage", "QueueDiscovery/Sparse", 100),
+        ("storage", "QueueDiscovery/Idle", 100),
+        ("storage", "LeaseRecovery/Local", 1000),
+        ("storage", "LeaseRecovery/1ms", 1000),
+    ],
 }
 
 COLUMNS = """backend scene round version n ns/op B/op allocs/op msg/s

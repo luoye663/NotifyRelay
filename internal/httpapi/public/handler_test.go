@@ -10,9 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestSimplePushGETAndPOST(t *testing.T) {
@@ -270,7 +273,7 @@ func newHTTPIngestHarness(t *testing.T, burst int) (http.Handler, *storage.Datab
 func newIngestAPI(t testing.TB, burst int, budget ...*operations.IngestBudget) (*Handler, *storage.Database, string) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -902,23 +905,38 @@ func TestIngestBudgetHeldAfterHTTPDisconnect(t *testing.T) {
 
 // 每轮 32 个 1.5 MiB 的并发请求，随后用同一令牌验证小请求立即恢复。
 func BenchmarkHTTPOverload(b *testing.B) {
+	b.Run("Expect", func(b *testing.B) { benchmarkOverload(b, true) })
+	b.Run("Direct", func(b *testing.B) { benchmarkOverload(b, false) })
+}
+
+func benchmarkOverload(b *testing.B, expect bool) {
 	budget := operations.NewIngestBudget(0, 0)
 	api, db, token := newIngestAPI(b, 1000000, budget)
 	server := httptest.NewServer(middleware.APIBodyLimit(http.StripPrefix("/api/v2", api.RoutesV2())))
 	defer server.Close()
 	client := server.Client()
 	client.Timeout = 20 * time.Second
+	ctx := b.Context()
+	var continued atomic.Int64
+	if expect {
+		// httptest 的 Transport 默认不等待 100。在发送正文前留出一次握手机会，
+		// 并计数实际收到的中间响应，避免两个场景都变成直接发送。
+		client.Transport.(*http.Transport).ExpectContinueTimeout = time.Second
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Got100Continue: func() { continued.Add(1) }})
+	}
 	item := `{"route_key":"immediate","content":"` + strings.Repeat("a", 64<<10) + `"}`
 	payload := `{"messages":[` + strings.Repeat(item+",", 23) + item + `]}`
 	post := func(body string) int {
-		req, err := http.NewRequestWithContext(b.Context(), http.MethodPost, server.URL+"/api/v2/messages/batch", strings.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v2/messages/batch", strings.NewReader(body))
 		if err != nil {
 			b.Error(err)
 			return 0
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Expect", "100-continue")
+		if expect {
+			req.Header.Set("Expect", "100-continue")
+		}
 		res, err := client.Do(req)
 		if err != nil {
 			b.Error(err)
@@ -957,6 +975,10 @@ func BenchmarkHTTPOverload(b *testing.B) {
 	if err := db.Read.QueryRow("SELECT count(*) FROM messages").Scan(&count); err != nil || count != 24*accepted+b.N {
 		b.Fatal(count, accepted, err)
 	}
+	if expect && continued.Load() < int64(accepted+b.N) {
+		b.Fatalf("received %d 100 Continue responses for %d accepted requests", continued.Load(), accepted+b.N)
+	}
+	b.ReportMetric(float64(continued.Load()), "continues")
 	b.ReportMetric(float64(accepted)/float64(b.N), "accepted/round")
 	b.ReportMetric(float64(busy)/float64(b.N), "busy/round")
 	b.ReportMetric(float64(budget.Snapshot().BudgetBytes), "budget-B")
