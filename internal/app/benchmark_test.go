@@ -42,6 +42,7 @@ type httpLoad struct {
 func BenchmarkHTTPIngest(b *testing.B) {
 	for _, load := range []httpLoad{
 		{"Single", 1, 1, 0}, {"Batch100", 100, 1, 0}, {"Batch500", 500, 1, 0},
+		{"Body8KiB", 128, 1, 0}, {"Body60KiB", 24, 1, 0},
 		{"Concurrent", 1, 16, 0}, {"Direct", 100, 1, 0}, {"Digest", 100, 1, 0},
 		{"Idempotent", 100, 1, 0}, {"IdempotentHistory", 100, 1, 0},
 		{"EndToEnd", 100, 4, 0}, {"EndToEndEight", 100, 4, 0}, {"EndToEndSerial", 100, 4, 0},
@@ -120,6 +121,16 @@ func (load httpLoad) idempotent() bool {
 	return load.name == "Idempotent" || load.name == "IdempotentHistory"
 }
 
+func (load httpLoad) content() string {
+	switch load.name {
+	case "Body8KiB":
+		return strings.Repeat("cpu 42%!", 1024)
+	case "Body60KiB":
+		return strings.Repeat("cpu 42%!", 7680)
+	}
+	return "cpu threshold exceeded"
+}
+
 func (load httpLoad) request() (string, string) {
 	path := "/api/v2/messages"
 	dst := `"route_key":"now"`
@@ -130,6 +141,7 @@ func (load httpLoad) request() (string, string) {
 		dst = `"route_key":"digest"`
 	}
 	messages := make([]string, load.size)
+	content := load.content()
 	for i := range messages {
 		key := ""
 		if load.idempotent() {
@@ -141,7 +153,7 @@ func (load httpLoad) request() (string, string) {
 				dst = fmt.Sprintf(`"route_key":"extra-%d"`, i%n)
 			}
 		}
-		messages[i] = fmt.Sprintf(`{"title":"alert-%d","content":"cpu threshold exceeded","metadata":{"host":"node-1"},"tags":["prod"],%s%s}`, i, dst, key)
+		messages[i] = fmt.Sprintf(`{"title":"alert-%d","content":"%s","metadata":{"host":"node-1"},"tags":["prod"],%s%s}`, i, content, dst, key)
 	}
 	if load.size == 1 {
 		return path, messages[0]
@@ -335,6 +347,19 @@ func benchmarkHTTP(b *testing.B, load httpLoad, slowConcurrency int) {
 	err = db.Read.QueryRow("SELECT (SELECT count(*) FROM messages),("+query+")").Scan(&messages, &targets)
 	if err != nil || messages != total+history || targets != total {
 		b.Fatalf("messages=%d want %d targets=%d want %d err=%v", messages, total+history, targets, total, err)
+	}
+	if load.name == "Body8KiB" || load.name == "Body60KiB" {
+		// 大正文会跨越 SQL 分片边界，计时后确认每条原文和渲染后的投递都完整落库。
+		payload := "d.rendered_payload_json"
+		if db.Postgres() {
+			payload += "::json"
+		}
+		var intact int
+		err := db.Read.QueryRow(`SELECT count(*) FROM messages m JOIN deliveries d ON d.message_id=m.id
+		    WHERE m.content=? AND (`+payload+` ->> 'body') = m.title || ': ' || m.content`, load.content()).Scan(&intact)
+		if err != nil || intact != total {
+			b.Fatalf("intact payloads=%d want %d err=%v", intact, total, err)
+		}
 	}
 }
 

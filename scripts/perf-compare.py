@@ -36,6 +36,8 @@ CASES = {
             ("Single", 150),
             ("Batch100", 60),
             ("Batch500", 40),
+            ("Body8KiB", 20),
+            ("Body60KiB", 20),
             ("Concurrent", 400),
             ("Direct", 40),
             ("Digest", 40),
