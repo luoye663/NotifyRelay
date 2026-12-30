@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -314,6 +315,49 @@ func TestLegacyIdentityRequiresNewCode(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(push); !bytes.Equal(raw, original) {
 		t.Fatal("replaced push identity")
+	}
+}
+
+// 两个独立帧共用一次 TLS 写入。读下一帧后，前一帧交给工作协程的载荷仍须完好。
+func TestAdjacentAgentFramesKeepPayloadAndControlPriority(t *testing.T) {
+	h := &Hub{}
+	if err := h.renewTLS(); err != nil {
+		t.Fatal(err)
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	out := &link{secure: tls.Server(a, &tls.Config{Certificates: []tls.Certificate{*h.cert}}), control: make(chan *pb.Envelope, 1)}
+	in := &link{secure: tls.Client(b, wire.PinnedTLS(wire.Fingerprint(h.cert.Leaf))), readLimit: maxFrame}
+	task := &pb.Envelope{Kind: pb.Envelope_TASK, Id: "new", Task: &pb.Task{Payload: []byte("payload")}}
+	ack := &pb.Envelope{Kind: pb.Envelope_RESULT_ACK, Id: "done"}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		pending, err := out.writeReady(task, ack)
+		if err == nil && pending == nil {
+			out.control <- &pb.Envelope{Kind: pb.Envelope_CONFIG}
+			pending, err = out.writeReady(ack, task)
+			if err == nil && pending != task {
+				err = ErrInput
+			}
+		} else if err == nil {
+			err = ErrInput
+		}
+		done <- err
+	}()
+	got, err := in.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if v, err := in.read(ctx); err != nil || !proto.Equal(v, ack) {
+			t.Fatalf("ack=%v err=%v", v, err)
+		}
+	}
+	if err := <-done; err != nil || !proto.Equal(got, task) {
+		t.Fatalf("task=%v err=%v", got, err)
 	}
 }
 
