@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/config"
+	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
@@ -153,7 +154,7 @@ func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {
 		t.Fatalf("idx_deliveries_due count=%d", globalDue)
 	}
 
-	rows, err = database.Read.Query("EXPLAIN QUERY PLAN "+(QueueStore{DB: database}).expiredCandidates(), 1, expiryBatchSize)
+	rows, err = database.Read.Query("EXPLAIN QUERY PLAN "+(QueueStore{DB: database}).expiredCandidates(), 1, queue.ExpiryBatchSize)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,12 +1,15 @@
 package storage
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 )
 
@@ -99,4 +102,48 @@ func TestPostgresExpirySkipsLockedDelivery(t *testing.T) {
 		t.Fatalf("expire remaining: n=%d err=%v", n, err)
 	}
 	assertPendingCounter(t, db, 0)
+}
+
+func TestPostgresExpiryRollsBackWhenSharedMessageIsBusy(t *testing.T) {
+	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	db := openTestDatabase(t)
+	now := time.Now()
+	for _, id := range []string{"a", "b"} {
+		seedQueueDelivery(t, db, id, id, "normal", true, 3, now)
+	}
+	if _, err := db.Write.Exec(`UPDATE deliveries SET message_id='message-a' WHERE id='b';
+		 UPDATE messages SET expires_at_ms=1 WHERE id='message-a'`); err != nil {
+		t.Fatal(err)
+	}
+	// 允许过期清理先改两条投递，在汇总同一条消息时等锁超时。投递和计数必须一起回滚。
+	tx, err := db.Write.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("SELECT id FROM messages WHERE id='message-a' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	store := QueueStore{DB: db}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	n, err := store.ExpirePendingBatch(ctx, now)
+	var pgErr *pgconn.PgError
+	if n != 0 || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("expected lock timeout, n=%d err=%v", n, err)
+	}
+	assertPendingCounter(t, db, 2)
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.ExpirePendingBatch(t.Context(), now); err != nil || n != 2 {
+		t.Fatalf("expire both deliveries: n=%d err=%v", n, err)
+	}
+	assertPendingCounter(t, db, 0)
+	var state string
+	if err := db.Read.QueryRow("SELECT status FROM messages WHERE id='message-a'").Scan(&state); err != nil || state != "cancelled" {
+		t.Fatal(state, err)
+	}
 }

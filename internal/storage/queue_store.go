@@ -69,8 +69,8 @@ type cachedPolicy struct {
 const maxSQLiteGroup = 128
 
 type queueQueries struct {
-	wake, claim, testClaim string
-	complete               map[completionShape]completionSQL
+	wake, claim, testClaim, expire string
+	complete                       map[completionShape]completionSQL
 }
 
 type completionShape struct {
@@ -85,7 +85,10 @@ type completionSQL struct {
 // 两个数据库各只生成一次调度 SQL。写回仅保留常用批量形状，零散尾批即时构造。
 func buildQueueQueries(db *Database) queueQueries {
 	s := QueueStore{DB: db}
-	q := queueQueries{wake: nextWakeSQL(db), claim: s.claimSQL(false), testClaim: s.claimSQL(true), complete: make(map[completionShape]completionSQL, 16)}
+	q := queueQueries{
+		wake: nextWakeSQL(db), claim: s.claimSQL(false), testClaim: s.claimSQL(true),
+		expire: s.expirySQL(), complete: make(map[completionShape]completionSQL, 16),
+	}
 	limit := maxSQLiteGroup
 	if db.Postgres() {
 		q.claim = postgresClaimSQL(q.claim)

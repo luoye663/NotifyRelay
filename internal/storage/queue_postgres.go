@@ -57,10 +57,55 @@ func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion,
 		})
 	}
 
+	return s.postgresQueueTx(ctx, &first, func(tx pgx.Tx) error {
+		if !authorized {
+			return nil
+		}
+		return s.postgresClaim(ctx, tx, c, enabled)
+	})
+}
+
+// 第一批包含 BEGIN 与取消投递。直接返回关联消息，省去按投递 ID 反查。
+// 第二批顺序执行消息加锁、汇总，继续使用两个独立快照。
+func (s QueueStore) postgresExpire(ctx context.Context, ms int64) (int, error) {
+	var first pgx.Batch
+	first.BeginTx(pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// 计数触发器先于消息汇总执行，与其他事务交叉等锁时让清理先退避。
+	first.Queue("SET LOCAL lock_timeout = '100ms'")
+	ids := make([]string, 0, queue.ExpiryBatchSize)
+	first.Queue(s.DB.queueQueries.expire, ms, ms, ms, queue.ExpiryBatchSize).Query(func(rows pgx.Rows) error {
+		var id string
+		for rows.Next() {
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	})
+	err := s.postgresQueueTx(ctx, &first, func(tx pgx.Tx) error {
+		if len(ids) == 0 {
+			return nil
+		}
+		var second pgx.Batch
+		second.Queue(pgLockClaimedMessages, ids)
+		second.Queue(pgReconcileClaimedMessages, ms, ids)
+		return tx.SendBatch(ctx, &second).Close()
+	})
+	if err != nil {
+		return 0, err
+	}
+	// 多个通道可能关联同一消息，返回取消的投递数。消息去重由汇总语句完成。
+	return len(ids), nil
+}
+
+// first 以 BeginTx 起始。校验整批结果后才执行依赖这些结果的语句，最后单独
+// 确认提交。应答丢失时返回 ErrCommitUnknown，禁止直接重放未确认的写回。
+func (s QueueStore) postgresQueueTx(ctx context.Context, first *pgx.Batch, follow func(pgx.Tx) error) error {
 	return postgres.WithConn(ctx, s.DB.Write, func(conn *pgx.Conn) error {
-		results := conn.SendBatch(ctx, &first)
+		results := conn.SendBatch(ctx, first)
 		tx := results.Tx()
-		// 即使补领因热更新被取消也要释放事务，避免把持锁连接归还到池中。
+		// 调度上下文可能已取消，用独立的超时释放事务，避免把持锁连接归还到池中。
 		defer func() {
 			if conn.IsClosed() || conn.PgConn().TxStatus() == 'I' {
 				return
@@ -72,10 +117,8 @@ func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion,
 		if err := results.Close(); err != nil {
 			return err
 		}
-		if authorized {
-			if err := s.postgresClaim(ctx, tx, c, enabled); err != nil {
-				return err
-			}
+		if err := follow(tx); err != nil {
+			return err
 		}
 		// 批量语句可能已全部执行，但行数或策略仍可能校验失败，不能提前发送 COMMIT。
 		if err := ctx.Err(); err != nil {

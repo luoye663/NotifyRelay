@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"time"
-)
 
-// 及时释放 SQLite 写连接，也限制 PostgreSQL 每批占用的行锁。
-const expiryBatchSize = 128
+	"github.com/luoye663/NotifyRelay/internal/queue"
+	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
+)
 
 // 与两种数据库的部分索引保持一致。入队和重放时，有待投递任务的消息为 routed。
 const expiringMessages = `m.expires_at_ms IS NOT NULL AND m.status IN ('accepted','routed')`
@@ -48,25 +48,28 @@ func (s QueueStore) expiredCandidates() string {
 	    ORDER BY m.expires_at_ms LIMIT ?`
 }
 
+func (s QueueStore) expirySQL() string {
+	const cancel = `UPDATE deliveries SET status='cancelled',completed_at_ms=?,
+	    lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='MESSAGE_EXPIRED',
+	    last_error_message='message expired',updated_at_ms=? WHERE id IN (`
+	ids := s.expiredCandidates()
+	if s.DB.Postgres() {
+		// 固定加锁后的候选集，确保只取一页。按候选主键更新，避免统计信息滞后时
+		// 对每条历史投递都匹配一次 ID 数组。
+		return postgres.Bind(cancel + "WITH pending AS MATERIALIZED (" + ids + ") SELECT id FROM pending) RETURNING message_id")
+	}
+	return cancel + ids + ") RETURNING id"
+}
+
 // ExpirePendingBatch 只取消未领取的任务。状态、队列计数和跨通道消息汇总一起提交。
 func (s QueueStore) ExpirePendingBatch(ctx context.Context, now time.Time) (int, error) {
 	ms := millis(now)
+	if s.DB.Postgres() {
+		return s.postgresExpire(ctx, ms)
+	}
 	var ids []any
 	err := WithTx(ctx, s.DB.Write, func(tx *sql.Tx) error {
-		idsQuery := s.expiredCandidates()
-		filter := "id IN (" + idsQuery + ")"
-		if s.DB.Postgres() {
-			// 计数触发器先于消息汇总执行，与其他事务交叉等锁时让清理先退避。
-			if _, err := tx.ExecContext(ctx, "SET LOCAL lock_timeout = '100ms'"); err != nil {
-				return err
-			}
-			// 仅执行一次跳锁取数，按主键更新已加锁的任务。
-			filter = "id=ANY(ARRAY(" + idsQuery + "))"
-		}
-		rows, err := tx.QueryContext(ctx, `UPDATE deliveries SET status='cancelled',completed_at_ms=?,
-		    lease_owner=NULL,lease_token=NULL,lease_until_ms=NULL,last_error_code='MESSAGE_EXPIRED',
-		    last_error_message='message expired',updated_at_ms=?
-		    WHERE `+filter+` RETURNING id`, ms, ms, ms, expiryBatchSize)
+		rows, err := tx.QueryContext(ctx, s.DB.queueQueries.expire, ms, ms, ms, queue.ExpiryBatchSize)
 		if err != nil {
 			return err
 		}

@@ -2,6 +2,9 @@ package queue
 
 import "time"
 
+// ExpiryBatchSize 限制每笔清理事务的投递数，避免长时间占用 SQLite 写连接或 PostgreSQL 计数行锁。
+const ExpiryBatchSize = 128
+
 func (m *Manager) signalExpiryChange() {
 	select {
 	case m.expiryWake <- struct{}{}:
@@ -73,19 +76,31 @@ func (m *Manager) expirePending() (time.Duration, error) {
 	if delay > 0 {
 		return delay, nil
 	}
-	n, err := m.store.ExpirePendingBatch(m.ctx, now)
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 {
-		// PostgreSQL 跳过锁定行或任务刚被其他操作取消时，避免空转。
-		return 100 * time.Millisecond, nil
-	}
-	if m.metrics != nil {
-		m.metrics.QueueExpired.Add(float64(n))
-	}
-	if m.onBatch != nil {
-		m.onBatch(now)
+	// 满页时直接开下一笔独立事务，省去逐页查询最早有效期的往返。
+	// 每 16 页重新检查到期时间并刷新积压延迟，持续清理也能响应停机。
+	for page := range 16 {
+		n, err := m.store.ExpirePendingBatch(m.ctx, now)
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			if page > 0 {
+				// 上一页恰好清完时立即重查，避免推迟下一条即将过期的消息。
+				return 0, nil
+			}
+			// PostgreSQL 跳过锁定行或任务刚被其他操作取消时，避免空转。
+			return 100 * time.Millisecond, nil
+		}
+		if m.metrics != nil {
+			m.metrics.QueueExpired.Add(float64(n))
+		}
+		if m.onBatch != nil {
+			m.onBatch(now)
+		}
+		if n < ExpiryBatchSize {
+			break
+		}
+		now = m.clock.Now()
 	}
 	return 0, nil
 }
