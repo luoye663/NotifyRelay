@@ -48,6 +48,7 @@ CASES = {
             ("5ms", 30),
         ]
     ],
+    "sender": [("app", f"HTTPSender/Concurrency{n}", 50) for n in (8, 32, 64)],
     "component": [
         ("app", "RouteRender", 10000),
         ("app", "WebhookRender/Default", 30000),
@@ -162,7 +163,10 @@ def main():
     if needs_postgres and not os.getenv("NOTIFYRELAY_TEST_POSTGRES"):
         parser.error("缺少 NOTIFYRELAY_TEST_POSTGRES，测量 SQLite 可指定 --backend sqlite")
     with args.output.open("x", encoding="utf-8", newline="") as output:
-        table = csv.DictWriter(output, fieldnames=COLUMNS, lineterminator="\n")
+        fields = COLUMNS
+        if "sender" in args.groups:
+            fields = fields + ["concurrency", "send-ms", "min-send-ms"]
+        table = csv.DictWriter(output, fieldnames=fields, lineterminator="\n")
         table.writeheader()
         for backend, pkg, scene, count in selected:
             cpus = args.sqlite_cpus if backend == "sqlite" else args.postgres_cpus

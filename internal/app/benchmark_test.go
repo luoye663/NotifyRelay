@@ -46,12 +46,21 @@ func BenchmarkHTTPIngest(b *testing.B) {
 		{"Idempotent", 100, 1, 0}, {"IdempotentHistory", 100, 1, 0},
 		{"EndToEnd", 100, 4, 0}, {"EndToEndEight", 100, 4, 0}, {"EndToEndSerial", 100, 4, 0},
 	} {
-		b.Run(load.name, func(b *testing.B) { benchmarkHTTP(b, load) })
+		b.Run(load.name, func(b *testing.B) { benchmarkHTTP(b, load, 0) })
 	}
 	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") != "" {
 		for _, rtt := range []time.Duration{time.Millisecond, 5 * time.Millisecond} {
-			b.Run(rtt.String(), func(b *testing.B) { benchmarkHTTP(b, httpLoad{"Batch100", 100, 1, rtt}) })
+			b.Run(rtt.String(), func(b *testing.B) { benchmarkHTTP(b, httpLoad{"Batch100", 100, 1, rtt}, 0) })
 		}
+	}
+}
+
+// 固定平台耗时和节点容量，只改变单通道并发，测量外部发送占用名额时的实际吞吐。
+func BenchmarkHTTPSender(b *testing.B) {
+	for _, concurrency := range []int{8, 32, 64} {
+		b.Run(fmt.Sprintf("Concurrency%d", concurrency), func(b *testing.B) {
+			benchmarkHTTP(b, httpLoad{"EndToEnd", 100, 4, 0}, concurrency)
+		})
 	}
 }
 
@@ -140,7 +149,7 @@ func (load httpLoad) request() (string, string) {
 	return path + "/batch", `{"atomic":true,"messages":[` + strings.Join(messages, ",") + `]}`
 }
 
-func benchmarkHTTP(b *testing.B, load httpLoad) {
+func benchmarkHTTP(b *testing.B, load httpLoad, slowConcurrency int) {
 	opts := testdb.Options(b)
 	var wire *testdb.LatencyProbe
 	if load.rtt > 0 {
@@ -152,7 +161,13 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	}
 	defer db.Close()
 	seedHTTP(b, db, load.channels())
-	if load.name == "EndToEndSerial" {
+	capacity := 32 * load.channels()
+	if slowConcurrency > 0 {
+		capacity = 64
+		if _, err = db.Write.Exec(`UPDATE channels SET max_concurrency=?,config_json='{"mode":"success","delay_ms":50}' WHERE id='channel'`, slowConcurrency); err != nil {
+			b.Fatal(err)
+		}
+	} else if load.name == "EndToEndSerial" {
 		// 和单通道组共用相同的接入并发及节点容量，只限制通道一次发送一条。
 		if _, err = db.Write.Exec("UPDATE channels SET max_concurrency=1 WHERE id='channel'"); err != nil {
 			b.Fatal(err)
@@ -172,7 +187,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	total := load.size * b.N
 	done := make(chan struct{})
 	if load.channels() > 0 {
-		node := agent.Node{Name: "load", GroupID: "default", Capacity: 32 * load.channels(), Delivery: true, Enabled: true}
+		node := agent.Node{Name: "load", GroupID: "default", Capacity: capacity, Delivery: true, Enabled: true}
 		if _, err := a.agents.Change(b.Context(), agent.Change{Action: "embedded", Node: node}, channels.Actor{ID: "admin"}); err != nil {
 			b.Fatal(err)
 		}
@@ -302,6 +317,19 @@ func benchmarkHTTP(b *testing.B, load httpLoad) {
 	}
 	if load.name == "Digest" {
 		query = "SELECT sum(item_count) FROM digest_buckets"
+	}
+	if slowConcurrency > 0 {
+		// 从成功尝试核实延迟确实生效，避免误用未加载新配置的快速通道。
+		var attempts, minimum int
+		var mean float64
+		err := db.Read.QueryRow(`SELECT count(provider_duration_ms),avg(provider_duration_ms),min(provider_duration_ms)
+			FROM delivery_attempts WHERE outcome='success'`).Scan(&attempts, &mean, &minimum)
+		if err != nil || attempts != total || minimum < 49 {
+			b.Fatalf("attempts=%d want=%d min=%d ms err=%v", attempts, total, minimum, err)
+		}
+		b.ReportMetric(mean, "send-ms")
+		b.ReportMetric(float64(minimum), "min-send-ms")
+		b.ReportMetric(float64(slowConcurrency), "concurrency")
 	}
 	var messages, targets int
 	err = db.Read.QueryRow("SELECT (SELECT count(*) FROM messages),("+query+")").Scan(&messages, &targets)
