@@ -84,7 +84,10 @@ function mountRoutes(
   });
   vi.spyOn(channelAPI, "listSummaries").mockResolvedValue(summaries);
   vi.spyOn(providers, "listProviderTypes").mockResolvedValue([
-    { type: "fake", display_name: "模拟平台" } as providers.ProviderDefinition,
+    {
+      type: "fake",
+      display_name: "Fake (testing only)",
+    } as providers.ProviderDefinition,
   ]);
   vi.spyOn(templateAPI, "list").mockResolvedValue(templates);
   return render(
@@ -997,7 +1000,7 @@ it("千条通道按需渲染，名称、短 ID 和平台可搜索，组合筛选
   expect(
     await list.findByRole("button", { name: "添加通道 邮件通知 997" }),
   ).toBeVisible();
-  query("模拟平台");
+  query("仅测试");
   expect(await library.findByText("2/1000 个通道")).toBeVisible();
   fireEvent.click(library.getByRole("button", { name: "筛选通道" }));
   fireEvent.change(library.getByLabelText("平台类型"), {
@@ -1018,7 +1021,7 @@ it("千条通道按需渲染，名称、短 ID 和平台可搜索，组合筛选
   fireEvent.click(library.getByRole("button", { name: "单独展开匹配顺序" }));
   expect(search).not.toBeVisible();
   fireEvent.click(library.getByRole("button", { name: "恢复分区" }));
-  expect(search).toHaveValue("模拟平台");
+  expect(search).toHaveValue("仅测试");
   fireEvent.click(library.getByRole("button", { name: "重置" }));
   expect(
     await list.findByRole("button", { name: "添加通道 运维群" }),
