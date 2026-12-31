@@ -13,7 +13,9 @@ import {
 } from "@/components/ui/dialog";
 import { tr, useLocale } from "@/i18n";
 import {
-  PerformanceDetails,
+  ChannelStatus,
+  PerformanceTable,
+  type NodeGroup,
   type PerformanceResult,
 } from "./agent-performance";
 
@@ -129,6 +131,47 @@ function useChannelPerformance(channels: Channel[]) {
   };
 }
 
+function groupPerformance(
+  channels: Channel[],
+  results: Record<string, PerformanceResult>,
+  locale: string,
+) {
+  const byNode = new Map<string, NodeGroup>();
+  const statuses: Channel[] = [];
+  const native: Channel[] = [];
+
+  // 按通道原序遍历，避免请求完成顺序影响行序。同名节点也要按 ID 区分。
+  for (const channel of channels) {
+    if (channel.provider_type === "notifyrelay") {
+      native.push(channel);
+      continue;
+    }
+    const result = results[channel.id];
+    const data = result?.data;
+    // 刷新失败时保留上次的节点指标，错误或未选出首选的原因只展示一次。
+    if (result?.error || !data?.nodes.length || !data.selected) {
+      statuses.push(channel);
+    }
+    if (!data) continue;
+    for (const node of data.nodes) {
+      let group = byNode.get(node.id);
+      if (!group) {
+        group = { id: node.id, name: node.name, rows: [] };
+        byNode.set(node.id, group);
+      }
+      group.rows.push({
+        channel,
+        node,
+        preferredReason: node.id === data.selected ? data.reason : undefined,
+      });
+    }
+  }
+  const groups = [...byNode.values()].sort((a, b) =>
+    a.name.localeCompare(b.name, locale),
+  );
+  return { groups, statuses, native };
+}
+
 function ChannelList({
   groupName,
   strategy,
@@ -139,14 +182,19 @@ function ChannelList({
   countLabel: string;
   titleRef: React.Ref<HTMLHeadingElement>;
 }) {
-  useLocale();
+  const locale = useLocale();
   const { results, hasPerformance, loading, refresh, retry } =
     useChannelPerformance(channels);
+  const { groups, statuses, native } = groupPerformance(
+    channels,
+    results,
+    locale,
+  );
 
   return (
     <>
-      <DialogHeader className="shrink-0 border-b pb-4">
-        <div className="flex items-center justify-between gap-2">
+      <DialogHeader className="shrink-0 border-b pr-0 pb-4">
+        <div className="flex items-center justify-between gap-2 pr-8">
           <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">
             {tr("agents.linkedChannels")}
           </DialogTitle>
@@ -169,26 +217,49 @@ function ChannelList({
             </Button>
           )}
         </div>
-        <DialogDescription className="text-label">
-          {groupName} · {countLabel} · {strategy}
+        <DialogDescription className="text-label text-balance">
+          {groupName} · <span className="inline-block">{countLabel}</span>
+          {groups.length > 0 && (
+            <>
+              {" · "}
+              <span className="inline-block">
+                {tr("agents.deliveryAgents", { count: groups.length })}
+              </span>
+            </>
+          )}
+          {" · "}
+          <span className="inline-block">{strategy}</span>
         </DialogDescription>
       </DialogHeader>
       <div
         tabIndex={0}
         className="min-h-0 overflow-y-auto overscroll-contain focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
-        <ul className="divide-y">
-          {channels.map((channel) => (
-            <li key={channel.id} className="py-4">
-              <PerformanceDetails
-                channel={channel}
-                result={results[channel.id]}
-                onRetry={retry}
-              />
-            </li>
-          ))}
-        </ul>
-        {hasPerformance && (
+        {groups.length > 0 && <PerformanceTable groups={groups} />}
+        {statuses.length > 0 && (
+          <ul className="space-y-2 border-t py-3 first:border-t-0">
+            {statuses.map((channel) => (
+              <li key={channel.id}>
+                <ChannelStatus
+                  channel={channel}
+                  result={results[channel.id]}
+                  onRetry={retry}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        {native.length > 0 && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2 border-t py-3 first:border-t-0 last:pb-0">
+            <h3 className="text-sm font-medium">{tr("agents.nativePush")}</h3>
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+              {native.map((channel) => (
+                <li key={channel.id}>{channel.name}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {groups.length > 0 && (
           <p className="border-t pt-3 text-caption text-muted-foreground">
             {tr("agents.estimatedLatencyCombinesTheWeightedAverages")}
           </p>

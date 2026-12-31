@@ -168,7 +168,7 @@ it("新建分组紧邻添加节点，节点默认启用通道投递且必须保�
   expect(node.getByRole("button", { name: "保存" })).toBeEnabled();
 });
 
-function performanceFor(channel_id: string, name = "香港"): AgentPerformance {
+function performanceFor(channel_id: string, provider = 65): AgentPerformance {
   return {
     channel_id,
     group_id: "default",
@@ -178,10 +178,10 @@ function performanceFor(channel_id: string, name = "香港"): AgentPerformance {
     nodes: [
       {
         id: "a",
-        name,
-        provider_ms: 65,
+        name: "香港",
+        provider_ms: provider,
         rtt_ms: 30,
-        estimated_ms: 95,
+        estimated_ms: provider + 30,
         samples: 10,
       },
     ],
@@ -313,7 +313,7 @@ it("打开弹窗即显示当前首选和节点指标，关闭后可编辑分组�
   fireEvent.click(trigger);
   const dialog = screen.getByRole("dialog", { name: "关联通道" });
   const table = await within(dialog).findByRole("table", {
-    name: "「告警通道」的节点性能",
+    name: "各节点的通道性能",
   });
   expect(within(dialog).getByText("按剩余容量分配")).toBeVisible();
   expect(within(table).getByText("当前首选")).toBeVisible();
@@ -361,27 +361,108 @@ async function renderChannels(names: string[]) {
   return trigger;
 }
 
-it("按原顺序展示各通道，单独重试失败项，统一刷新保留旧数据和滚动位置", async () => {
+it("按节点合并多个通道，表头只出现一次，首选及调度原因与各通道的指标匹配", async () => {
+  const first = performanceFor("0");
+  const second = performanceFor("1", 120);
+  const tokyo = {
+    ...first.nodes[0],
+    id: "b",
+    name: "东京",
+    provider_ms: 43,
+    estimated_ms: 73,
+  };
+  vi.spyOn(agentAPI, "performance")
+    .mockResolvedValueOnce({
+      ...first,
+      nodes: [...first.nodes, tokyo],
+      selected: "b",
+      reason: "latency",
+    })
+    .mockResolvedValueOnce({
+      ...second,
+      reason: "cold",
+      nodes: [
+        { ...tokyo, provider_ms: null, estimated_ms: null, samples: 0 },
+        ...second.nodes,
+      ],
+    });
+  await renderChannels(["邮件通知", "告警通道"]);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveAccessibleDescription(
+    "默认组 · 2 个通道 · 2 个投递节点 · 延迟优先",
+  );
+  const table = within(dialog).getByRole("table");
+  expect(within(table).getAllByRole("columnheader")).toHaveLength(5);
+  expect(
+    within(table)
+      .getAllByRole("heading")
+      .map((el) => el.textContent),
+  ).toEqual(["东京", "香港"]);
+  const tokyoRows = within(
+    within(table).getByRole("rowgroup", { name: "东京" }),
+  );
+  const hkRows = within(within(table).getByRole("rowgroup", { name: "香港" }));
+  const mail = tokyoRows.getByRole("row", { name: /邮件通知/ });
+  expect(mail).toHaveTextContent("当前首选");
+  expect(mail).toHaveTextContent("预计投递耗时最短");
+  expect(mail).toHaveTextContent("73 ms");
+  const alert = tokyoRows.getByRole("row", { name: /告警通道/ });
+  expect(alert).not.toHaveTextContent("当前首选");
+  expect(within(alert).getAllByText("—")).toHaveLength(2);
+  expect(hkRows.getByRole("row", { name: /邮件通知/ })).toHaveTextContent(
+    "95 ms",
+  );
+  const preferred = hkRows.getByRole("row", { name: /告警通道/ });
+  expect(preferred).toHaveTextContent("当前首选");
+  expect(preferred).toHaveTextContent("样本不足");
+  expect(preferred).toHaveTextContent("150 ms");
+  expect(within(table).getAllByText("当前首选")).toHaveLength(2);
+  expect(within(dialog).getAllByText(/预计耗时为/)).toHaveLength(1);
+});
+
+it("同名节点按 ID 分区，未选出首选时保留各节点指标并只提示一次原因", async () => {
+  const data = performanceFor("0");
+  vi.spyOn(agentAPI, "performance").mockResolvedValue({
+    ...data,
+    reason: "busy",
+    selected: undefined,
+    nodes: [...data.nodes, { ...data.nodes[0], id: "b" }],
+  });
+  await renderChannels(["邮件通知"]);
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getAllByRole("heading", { name: "香港" })).toHaveLength(2);
+  expect(dialog.getAllByText("95 ms")).toHaveLength(2);
+  expect(dialog.getByText("主用节点已满，等待空位")).toBeVisible();
+  expect(dialog.queryByText("当前首选")).toBeNull();
+});
+
+it("单节点保留通道顺序，单独重试失败项，统一刷新保留旧数据和滚动位置", async () => {
   const performance = vi
     .spyOn(agentAPI, "performance")
     .mockRejectedValueOnce(new Error("查询超时"))
-    .mockResolvedValueOnce(performanceFor("1", "上海"))
-    .mockResolvedValueOnce(performanceFor("0", "北京"));
+    .mockResolvedValueOnce(performanceFor("1", 90))
+    .mockResolvedValueOnce(performanceFor("0"));
   await renderChannels(["邮件通知", "告警通道"]);
   const dialog = screen.getByRole("dialog");
-  expect(dialog).toHaveAccessibleDescription("默认组 · 2 个通道 · 延迟优先");
-  const [mail, alerts] = within(dialog).getAllByRole("listitem");
-  expect(within(mail).getByRole("alert")).toHaveTextContent("查询超时");
-  expect(within(alerts).getByText("上海")).toBeVisible();
-  fireEvent.click(within(mail).getByRole("button", { name: /重试/ }));
-  expect(await within(mail).findByText("北京")).toBeVisible();
+  expect(dialog).toHaveAccessibleDescription(
+    "默认组 · 2 个通道 · 1 个投递节点 · 延迟优先",
+  );
+  const table = within(dialog).getByRole("table");
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(
+    /邮件通知.*查询超时/,
+  );
+  expect(within(table).getByText("120 ms")).toBeVisible();
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: /重试.*邮件通知/ }),
+  );
+  expect(await within(table).findByText("95 ms")).toBeVisible();
   expect(performance.mock.calls.map(([id]) => id)).toEqual(["0", "1", "0"]);
-  expect(
-    within(dialog)
-      .getAllByRole("table")
-      .map((table) => table.getAttribute("aria-label")),
-  ).toEqual(["「邮件通知」的节点性能", "「告警通道」的节点性能"]);
-  expect(within(dialog).getAllByText(/预计耗时为/)).toHaveLength(1);
+  expect(within(table).getByRole("heading", { name: "香港" })).toBeVisible();
+  const rows = within(table).getAllByRole("rowheader", {
+    name: /邮件通知|告警通道/,
+  });
+  expect(rows[0]).toHaveTextContent("邮件通知");
+  expect(rows[1]).toHaveTextContent("告警通道");
 
   let finish!: (data: AgentPerformance) => void;
   performance
@@ -392,18 +473,18 @@ it("按原顺序展示各通道，单独重试失败项，统一刷新保留旧�
         }),
     )
     .mockRejectedValueOnce(new Error("刷新失败"));
-  const scrollArea = () => within(dialog).getByRole("list").parentElement!;
+  const scrollArea = () => within(dialog).getByRole("table").parentElement!;
   scrollArea().scrollTop = 120;
   const refresh = within(dialog).getByRole("button", { name: "刷新数据" });
   fireEvent.click(refresh);
   expect(refresh).toBeDisabled();
-  expect(within(mail).getByText("北京")).toBeVisible();
-  expect(await within(alerts).findByRole("alert")).toHaveTextContent(
-    "刷新失败",
+  expect(within(table).getByText("95 ms")).toBeVisible();
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    /告警通道.*刷新失败/,
   );
-  expect(within(alerts).getByText("上海")).toBeVisible();
-  await act(async () => finish(performanceFor("0", "广州")));
-  expect(within(mail).getByText("广州")).toBeVisible();
+  expect(within(table).getByText("120 ms")).toBeVisible();
+  await act(async () => finish(performanceFor("0", 50)));
+  expect(within(table).getByText("80 ms")).toBeVisible();
   expect(scrollArea().scrollTop).toBe(120);
   expect(refresh).toBeEnabled();
   expect(performance.mock.calls.map(([id]) => id)).toEqual([
@@ -433,8 +514,9 @@ it("性能请求最多三个并发，逐个显示结果，关闭取消在途请�
   expect(screen.getAllByRole("status")).toHaveLength(5);
   await act(async () => finish.get("2")!(performanceFor("2")));
   expect(
-    screen.getByRole("table", { name: "「短信」的节点性能" }),
-  ).toBeVisible();
+    within(screen.getByRole("dialog")).getByRole("table"),
+  ).toHaveTextContent("短信");
+  expect(screen.getAllByRole("status")).toHaveLength(4);
   expect(performance.mock.calls.map(([id]) => id)).toEqual([
     "0",
     "1",
@@ -446,12 +528,12 @@ it("性能请求最多三个并发，逐个显示结果，关闭取消在途请�
     expect(signal?.aborted).toBe(true);
   }
   await waitFor(() => expect(trigger).toHaveFocus());
-  await act(async () => finish.get("0")!(performanceFor("0", "过期响应")));
+  await act(async () => finish.get("0")!(performanceFor("0", 999)));
   expect(performance).toHaveBeenCalledTimes(4);
   await act(async () => {
     fireEvent.click(trigger);
   });
-  expect(screen.queryByText("过期响应")).toBeNull();
+  expect(screen.queryByText("999 ms")).toBeNull();
   expect(screen.queryByRole("table")).toBeNull();
   expect(performance).toHaveBeenCalledTimes(7);
 });
