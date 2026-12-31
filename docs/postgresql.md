@@ -11,7 +11,7 @@
 | 单机、小规模或少量活跃通道 | 默认 SQLite。数据保存在本地，直接备份和恢复文件 |
 | 多个通道持续并发投递，或已有 PostgreSQL 运维环境 | PostgreSQL 16+。不同通道可以并行写回，需维护服务端、连接权限和备份工具 |
 
-主服务和数据库优先部署在低延迟网络内。单通道支持并发发送，每批写回提交后才能复用并发名额。常见的写回加补领事务使用三轮数据库往返，跨地域部署时仍需计入网络延迟。建议按实际通道数、数据库往返延迟和消息大小压测，参见[队列基准](performance-report.md#数据库队列基准)。
+主服务和数据库优先部署在低延迟网络内。单通道支持并发发送，每批写回提交后才能复用并发名额。写回并补领通常要三轮数据库往返，写回后通道已无待领任务时可省一轮。跨地域部署时仍需计入网络延迟。建议按实际通道数、数据库往返延迟和消息大小压测，参见[积压投递对照](performance-results/dual-backend.md#积压投递)。
 
 切换 `APP_DB_DRIVER` 会打开另一份数据。首次选择 PostgreSQL 时从空库初始化，已有 SQLite 数据不会自动导入。保留已有数据的部署应沿用原驱动、数据库和主密钥。
 
@@ -59,7 +59,6 @@ postgresql://nr_owner:PASSWORD@db.example.org:5432/notifyrelay?sslmode=verify-fu
 COMPOSE_FILE=compose.yaml:compose.postgres.yaml
 APP_DATABASE_MAINTENANCE_URL_FILE=/run/notifyrelay-postgres/maintenance.url
 APP_DB_MAX_OPEN_CONNS=20
-APP_DB_MAX_IDLE_CONNS=5
 ```
 
 ```bash
@@ -94,7 +93,59 @@ notifyd doctor --full
 notifyd serve --bind 127.0.0.1:8080
 ```
 
-主服务运行期间允许 `migrate status`、`doctor` 和在线备份，手动 `migrate up` 需先停服。`APP_DB_MAX_OPEN_CONNS` 和 `APP_DB_MAX_IDLE_CONNS` 只限制业务池，默认 20 和 5。另留主服务锁连接、维护连接、备份工具和监控的连接余量。根据实际并发和服务端 `max_connections` 调整。业务连接默认语句超时 30 秒，锁等待超时 5 秒。
+主服务运行期间允许 `migrate status`、`doctor` 和在线备份，手动 `migrate up` 需先停服。业务连接默认语句超时 30 秒，锁等待超时 5 秒。
+
+业务池按需建立连接，`APP_DB_MAX_OPEN_CONNS` 默认 20。`APP_DB_MAX_IDLE_CONNS` 未设置时取 20 和最大连接数中的较小值。高峰过后会保留已准备好常用语句的连接，连续空闲 5 分钟后释放。根据实际并发和服务端 `max_connections` 调整上限，为主服务锁连接、维护连接、备份工具和监控留出余量。参见[连接池排查](operations.md#postgresql-连接池)。
+
+旧部署显式设置了 `APP_DB_MAX_IDLE_CONNS=5` 时，升级后仍保留该值。要启用自动值，请从运行环境移除该变量并重启主服务。Compose 部署还要更新 [compose.postgres.yaml](../compose.postgres.yaml)，移除 `.env` 中的显式值并执行 `docker compose up -d`，让主服务容器取得新配置。
+
+## 持续写入与检查点
+
+如果 HTTP 接入和投递写回同时出现周期性的延迟峰值，先对照[连接池等待](operations.md#postgresql-连接池)、数据库磁盘延迟和检查点日志。在相同负载下，间隔几分钟执行两次下列查询。确认 `stats_reset` 未变，计算 `wal_bytes` 和 `wal_fpi` 的增量。两者分别表示整个集群新增的 WAL 字节数和完整页镜像数。参见 [PostgreSQL 统计视图](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-WAL-VIEW)。
+
+```sql
+SELECT clock_timestamp(), stats_reset, wal_bytes, wal_fpi, wal_buffers_full,
+       current_setting('max_wal_size') AS max_wal_size,
+       current_setting('wal_compression') AS wal_compression
+FROM pg_stat_wal;
+```
+
+延迟升高时，可由数据库管理员连接应用数据库，多次采样 [`pg_stat_activity`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW)。下列查询只汇总等待类型和进程数，不读取业务 SQL。
+
+```sql
+SELECT statement_timestamp() AS sampled_at, backend_type, wait_event_type,
+       wait_event, count(*) AS sessions
+FROM pg_stat_activity
+WHERE (datname = current_database() AND application_name = 'notifyrelay'
+       AND state = 'active' AND wait_event IS NOT NULL)
+   OR (backend_type = 'checkpointer' AND wait_event_type = 'IO')
+GROUP BY backend_type, wait_event_type, wait_event
+ORDER BY sessions DESC;
+```
+
+业务连接的 `IO / WALSync` 表示等待 WAL 持久化。`WALWrite` 要结合等待类型判断，`IO` 表示等待写文件，`LWLock` 表示等待 WAL 缓冲区写出。检查点进程的 `IO / DataFileSync` 表示等待数据文件持久化。将采样时间与请求延迟、磁盘队列和检查点日志对齐，区分写盘等待和事务锁竞争。
+
+- 日志中反复出现 `checkpoints are occurring too frequently` 时，先核对是否有批量导入等临时负载。如果持续写入导致检查点过密，可在测试实例逐步增大 [`max_wal_size`](https://www.postgresql.org/docs/16/runtime-config-wal.html#GUC-MAX-WAL-SIZE)，同时比较请求 P99、WAL 写入量和故障恢复用时。这个值是软限制，实际占用还受归档和复制进度影响。
+- 完整页镜像较多、数据库 CPU 有余量时，可单独对照 [`wal_compression`](https://www.postgresql.org/docs/16/runtime-config-wal.html#GUC-WAL-COMPRESSION)。保持 `fsync`、`synchronous_commit`、`full_page_writes` 开启。参见[本项目的持续写入对照](performance-results/dual-backend.md#postgresql-检查点和-wal)。
+- 检查点参数由 PostgreSQL 管理员或云服务维护。主服务不修改集群设置。共享集群还需评估其他业务的写入量和恢复要求。
+
+### 后端写回与磁盘排队
+
+若出现周期性的磁盘写入高峰，且慢请求大多与 WAL 等待重叠，可在测试库对照 [`backend_flush_after`](https://www.postgresql.org/docs/16/runtime-config-resource.html#GUC-BACKEND-FLUSH-AFTER)。该值控制每个数据库后端写入多少数据后提示内核开始写回，默认 0 禁用提示。通过 [`pg_stat_io`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-IO-VIEW) 观察 `client backend` 对 `relation` 的 `writes` 和 `writebacks` 增量，同时对照磁盘排队、P99、P99.9 和 CPU。
+
+在[本机 16 轮对照](performance-results/dual-backend.md#postgresql-后端写回)中，阈值从 0 调至 512 KiB 后，两档 WAL 上限下的接入 P99.9 均降至约 50 ms，数据库 CPU 用时增加约 2%。当工作集大于 `shared_buffers` 且能放进系统页缓存时，额外的写回可能降低性能。部分平台不支持这种提示。
+
+在隔离环境中，可用 [`ALTER ROLE … IN DATABASE`](https://www.postgresql.org/docs/16/sql-alterrole.html) 将试验限定到一个账号和数据库。先记录已有设置。下面以原先没有这项专用设置的 `nr_runtime` 为例，由管理员执行。每次调整只对新会话生效，重建业务连接后，以该账号新建连接执行 `SHOW backend_flush_after` 核对。
+
+```sql
+ALTER ROLE nr_runtime IN DATABASE notifyrelay SET backend_flush_after = '512kB';
+```
+
+完成对照后，移除这项设置并重新建立业务连接。
+
+```sql
+ALTER ROLE nr_runtime IN DATABASE notifyrelay RESET backend_flush_after;
+```
 
 ## 在线备份
 
@@ -138,7 +189,16 @@ psql -X -v ON_ERROR_STOP=1 -c 'SELECT (SELECT count(*) FROM notifyrelay.messages
 
 [Grafana 升级指南](https://grafana.com/docs/grafana/latest/upgrade-guide/upgrade-v11.0/)建议升级前备份数据库，[GitLab 回退指南](https://docs.gitlab.com/update/package/downgrade/)要求使用与目标版本匹配的备份来撤销结构变更。NotifyRelay 的[控制台在线升级](web-update.md)在旧进程停写后调用该版本的备份命令。正常停机时间包含归档与校验、迁移及就绪检查。只在失败且试运行已写入数据库时还原全量数据。
 
-从 PostgreSQL 基线版升级时，主服务会自动执行 [0002 队列索引迁移](../migrations/postgres/0002_queue_indexes.sql)，重建消息、投递与尝试记录的部分索引。历史记录较多时，索引构建会增加停机时间，可先在备份副本上测量迁移耗时。
+主服务启动时按顺序执行尚未应用的迁移。历史记录较多时，索引构建会增加升级停机时间，建议先在备份副本上测量迁移耗时和磁盘占用。参见[百万条历史数据升级演练](performance-results/dual-backend.md#旧库升级与通道管理)。
+
+| 迁移 | 结构变化 |
+|---|---|
+| [0002](../migrations/postgres/0002_queue_indexes.sql) | 收窄过期、租约和发送尝试索引 |
+| [0003](../migrations/postgres/0003_retention.sql) | 为历史清理和外键反查建立索引 |
+| [0004](../migrations/postgres/0004_active_deliveries.sql) | 限定活跃任务索引 |
+| [0005](../migrations/postgres/0005_channel_history.sql) | 增加通道历史分页索引，移除发送尝试的创建时间索引 |
+| [0006](../migrations/postgres/0006_delivery_expiry.sql) | 增加可空的有效期字段，重建待领取任务索引 |
+| [0007](../migrations/postgres/0007_channel_discovery.sql) | 对账改用通道计数，移除会导致[突发积压全量排序](performance-results/dual-backend.md#空队列后的突发积压)的全局到期索引 |
 
 | 中断时点 | 启动器的处理 |
 |---|---|

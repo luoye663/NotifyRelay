@@ -1,0 +1,11 @@
+backend,scene,round,version,n,ns/op,B/op,allocs/op,msg/s,http-p50-us,http-p95-us,http-p99-us,wal-B/req,wal-file-B,rounds/req,rounds/tx,valid-p10-us,valid-p95-us,cycle-p95-us,cycle-p99-us,expiry-ms,ping-us,ack/s,deliveries/s,first-us,pool-idle-closed,pool-waits,pool-wait-ms,process-wall-s,process-user-s,process-sys-s,process-rss-KiB
+postgres,PostgresClaimAfterIdle,1,ref,32,28262348,17662,311,,,,,,,,,,,,,,,,,,,,,7.01,0.01,0.03,23460
+postgres,PostgresClaimAfterIdle,1,opt,32,2949137,17665,311,,,,,,,,,,,,,,,,,,,,,6.06,0.01,0.02,23712
+postgres,PostgresClaimAfterIdle,2,opt,32,2847554,17639,311,,,,,,,,,,,,,,,,,,,,,6.04,0.01,0.02,23716
+postgres,PostgresClaimAfterIdle,2,ref,32,28078938,17639,311,,,,,,,,,,,,,,,,,,,,,6.96,0.01,0.02,23440
+postgres,PostgresClaimAfterIdle,3,ref,32,28464716,17639,311,,,,,,,,,,,,,,,,,,,,,6.93,0.01,0.02,23464
+postgres,PostgresClaimAfterIdle,3,opt,32,2819887,17639,311,,,,,,,,,,,,,,,,,,,,,6.07,0.01,0.03,23444
+postgres,PostgresClaimAfterIdle,4,opt,32,2796993,17639,311,,,,,,,,,,,,,,,,,,,,,6.03,0.00,0.03,23444
+postgres,PostgresClaimAfterIdle,4,ref,32,27826845,17662,311,,,,,,,,,,,,,,,,,,,,,6.92,0.01,0.03,23464
+postgres,PostgresClaimAfterIdle,5,ref,32,28223197,17639,311,,,,,,,,,,,,,,,,,,,,,7.05,0.00,0.03,23240
+postgres,PostgresClaimAfterIdle,5,opt,32,2848285,17675,311,,,,,,,,,,,,,,,,,,,,,6.01,0.01,0.02,23200

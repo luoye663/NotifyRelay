@@ -60,7 +60,15 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 
 ## 性能表现
 
-在 2 核 CPU、CGO SQLite、32 并发、Fake 通道无模拟延迟环境下，内嵌节点、同机 Unix Socket 与异地 WSS（含内层 TLS）的吞吐量中位数分别为 **5,296.6、4,916.4 和 4,699.2 条/秒**。详见 [性能报告](docs/performance-report.md)。
+将主服务和数据库限制在相同的两个逻辑 CPU 上，分别测量 SQLite 和 PostgreSQL。使用本机零延迟 Fake 通道，每通道并发上限 32。投递吞吐从第一批 HTTP 请求发出计至 5,000 条全部写回成功。
+
+| 五轮中位数 | SQLite | PostgreSQL |
+|---|---:|---:|
+| 单发 HTTP 接入 P95 | 3.87 ms | 1.94 ms |
+| 单通道投递 | 4,675 条/秒 | 5,286 条/秒 |
+| 八通道投递 | 5,671 条/秒 | 5,311 条/秒 |
+
+详见[双库性能对照](docs/performance-results/dual-backend.md)，包括独立运行 PostgreSQL、平台发送耗时 50 ms 和数据库延迟对吞吐的影响。[历次性能报告](docs/performance-report.md)还收录了不同 Agent 部署方式的实测。
 
 ## 文档导航
 

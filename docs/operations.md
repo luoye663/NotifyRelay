@@ -49,7 +49,8 @@ notifyd backup create --data-dir /data --output /secure/notifyrelay-20260801T120
 notifyd backup verify /secure/notifyrelay-20260801T120000.db
 ```
 
-- 备份使用 SQLite `VACUUM INTO`，拒绝覆盖已有文件或写入符号链接，完成后自动校验完整性与迁移记录（权限 `0600`）。控制台创建的备份位于数据目录的 `backups/`（权限 `0700`）。
+- SQLite 通过独立的只读连接执行 `VACUUM INTO`。快照包含复制开始时已提交的数据，复制期间仍可接入消息和写回投递。复制时源库和目标库各使用约 2 MiB 的页缓存预算。只读快照会推迟部分 WAL 页的复用，请为备份文件和复制期间新增的 WAL 预留磁盘空间。高写入量时可在低峰期备份，并观察 `notifyrelay_wal_bytes` 和 `notifyrelay_disk_free_bytes`。
+- 备份拒绝覆盖已有文件或写入符号链接，以 `0600` 权限创建，完成后自动校验完整性与迁移记录。控制台创建的 SQLite 备份位于数据目录的 `backups/`（权限 `0700`）。
 - **重要**：数据库备份**不含 `master.key`**，请将备份与匹配的 `master.key` 分开妥善保存到独立存储（若通过 `APP_MASTER_KEY` 注入，确保可从密钥管理系统取回）。每个独立 Agent 需单独保管各自的 `agent.identity` 和 `push.key`。
 
 ## 离线恢复
@@ -96,6 +97,8 @@ SQLite 按以下步骤排查。
 | `notifyrelay_ingest_memory_used_bytes`、`notifyrelay_ingest_memory_budget_bytes` | 比较在途预留和[生效预算](configuration.md#接入内存预算)。进程和数据库实际内存还包含其他开销 |
 | `notifyrelay_ingest_memory_rejected_total` | `reason="request"` 需要拆小请求或减少目标，`reason="busy"` 需要降低并发并退避重试 |
 
+容器接近内存上限时，同时检查 [cgroup v2 内存统计](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)。`memory.stat` 中的 `anon`、`file` 和 `sock` 分别反映匿名内存、文件缓存和网络缓冲。若 `memory.events` 中的 `max` 持续增加，请结合这些分项判断压力来源。大请求并发上传时，可减小请求批次、降低并发，或让客户端[等待 `100 Continue`](api.md#响应与排错) 后再发正文，减少无效上传。
+
 概览、趋势和摘要统计从采样开始最多复用 60 秒。控制台按服务端给出的剩余时间刷新，各时间范围独立采样。告警仍即时通知，接入容量检查和明细查询直接读取当前状态。
 
 ### 排查投递积压
@@ -117,6 +120,46 @@ SQLite 按以下步骤排查。
 | `notifyrelay_scheduler_runs_total{component="queue",outcome="expiry_error"}` | 清理调度或事务失败次数。持续增加时，结合 `pending expiry failed` 日志排查数据库锁等待与连接状态 |
 
 PostgreSQL 模式出现 `delivery commit uncertain` 或 `queue transaction commit outcome unknown` 时，主服务没有收到确定的事务结果。先按投递 ID 检查状态，等待在途租约恢复，避免手动重发造成重复投递。
+
+#### 单通道吞吐偏低
+
+先在「投递记录」确认积压集中在哪个通道，再用下面两条 PromQL 分别看每个实例最近 5 分钟各阶段的 P95（秒）和按平台统计的成功吞吐（条/秒）。阶段数据汇总了实例内的所有通道。单通道调优时，尽量在其他通道负载稳定的时段比较。
+
+```promql
+histogram_quantile(0.95, sum by (job, instance, stage, le) (
+  rate(notifyrelay_queue_stage_duration_seconds_bucket[5m])
+))
+```
+
+```promql
+sum by (job, instance, provider) (
+  rate(notifyrelay_deliveries_total{status="success"}[5m])
+)
+```
+
+- `send` 耗时高时，先检查平台配额、HTTP 429、代理和 Agent 的可用名额。提高并发可能进一步触发限流。
+- `complete` 耗时高时，检查数据库往返、连接池等待和锁等待。同一通道内的发送可以并行，本批占用的通道名额要等写回提交后才能复用。增加数据库连接数无法缩短单次提交的等待时间。
+- 队列空闲后突然堆积、平台耗时稳定时，检查 `claim` 和含补领的 `complete` 两个阶段。PostgreSQL 可先核对迁移是否已到 `0007`，再在备份副本查看[突发积压时的领取计划](performance-results/dual-backend.md#空队列后的突发积压)。重点比较实际回查的消息数与领取数，区分优先级排序、过期过滤和[磁盘等待](postgresql.md#持续写入与检查点)。
+- 通道和平台都有余量时，保持消息大小、总请求量和速率限制一致，逐步调整 `max_concurrency`（1–64）。同时观察成功吞吐、写回 P95 和重试率。在[通道数量与并发对照](performance-results/dual-backend.md#通道数量与并发)中可分别查看固定总并发、提高单通道并发和增加总并发的影响。
+
+同一通道的请求在不同时间结束，可能会拆成更多批次写回。用下面的 PromQL 估算每次写回处理的投递结果数，包含成功、重试和永久失败。按实例汇总，分母是 `complete` 阶段的次数。写回异常或逐条回退时，结果数会受影响。参见[固定 50 ms 发送耗时的对照](performance-results/dual-backend.md#sqlite-单通道的写回批次与吞吐波动)。
+
+```promql
+sum by (job, instance) (rate(notifyrelay_deliveries_total[5m]))
+/
+(
+  sum by (job, instance) (
+    rate(notifyrelay_queue_stage_duration_seconds_count{stage="complete"}[5m])
+  ) > 0
+)
+```
+
+#### PostgreSQL 连接池
+
+在 `/metrics` 中选择 `db_name="shared"`。比较相同负载下五分钟内的变化，再按[配置参考](configuration.md#数据库)调整。
+
+- `go_sql_max_idle_closed_total` 快速增长时，连接池在并发回落时频繁关闭连接。若下一个高峰很快到来，检查是否显式设置了过低的 `APP_DB_MAX_IDLE_CONNS`。空闲超时释放的连接单独计入 `go_sql_max_idle_time_closed_total`。
+- `go_sql_wait_duration_seconds_total` 持续增长且 `go_sql_in_use_connections` 接近 `go_sql_max_open_connections` 时，检查慢查询、锁等待及数据库 CPU。数据库有余量时再逐步提高最大连接数。主服务与 PostgreSQL 共用少量 CPU 时，也应对照较小连接池下的成功吞吐和写回 P95，避免争用 CPU。单独看等待次数无法判断哪种设置更快。
 
 ### 原生推送监控
 

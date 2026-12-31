@@ -1,0 +1,11 @@
+scene,statement,revision,query,calls,plans,rows,plan_ms,exec_ms,shared_blks_hit,wal_bytes
+FakeBacklog8x4,message-lock,7b0360f,original,1256,1265,5000,76.31,44.01,24000,300711
+FakeBacklog8x4,message-lock,7b0360f,runtime-array,1256,54,5000,2.96,40.69,20360,299962
+FakeBacklog8x4,message-status,7b0360f,original,1256,1265,5000,175.89,287.58,135595,4053996
+FakeBacklog8x4,message-status,7b0360f,runtime-array,1256,54,5000,7.65,262.26,122913,4032929
+HTTPIngest/Single,channel-check,8e75885,original,200,201,200,8.12,2.26,600,10800
+HTTPIngest/Single,channel-check,8e75885,runtime-array,200,6,200,0.25,2.01,600,10800
+HTTPIngest/Direct,direct-targets,8e75885,original,80,81,80,9.81,2.61,576,0
+HTTPIngest/Direct,direct-targets,8e75885,runtime-array,80,6,80,0.88,2.80,576,0
+HTTPIngest/Direct,channel-check,8e75885,original,80,81,80,3.24,0.97,240,4320
+HTTPIngest/Direct,channel-check,8e75885,runtime-array,80,6,80,0.30,0.95,240,4320

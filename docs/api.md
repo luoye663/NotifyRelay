@@ -131,6 +131,8 @@ API 的系统提示统一使用英文。程序应按 HTTP 状态码、`error.cod
 | `429` | 查看 `X-RateLimit-*` 与 `Retry-After`；`burst_exceeded` 时拆分批次或调大突发容量 |
 | `503` | `QUEUE_INGEST_OVERLOADED` 表示队列或并发内存预算暂满，`INGEST_PROTECTED` 表示存储保护生效。按 `Retry-After` 退避重试并保留原幂等键 |
 
+对较大的 HTTP/1.1 批量请求，客户端可发送 `Content-Length` 和 `Expect: 100-continue`，并配置等待时间。服务端可在接收正文前根据声明的长度和剩余预算返回 `413` 或 `503`。`100 Continue` 只表示可以继续上传，仍需等待最终结果。若上传中途超出预算，服务端会拒绝请求。未能及时读完剩余正文时会关闭该 HTTP/1 连接。详见[两种发送方式的内存压力对照](performance-results/dual-backend.md#内存压力与恢复)。
+
 ## 从 v1 迁移
 
 将路径前缀由 `/api/v1` 改为 `/api/v2`（后缀不变），并移除旧开关 `also_apply_routes`（v2 会拒绝），按以下映射替换：
