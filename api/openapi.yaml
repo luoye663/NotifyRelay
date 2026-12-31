@@ -145,7 +145,20 @@ paths:
     get:
       operationId: loginConfig
       responses:
-        "200": { $ref: "#/components/responses/Success" }
+        "200":
+          description: Public site text and sign-in verification configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      site_title: { type: string, maxLength: 64 }
+                      site_description: { type: string, maxLength: 256 }
+                      turnstile_enabled: { type: boolean }
+                      turnstile_site_key: { type: string }
   /api/admin/v1/auth/logout:
     post:
       operationId: logout
@@ -1755,6 +1768,14 @@ components:
           retry_policy,
         ]
       properties:
+        site_title:
+          type: string
+          maxLength: 64
+          description: Public site title. Omit to keep the saved value or send an empty string to restore NotifyRelay.
+        site_description:
+          type: string
+          maxLength: 256
+          description: Public site description. Omit to keep the saved value or send an empty string to restore the defaults.
         completed_days: { type: integer, minimum: 1, maximum: 3650 }
         dead_days: { type: integer, minimum: 1, maximum: 3650 }
         audit_days: { type: integer, minimum: 1, maximum: 3650 }

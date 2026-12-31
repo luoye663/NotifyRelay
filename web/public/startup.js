@@ -34,7 +34,9 @@
   const chinese = /^zh/i.test(preferred ?? "");
   if (chinese) {
     document.documentElement.lang = "zh-CN";
-    document.title = "NotifyRelay 控制台";
+    if (!document.querySelector("title[data-custom]")) {
+      document.title = "NotifyRelay 控制台";
+    }
     message.textContent = "页面资源加载失败，请重新加载。";
     button.textContent = "重新加载";
   }

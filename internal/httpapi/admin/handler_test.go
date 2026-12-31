@@ -783,8 +783,8 @@ func TestPairingRequiresSingleUseReauthAndHidesSeed(t *testing.T) {
 	post(path+"/cancel", "{}", http.StatusConflict)
 }
 
-func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
-	handler := testHandler(t, Config{BindLoopback: true})
+func settingsClient(t *testing.T, handler http.Handler) func(map[string]any, int) map[string]any {
+	t.Helper()
 	const remote = "127.0.0.1:1234"
 	setup := request(handler, http.MethodPost, "/setup", `{"username":"admin","password":"correct horse battery"}`, remote, nil)
 	var resp struct {
@@ -794,7 +794,7 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 		t.Fatal(err)
 	}
 	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": resp.Data["csrf_token"].(string)}
-	settings := func(body map[string]any, want int) map[string]any {
+	return func(body map[string]any, want int) map[string]any {
 		t.Helper()
 		method := http.MethodGet
 		var raw []byte
@@ -812,6 +812,54 @@ func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
 		}
 		return resp.Data
 	}
+}
+
+func TestSiteSettingsAndPublicLoginConfig(t *testing.T) {
+	handler := testHandler(t, Config{BindLoopback: true})
+	settings := settingsClient(t, handler)
+	checkPublic := func(title, description string) {
+		t.Helper()
+		rec := request(handler, http.MethodGet, "/auth/login-config", "", "127.0.0.1:1234", nil)
+		var result struct {
+			Data map[string]any `json:"data"`
+		}
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+			t.Fatalf("login config: %d %s", rec.Code, rec.Body)
+		}
+		data := result.Data
+		if len(data) != 4 || data["site_title"] != title || data["site_description"] != description ||
+			data["turnstile_enabled"] != false || data["turnstile_site_key"] != "" {
+			t.Fatalf("unexpected public settings: %v", data)
+		}
+	}
+	checkPublic("", "")
+	value := settings(nil, 200)
+	title, description := strings.Repeat("📬", 64), strings.Repeat("界", 256)
+	value["site_title"], value["site_description"] = " "+title+" ", description+"\n"
+	value["turnstile_secret_key"] = "private"
+	saved := settings(value, 200)
+	if saved["site_title"] != title || saved["site_description"] != description {
+		t.Fatal("site settings were not trimmed")
+	}
+	checkPublic(title, description)
+	saved["site_title"] = title + "界"
+	settings(saved, 422)
+	saved["site_title"], saved["site_description"] = "new", description+"界"
+	settings(saved, 422)
+	delete(saved, "site_title")
+	delete(saved, "site_description")
+	settings(saved, 200)
+	checkPublic(title, description)
+	saved["site_title"] = "  "
+	settings(saved, 200)
+	checkPublic("", description)
+	saved["site_description"] = ""
+	settings(saved, 200)
+	checkPublic("", "")
+}
+
+func TestWSSSettingsConfirmationAndLegacyPUT(t *testing.T) {
+	settings := settingsClient(t, testHandler(t, Config{BindLoopback: true}))
 	value := settings(nil, 200)
 	if value["agent_wss_inner_tls"] != true || value["push_wss_inner_tls"] != true || value["push_transport_mode"] != "tcp" || value["push_wss_max_heartbeat"] != float64(60) {
 		t.Fatal("unsafe push defaults")

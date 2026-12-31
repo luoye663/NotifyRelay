@@ -353,7 +353,8 @@ export function AdminLayout() {
   const attention = update?.available || update?.stage === "ready";
   const ready = update?.stage === "ready";
   const menuRef = React.useRef<HTMLButtonElement>(null);
-  const { user, buildInfo, logout } = useAuth();
+  const { user, buildInfo, logout, siteTitle, loginConfig } = useAuth();
+  const siteDescription = loginConfig.site_description || "RELAY CONSOLE";
   const { mode, label: themeLabel, cycleMode } = useTheme();
   const location = useLocation();
   const { barState, statusPhase } = useLoadingIndicator();
@@ -385,9 +386,9 @@ export function AdminLayout() {
       ? tr("common.accountSecurity")
       : tr("common.console"));
 
-  React.useEffect(() => {
-    document.title = `${currentSection} · NotifyRelay`;
-  }, [currentSection]);
+  React.useLayoutEffect(() => {
+    document.title = `${currentSection} · ${siteTitle}`;
+  }, [currentSection, siteTitle]);
 
   React.useEffect(() => {
     setMobileOpen(false);
@@ -413,11 +414,22 @@ export function AdminLayout() {
             <img src="/favicon.svg" alt="" className="size-4" />
           </span>
           <div className="min-w-0 leading-tight">
-            <p className="truncate text-sm font-semibold tracking-tight text-foreground">
-              NotifyRelay
+            <p
+              className="truncate text-sm font-semibold text-foreground"
+              title={siteTitle}
+            >
+              {siteTitle}
             </p>
-            <p className="font-mono text-[0.625rem] font-medium tracking-wider text-muted-foreground">
-              RELAY CONSOLE
+            <p
+              title={siteDescription}
+              className={cn(
+                "truncate text-muted-foreground",
+                loginConfig.site_description
+                  ? "text-caption"
+                  : "font-mono text-[0.625rem] font-medium tracking-wider",
+              )}
+            >
+              {siteDescription}
             </p>
           </div>
         </div>

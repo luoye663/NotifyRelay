@@ -238,16 +238,24 @@ func (h *Handler) Routes() http.Handler {
 
 func (h *Handler) loginConfig(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	result := map[string]any{"turnstile_enabled": false, "turnstile_site_key": ""}
+	// 登录前公开的字段单独列出，避免把其他系统设置带入响应。
+	var result struct {
+		SiteTitle        string `json:"site_title"`
+		SiteDescription  string `json:"site_description"`
+		TurnstileEnabled bool   `json:"turnstile_enabled"`
+		TurnstileSiteKey string `json:"turnstile_site_key"`
+	}
 	if h.management != nil {
 		settings, err := h.management.Settings(r.Context())
 		if err != nil {
 			internalError(w, r)
 			return
 		}
-		result["turnstile_enabled"] = settings.TurnstileEnabled
+		result.SiteTitle = settings.SiteTitle
+		result.SiteDescription = settings.SiteDescription
+		result.TurnstileEnabled = settings.TurnstileEnabled
 		if settings.TurnstileEnabled {
-			result["turnstile_site_key"] = settings.TurnstileSiteKey
+			result.TurnstileSiteKey = settings.TurnstileSiteKey
 		}
 	}
 	response.JSON(w, r, http.StatusOK, result)

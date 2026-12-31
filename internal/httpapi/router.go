@@ -107,7 +107,14 @@ func NewRouter(logger *slog.Logger, timeSource clock.Clock, generator ids.Genera
 		router.Mount("/api/v1", public.Routes())
 		router.Mount("/api/v2", public.RoutesV2())
 	}
-	router.NotFound(webui.Handler().ServeHTTP)
+	router.NotFound(webui.HandlerWithSite(func(ctx context.Context) webui.Site {
+		if deps.Management != nil {
+			if settings, err := deps.Management.Settings(ctx); err == nil {
+				return webui.Site{Title: settings.SiteTitle, Description: settings.SiteDescription}
+			}
+		}
+		return webui.Site{}
+	}).ServeHTTP)
 
 	return router
 }

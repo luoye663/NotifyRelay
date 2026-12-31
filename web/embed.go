@@ -4,7 +4,9 @@ package webui
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"embed"
+	"html/template"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -18,13 +20,26 @@ import (
 //go:embed dist
 var files embed.FS
 
+// Site 只包含允许未登录访客读取的文案，空值沿用控制台默认文案。
+type Site struct {
+	Title, Description string
+}
+
+var siteHead = template.Must(template.New("site-head").Parse(`<title{{if .Title}} data-custom{{end}}>{{or .Title "NotifyRelay Console"}}</title>
+    <meta name="description"{{if .Description}} data-custom{{end}} content="{{if .Description}}{{.Description}}{{else}}{{or .Title "NotifyRelay"}} self-hosted notification routing and delivery console{{end}}" />`))
+
 // Handler returns the embedded production web application.
 func Handler() http.Handler {
+	return HandlerWithSite(nil)
+}
+
+// HandlerWithSite 只在返回入口 HTML 时读取当前网站设置。
+func HandlerWithSite(site func(context.Context) Site) http.Handler {
 	root, err := fs.Sub(files, "dist")
 	if err != nil {
 		panic(err)
 	}
-	return NewHandler(root)
+	return newHandler(root, site)
 }
 
 func isCompressibleAsset(name string) bool {
@@ -60,8 +75,32 @@ func serveBytes(w http.ResponseWriter, r *http.Request, name string, data []byte
 
 // NewHandler constructs a handler from an asset filesystem for tests.
 func NewHandler(root fs.FS) http.Handler {
+	return newHandler(root, nil)
+}
+
+func newHandler(root fs.FS, site func(context.Context) Site) http.Handler {
 	server := http.FileServer(http.FS(root))
 	index, _ := fs.ReadFile(root, "index.html")
+	// 保留静态入口的默认文案供 Vite 开发环境使用，只替换标记内的两个标签。
+	before, rest, start := bytes.Cut(index, []byte("<!-- site-head -->"))
+	_, after, end := bytes.Cut(rest, []byte("<!-- /site-head -->"))
+	entryPage := func(ctx context.Context) []byte {
+		if site == nil || !start || !end {
+			return index
+		}
+		current := site(ctx)
+		if current == (Site{}) {
+			return index
+		}
+		var buf bytes.Buffer
+		buf.Grow(len(index))
+		buf.Write(before)
+		if err := siteHead.Execute(&buf, current); err != nil {
+			return index
+		}
+		buf.Write(after)
+		return buf.Bytes()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Endpoint not found", nil)
@@ -99,6 +138,6 @@ func NewHandler(root fs.FS) http.Handler {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		serveBytes(w, r, "index.html", index)
+		serveBytes(w, r, "index.html", entryPage(r.Context()))
 	})
 }

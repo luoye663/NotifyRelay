@@ -173,6 +173,23 @@ func TestManagementSettingsTurnstileSecretLifecycleAndAuditRedaction(t *testing.
 	}
 }
 
+func TestManagementSettingsPersistSiteText(t *testing.T) {
+	db := openTestDatabase(t)
+	store := ManagementStore{DB: db}
+	settings, err := store.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.SiteTitle, settings.SiteDescription = "星云", "运维 & 告警"
+	if _, err := store.UpdateSettings(t.Context(), settings, management.Actor{ID: "admin"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Settings(t.Context())
+	if err != nil || loaded.SiteTitle != settings.SiteTitle || loaded.SiteDescription != settings.SiteDescription {
+		t.Fatalf("stored site = %q, %q, %v", loaded.SiteTitle, loaded.SiteDescription, err)
+	}
+}
+
 func TestManagementSettingsReadsStage11JSON(t *testing.T) {
 	db := openTestDatabase(t)
 	_, err := db.Write.Exec(`INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system','{"retention_days":14,"backlog_warning_threshold":1234,"timezone":"UTC","allow_private_webhook_targets":true}',1)`)

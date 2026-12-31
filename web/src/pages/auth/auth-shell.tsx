@@ -5,11 +5,16 @@ import { LanguagePicker } from "@/components/shared/language-picker";
 import { useTheme } from "@/contexts/theme";
 import { Button } from "@/components/ui/button";
 
-export function AuthShell({ children }: { children: React.ReactNode }) {
-  const locale = useLocale();
-  React.useEffect(() => {
-    document.title = tr("common.pageTitle");
-  }, [locale]);
+export function AuthShell({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: React.ReactNode;
+}) {
+  useLocale();
   const { mode, label, cycleMode } = useTheme();
   const ThemeIcon = mode === "light" ? Sun : mode === "dark" ? Moon : Monitor;
 
@@ -43,11 +48,11 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
           <div className="mb-3 flex size-12 items-center justify-center rounded-xl border border-border bg-card shadow-sm">
             <img src="/favicon.svg" alt="" className="size-6" />
           </div>
-          <h1 className="text-lg font-semibold tracking-tight text-foreground">
-            NotifyRelay
+          <h1 className="max-w-full text-lg font-semibold text-foreground wrap-anywhere">
+            {title}
           </h1>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {tr("auth.selfHostedNotificationRoutingAndDelivery")}
+          <p className="mt-1 max-w-full text-xs text-muted-foreground wrap-anywhere">
+            {description}
           </p>
           <div
             aria-hidden="true"

@@ -1,5 +1,6 @@
 import * as React from "react";
 import { apiRequest, onUnauthorized } from "@/api/client";
+import type { SiteSettings } from "@/api/management";
 
 export interface AdminUser {
   id: string;
@@ -14,7 +15,7 @@ export interface BuildInfo {
   sqlite_version: string;
 }
 
-export interface LoginConfig {
+export interface LoginConfig extends SiteSettings {
   turnstile_enabled: boolean;
   turnstile_site_key: string;
 }
@@ -25,6 +26,8 @@ interface AuthContextValue {
   setupAvailable: boolean;
   setupRequiresToken: boolean;
   loginConfig: LoginConfig;
+  siteTitle: string;
+  updateSite: (site: SiteSettings) => void;
   loading: boolean;
   setup: (
     username: string,
@@ -41,21 +44,37 @@ interface AuthContextValue {
 
 const AuthContext = React.createContext<AuthContextValue | null>(null);
 
+function loadLoginConfig() {
+  return apiRequest<LoginConfig>("/auth/login-config").catch(() => null);
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = React.useState<AdminUser | null>(null);
   const [buildInfo, setBuildInfo] = React.useState<BuildInfo | null>(null);
   const [setupAvailable, setSetupAvailable] = React.useState(false);
   const [setupRequiresToken, setSetupRequiresToken] = React.useState(false);
-  const [loginConfig, setLoginConfig] = React.useState<LoginConfig>({
+  // 先沿用服务端渲染的自定义文案，避免请求期间或请求失败时闪回默认品牌。
+  const [loginConfig, setLoginConfig] = React.useState<LoginConfig>(() => ({
+    site_title: document.querySelector("title[data-custom]")?.textContent ?? "",
+    site_description:
+      document.querySelector<HTMLMetaElement>(
+        'meta[name="description"][data-custom]',
+      )?.content ?? "",
     turnstile_enabled: false,
     turnstile_site_key: "",
-  });
+  }));
   const [loading, setLoading] = React.useState(true);
 
-  const refreshLoginConfig = React.useCallback(async () => {
-    const config = await apiRequest<LoginConfig>("/auth/login-config");
-    setLoginConfig(config);
-  }, []);
+  const updateSite = React.useCallback(
+    ({ site_title, site_description }: SiteSettings) => {
+      setLoginConfig((current) => ({
+        ...current,
+        site_title,
+        site_description,
+      }));
+    },
+    [],
+  );
 
   React.useEffect(() => {
     onUnauthorized(() => {
@@ -77,24 +96,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!active) return;
         setSetupAvailable(status.available);
         setSetupRequiresToken(status.requires_token);
-        if (!status.available) {
-          await Promise.all([
-            refreshLoginConfig().catch(() => {}),
-            apiRequest<{ user: AdminUser; build_info?: BuildInfo }>("/auth/me")
-              .then((current) => {
-                if (active) {
-                  setUser(current.user);
-                  setBuildInfo(current.build_info ?? null);
-                }
-              })
-              .catch(() => {
-                if (active) {
-                  setUser(null);
-                  setBuildInfo(null);
-                }
-              }),
-          ]);
-        }
+        const [config, current] = await Promise.all([
+          loadLoginConfig(),
+          status.available
+            ? null
+            : apiRequest<{ user: AdminUser; build_info?: BuildInfo }>(
+                "/auth/me",
+              ).catch(() => null),
+        ]);
+        if (!active) return;
+        if (config) setLoginConfig(config);
+        setUser(current?.user ?? null);
+        setBuildInfo(current?.build_info ?? null);
       } catch {
         // leave unauthenticated
       } finally {
@@ -105,7 +118,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [refreshLoginConfig]);
+  }, []);
 
   const setup = React.useCallback(
     async (username: string, password: string, setupToken: string) => {
@@ -151,8 +164,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     setUser(null);
     setBuildInfo(null);
-    await refreshLoginConfig().catch(() => {});
-  }, [refreshLoginConfig]);
+    const config = await loadLoginConfig();
+    if (config) setLoginConfig(config);
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -162,6 +176,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setupAvailable,
         setupRequiresToken,
         loginConfig,
+        siteTitle: loginConfig.site_title || "NotifyRelay",
+        updateSite,
         loading,
         setup,
         login,
