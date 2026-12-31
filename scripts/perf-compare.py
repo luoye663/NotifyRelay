@@ -72,6 +72,11 @@ CASES = {
         ("storage", "DeadLetter/Replay1ms", 1),
         ("storage", "DeadLetter/Cancel1ms", 1),
     ],
+    "burst": [
+        ("storage", "PostgresClaimAfterIdle", 32),
+        ("storage", "QueueDiscovery/Scheduled", 30),
+        ("storage", "QueueDiscovery/All", 20),
+    ],
     "recovery": [
         ("storage", "QueueDiscovery/Dense", 10),
         ("storage", "QueueDiscovery/Sparse", 100),

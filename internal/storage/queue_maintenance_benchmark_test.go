@@ -11,6 +11,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
@@ -106,18 +107,19 @@ func benchmarkDeadLetter(b *testing.B, replay bool, rtt time.Duration) {
 	}
 }
 
-// 每分钟对账一次。覆盖单组积压、多通道稀疏和任务尚未到期三种负载。
+// 每分钟对账一次。分别覆盖少数通道积压、稀疏到期，以及每个通道都有任务的情况。
 func BenchmarkQueueDiscovery(b *testing.B) {
 	for _, c := range []struct {
 		name                     string
 		channels, messages, want int
 	}{
 		{"Dense", 8, 100000, 8}, {"Sparse", 4096, 8, 8}, {"Idle", 4096, 8, 0},
+		{"Scheduled", 4096, 4096, 0}, {"All", 4096, 4096, 4096},
 	} {
 		b.Run(c.name, func(b *testing.B) {
 			db, _ := maintenanceFixture(b, 0, c.channels, c.messages)
 			if _, err := db.Write.Exec(`INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
-            SELECT id,id,'c-'||(1+cast(request_id AS INTEGER)%8),'Fake','fake',1,'pending','{}','hash',3,1,1,1 FROM messages`); err != nil {
+            SELECT id,id,'c-'||(1+cast(request_id AS INTEGER)%?),'Fake','fake',1,'pending','{}','hash',3,1,1,1 FROM messages`, c.channels); err != nil {
 				b.Fatal(err)
 			}
 			store := storage.QueueStore{DB: db}
@@ -133,6 +135,60 @@ func BenchmarkQueueDiscovery(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// 按时间写入历史，在队列为空时采集统计信息，再突然加入一批到期任务。
+// 每次只领取 32 条，避免全局到期索引先回查、排序所有待领消息的开销被摊薄。
+func BenchmarkPostgresClaimAfterIdle(b *testing.B) {
+	if os.Getenv("NOTIFYRELAY_TEST_POSTGRES") == "" {
+		b.Skip("requires PostgreSQL")
+	}
+	const history, batch = 50000, 32
+	pending := 20000 + batch*b.N
+	db, _ := maintenanceFixture(b, 0, 1, history+pending)
+	owner, err := postgres.Connect(b.Context(), db.Options, true)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer owner.Close()
+	// 只在独立测试库固定本次 ANALYZE 的结果，确保计时期间不会自动刷新。
+	if _, err := owner.ExecContext(b.Context(), "ALTER TABLE deliveries SET (autovacuum_enabled=false)"); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := db.Write.ExecContext(b.Context(), `UPDATE messages SET status='completed' WHERE request_id::int<=?`, history); err != nil {
+		b.Fatal(err)
+	}
+	const seed = `INSERT INTO deliveries(id,message_id,channel_id,channel_name_snapshot,provider_type_snapshot,
+	    channel_config_version,status,rendered_payload_json,payload_hash,max_attempts,available_at_ms,created_at_ms,updated_at_ms)
+	    SELECT 'd-'||i,'m-'||i,'c-1','Fake','fake',1,?,'{}','hash',3,i,i,i FROM generate_series(?::int,?::int) i`
+	if _, err := db.Write.ExecContext(b.Context(), seed, "succeeded", 1, history); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := owner.ExecContext(b.Context(), "ANALYZE messages, deliveries"); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := db.Write.ExecContext(b.Context(), seed, "pending", history+1, history+pending); err != nil {
+		b.Fatal(err)
+	}
+
+	store := storage.QueueStore{DB: db}
+	now := time.UnixMilli(int64(history + pending))
+	until := now.Add(time.Minute)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		items, err := store.ClaimDue(b.Context(), "c-1", "worker", batch, now, until)
+		if err != nil || len(items) != batch {
+			b.Fatalf("claimed %d, want %d: %v", len(items), batch, err)
+		}
+	}
+	b.StopTimer()
+	var ready, running int
+	if err := db.Read.QueryRow(`SELECT pending_retry_count,
+	    (SELECT count(*) FROM delivery_attempts WHERE outcome='running')
+	    FROM channel_queue_counts WHERE channel_id='c-1'`).Scan(&ready, &running); err != nil || ready != pending-batch*b.N || running != batch*b.N {
+		b.Fatal(ready, running, err)
 	}
 }
 
