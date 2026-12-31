@@ -34,7 +34,6 @@ void i18n.use(initReactI18next).init({
   fallbackLng: "en",
   load: "currentOnly",
   initAsync: false,
-  showSupportNotice: false,
   keySeparator: false,
   nsSeparator: false,
   interpolation: { escapeValue: false },
