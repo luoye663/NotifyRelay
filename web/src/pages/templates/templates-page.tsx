@@ -1,3 +1,5 @@
+import { useCurrentView } from "@/hooks/use-current-view";
+import { useDebouncedPreview } from "@/hooks/use-debounced-preview";
 import { useProviders, useTemplates } from "@/i18n/metadata";
 import { useLocale, tr } from "@/i18n";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
@@ -23,7 +25,6 @@ import { listProviderTypes, type ProviderDefinition } from "@/api/providers";
 import {
   templateAPI,
   type MessageTemplate,
-  type PreviewResult,
   type TemplateDraft,
   type VariableDefinition,
 } from "@/api/templates";
@@ -49,6 +50,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   EmptyState,
+  ListFeedback,
   ErrorAlert,
   PageHeader,
 } from "@/components/shared/page-header";
@@ -133,6 +135,7 @@ function zeroValue(type: VariableDefinition["type"]): unknown {
 export function TemplatesPage() {
   useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
+  const isCurrent = useCurrentView();
   const confirm = useConfirm();
 
   const [templateData, setItems] = React.useState<MessageTemplate[]>([]);
@@ -156,11 +159,11 @@ export function TemplatesPage() {
   const [editing, setEditing] = React.useState<MessageTemplate | null>(null);
   const [draft, setDraft] = React.useState<TemplateDraft>(emptyDraft());
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
 
-  const [preview, setPreview] = React.useState<PreviewResult | null>(null);
-  const [previewError, setPreviewError] = React.useState("");
+  const [analysisRevision, retryAnalysis] = React.useReducer((v) => v + 1, 0);
   const [analyzeError, setAnalyzeError] = React.useState("");
   const [analyzing, setAnalyzing] = React.useState(false);
   const [sampleMode, setSampleMode] = React.useState<"form" | "json">("form");
@@ -174,15 +177,6 @@ export function TemplatesPage() {
   const [defaultJSONValues, setDefaultJSONValues] = React.useState<
     Record<string, string>
   >({});
-
-  const analyzeControllerRef = React.useRef<AbortController | undefined>(
-    undefined,
-  );
-  const previewControllerRef = React.useRef<AbortController | undefined>(
-    undefined,
-  );
-  const analyzeSeqRef = React.useRef(0);
-  const previewSeqRef = React.useRef(0);
 
   const isBuiltinPreview = mode === "builtin-preview";
   const isWorkspace = mode !== "list";
@@ -216,23 +210,23 @@ export function TemplatesPage() {
     undefined,
   );
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (background = false) => {
     loadControllerRef.current?.abort();
     const controller = new AbortController();
     loadControllerRef.current = controller;
-    setLoading(true);
-    setError("");
+    if (!background) setLoading(true);
     try {
       const [providerList, templateList] = await Promise.all([
         listProviderTypes(),
         templateAPI.list(controller.signal),
       ]);
       if (controller.signal.aborted) return;
+      setLoadError("");
       setProviders(providerList);
       setItems(templateList);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(
+      setLoadError(
         reason instanceof Error
           ? reason.message
           : tr("templates.cannotLoadTemplates"),
@@ -245,24 +239,10 @@ export function TemplatesPage() {
     }
   }, []);
 
-  const reloadTemplates = React.useCallback(async () => {
-    try {
-      setItems(await templateAPI.list());
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : tr("templates.cannotLoadTemplates"),
-      );
-    }
-  }, []);
-
   React.useEffect(() => {
     void load();
     return () => {
       loadControllerRef.current?.abort();
-      analyzeControllerRef.current?.abort();
-      previewControllerRef.current?.abort();
     };
   }, [load]);
 
@@ -301,11 +281,10 @@ export function TemplatesPage() {
     (
       defs: VariableDefinition[],
       baseSample: SampleMessage,
-      prevCustomJSON: Record<string, string>,
       prevDefaultJSON: Record<string, string>,
     ) => {
       const nextMeta = { ...baseSample.metadata };
-      const nextCustomJSON = { ...prevCustomJSON };
+      const nextCustomJSON: Record<string, string> = {};
       const nextDefaultJSON = { ...prevDefaultJSON };
       for (const def of defs) {
         if (!(def.name in nextMeta)) {
@@ -314,13 +293,12 @@ export function TemplatesPage() {
             : zeroValue(def.type);
         }
         if (def.type === "json") {
-          if (!(def.name in nextCustomJSON)) {
-            nextCustomJSON[def.name] = JSON.stringify(
-              nextMeta[def.name] ?? null,
-              null,
-              2,
-            );
-          }
+          // 切回表单时以刚刚编辑的样本为准，默认值仍属于模板。
+          nextCustomJSON[def.name] = JSON.stringify(
+            nextMeta[def.name] ?? null,
+            null,
+            2,
+          );
           if (!(def.name in nextDefaultJSON)) {
             nextDefaultJSON[def.name] = JSON.stringify(
               def.default ?? null,
@@ -376,7 +354,6 @@ export function TemplatesPage() {
       initialDraft.variable_definitions,
       freshSample,
       {},
-      {},
     );
 
     setDraft(initialDraft);
@@ -385,72 +362,88 @@ export function TemplatesPage() {
     setCustomJSONValues(nextCustomJSON);
     setDefaultJSONValues(nextDefaultJSON);
     setSampleMode("form");
-    setPreview(null);
-    setPreviewError("");
     setAnalyzeError("");
     setError("");
     setMobilePane("edit");
     setMode(nextMode);
   };
 
-  const runAnalyze = React.useCallback(async (targetDraft: TemplateDraft) => {
-    analyzeControllerRef.current?.abort();
+  // 只有模板源码参与变量识别，更新变量类型、样本或默认值不应触发重新分析。
+  const {
+    subject_template,
+    title_template,
+    body_template,
+    extra_template_fields,
+  } = draft;
+  React.useLayoutEffect(() => {
+    if (mode !== "edit") {
+      setAnalyzing(false);
+      setAnalyzeError("");
+      return;
+    }
     const controller = new AbortController();
-    analyzeControllerRef.current = controller;
-    const seq = ++analyzeSeqRef.current;
+    const { signal } = controller;
     setAnalyzing(true);
     setAnalyzeError("");
-    try {
-      const result = await templateAPI.analyze(targetDraft, controller.signal);
-      if (seq !== analyzeSeqRef.current || controller.signal.aborted)
-        return false;
-      setDraft((prev) => {
-        const current = new Map(
-          prev.variable_definitions.map((v) => [v.name, v]),
+    const timer = window.setTimeout(async () => {
+      try {
+        const { variables } = await templateAPI.analyze(
+          {
+            subject_template,
+            title_template,
+            body_template,
+            extra_template_fields,
+          },
+          signal,
         );
-        const nextDefs: VariableDefinition[] = result.variables.map(
-          (name) =>
-            current.get(name) ?? {
-              name,
-              type: "text",
-              required: true,
-              has_default: false,
-            },
-        );
-        setSample((prevSample) => {
-          const nextMeta = { ...prevSample.metadata };
-          for (const def of nextDefs) {
-            if (!(def.name in nextMeta)) {
-              nextMeta[def.name] = def.has_default
-                ? def.default
-                : zeroValue(def.type);
-            }
-          }
-          return { ...prevSample, metadata: nextMeta };
+        if (signal.aborted) return;
+        setDraft((prev) => {
+          const current = new Map(
+            prev.variable_definitions.map((v) => [v.name, v]),
+          );
+          const defs: VariableDefinition[] = variables.map(
+            (name) =>
+              current.get(name) ?? {
+                name,
+                type: "text",
+                required: true,
+                has_default: false,
+              },
+          );
+          return { ...prev, variable_definitions: defs };
         });
-        return { ...prev, variable_definitions: nextDefs };
-      });
-      return true;
-    } catch (reason) {
-      if (seq !== analyzeSeqRef.current || controller.signal.aborted)
-        return false;
-      setAnalyzeError(
-        reason instanceof APIError && reason.status === 405
-          ? tr("templates.restartNotifyrelayToLoadTheTemplate")
-          : reason instanceof Error
-            ? reason.message
-            : tr("templates.cannotInspectTemplateVariables"),
-      );
-      setPreview(null);
-      setPreviewError("");
-      return false;
-    } finally {
-      if (analyzeControllerRef.current === controller) {
-        analyzeControllerRef.current = undefined;
+        setSample((prev) => {
+          const metadata = { ...prev.metadata };
+          for (const name of variables) {
+            if (!(name in metadata)) metadata[name] = "";
+          }
+          return { ...prev, metadata };
+        });
+      } catch (reason) {
+        if (signal.aborted) return;
+        setAnalyzeError(
+          reason instanceof APIError && reason.status === 405
+            ? tr("templates.restartNotifyrelayToLoadTheTemplate")
+            : reason instanceof Error
+              ? reason.message
+              : tr("templates.cannotInspectTemplateVariables"),
+        );
+      } finally {
+        if (!signal.aborted) setAnalyzing(false);
       }
-      if (seq === analyzeSeqRef.current) setAnalyzing(false);
-    }
-  }, []);
+    }, 280);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    mode,
+    subject_template,
+    title_template,
+    body_template,
+    extra_template_fields,
+    analysisRevision,
+  ]);
 
   const buildNormalizedPayload = React.useCallback((): {
     normalizedDraft: TemplateDraft;
@@ -498,64 +491,24 @@ export function TemplatesPage() {
     defaultJSONValues,
   ]);
 
-  const runPreview = React.useCallback(async () => {
-    if (analyzing || analyzeError) return;
-    previewControllerRef.current?.abort();
-    const controller = new AbortController();
-    previewControllerRef.current = controller;
-    const seq = ++previewSeqRef.current;
-    setPreviewError("");
-    try {
+  const requestPreview = React.useCallback(
+    (signal: AbortSignal) => {
       const { normalizedDraft, message } = buildNormalizedPayload();
-      const result = await templateAPI.preview(
+      return templateAPI.preview(
         normalizedDraft.provider_type,
         normalizedDraft,
         message as unknown as Record<string, unknown>,
-        controller.signal,
+        signal,
       );
-      if (seq === previewSeqRef.current && !controller.signal.aborted) {
-        setPreview(result);
-      }
-    } catch (reason) {
-      if (seq === previewSeqRef.current && !controller.signal.aborted) {
-        setPreview(null);
-        setPreviewError(
-          reason instanceof Error ? reason.message : tr("routes.previewFailed"),
-        );
-      }
-    } finally {
-      if (previewControllerRef.current === controller) {
-        previewControllerRef.current = undefined;
-      }
-    }
-  }, [analyzing, analyzeError, buildNormalizedPayload]);
+    },
+    [buildNormalizedPayload],
+  );
 
-  const extraFieldsKey = JSON.stringify(draft.extra_template_fields);
-
-  // Debounced analyze when template bodies change in edit mode
-  React.useEffect(() => {
-    if (mode !== "edit") return;
-    const timer = window.setTimeout(() => {
-      void runAnalyze(draft);
-    }, 280);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    mode,
-    draft.subject_template,
-    draft.title_template,
-    draft.body_template,
-    extraFieldsKey,
-  ]);
-
-  // Debounced live preview
-  React.useEffect(() => {
-    if (!isWorkspace) return;
-    const timer = window.setTimeout(() => {
-      void runPreview();
-    }, 450);
-    return () => window.clearTimeout(timer);
-  }, [isWorkspace, runPreview]);
+  const { preview, previewError, setPreviewError, previewLoading, refresh } =
+    useDebouncedPreview(
+      isWorkspace && !analyzing && !analyzeError ? requestPreview : null,
+      450,
+    );
 
   const switchSampleMode = (next: "form" | "json") => {
     if (next === sampleMode) return;
@@ -581,7 +534,6 @@ export function TemplatesPage() {
           syncVariableValues(
             draft.variable_definitions,
             parsed,
-            customJSONValues,
             defaultJSONValues,
           );
         setSample(nextSample);
@@ -601,6 +553,7 @@ export function TemplatesPage() {
   };
 
   const handleSave = async () => {
+    if (busy || analyzing) return;
     if (!draft.name.trim() || !draft.body_template) {
       setError(tr("templates.nameAndBodyTemplateAreRequired"));
       return;
@@ -631,7 +584,7 @@ export function TemplatesPage() {
           : tr("templates.templateCreated"),
       );
       setMode("list");
-      await reloadTemplates();
+      await load(true);
     } catch (reason) {
       const msg =
         reason instanceof Error ? reason.message : tr("channels.saveFailed");
@@ -667,8 +620,8 @@ export function TemplatesPage() {
           : tr("templates.templateArchived"),
       );
       if (name === "archive") setStatusFilter("archived");
-      await reloadTemplates();
-      if (name === "clone" && "id" in result) {
+      await load(true);
+      if (name === "clone" && "id" in result && isCurrent()) {
         setSource("custom");
         openEditor(result, "edit");
       }
@@ -700,7 +653,7 @@ export function TemplatesPage() {
     try {
       await templateAPI.remove(item.id);
       toast.success(tr("templates.templateDeletedPermanently"));
-      await reloadTemplates();
+      await load(true);
     } catch (reason) {
       const msg =
         reason instanceof Error ? reason.message : tr("routes.deleteFailed");
@@ -725,6 +678,7 @@ export function TemplatesPage() {
 
   const customCount = items.filter((i) => !i.is_builtin).length;
   const builtinCount = items.filter((i) => i.is_builtin).length;
+  const noCustomTemplates = source === "custom" && customCount === 0;
 
   return (
     <section className="space-y-6">
@@ -750,6 +704,7 @@ export function TemplatesPage() {
             {mode !== "list" && (
               <Button
                 variant="outline"
+                disabled={busy}
                 onClick={async () => {
                   if (!(await canDiscard())) return;
                   setMode("list");
@@ -763,8 +718,12 @@ export function TemplatesPage() {
               </Button>
             )}
             {mode === "edit" && (
-              <Button disabled={busy} onClick={() => void handleSave()}>
-                {busy ? <Loader2 className="animate-spin" /> : <Save />}
+              <Button
+                disabled={analyzing || !!analyzeError}
+                loading={busy}
+                onClick={() => void handleSave()}
+              >
+                {!busy && <Save />}
                 {busy ? tr("channels.saving") : tr("templates.saveTemplate")}
               </Button>
             )}
@@ -778,7 +737,10 @@ export function TemplatesPage() {
               </Button>
             )}
             {mode === "list" && (
-              <Button onClick={() => openEditor(undefined, "edit")}>
+              <Button
+                disabled={busy}
+                onClick={() => openEditor(undefined, "edit")}
+              >
                 <Plus />
                 {tr("templates.newTemplate")}
               </Button>
@@ -813,10 +775,10 @@ export function TemplatesPage() {
             </Tabs>
 
             {source === "custom" && (
-              <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-xs">
+              <div className="inline-flex flex-wrap rounded-md border border-border bg-muted/60 p-0.5 text-xs">
                 {(
                   [
-                    ["active", tr("dashboard.current")],
+                    ["active", tr("templates.unarchived")],
                     ["archived", tr("channels.archived")],
                     ["all", tr("common.all")],
                   ] as const
@@ -824,6 +786,7 @@ export function TemplatesPage() {
                   <button
                     key={val}
                     type="button"
+                    aria-pressed={statusFilter === val}
                     onClick={() => setStatusFilter(val)}
                     className={cn(
                       "cursor-pointer rounded px-2.5 py-1 font-medium transition-colors",
@@ -864,38 +827,55 @@ export function TemplatesPage() {
             </span>
           </div>
 
-          {loading ? (
-            <div className="space-y-2.5">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-16 w-full rounded-lg" />
-              ))}
-            </div>
-          ) : visibleItems.length === 0 ? (
+          <ListFeedback
+            loading={loading}
+            error={loadError}
+            empty={visibleItems.length === 0}
+            onRetry={load}
+          >
             <EmptyState
               icon={<FileText className="size-4" />}
               title={
-                source === "custom" && !searchText && !providerFilter
+                noCustomTemplates
                   ? tr("templates.noCustomTemplatesYet")
                   : tr("templates.noMatchingTemplates")
               }
               description={
-                source === "custom"
+                noCustomTemplates
                   ? tr("templates.createATemplateOrCloneAnd")
                   : tr("templates.tryClearingFilters")
               }
               action={
-                source === "custom" && (
+                noCustomTemplates ? (
                   <Button
                     size="sm"
+                    disabled={busy}
                     onClick={() => openEditor(undefined, "edit")}
                   >
                     <Plus />
                     {tr("templates.newTemplate")}
                   </Button>
+                ) : (
+                  (searchText ||
+                    providerFilter ||
+                    (source === "custom" && statusFilter !== "all")) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setProviderFilter("");
+                        setSearchText("");
+                        if (source === "custom") setStatusFilter("all");
+                      }}
+                    >
+                      {tr("channels.clearFilters")}
+                    </Button>
+                  )
                 )
               }
             />
-          ) : (
+          </ListFeedback>
+          {visibleItems.length > 0 && (
             <div className="nr-list">
               <table className="w-full text-left text-sm">
                 <thead>
@@ -976,6 +956,7 @@ export function TemplatesPage() {
                         </td>
                         <td
                           data-cell="refs"
+                          data-label={tr("templates.references")}
                           className="px-4 py-3 text-right text-xs text-muted-foreground tabular-nums"
                         >
                           {item.reference_count}
@@ -1098,7 +1079,11 @@ export function TemplatesPage() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+          <div
+            inert={busy}
+            aria-busy={busy}
+            className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]"
+          >
             {/* Left pane: template form */}
             <div
               className={cn(
@@ -1356,8 +1341,33 @@ export function TemplatesPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  <ErrorAlert message={analyzeError} />
-                  {!analyzeError && draft.variable_definitions.length === 0 ? (
+                  <ErrorAlert
+                    message={analyzeError}
+                    action={
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={retryAnalysis}
+                      >
+                        {tr("common.retry")}
+                      </Button>
+                    }
+                  />
+                  {analyzing && (
+                    <p
+                      role="status"
+                      className="flex items-center gap-2 text-xs text-muted-foreground"
+                    >
+                      <Loader2
+                        aria-hidden
+                        className="size-3.5 motion-safe:animate-spin"
+                      />
+                      {tr("templates.analyzingVariables")}
+                    </p>
+                  )}
+                  {!analyzing &&
+                  !analyzeError &&
+                  draft.variable_definitions.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
                       {tr("templates.thisTemplateUsesOnlyBuiltIn")}
                     </p>
@@ -1546,13 +1556,16 @@ export function TemplatesPage() {
                     size="icon-sm"
                     title={tr("templates.refreshPreview")}
                     aria-label={tr("templates.refreshPreview")}
-                    onClick={async () => {
-                      const ok =
-                        mode === "edit" ? await runAnalyze(draft) : true;
-                      if (ok) await runPreview();
-                    }}
+                    disabled={analyzing}
+                    aria-busy={analyzing || previewLoading}
+                    onClick={analyzeError ? retryAnalysis : refresh}
                   >
-                    <RefreshCw className={cn(analyzing && "animate-spin")} />
+                    <RefreshCw
+                      className={cn(
+                        (analyzing || previewLoading) &&
+                          "motion-safe:animate-spin",
+                      )}
+                    />
                   </Button>
                 </CardHeader>
 
@@ -1782,7 +1795,12 @@ export function TemplatesPage() {
                     )}
                   </div>
 
-                  <ErrorAlert message={previewError} />
+                  <ErrorAlert
+                    message={
+                      previewError ||
+                      (mobilePane === "preview" ? analyzeError : "")
+                    }
+                  />
 
                   {draft.provider_type === "notifyrelay" && preview && (
                     <ActionPreview payload={preview.payload} />
@@ -1804,8 +1822,13 @@ export function TemplatesPage() {
                     <h4 className="text-xs font-semibold text-foreground">
                       {tr("templates.output")}
                     </h4>
-                    {preview ? (
-                      <pre className="max-h-[300px] overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100">
+                    {analyzing || previewLoading ? (
+                      <div role="status" className="space-y-2">
+                        <span className="sr-only">{tr("routes.updating")}</span>
+                        <Skeleton className="h-14 w-full" />
+                      </div>
+                    ) : preview ? (
+                      <pre className="nr-page-enter max-h-[300px] overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100">
                         {JSON.stringify(preview.payload, null, 2)}
                       </pre>
                     ) : (

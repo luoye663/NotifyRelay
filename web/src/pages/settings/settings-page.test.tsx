@@ -60,7 +60,10 @@ it("保存成功才更新侧栏、标签标题和网页描述，退出后登录�
     });
     const save = screen.getByRole("button", { name: "保存设置" });
     fireEvent.click(save);
+    expect(title.closest("form")).toHaveAttribute("inert");
     await screen.findAllByText("保存失败");
+    expect(title.closest("form")).not.toHaveAttribute("inert");
+    expect(title).toHaveValue("  星云通知  ");
     expect(document.title).toBe("系统设置 · 原站点");
     expect(meta.content).toBe("原描述");
     expect(screen.getByTitle("原站点")).toHaveTextContent("原站点");

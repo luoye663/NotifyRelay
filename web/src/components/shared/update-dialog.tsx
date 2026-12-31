@@ -377,7 +377,9 @@ function RestartWait({
   }, [target, retry, reload]);
   return (
     <div className="py-6 text-center" role="status">
-      {!failure && <Loader2 className="mx-auto mb-3 size-6 animate-spin" />}
+      {!failure && (
+        <Loader2 className="mx-auto mb-3 size-6 motion-safe:animate-spin" />
+      )}
       <p className="text-sm font-medium">
         {failure ||
           (seconds
@@ -565,7 +567,7 @@ export function UpdateDialog({
                   </p>
                 )}
                 {!s && !loadError && (
-                  <Loader2 className="mx-auto my-6 size-5 animate-spin" />
+                  <Loader2 className="mx-auto my-6 size-5 motion-safe:animate-spin" />
                 )}
                 {s && (
                   <>
@@ -752,7 +754,11 @@ const results = {
     "common.completed",
     "text-emerald-600 dark:text-emerald-400",
   ],
-  running: [Loader2, "common.inProgress", "animate-spin text-primary"],
+  running: [
+    Loader2,
+    "common.inProgress",
+    "motion-safe:animate-spin text-primary",
+  ],
   failed: [CircleX, "common.failed", "text-destructive"],
   cancelled: [CircleMinus, "common.cancelled", "text-muted-foreground"],
   rolled_back: [

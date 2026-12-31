@@ -17,6 +17,42 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("手动刷新同时重读通道，忽略旧节点结果，关联数据不可用时隐藏删除入口", async () => {
+  const fleet = (name: string) => ({
+    groups: [{ id: "g", name, proxy: "" }],
+    nodes: [],
+  });
+  let finish!: (data: ReturnType<typeof fleet>) => void;
+  vi.spyOn(agentAPI, "list")
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue(fleet("新分组"));
+  const channels = vi
+    .spyOn(channelAPI, "list")
+    .mockResolvedValueOnce([])
+    .mockRejectedValueOnce(new Error("关联加载失败"))
+    .mockResolvedValue([]);
+  render(
+    <ConfirmProvider>
+      <AgentsPage />
+    </ConfirmProvider>,
+  );
+  const refresh = screen.getByRole("button", { name: "刷新" });
+  fireEvent.click(refresh);
+  await screen.findByText("关联加载失败");
+  await act(async () => finish(fleet("旧分组")));
+  expect(screen.getByText("新分组")).toBeVisible();
+  expect(screen.queryByText("删除分组")).toBeNull();
+  fireEvent.click(refresh);
+  expect(await screen.findByText("删除分组")).toBeVisible();
+  expect(screen.queryByText("关联加载失败")).toBeNull();
+  expect(channels).toHaveBeenCalledTimes(3);
+});
+
 async function editNode() {
   const node = {
     id: "hk",

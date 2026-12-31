@@ -591,6 +591,8 @@ export function SettingsPage() {
             <form
               id="system-settings-form"
               onSubmit={handleSave}
+              inert={busy}
+              aria-busy={busy}
               className="space-y-5"
             >
               <SiteSettingsCard model={model} update={updateModel} />
@@ -1643,9 +1645,10 @@ export function SettingsPage() {
           <Button
             type="submit"
             form="system-settings-form"
-            disabled={busy || !dirty}
+            disabled={!dirty}
+            loading={busy}
           >
-            {busy ? <Loader2 className="animate-spin" /> : <Save />}
+            {!busy && <Save />}
             {busy ? tr("routes.saving") : tr("settings.saveSettings")}
           </Button>
         </div>

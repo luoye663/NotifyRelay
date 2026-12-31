@@ -3,6 +3,7 @@ import { RecordID, ShortID } from "@/components/shared/record-id";
 import { MessageTrace } from "./message-trace";
 import { MessageDeliveries } from "./message-deliveries";
 import { useLiveRecords } from "@/hooks/use-live-records";
+import { useCurrentView } from "@/hooks/use-current-view";
 import { useRecordQuery } from "@/hooks/use-record-query";
 import { RecordFilters, RecordPager } from "@/components/shared/record-filters";
 import * as React from "react";
@@ -26,7 +27,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState, ErrorAlert } from "@/components/shared/page-header";
+import {
+  EmptyState,
+  ListFeedback,
+  ErrorAlert,
+} from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 const ID_LINK_CLASS =
@@ -71,6 +76,8 @@ export function MessagesPage() {
   useLocale();
   const [searchParams] = useSearchParams();
   const confirm = useConfirm();
+  const isCurrent = useCurrentView();
+  const [cancelling, setCancelling] = React.useState("");
 
   const [items, setItems] = React.useState<MessageItem[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -117,6 +124,7 @@ export function MessagesPage() {
 
   React.useEffect(() => {
     setItems([]);
+    setError("");
     setNextCursor("");
     void load(true);
     return () => {
@@ -141,26 +149,31 @@ export function MessagesPage() {
   };
 
   const cancelSelected = async () => {
-    if (!selected) return;
+    if (!selected || cancelling) return;
     const ok = await confirm({
       title: tr("messages.cancelMessage"),
       description: tr("messages.cancelThisMessageAndItsUnprocessed"),
       confirmText: tr("messages.cancelMessage"),
       destructive: true,
     });
-    if (!ok) return;
+    if (!ok || !isCurrent()) return;
+    setCancelling(selected.id);
     try {
       await managementAPI.cancelMessage(selected.id);
+      if (!isCurrent()) return;
       toast.success(tr("messages.messageCancelled"));
       closeDetail();
       await load(true);
     } catch (reason) {
+      if (!isCurrent()) return;
       toast.error(
         reason instanceof Error
           ? reason.message
           : tr("messages.cancellationFailed"),
       );
       await refresh();
+    } finally {
+      setCancelling("");
     }
   };
 
@@ -168,21 +181,21 @@ export function MessagesPage() {
     <section className="space-y-6">
       <RecordFilters records={records} />
 
-      <ErrorAlert message={error || detailError} />
+      {!selected && <ErrorAlert message={detailError} />}
 
-      {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-14 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
+      <ListFeedback
+        loading={loading}
+        error={error}
+        empty={items.length === 0}
+        onRetry={() => load(true)}
+      >
         <EmptyState
           icon={<MessageSquareText className="size-4" />}
           title={tr("messages.noMatchingMessages")}
           description={tr("messages.tryAWiderTimeRangeOr")}
         />
-      ) : (
+      </ListFeedback>
+      {items.length > 0 && (
         <div className="nr-list nr-messages">
           <table className="w-full text-left text-sm">
             <thead>
@@ -247,6 +260,7 @@ export function MessagesPage() {
                   </td>
                   <td
                     data-cell="source"
+                    data-label={tr("common.source")}
                     className="truncate px-4 py-3 text-xs text-muted-foreground"
                     title={item.source}
                   >
@@ -277,6 +291,7 @@ export function MessagesPage() {
                   </td>
                   <td
                     data-cell="identity"
+                    data-label={tr("common.messageId")}
                     className="px-4 py-3 font-mono text-xs"
                   >
                     <Link
@@ -400,7 +415,7 @@ export function MessagesPage() {
                       key={selected.id}
                       message={selected}
                       refresh={refresh}
-                      disabled={!!detailError}
+                      disabled={!!detailError || cancelling === selected.id}
                     />
                     <MessageTrace message={selected} />
                   </>
@@ -419,6 +434,8 @@ export function MessagesPage() {
                       <Button
                         variant="destructive"
                         size="sm"
+                        disabled={!!cancelling}
+                        loading={cancelling === selected.id}
                         onClick={() => void cancelSelected()}
                       >
                         {tr("messages.cancelMessage")}

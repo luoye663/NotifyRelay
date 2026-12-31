@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { ChannelID } from "@/components/shared/channel-id";
 import { ChannelHealthDialog } from "./channel-health-dialog";
+import { useCurrentView } from "@/hooks/use-current-view";
 import { DeviceDialog } from "./device-dialog";
 import { toast } from "sonner";
 import {
@@ -62,7 +63,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ProviderOptions } from "@/components/shared/provider-options";
 import { NativeSelect } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import {
   DynamicForm,
@@ -70,6 +70,7 @@ import {
 } from "@/components/shared/dynamic-form";
 import {
   EmptyState,
+  ListFeedback,
   ErrorAlert,
   PageHeader,
 } from "@/components/shared/page-header";
@@ -78,6 +79,7 @@ import { HealthDot, LifecycleBadge } from "@/components/shared/status-badge";
 export function ChannelsPage() {
   useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
+  const isCurrent = useCurrentView();
   const confirm = useConfirm();
   const detailId = searchParams.get("detail");
   const [test, setTest] = React.useState<{ channel: string; id: string }>();
@@ -94,7 +96,9 @@ export function ChannelsPage() {
   const providers = useProviders(providerData);
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [testingId, setTestingId] = React.useState<string>();
   const [validation, setValidation] = React.useState<APIError>();
   const [error, setError] = React.useState("");
 
@@ -181,23 +185,23 @@ export function ChannelsPage() {
     undefined,
   );
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (background = false) => {
     loadControllerRef.current?.abort();
     const controller = new AbortController();
     loadControllerRef.current = controller;
-    setLoading(true);
-    setError("");
+    if (!background) setLoading(true);
     try {
       const [providerList, channelList] = await Promise.all([
         listProviderTypes(),
         channelAPI.list(controller.signal),
       ]);
       if (controller.signal.aborted) return;
+      setLoadError("");
       setProviders(providerList);
       setChannels(channelList);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(
+      setLoadError(
         reason instanceof Error
           ? reason.message
           : tr("channels.cannotLoadChannels"),
@@ -210,18 +214,6 @@ export function ChannelsPage() {
     }
   }, []);
 
-  const reloadChannels = React.useCallback(async () => {
-    try {
-      setChannels(await channelAPI.list());
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : tr("channels.cannotLoadChannels"),
-      );
-    }
-  }, []);
-
   React.useEffect(() => {
     void load();
     return () => {
@@ -229,6 +221,8 @@ export function ChannelsPage() {
       disableControllerRef.current?.abort();
     };
   }, [load]);
+
+  const reloadChannels = React.useCallback(() => load(true), [load]);
 
   const appliedProvider = searchParams.get("provider") ?? "";
   const appliedState = searchParams.get("state") ?? "";
@@ -318,7 +312,7 @@ export function ChannelsPage() {
 
   React.useEffect(() => {
     const id = searchParams.get("edit");
-    if (!id || loading || mode !== "list") return;
+    if (!id || loading || loadError || mode !== "list") return;
     const channel = channels.find(
       (item) => item.id === id && !item.archived_at,
     );
@@ -326,7 +320,15 @@ export function ChannelsPage() {
     const next = new URLSearchParams(searchParams);
     next.delete("edit");
     setSearchParams(next, { replace: true });
-  }, [channels, loading, mode, openEdit, searchParams, setSearchParams]);
+  }, [
+    channels,
+    loading,
+    loadError,
+    mode,
+    openEdit,
+    searchParams,
+    setSearchParams,
+  ]);
 
   const handleProviderChange = (nextType: string) => {
     setSelectedType(nextType);
@@ -352,6 +354,7 @@ export function ChannelsPage() {
 
   const saveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setValidation(undefined);
     if (invalidShortID) return;
     if (!selectedProvider || !name.trim() || !formRef.current?.validate()) {
@@ -472,6 +475,7 @@ export function ChannelsPage() {
     item: Channel,
     action: "enable" | "disable" | "archive" | "clone" | "test",
   ) => {
+    if (busy) return;
     if (action === "disable") {
       void requestDisable(item);
       return;
@@ -488,11 +492,12 @@ export function ChannelsPage() {
       if (!ok) return;
     }
     setBusy(true);
+    if (action === "test") setTestingId(item.id);
     setError("");
     try {
       const result = await channelAPI.action(item.id, action);
       if (action === "test" && typeof result.delivery_id === "string") {
-        showHealth(item.id, result.delivery_id);
+        if (isCurrent()) showHealth(item.id, result.delivery_id);
         return;
       }
       toast.success(
@@ -504,6 +509,7 @@ export function ChannelsPage() {
       );
       await reloadChannels();
     } catch (reason) {
+      if (!isCurrent()) return;
       const msg =
         reason instanceof Error
           ? reason.message
@@ -511,6 +517,7 @@ export function ChannelsPage() {
       setError(msg);
       toast.error(msg);
     } finally {
+      setTestingId(undefined);
       setBusy(false);
     }
   };
@@ -532,13 +539,14 @@ export function ChannelsPage() {
         }
         actions={
           mode === "list" ? (
-            <Button onClick={openCreate}>
+            <Button disabled={busy} onClick={openCreate}>
               <Plus />
               {tr("channels.newChannel")}
             </Button>
           ) : (
             <Button
               variant="outline"
+              disabled={busy}
               onClick={async () => {
                 if (await canDiscard()) setMode("list");
               }}
@@ -617,13 +625,12 @@ export function ChannelsPage() {
             </span>
           </form>
 
-          {loading ? (
-            <div className="space-y-2.5">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-18 w-full rounded-lg" />
-              ))}
-            </div>
-          ) : filteredChannels.length === 0 ? (
+          <ListFeedback
+            loading={loading}
+            error={loadError}
+            empty={filteredChannels.length === 0}
+            onRetry={load}
+          >
             <EmptyState
               icon={<Send className="size-4" />}
               title={tr("channels.noMatchingChannels")}
@@ -634,7 +641,7 @@ export function ChannelsPage() {
               }
               action={
                 channels.length === 0 ? (
-                  <Button size="sm" onClick={openCreate}>
+                  <Button size="sm" disabled={busy} onClick={openCreate}>
                     <Plus />
                     {tr("channels.newChannel")}
                   </Button>
@@ -645,7 +652,8 @@ export function ChannelsPage() {
                 )
               }
             />
-          ) : (
+          </ListFeedback>
+          {filteredChannels.length > 0 && (
             <div className="nr-list nr-channels">
               <table className="w-full text-left text-sm">
                 <thead>
@@ -789,6 +797,7 @@ export function ChannelsPage() {
                         </td>
                         <td
                           data-cell="rate"
+                          data-label={tr("channels.sendRate")}
                           className="px-4 py-3.5 whitespace-nowrap tabular-nums"
                         >
                           <p className="text-xs font-medium text-foreground">
@@ -818,9 +827,20 @@ export function ChannelsPage() {
                               variant="outline"
                               size="sm"
                               disabled={busy || archived}
+                              aria-busy={testingId === item.id}
                               onClick={() => void runAction(item, "test")}
                             >
-                              <FlaskConical className="size-3.5" />
+                              {testingId === item.id ? (
+                                <Loader2
+                                  aria-hidden
+                                  className="size-3.5 motion-safe:animate-spin"
+                                />
+                              ) : (
+                                <FlaskConical
+                                  aria-hidden
+                                  className="size-3.5"
+                                />
+                              )}
                               {tr("channels.test")}
                             </Button>
                             <div className="flex w-9 shrink-0 justify-center">
@@ -885,7 +905,13 @@ export function ChannelsPage() {
           )}
         </>
       ) : (
-        <form onSubmit={saveChannel} noValidate className="space-y-4">
+        <form
+          onSubmit={saveChannel}
+          inert={busy}
+          aria-busy={busy}
+          noValidate
+          className="space-y-4"
+        >
           <Card>
             <CardHeader>
               <CardTitle>{tr("channels.basics")}</CardTitle>
@@ -1101,9 +1127,10 @@ export function ChannelsPage() {
             </Button>
             <Button
               type="submit"
-              disabled={busy || !selectedProvider || invalidShortID}
+              disabled={!selectedProvider || invalidShortID}
+              loading={busy}
             >
-              {busy ? <Loader2 className="animate-spin" /> : <Save />}
+              {!busy && <Save />}
               {busy ? tr("channels.saving") : tr("channels.saveChannel")}
             </Button>
           </div>

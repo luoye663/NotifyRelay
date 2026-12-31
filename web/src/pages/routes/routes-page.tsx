@@ -1,3 +1,4 @@
+import { useDebouncedPreview } from "@/hooks/use-debounced-preview";
 import { useTemplates } from "@/i18n/metadata";
 import { useLocale, tr } from "@/i18n";
 import { ConditionInput, TargetFields } from "./route-fields";
@@ -38,7 +39,6 @@ import { channelAPI, type ChannelSummary } from "@/api/channels";
 import {
   routeAPI,
   type Route,
-  type RoutePreview,
   type RouteSet,
   type RouteTarget,
 } from "@/api/routes";
@@ -311,14 +311,6 @@ export function RoutesPage() {
     { id: 1, key: "service", value: "api" },
   ]);
 
-  const [preview, setPreview] = React.useState<RoutePreview | null>(null);
-  const [previewLoading, setPreviewLoading] = React.useState(false);
-  const [previewError, setPreviewError] = React.useState("");
-  const previewControllerRef = React.useRef<AbortController | undefined>(
-    undefined,
-  );
-  const previewSeqRef = React.useRef(0);
-
   const loadControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
@@ -393,7 +385,6 @@ export function RoutesPage() {
     void load();
     return () => {
       loadControllerRef.current?.abort();
-      previewControllerRef.current?.abort();
     };
   }, [load]);
 
@@ -453,49 +444,21 @@ export function RoutesPage() {
     return "";
   }, [draft]);
 
-  React.useEffect(() => {
-    if (!editing) return;
-    const timer = window.setTimeout(async () => {
-      previewControllerRef.current?.abort();
-      const validationError = validateDraft();
-      const seq = ++previewSeqRef.current;
-      setPreviewError(validationError);
-      if (validationError) {
-        setPreview(null);
-        setPreviewLoading(false);
-        return;
-      }
-      const controller = new AbortController();
-      previewControllerRef.current = controller;
-      setPreviewLoading(true);
-      try {
-        const res = await routeAPI.preview(
-          routePayload(),
-          messagePayload(),
-          controller.signal,
-        );
-        if (seq === previewSeqRef.current && !controller.signal.aborted) {
-          setPreview(res);
-        }
-      } catch (reason) {
-        if (seq === previewSeqRef.current && !controller.signal.aborted) {
-          setPreview(null);
-          setPreviewError(
-            reason instanceof Error
-              ? reason.message
-              : tr("routes.previewFailed"),
-          );
-        }
-      } finally {
-        if (previewControllerRef.current === controller) {
-          previewControllerRef.current = undefined;
-        }
-        if (seq === previewSeqRef.current) setPreviewLoading(false);
-      }
-    }, 350);
-
-    return () => window.clearTimeout(timer);
-  }, [editing, validateDraft, routePayload, messagePayload]);
+  const requestPreview = React.useCallback(
+    (signal: AbortSignal) =>
+      routeAPI.preview(routePayload(), messagePayload(), signal),
+    [routePayload, messagePayload],
+  );
+  const validationError = editing ? validateDraft() : "";
+  const {
+    preview,
+    previewLoading,
+    previewError: requestError,
+  } = useDebouncedPreview(
+    editing && !validationError ? requestPreview : null,
+    350,
+  );
+  const previewError = validationError || requestError;
 
   const { canDiscard } = useUnsavedChanges(
     graph || editing,
@@ -562,8 +525,6 @@ export function RoutesPage() {
     setMessage(blankMessage());
     setMetadataRows([{ id: 1, key: "service", value: "api" }]);
     nextMetaId.current = 2;
-    setPreview(null);
-    setPreviewError("");
     setError("");
     setMobilePane("rules");
     setEditing(true);
@@ -571,7 +532,7 @@ export function RoutesPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const validationError = validateDraft();
+    if (busy) return;
     if (validationError) {
       setError(validationError);
       return;
@@ -683,12 +644,12 @@ export function RoutesPage() {
         }
       />
     ) : (
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+      <div className="@container/rules divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
         {items.map((item, index) => (
           <article
             key={item.id ?? index}
             className={cn(
-              "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
+              "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 @min-[36rem]/rules:grid-cols-[minmax(0,1fr)_auto] @min-[36rem]/rules:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
               item.enabled
                 ? "dark:border-l-emerald-500/80"
                 : "dark:border-l-amber-500/75",
@@ -716,7 +677,7 @@ export function RoutesPage() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-label leading-5 wrap-anywhere sm:col-span-2 md:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-label leading-5 wrap-anywhere @min-[36rem]/rules:col-span-2 @min-[44rem]/rules:grid-cols-2">
               <ConditionSummary match={item.match} />
               <TargetSummary
                 targets={item.targets ?? []}
@@ -725,7 +686,7 @@ export function RoutesPage() {
               />
             </div>
 
-            <div className="flex items-center justify-self-end gap-1.5 sm:col-start-2 sm:row-start-1">
+            <div className="flex flex-wrap items-center justify-end justify-self-end gap-1.5 @min-[36rem]/rules:col-start-2 @min-[36rem]/rules:row-start-1">
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -803,7 +764,7 @@ export function RoutesPage() {
             </Button>
           ) : loading ? (
             <Loader2
-              className="size-4 animate-spin text-muted-foreground"
+              className="size-4 motion-safe:animate-spin text-muted-foreground"
               aria-label={tr("routes.loadingRoutingRules")}
             />
           ) : !base.version ? null : graph ? (
@@ -964,6 +925,8 @@ export function RoutesPage() {
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <form
               onSubmit={handleSave}
+              inert={busy}
+              aria-busy={busy}
               className={cn(
                 "space-y-4",
                 mobilePane !== "rules" && "hidden lg:block",
@@ -1237,8 +1200,8 @@ export function RoutesPage() {
                 >
                   {tr("common.cancel")}
                 </Button>
-                <Button type="submit" disabled={busy}>
-                  {busy ? <Loader2 className="animate-spin" /> : <Save />}
+                <Button type="submit" loading={busy}>
+                  {!busy && <Save />}
                   {busy ? tr("channels.saving") : tr("routes.saveRoute")}
                 </Button>
               </div>
@@ -1266,7 +1229,7 @@ export function RoutesPage() {
                   </div>
                   {previewLoading && (
                     <Badge variant="info">
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3 motion-safe:animate-spin" />
                       {tr("routes.updating")}
                     </Badge>
                   )}
@@ -1423,6 +1386,7 @@ export function RoutesPage() {
                   {/* Match Result */}
                   <div
                     aria-live="polite"
+                    aria-busy={previewLoading}
                     className="space-y-2.5 border-t border-border pt-3 wrap-anywhere"
                   >
                     <div className="flex items-center justify-between">
@@ -1440,8 +1404,10 @@ export function RoutesPage() {
                       )}
                     </div>
                     <ErrorAlert message={previewError} />
-                    {!previewError && previewRule ? (
-                      <div className="space-y-2">
+                    {previewLoading ? (
+                      <Skeleton className="h-12 w-full" />
+                    ) : !previewError && previewRule ? (
+                      <div className="nr-page-enter space-y-2">
                         {previewRule.conditions.map((c, i) => (
                           <div
                             key={`${c.field}-${c.op}-${i}`}

@@ -1,6 +1,7 @@
 import { useLocale, tr } from "@/i18n";
 import { RecordID, ShortID } from "@/components/shared/record-id";
 import { useLiveRecords } from "@/hooks/use-live-records";
+import { useCurrentView } from "@/hooks/use-current-view";
 import { useRecordQuery } from "@/hooks/use-record-query";
 import { RecordFilters, RecordPager } from "@/components/shared/record-filters";
 import * as React from "react";
@@ -20,7 +21,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState, ErrorAlert } from "@/components/shared/page-header";
+import {
+  EmptyState,
+  ListFeedback,
+  ErrorAlert,
+} from "@/components/shared/page-header";
 import {
   DeliveryDetails,
   DeliveryResult,
@@ -35,6 +40,7 @@ const ID_LINK_CLASS =
 export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
   useLocale();
   const confirm = useConfirm();
+  const isCurrent = useCurrentView();
 
   const [items, setItems] = React.useState<Delivery[]>([]);
   const [checked, setChecked] = React.useState<string[]>([]);
@@ -102,6 +108,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
   React.useEffect(() => {
     setChecked([]);
     setItems([]);
+    setError("");
     setNextCursor("");
     void load(true);
     return () => listControllerRef.current?.abort();
@@ -119,7 +126,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
     [items],
   );
 
-  const { busy, setBusy, deliveryActions } = useDeliveryActions(
+  const { busy, pending, setPending, deliveryActions } = useDeliveryActions(
     async (replayId) => {
       if (replayId) setReplays([replayId]);
       closeDetail();
@@ -129,7 +136,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
   );
 
   const runBatch = async (action: "replay" | "cancel") => {
-    if (!checked.length) return;
+    if (busy || !checked.length) return;
     const ok = await confirm({
       title:
         action === "replay"
@@ -146,8 +153,8 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
           : tr("deliveries.cancelSelected"),
       destructive: action === "cancel",
     });
-    if (!ok) return;
-    setBusy(true);
+    if (!ok || !isCurrent()) return;
+    setPending(action);
     try {
       // 等待确认期间列表仍会刷新，不静默缩减或替换用户确认的目标。
       if (
@@ -161,6 +168,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
         return;
       }
       const result = await deliveryAPI.batch(checked, action);
+      if (!isCurrent()) return;
       if (action === "replay") setReplays(result.delivery_ids);
       toast.success(
         action === "replay"
@@ -170,13 +178,14 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
       setChecked([]);
       await load(false);
     } catch (reason) {
+      if (!isCurrent()) return;
       toast.error(
         reason instanceof Error
           ? reason.message
           : tr("deliveries.bulkActionFailed"),
       );
     } finally {
-      setBusy(false);
+      setPending("");
     }
   };
 
@@ -184,7 +193,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
     <section className="space-y-6">
       <RecordFilters records={records} />
 
-      <ErrorAlert message={error || detailError} />
+      {!selected && <ErrorAlert message={detailError} />}
 
       {replays.length > 0 && (
         <div
@@ -227,42 +236,44 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
             {tr("deliveries.selected")}{" "}
             {tr("deliveries.deadLetters", { count: checked.length })}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @max-[24rem]/shell:w-full @max-[24rem]/shell:[&>button]:flex-1">
             <Button
               variant="outline"
               size="sm"
               disabled={busy}
+              loading={pending === "replay"}
               onClick={() => void runBatch("replay")}
             >
-              <RotateCcw className="size-3.5" />
+              {pending !== "replay" && <RotateCcw className="size-3.5" />}
               {tr("deliveries.replaySelected")}
             </Button>
             <Button
               variant="destructive"
               size="sm"
               disabled={busy}
+              loading={pending === "cancel"}
               onClick={() => void runBatch("cancel")}
             >
-              <XCircle className="size-3.5" />
+              {pending !== "cancel" && <XCircle className="size-3.5" />}
               {tr("deliveries.cancelSelected")}
             </Button>
           </div>
         </div>
       )}
 
-      {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-14 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
+      <ListFeedback
+        loading={loading}
+        error={error}
+        empty={items.length === 0}
+        onRetry={() => load(true)}
+      >
         <EmptyState
           icon={<Activity className="size-4" />}
           title={tr("deliveries.noDeliveries")}
           description={tr("deliveries.noDeliveriesMatchTheseFilters")}
         />
-      ) : (
+      </ListFeedback>
+      {items.length > 0 && (
         <div className="nr-list">
           <table className="w-full text-left text-sm">
             <thead>
@@ -322,6 +333,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <Checkbox
+                          disabled={busy}
                           aria-label={tr("deliveries.select", {
                             value1: item.id,
                           })}
@@ -359,6 +371,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
                     </td>
                     <td
                       data-cell="identity"
+                      data-label={tr("common.messageId")}
                       className="px-4 py-3 font-mono text-xs"
                     >
                       <Link

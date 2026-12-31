@@ -784,6 +784,7 @@ export function TokensPage() {
                         </td>
                         <td
                           data-cell="usage"
+                          data-label={tr("tokens.lastUsed")}
                           className="px-4 py-3 text-xs tabular-nums"
                         >
                           <p className="text-foreground">

@@ -1,7 +1,11 @@
 import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
+import { ArrowUpRight, FlaskConical } from "lucide-react";
+import { Link } from "react-router";
 import type { ConnectionEvent } from "@/api/channels";
 import { deliveryAPI, type Delivery } from "@/api/tokens-deliveries-digests";
+import { DeliveryProgress } from "@/components/shared/delivery-progress";
+import { formatDate } from "@/lib/format";
 
 const stages: Record<string, string> = {
   get credential() {
@@ -112,64 +116,35 @@ export function Diagnostics({ events }: { events: ConnectionEvent[] }) {
   );
 }
 
-const states = {
-  get read() {
-    return tr("channels.readByDevice");
-  },
-  get received() {
-    return tr("channels.receivedByDevice");
-  },
-  get cancelled() {
-    return tr("common.cancelled");
-  },
-  get expired() {
-    return tr("channels.expired");
-  },
-  get enqueued() {
-    return tr("channels.inInboxAwaitingDeviceConfirmation");
-  },
-};
-const queued: Record<string, string> = {
-  get pending() {
-    return tr("channels.awaitingDelivery");
-  },
-  get processing() {
-    return tr("channels.delivering");
-  },
-  get retry() {
-    return tr("common.awaitingRetry");
-  },
-  get dead() {
-    return tr("channels.deliveryFailed");
-  },
-  get cancelled() {
-    return tr("common.cancelled");
-  },
-  get skipped() {
-    return tr("common.skipped");
-  },
-  get succeeded() {
-    return tr("channels.deliveredAwaitingDeviceReceipt");
-  },
-};
-
 export function TestProgress({
   id,
   native = true,
-  onFinish,
+  onQueueSettled,
 }: {
   id: string;
   native?: boolean;
-  onFinish?: () => void;
+  onQueueSettled?: () => void;
 }) {
   useLocale();
-  const [expired, setExpired] = React.useState(false);
+  const [stopped, setStopped] = React.useState(false);
   const [delivery, setDelivery] = React.useState<Delivery>();
   const [error, setError] = React.useState(false);
+  const panel = React.useRef<HTMLElement>(null);
+
+  // 设备信息较长时结果可能位于可视区下方。只在新测试开始时定位，避免轮询打断阅读。
+  React.useLayoutEffect(() => {
+    panel.current?.scrollIntoView?.({ block: "nearest" });
+  }, [id]);
+
   React.useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const started = Date.now();
+    let timer: number;
+    let settled = false;
+    const deadline = window.setTimeout(() => {
+      controller.abort();
+      window.clearTimeout(timer);
+      setStopped(true);
+    }, 120000);
     async function poll() {
       if (controller.signal.aborted) return;
       try {
@@ -177,61 +152,88 @@ export function TestProgress({
         if (controller.signal.aborted) return;
         setDelivery(next);
         setError(false);
+        // 入箱后通道健康信息已经写回，等待设备已读期间无需重复刷新通道列表。
+        const ended = ["dead", "cancelled", "skipped"].includes(next.status);
+        if (!settled && (ended || next.status === "succeeded")) {
+          settled = true;
+          onQueueSettled?.();
+        }
         if (
-          (!native && next.status === "succeeded") ||
-          ["dead", "cancelled", "skipped"].includes(next.status) ||
+          ended ||
+          (!native && settled) ||
           ["read", "cancelled", "expired"].includes(next.device_status ?? "")
         ) {
-          onFinish?.();
+          window.clearTimeout(deadline);
           return;
         }
       } catch {
         if (controller.signal.aborted) return;
         setError(true);
       }
-      if (Date.now() - started < 120000)
-        timer = setTimeout(() => void poll(), 2000);
-      else setExpired(true);
+      timer = window.setTimeout(poll, 2000);
     }
     void poll();
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      window.clearTimeout(timer);
+      window.clearTimeout(deadline);
     };
-  }, [id, native, onFinish]);
-  const text = delivery?.device_status
-    ? states[delivery.device_status]
-    : !native && delivery?.status === "succeeded"
-      ? tr("channels.delivered")
-      : queued[delivery?.status ?? "pending"];
+  }, [id, native, onQueueSettled]);
+
   return (
-    <div role="status" className="rounded-lg bg-muted px-3 py-2 text-sm">
-      <div className="flex items-center justify-between gap-2">
-        <span>
-          {tr("channels.testNotification")}{" "}
-          {error ? tr("channels.progressTemporarilyUnavailable") : text}
-        </span>
-        <a
-          href={`/deliveries?detail=${encodeURIComponent(id)}`}
-          className="text-xs font-medium text-primary hover:underline"
+    <section
+      ref={panel}
+      className="@container scroll-my-6 space-y-3 rounded-lg border bg-muted/40 p-3 text-caption"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <h3 className="flex items-center gap-1.5 text-sm font-medium @max-[16rem]:text-label">
+          <FlaskConical
+            aria-hidden
+            className="size-4 shrink-0 text-muted-foreground @max-[16rem]:hidden"
+          />
+          {tr("channels.testNotification")}
+        </h3>
+        <Link
+          to={`/deliveries?detail=${encodeURIComponent(id)}`}
+          className="inline-flex items-center gap-0.5 rounded font-medium text-indigo-700 underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring dark:text-blue-400"
         >
           {tr("channels.deliveryDetails")}
-        </a>
+          <ArrowUpRight aria-hidden className="size-3.5 shrink-0" />
+        </Link>
       </div>
-      {expired && (
-        <p className="mt-1 text-xs">
-          {tr("channels.autoRefreshStoppedOpenDeliveryDetails")}
+      <DeliveryProgress
+        delivery={delivery}
+        native={native}
+        paused={error || stopped}
+        showStatus
+      />
+      {delivery?.status === "retry" && (
+        <div className="flex flex-wrap justify-center gap-x-3 gap-y-1 text-muted-foreground tabular-nums">
+          <span>
+            {tr("deliveries.attempts")} {delivery.attempt_count}/
+            {delivery.max_attempts}
+          </span>
+          <span>
+            {tr("deliveries.nextRetry")} {formatDate(delivery.available_at)}
+          </span>
+        </div>
+      )}
+      {(stopped || error) && (
+        <p role="status" className="text-center text-muted-foreground">
+          {stopped
+            ? tr("channels.autoRefreshStoppedOpenDeliveryDetails")
+            : tr("channels.progressTemporarilyUnavailable")}
         </p>
       )}
       {delivery &&
         delivery.status !== "succeeded" &&
         (delivery.last_error_code || delivery.last_error_message) && (
-          <p className="mt-1 text-xs text-destructive">
+          <p className="border-t pt-2 text-red-700 wrap-anywhere dark:text-rose-400">
             {[delivery.last_error_code, delivery.last_error_message]
               .filter(Boolean)
               .join(" · ")}
           </p>
         )}
-    </div>
+    </section>
   );
 }

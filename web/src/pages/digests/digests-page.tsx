@@ -1,5 +1,6 @@
 import { useLocale, tr } from "@/i18n";
 import { useRecordDetail } from "@/hooks/use-live-records";
+import { useCurrentView } from "@/hooks/use-current-view";
 import { RecordID } from "@/components/shared/record-id";
 import * as React from "react";
 import { Link, useSearchParams } from "react-router";
@@ -20,6 +21,7 @@ import { NativeSelect } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   EmptyState,
+  ListFeedback,
   ErrorAlert,
   PageHeader,
 } from "@/components/shared/page-header";
@@ -31,6 +33,7 @@ export function DigestsPage() {
   useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const confirm = useConfirm();
+  const isCurrent = useCurrentView();
 
   const rawStatus = searchParams.get("digest_status") ?? "";
   const status = VALID_STATUSES.includes(rawStatus) ? rawStatus : "";
@@ -45,15 +48,19 @@ export function DigestsPage() {
     closeDetail,
     fetchDetail,
   } = useRecordDetail(tr("common.digestBuckets"), digestAPI.get);
-  const [busy, setBusy] = React.useState(false);
+  const [pendingId, setPendingId] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
+  const actionable = React.useRef<DigestBucket[]>([]);
+  actionable.current = error ? [] : items;
 
   const listControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
   const load = React.useCallback(
     async (silent = false) => {
+      if (silent && listControllerRef.current) return;
+      if (!silent) setLoading(true);
       listControllerRef.current?.abort();
       const controller = new AbortController();
       listControllerRef.current = controller;
@@ -79,8 +86,9 @@ export function DigestsPage() {
     [status],
   );
 
-  React.useEffect(() => {
-    setLoading(true);
+  React.useLayoutEffect(() => {
+    setItems([]);
+    setError("");
     void load();
     return () => listControllerRef.current?.abort();
   }, [load]);
@@ -116,6 +124,7 @@ export function DigestsPage() {
   };
 
   const runAction = async (item: DigestBucket, action: "close" | "retry") => {
+    if (pendingId || error) return;
     if (action === "close") {
       const ok = await confirm({
         title: tr("digests.closeDigestBucket"),
@@ -125,24 +134,33 @@ export function DigestsPage() {
       });
       if (!ok) return;
     }
-    setBusy(true);
+    // 确认期间轮询可能已关闭摘要桶，或最新一次读取失败。
+    if (
+      !isCurrent() ||
+      !actionable.current.some(
+        (row) => row.id === item.id && row.status === item.status,
+      )
+    )
+      return;
+    setPendingId(item.id);
     try {
       await digestAPI.action(item.id, action);
+      if (!isCurrent()) return;
       toast.success(
         action === "close"
           ? tr("digests.digestBucketClosed")
           : tr("digests.retryRequested"),
       );
-      closeDetail();
       await load();
     } catch (reason) {
+      if (!isCurrent()) return;
       toast.error(
         reason instanceof Error
           ? reason.message
           : tr("digests.digestActionFailed"),
       );
     } finally {
-      setBusy(false);
+      setPendingId("");
     }
   };
 
@@ -178,21 +196,21 @@ export function DigestsPage() {
         </span>
       </div>
 
-      <ErrorAlert message={error || detailError} />
+      {!selected && <ErrorAlert message={detailError} />}
 
-      {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
+      <ListFeedback
+        loading={loading}
+        error={error}
+        empty={items.length === 0}
+        onRetry={load}
+      >
         <EmptyState
           icon={<Boxes className="size-4" />}
           title={tr("digests.noDigestBuckets")}
           description={tr("digests.bucketsAppearWhenARouteTarget")}
         />
-      ) : (
+      </ListFeedback>
+      {items.length > 0 && (
         <div className="nr-list nr-digests">
           <table className="w-full text-left text-sm">
             <thead>
@@ -253,6 +271,7 @@ export function DigestsPage() {
                   </td>
                   <td
                     data-cell="counts"
+                    data-label={tr("digests.totalSamplesOmitted")}
                     className="px-4 py-3 text-xs text-foreground tabular-nums"
                   >
                     {item.item_count} / {item.stored_count} /{" "}
@@ -268,7 +287,8 @@ export function DigestsPage() {
                         <Button
                           variant="destructive-outline"
                           size="sm"
-                          disabled={busy}
+                          disabled={!!pendingId || !!error}
+                          loading={pendingId === item.id}
                           onClick={() => void runAction(item, "close")}
                         >
                           {tr("digests.closeNow")}
@@ -278,7 +298,8 @@ export function DigestsPage() {
                         <Button
                           variant="outline"
                           size="sm"
-                          disabled={busy}
+                          disabled={!!pendingId || !!error}
+                          loading={pendingId === item.id}
                           onClick={() => void runAction(item, "retry")}
                         >
                           {tr("common.retry")}
