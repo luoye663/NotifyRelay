@@ -601,6 +601,7 @@ export function TemplatesPage() {
   };
 
   const handleSave = async () => {
+    if (busy) return;
     if (!draft.name.trim() || !draft.body_template) {
       setError(tr("templates.nameAndBodyTemplateAreRequired"));
       return;
@@ -750,6 +751,7 @@ export function TemplatesPage() {
             {mode !== "list" && (
               <Button
                 variant="outline"
+                disabled={busy}
                 onClick={async () => {
                   if (!(await canDiscard())) return;
                   setMode("list");
@@ -778,7 +780,10 @@ export function TemplatesPage() {
               </Button>
             )}
             {mode === "list" && (
-              <Button onClick={() => openEditor(undefined, "edit")}>
+              <Button
+                disabled={busy}
+                onClick={() => openEditor(undefined, "edit")}
+              >
                 <Plus />
                 {tr("templates.newTemplate")}
               </Button>
@@ -1098,7 +1103,11 @@ export function TemplatesPage() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+          <div
+            inert={busy}
+            aria-busy={busy}
+            className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]"
+          >
             {/* Left pane: template form */}
             <div
               className={cn(

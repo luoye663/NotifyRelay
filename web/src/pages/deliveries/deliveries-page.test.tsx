@@ -193,6 +193,61 @@ function mockCommonFetch() {
 describe("消息追踪", () => {
   beforeEach(() => vi.restoreAllMocks());
 
+  it("立即重试返回时不再按已离开的筛选条件加载", async () => {
+    const fetch = mockCommonFetch().mockResolvedValueOnce(
+      jsonResponse({ items: [{ ...deadDelivery, status: "retry" }] }),
+    );
+    renderWithRoutes("/deliveries?status=retry");
+    let finish!: (r: Response) => void;
+    fetch
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ items: [succeededDelivery] }));
+    fireEvent.click(await screen.findByRole("button", { name: "立即重试" }));
+    fireEvent.change(screen.getByLabelText("投递状态"), {
+      target: { value: "succeeded" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    await screen.findByText("Ops Webhook");
+    await act(async () => finish(jsonResponse({ queued: true })));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText("Alert Webhook")).toBeNull();
+  });
+
+  it("取消期间禁止重复提交，完成后保留新打开的消息详情", async () => {
+    const first = { ...sampleMessage, status: "routed", deliveries: [] };
+    const second = { ...first, id: "other", title: "第二条消息" };
+    let finish!: (r: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "POST")
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      if (String(input).endsWith("/msg-ok")) return jsonResponse(first);
+      if (String(input).endsWith("/other")) return jsonResponse(second);
+      return jsonResponse({ items: [first, second] });
+    });
+    renderWithRoutes("/messages?detail=msg-ok");
+    fireEvent.click(await screen.findByRole("button", { name: "取消消息" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByText("取消消息", {
+        selector: "button",
+      }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "取消消息" }),
+    ).toBeDisabled();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.click(await screen.findByText(second.title));
+    await screen.findByRole("dialog", { name: second.title });
+    await act(async () => finish(jsonResponse({})));
+    expect(screen.getByRole("dialog", { name: second.title })).toBeVisible();
+  });
+
   it("切换页签时只加载当前列表，分别恢复筛选条件和游标", async () => {
     const fetch = mockCommonFetch();
     const switchTo = (name: string) =>

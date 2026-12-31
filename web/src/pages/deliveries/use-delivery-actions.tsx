@@ -3,6 +3,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import { deliveryAPI, type Delivery } from "@/api/tokens-deliveries-digests";
 import { useConfirm } from "@/contexts/confirm";
+import { useCurrentView } from "@/hooks/use-current-view";
 import { Button } from "@/components/ui/button";
 
 export function useDeliveryActions(
@@ -10,11 +11,14 @@ export function useDeliveryActions(
   onError: () => Promise<void>,
 ) {
   const confirm = useConfirm();
-  const [busy, setBusy] = React.useState(false);
+  const isCurrent = useCurrentView();
+  const [pending, setPending] = React.useState("");
+  const busy = !!pending;
   const runAction = async (
     item: Delivery,
     action: "retry-now" | "replay" | "cancel",
   ) => {
+    if (busy) return;
     if (action === "cancel" || action === "replay") {
       const ok = await confirm({
         title:
@@ -31,11 +35,12 @@ export function useDeliveryActions(
             : tr("deliveries.createReplay"),
         destructive: action === "cancel",
       });
-      if (!ok) return;
+      if (!ok || !isCurrent()) return;
     }
-    setBusy(true);
+    setPending(`${item.id}/${action}`);
     try {
       const result = await deliveryAPI.action(item.id, action);
+      if (!isCurrent()) return;
       toast.success(
         action === "retry-now"
           ? tr("deliveries.immediateRetryRequested")
@@ -45,6 +50,7 @@ export function useDeliveryActions(
       );
       await onSuccess(result.delivery_id);
     } catch (reason) {
+      if (!isCurrent()) return;
       toast.error(
         reason instanceof Error
           ? reason.message
@@ -52,7 +58,7 @@ export function useDeliveryActions(
       );
       await onError();
     } finally {
-      setBusy(false);
+      setPending("");
     }
   };
 
@@ -66,6 +72,7 @@ export function useDeliveryActions(
             variant="outline"
             size="sm"
             disabled={busy}
+            loading={pending === `${item.id}/retry-now`}
             onClick={() => void runAction(item, "retry-now")}
           >
             {tr("deliveries.retryNow")}
@@ -76,6 +83,7 @@ export function useDeliveryActions(
             variant="outline"
             size="sm"
             disabled={busy}
+            loading={pending === `${item.id}/replay`}
             onClick={() => void runAction(item, "replay")}
           >
             {tr("deliveries.replay")}
@@ -85,6 +93,7 @@ export function useDeliveryActions(
           variant="destructive-outline"
           size="sm"
           disabled={busy}
+          loading={pending === `${item.id}/cancel`}
           onClick={() => void runAction(item, "cancel")}
         >
           {tr("common.cancel")}
@@ -93,5 +102,5 @@ export function useDeliveryActions(
     );
   };
 
-  return { busy, setBusy, deliveryActions };
+  return { busy, pending, setPending, deliveryActions };
 }

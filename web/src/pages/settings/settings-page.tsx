@@ -591,6 +591,8 @@ export function SettingsPage() {
             <form
               id="system-settings-form"
               onSubmit={handleSave}
+              inert={busy}
+              aria-busy={busy}
               className="space-y-5"
             >
               <SiteSettingsCard model={model} update={updateModel} />

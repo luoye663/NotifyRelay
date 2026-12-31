@@ -86,36 +86,68 @@ export function AgentsPage() {
   }>();
   const [data, setData] = React.useState<Fleet>({ groups: [], nodes: [] });
   const [channels, setChannels] = React.useState<Channel[]>([]);
+  const [channelsReady, setChannelsReady] = React.useState(false);
+  const [channelError, setChannelError] = React.useState("");
+  const [fleetError, setFleetError] = React.useState("");
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState("");
   const [draft, setDraft] = React.useState<Agent | AgentGroup>();
   const [busy, setBusy] = React.useState(false);
   const [join, setJoin] = React.useState<{ code: string; until: number }>();
   const confirm = useConfirm();
-  const load = React.useCallback(async (signal?: AbortSignal) => {
+  const fleetRequest = React.useRef<AbortController | null>(null);
+  const channelRequest = React.useRef<AbortController | null>(null);
+  const load = React.useCallback(async (poll = false) => {
+    // 定时刷新不能抢占手动刷新或保存后的回读。
+    if (poll && fleetRequest.current) return;
+    fleetRequest.current?.abort();
+    const request = new AbortController();
+    fleetRequest.current = request;
     try {
-      const v = await agentAPI.list(signal);
-      if (!signal?.aborted) setData(v);
+      const v = await agentAPI.list(request.signal);
+      if (request.signal.aborted) return;
+      setData(v);
+      setFleetError("");
     } catch (err) {
-      if (!signal?.aborted) setError((err as Error).message);
+      if (!request.signal.aborted) setFleetError((err as Error).message);
+    } finally {
+      if (fleetRequest.current === request) fleetRequest.current = null;
     }
   }, []);
+  const refresh = React.useCallback(
+    async (manual = false) => {
+      channelRequest.current?.abort();
+      const request = new AbortController();
+      channelRequest.current = request;
+      setChannelsReady(false);
+      setRefreshing(manual);
+      const fleet = load();
+      try {
+        const items = await channelAPI.list(request.signal);
+        if (request.signal.aborted) return;
+        setChannels(items);
+        setChannelError("");
+        setChannelsReady(true);
+      } catch (err) {
+        if (!request.signal.aborted) setChannelError((err as Error).message);
+      } finally {
+        await fleet;
+        if (!request.signal.aborted) setRefreshing(false);
+      }
+    },
+    [load],
+  );
   React.useEffect(() => {
-    const c = new AbortController();
-    void load(c.signal);
-    channelAPI
-      .list(c.signal)
-      .then(setChannels)
-      .catch((e) => {
-        if (!c.signal.aborted) setError(e.message);
-      });
+    void refresh();
     const id = setInterval(() => {
-      if (!document.hidden) void load(c.signal);
+      if (!document.hidden) void load(true);
     }, 10000);
     return () => {
       clearInterval(id);
-      c.abort();
+      fleetRequest.current?.abort();
+      channelRequest.current?.abort();
     };
-  }, [load]);
+  }, [load, refresh]);
   const edit = (v?: AgentGroup | Agent) => {
     setError("");
     setDraft(v);
@@ -211,12 +243,16 @@ export function AgentsPage() {
           <div className="grid flex-1 grid-cols-2 gap-2 @max-[22rem]/shell:[&>button]:px-1.5 @min-[35rem]/shell:flex">
             <Button
               variant="outline"
+              disabled={refreshing}
+              aria-busy={refreshing}
               onClick={() => {
                 setError("");
-                void load();
+                void refresh(true);
               }}
             >
-              <RefreshCw />
+              <RefreshCw
+                className={refreshing ? "motion-safe:animate-spin" : ""}
+              />
               {tr("agents.refresh")}
             </Button>
             <Button
@@ -250,6 +286,8 @@ export function AgentsPage() {
         }
       />
       {!draft && <ErrorAlert message={error} />}
+      <ErrorAlert message={fleetError} />
+      <ErrorAlert message={channelError} />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
           [
@@ -284,15 +322,20 @@ export function AgentsPage() {
               <Button size="sm" variant="ghost" onClick={() => edit(g)}>
                 {tr("agents.editGroup")}
               </Button>
-              {g.id !== "default" && !nodes.length && !related.length && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void apply("delete_group", g.id)}
-                >
-                  {tr("agents.deleteGroup")}
-                </Button>
-              )}
+              {channelsReady &&
+                !refreshing &&
+                !fleetError &&
+                g.id !== "default" &&
+                !nodes.length &&
+                !related.length && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void apply("delete_group", g.id)}
+                  >
+                    {tr("agents.deleteGroup")}
+                  </Button>
+                )}
               <Button
                 size="sm"
                 variant="outline"
@@ -517,6 +560,8 @@ export function AgentsPage() {
           {draft && (
             <form
               className="@container mt-4 grid gap-4"
+              inert={busy}
+              aria-busy={busy}
               onSubmit={(e) => {
                 e.preventDefault();
                 void apply(
@@ -795,10 +840,16 @@ export function AgentsPage() {
                 </>
               )}
               <DialogFooter className="mt-0">
-                <Button type="button" variant="outline" onClick={() => edit()}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => edit()}
+                >
                   {tr("common.cancel")}
                 </Button>
                 <Button
+                  loading={busy}
                   disabled={busy || !!(node && !node.delivery && !node.push)}
                 >
                   {tr("agents.save")}

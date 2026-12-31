@@ -571,6 +571,7 @@ export function RoutesPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const validationError = validateDraft();
     if (validationError) {
       setError(validationError);
@@ -964,6 +965,8 @@ export function RoutesPage() {
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
             <form
               onSubmit={handleSave}
+              inert={busy}
+              aria-busy={busy}
               className={cn(
                 "space-y-4",
                 mobilePane !== "rules" && "hidden lg:block",

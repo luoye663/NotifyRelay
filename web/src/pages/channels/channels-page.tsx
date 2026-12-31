@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { ChannelID } from "@/components/shared/channel-id";
 import { ChannelHealthDialog } from "./channel-health-dialog";
+import { useCurrentView } from "@/hooks/use-current-view";
 import { DeviceDialog } from "./device-dialog";
 import { toast } from "sonner";
 import {
@@ -78,6 +79,7 @@ import { HealthDot, LifecycleBadge } from "@/components/shared/status-badge";
 export function ChannelsPage() {
   useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
+  const isCurrent = useCurrentView();
   const confirm = useConfirm();
   const detailId = searchParams.get("detail");
   const [test, setTest] = React.useState<{ channel: string; id: string }>();
@@ -212,9 +214,14 @@ export function ChannelsPage() {
   }, []);
 
   const reloadChannels = React.useCallback(async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     try {
-      setChannels(await channelAPI.list());
+      const items = await channelAPI.list(controller.signal);
+      if (!controller.signal.aborted) setChannels(items);
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setError(
         reason instanceof Error
           ? reason.message
@@ -353,6 +360,7 @@ export function ChannelsPage() {
 
   const saveChannel = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setValidation(undefined);
     if (invalidShortID) return;
     if (!selectedProvider || !name.trim() || !formRef.current?.validate()) {
@@ -473,6 +481,7 @@ export function ChannelsPage() {
     item: Channel,
     action: "enable" | "disable" | "archive" | "clone" | "test",
   ) => {
+    if (busy) return;
     if (action === "disable") {
       void requestDisable(item);
       return;
@@ -494,7 +503,7 @@ export function ChannelsPage() {
     try {
       const result = await channelAPI.action(item.id, action);
       if (action === "test" && typeof result.delivery_id === "string") {
-        showHealth(item.id, result.delivery_id);
+        if (isCurrent()) showHealth(item.id, result.delivery_id);
         return;
       }
       toast.success(
@@ -506,6 +515,7 @@ export function ChannelsPage() {
       );
       await reloadChannels();
     } catch (reason) {
+      if (!isCurrent()) return;
       const msg =
         reason instanceof Error
           ? reason.message
@@ -535,13 +545,14 @@ export function ChannelsPage() {
         }
         actions={
           mode === "list" ? (
-            <Button onClick={openCreate}>
+            <Button disabled={busy} onClick={openCreate}>
               <Plus />
               {tr("channels.newChannel")}
             </Button>
           ) : (
             <Button
               variant="outline"
+              disabled={busy}
               onClick={async () => {
                 if (await canDiscard()) setMode("list");
               }}
@@ -637,7 +648,7 @@ export function ChannelsPage() {
               }
               action={
                 channels.length === 0 ? (
-                  <Button size="sm" onClick={openCreate}>
+                  <Button size="sm" disabled={busy} onClick={openCreate}>
                     <Plus />
                     {tr("channels.newChannel")}
                   </Button>
@@ -899,7 +910,13 @@ export function ChannelsPage() {
           )}
         </>
       ) : (
-        <form onSubmit={saveChannel} noValidate className="space-y-4">
+        <form
+          onSubmit={saveChannel}
+          inert={busy}
+          aria-busy={busy}
+          noValidate
+          className="space-y-4"
+        >
           <Card>
             <CardHeader>
               <CardTitle>{tr("channels.basics")}</CardTitle>
