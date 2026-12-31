@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { AlertCircle, CircleHelp, Inbox } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -13,6 +14,7 @@ export function PageHeader({
   actions?: React.ReactNode;
   className?: string;
 }) {
+  useLocale();
   return (
     <header
       className={cn(
@@ -35,7 +37,7 @@ export function PageHeader({
             }}
           >
             <summary
-              aria-label="页面说明"
+              aria-label={tr("common.pageHelp")}
               className="flex size-7 cursor-pointer list-none items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
             >
               <CircleHelp className="size-4" />

@@ -1,5 +1,6 @@
+import { tr } from "@/i18n";
 import type { Route, RouteCondition } from "@/api/routes";
-import { GROUPS } from "./route-conditions";
+import { matchGroups, type MatchGroup } from "./route-conditions";
 
 const textFields = [
   "route_key",
@@ -18,8 +19,12 @@ export type SimulationMessage = Partial<
 };
 
 export const sample: SimulationMessage = {
-  title: "服务告警",
-  content: "请求延迟超过阈值",
+  get title() {
+    return tr("routes.serviceAlert");
+  },
+  get content() {
+    return tr("routes.requestLatencyExceededThreshold");
+  },
   level: "warning",
   source: "monitor",
   route_key: "operations",
@@ -81,11 +86,12 @@ function parseJSON(text: string): Parsed {
     return {
       error:
         e instanceof RangeError
-          ? "数字超出安全范围，请用字符串表示。"
-          : "JSON 格式有误，请检查引号、逗号和括号。",
+          ? tr("routes.numberOutsideTheSafeRangeUse")
+          : tr("routes.invalidJsonCheckQuotesCommasAnd"),
     };
   }
-  if (!object(value)) return { error: "请填写单条 JSON 消息对象。" };
+  if (!object(value))
+    return { error: tr("routes.enterASingleJsonMessageObject") };
   for (const [key, field] of Object.entries(value)) {
     if (key === "tags") {
       if (
@@ -93,15 +99,17 @@ function parseJSON(text: string): Parsed {
         !field.every((tag) => typeof tag === "string")
       )
         return {
-          error: '标签 tags 需要填写字符串数组，例如 ["prod", "api"]。',
+          error: tr("routes.enterTagsAsAStringArray"),
         };
     } else if (key === "metadata") {
       if (!object(field))
-        return { error: "自定义元数据 metadata 需要填写 JSON 对象。" };
+        return { error: tr("routes.enterMetadataAsAJsonObject") };
     } else if (!textFields.some((name) => name === key)) {
-      return { error: `路由模拟不支持字段“${key}”。` };
+      return {
+        error: tr("routes.routeSimulationDoesNotSupportField", { value1: key }),
+      };
     } else if (typeof field !== "string")
-      return { error: `字段 ${key} 需要填写字符串。` };
+      return { error: tr("routes.fieldMustBeAString", { value1: key }) };
   }
   return { message: value };
 }
@@ -120,7 +128,7 @@ export function readMessage(draft: SimulationDraft): Parsed {
     if (!path.trim() && value === "") continue;
     const parts = path.split(".").map((part) => part.trim());
     if (parts.some((part) => !part))
-      return { error: "请填写完整的元数据路径，例如 service.name。" };
+      return { error: tr("routes.enterACompleteMetadataPathE") };
     let current = metadata;
     let name = "";
     for (const [i, key] of parts.entries()) {
@@ -129,7 +137,9 @@ export function readMessage(draft: SimulationDraft): Parsed {
         leaves.has(name) ||
         (i === parts.length - 1 && Object.hasOwn(current, key))
       )
-        return { error: `元数据路径“${name}”重复或与下级字段冲突。` };
+        return {
+          error: tr("routes.pathIsDuplicatedOrConflictsWith", { value1: name }),
+        };
       if (i === parts.length - 1) {
         current[key] = value;
         leaves.add(name);
@@ -146,25 +156,26 @@ export function readMessage(draft: SimulationDraft): Parsed {
 export function messageValue(message: SimulationMessage, field: string) {
   let value: unknown = message;
   for (const part of field.split(".")) {
-    if (!object(value) || !Object.hasOwn(value, part)) return "未填写";
+    if (!object(value) || !Object.hasOwn(value, part))
+      return tr("routes.notSet");
     value = value[part];
   }
-  if (typeof value === "string") return value || "空字符串";
+  if (typeof value === "string") return value || tr("routes.emptyString");
   return JSON.stringify(value);
 }
 
 export function ruleConditions(rule: Route) {
-  return GROUPS.flatMap(([group, label]) =>
+  return matchGroups.flatMap((group) =>
     (rule.match[group] ?? []).map((condition) => ({
       ...condition,
-      group: label,
+      group,
     })),
   );
 }
 
 export type Reference = {
   name: string;
-  conditions: (RouteCondition & { group: string })[];
+  conditions: (RouteCondition & { group: MatchGroup })[];
 };
 export function fieldReferences(rules: Route[]) {
   const fields = new Map<string, Reference[]>();
@@ -179,7 +190,7 @@ export function fieldReferences(rules: Route[]) {
         paths.add(path.join("."));
       let entry = local.get(field);
       if (!entry) {
-        entry = { name: rule.name || "未命名规则", conditions: [] };
+        entry = { name: rule.name, conditions: [] };
         local.set(field, entry);
         if (!fields.has(field)) fields.set(field, []);
         fields.get(field)!.push(entry);

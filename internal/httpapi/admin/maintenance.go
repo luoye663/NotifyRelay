@@ -17,11 +17,11 @@ func (h *Handler) reauth(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := h.auth.Reauthenticate(r.Context(), currentSession(r), request.Password, h.client(r))
 	if errors.Is(err, auth.ErrInvalidCredentials) {
-		apiError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "管理员密码错误")
+		apiErrorReason(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "ADMIN_PASSWORD_INVALID", "Incorrect administrator password")
 		return
 	}
 	if errors.Is(err, auth.ErrLoginLocked) {
-		apiError(w, r, http.StatusTooManyRequests, "REAUTH_LOCKED", "重新验证暂时锁定")
+		apiError(w, r, http.StatusTooManyRequests, "REAUTH_LOCKED", "Reauthentication temporarily locked")
 		return
 	}
 	if err != nil {
@@ -33,7 +33,7 @@ func (h *Handler) reauth(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) requireReauth(w http.ResponseWriter, r *http.Request) bool {
 	if !h.auth.ConsumeReauth(currentSession(r), r.Header.Get("X-Reauth-Token")) {
-		apiError(w, r, http.StatusForbidden, "REAUTH_REQUIRED", "该操作需要重新验证管理员密码")
+		apiError(w, r, http.StatusForbidden, "REAUTH_REQUIRED", "Verify the administrator password again to continue")
 		return false
 	}
 	return true

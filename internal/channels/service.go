@@ -658,7 +658,7 @@ func splitUpdateConfig(schema providers.FormSchema, config map[string]any) (map[
 	}
 	for key := range config {
 		if !fieldExists(schema, key) {
-			return nil, nil, providers.ValidationErrors{key: "未知字段"}
+			return nil, nil, providers.ValidationErrors{key: {Reason: "UNKNOWN_FIELD", Message: "Unknown field"}}
 		}
 	}
 	return public, replacements, nil

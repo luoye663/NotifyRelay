@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import {
   Check,
@@ -57,94 +58,96 @@ export interface GuideEndpoint {
   response: string;
 }
 
-const MESSAGE_FIELDS = [
-  ["title", "string", "可选，最多 256 个字符"],
-  ["content", "string", "必填，正文按 UTF-8 编码最多 64 KiB"],
-  ["content_format", "text | markdown", "默认 text"],
-  ["level", "debug | info | success | warning | error | critical", "默认 info"],
-  ["source", "string", "可选，标识消息来源，最多 256 个字符"],
-  ["route_key", "string", "最多 256 个字符，留空时使用令牌默认路由键"],
-  ["group_key", "string", "原生客户端按来源和此键分组，最多 128 个字符"],
-  ["url", "string", "可选，HTTP 或 HTTPS 链接，最多 2048 字节"],
-  ["tags", "string[]", "可选，最多 32 个标签，每个最多 64 个字符"],
-  ["metadata", "object", "可选，最大 32 KiB、最多 8 层"],
-  ["idempotency_key", "string", "同一令牌下的消息幂等键，最多 256 字节"],
-  ["scheduled_at", "RFC 3339", "可选，最多提前 30 天"],
-  ["expires_at", "RFC 3339", "可选，必须晚于计划发送时间"],
+const messageFields = () => [
+  ["title", "string", tr("tokens.optionalUpToCharacters")],
+  ["content", "string", tr("tokens.requiredUpToKibInUtf")],
+  ["content_format", "text | markdown", tr("tokens.defaultsToText")],
   [
-    "channel_ids",
-    "string[]",
-    "可选，填写允许直发的通道短 ID 或系统 ID，不能填通道名称",
+    "level",
+    "debug | info | success | warning | error | critical",
+    tr("tokens.defaultsToInfo"),
   ],
+  ["source", "string", tr("tokens.optionalSourceIdentifierUpToCharacters")],
+  ["route_key", "string", tr("tokens.upToCharactersDefaultsToThe")],
+  ["group_key", "string", tr("tokens.clientsGroupBySourceAndThis")],
+  ["url", "string", tr("tokens.optionalHttpOrHttpsUrlUp")],
+  ["tags", "string[]", tr("tokens.optionalUpToTagsOfCharacters")],
+  ["metadata", "object", tr("tokens.optionalUpToKibAndLevels")],
+  ["idempotency_key", "string", tr("tokens.idempotencyKeyScopedToThisToken")],
+  ["scheduled_at", "RFC 3339", tr("tokens.optionalUpToDaysAhead")],
+  ["expires_at", "RFC 3339", tr("tokens.optionalAfterScheduledDelivery")],
+  ["channel_ids", "string[]", tr("tokens.optionalUseAnAllowedChannelShort")],
 ];
 
-const SIMPLE_FIELDS = [
-  ["token", "string", "参数或 Bearer 请求头至少提供一种"],
-  ["title", "string", "可选，最多 256 个字符"],
-  ["content", "string", "必填且不能为空，按 UTF-8 编码最多 64 KiB"],
-  ["route_key", "string", "最多 256 个字符，留空时使用令牌默认路由键"],
-  ["group_key", "string", "原生客户端分组键，最多 128 个字符"],
+const simpleFields = () => [
+  ["token", "string", tr("tokens.provideTheTokenParameterOrBearer")],
+  ["title", "string", tr("tokens.optionalUpToCharacters")],
+  ["content", "string", tr("tokens.requiredNonemptyUpToKibIn")],
+  ["route_key", "string", tr("tokens.upToCharactersDefaultsToThe")],
+  ["group_key", "string", tr("tokens.clientGroupingKeyUpToCharacters")],
 ];
 
-const PLAIN_TEXT_FIELDS = [
-  [
-    "Body",
-    "text/plain",
-    "必填，原始请求体即消息正文，按 UTF-8 编码最多 64 KiB",
-  ],
-  ["Idempotency-Key", "header", "可选，消息幂等键，最多 256 字节"],
+const plainTextFields = () => [
+  ["Body", "text/plain", tr("tokens.requiredRawRequestBodyIsThe")],
+  ["Idempotency-Key", "header", tr("tokens.optionalIdempotencyKeyUpToBytes")],
   [
     "title / X-Title",
     "query / header",
-    "可选，最多 256 个字符（中文推荐使用 URL 参数）",
+    tr("tokens.optionalUpToCharactersUseUrl"),
   ],
   [
     "route_key / X-Route-Key",
     "query / header",
-    "最多 256 个字符，留空时使用令牌默认路由键",
+    tr("tokens.upToCharactersDefaultsToThe"),
   ],
   [
     "group_key / X-Group-Key",
     "query / header",
-    "原生客户端分组键，最多 128 个字符",
+    tr("tokens.clientGroupingKeyUpToCharacters"),
   ],
   [
     "level / X-Level",
     "query / header",
-    "debug | info | success | warning | error | critical，默认 info",
+    tr("tokens.debugInfoSuccessWarningErrorOr"),
   ],
   [
     "source / X-Source",
     "query / header",
-    "可选，标识消息来源，最多 256 个字符",
+    tr("tokens.optionalSourceIdentifierUpToCharacters"),
   ],
   [
     "content_format / X-Content-Format",
     "query / header",
-    "text | markdown，默认 text",
+    tr("tokens.textOrMarkdownDefaultText"),
   ],
 ];
 
 function requestFields(id: EndpointID, version: ApiVersion) {
   if (id === "status") return [];
-  if (id === "simple-get" || id === "simple-post") return SIMPLE_FIELDS;
-  if (id === "single-text") return PLAIN_TEXT_FIELDS;
+  if (id === "simple-get" || id === "simple-post") return simpleFields();
+  if (id === "single-text") return plainTextFields();
 
-  const fields = [...MESSAGE_FIELDS];
+  const fields = [...messageFields()];
   if (id === "batch") {
     fields.unshift(
       [
         "atomic",
         "boolean",
-        version === "v2" ? "默认 true，仅支持原子提交" : "必填，必须为 true",
+        version === "v2"
+          ? tr("tokens.defaultsToTrueAtomicSubmissionOnly")
+          : tr("tokens.requiredMustBeTrue"),
       ],
-      ["messages", "object[]", "必填，1–500 条消息，以下字段按条设置"],
+      [
+        "messages",
+        "object[]",
+        tr("tokens.requiredMessagesSetTheFollowingFields"),
+      ],
     );
   } else {
     fields.unshift([
       "Idempotency-Key",
       "header",
-      "可选，与正文 idempotency_key 同传时值须一致",
+      tr("tokens.optionalMustMatchIdempotencyKeyIn"),
     ]);
   }
   fields.push(
@@ -152,24 +155,20 @@ function requestFields(id: EndpointID, version: ApiVersion) {
       ? [
           "target_mode",
           "routes | direct | both",
-          "同时指定路由键和直发通道时必填 direct 或 both",
+          tr("tokens.useDirectOrBothWhenSpecifying"),
         ]
-      : [
-          "also_apply_routes",
-          "boolean",
-          "指定通道时可设为 true，同时匹配路由，默认 false",
-        ],
+      : ["also_apply_routes", "boolean", tr("tokens.setToTrueToAlsoApply")],
   );
   return fields;
 }
 
-const ERROR_CODES = [
-  ["400", "请求 JSON 或查询参数不合法"],
-  ["401", "令牌无效、已停用、已撤销或已过期"],
-  ["403", "令牌缺少权限、通道 ID 无效或未获授权"],
-  ["409", "幂等键冲突、摘要窗口已关闭或直发通道已停用或归档"],
-  ["422", "字段校验失败、没有匹配路由或缺少可用模板"],
-  ["429 / 503", "按 Retry-After 响应头等待后重试"],
+const errorCodes = () => [
+  ["400", tr("tokens.invalidRequestJsonOrQuery")],
+  ["401", tr("tokens.invalidDisabledRevokedOrExpiredToken")],
+  ["403", tr("tokens.insufficientPermissionsInvalidOrUnauthorizedChannel")],
+  ["409", tr("tokens.idempotencyConflictClosedDigestWindowOr")],
+  ["422", tr("tokens.fieldValidationFailedNoMatchingRoute")],
+  ["429 / 503", tr("tokens.waitAccordingToRetryAfterBefore")],
 ];
 
 function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
@@ -179,8 +178,8 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       ...(version === "v1" ? { atomic: true } : {}),
       messages: [
         {
-          title: "节点离线",
-          content: "worker-03 未响应健康检查",
+          title: tr("tokens.agentOffline"),
+          content: tr("tokens.workerFailedItsHealthCheck"),
           level: "error",
           source: "monitor",
           route_key: "infrastructure",
@@ -195,63 +194,69 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       id: "simple-post",
       method: "POST",
       path: `${prefix}/push`,
-      name: "简化推送",
+      name: tr("tokens.simplePush"),
       scope: "messages:send",
-      description:
-        "使用 URL 编码表单提交标题、正文和路由键，持久化后返回 202。",
+      description: tr("tokens.submitAUrlEncodedTitleBody"),
       payloadKind: "form",
-      examplePayload:
-        "title=部署完成&content=orders-api+已成功发布。&route_key=operations",
-      curl: `curl --request POST '${baseURL}${prefix}/push' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --data-urlencode 'title=部署完成' \\\n  --data-urlencode 'content=orders-api 已成功发布。' \\\n  --data-urlencode 'route_key=operations'`,
+      examplePayload: tr("tokens.titleDeploymentCompleteContentOrdersApi"),
+      curl: tr("tokens.curlRequestPostPushHeaderAuthorization", {
+        value1: baseURL,
+        value2: prefix,
+      }),
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 2,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
     },
     {
       id: "simple-get",
       method: "GET",
       path: `${prefix}/push`,
-      name: "简化推送（GET）",
+      name: tr("tokens.simplePushGet"),
       scope: "messages:send",
-      description:
-        "通过 query 参数提交简化消息，适用于只能发起 GET 请求的调用方。",
+      description: tr("tokens.useQueryParametersForClientsLimited"),
       payloadKind: "form",
-      examplePayload:
-        "title=节点恢复&content=worker-03+已恢复健康检查&route_key=infrastructure",
-      curl: `curl --get '${baseURL}${prefix}/push' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --data-urlencode 'title=节点恢复' \\\n  --data-urlencode 'content=worker-03 已恢复健康检查' \\\n  --data-urlencode 'route_key=infrastructure'`,
+      examplePayload: tr("tokens.titleAgentRecoveredContentWorkerPassed"),
+      curl: tr("tokens.curlGetPushHeaderAuthorizationBearer", {
+        value1: baseURL,
+        value2: prefix,
+      }),
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 1,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
     },
     {
       id: "single",
       method: "POST",
       path: `${prefix}/messages`,
-      name: "发送单条消息",
+      name: tr("tokens.sendOneMessage"),
       scope: "messages:send",
-      description: "接收一条消息，完成持久化和路由计算后返回 202。",
+      description: tr("tokens.acceptsOneMessageReturnsAfterSaving"),
       payloadKind: "json",
-      examplePayload: `{\n  "title": "部署完成",\n  "content": "**orders-api** 已成功发布。",\n  "content_format": "markdown",\n  "level": "success",\n  "source": "deploy",\n  "route_key": "operations",\n  "tags": ["production", "deploy"],\n  "metadata": {"version": "v1.4.0"}\n}`,
-      curl: `curl --request POST '${baseURL}${prefix}/messages' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --header 'Content-Type: application/json' \\\n  --header 'Idempotency-Key: deploy-production-v1.4.0' \\\n  --data '{\n    "title": "部署完成",\n    "content": "**orders-api** 已成功发布。",\n    "content_format": "markdown",\n    "level": "success",\n    "source": "deploy",\n    "route_key": "operations",\n    "tags": ["production", "deploy"],\n    "metadata": {"version": "v1.4.0"}\n  }'`,
+      examplePayload: tr("tokens.titleDeploymentCompleteContentOrdersApi2"),
+      curl: tr("tokens.curlRequestPostMessagesHeaderAuthorization", {
+        value1: baseURL,
+        value2: prefix,
+      }),
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 2,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
     },
     {
       id: "single-text",
       method: "POST",
       path: `${prefix}/messages`,
-      name: "发送纯文本消息",
+      name: tr("tokens.sendPlainText"),
       scope: "messages:send",
-      description:
-        "使用 Content-Type: text/plain 直接以请求体作为消息正文，无需 JSON 转义；标题、路由键等参数通过 URL 查询参数（或 X-* 请求头）传递。",
+      description: tr("tokens.useContentTypeTextPlainFor"),
       payloadKind: "text",
-      examplePayload: "orders-api 已成功发布。\n集群健康检查全部通过。",
-      curl: `curl --request POST '${baseURL}${prefix}/messages?title=%E9%83%A8%E7%BD%B2%E5%AE%8C%E6%88%90&route_key=operations&level=success&source=deploy&content_format=text' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --header 'Content-Type: text/plain; charset=utf-8' \\\n  --header 'Idempotency-Key: deploy-production-v1.4.0' \\\n  --data-binary $'orders-api 已成功发布。\\n集群健康检查全部通过。'`,
+      examplePayload: tr("tokens.ordersApiWasDeployedSuccessfullyAll"),
+      curl: tr("tokens.curlRequestPostMessagesTitleDeployment", {
+        value1: baseURL,
+        value2: prefix,
+      }),
       response: `{\n  "data": {\n    "message_id": "01JZ...",\n    "status": "routed",\n    "delivery_count": 2,\n    "digest_target_count": 0,\n    "deduplicated": false\n  },\n  "request_id": "01JZ..."\n}`,
     },
     {
       id: "batch",
       method: "POST",
       path: `${prefix}/messages/batch`,
-      name: "批量发送消息",
+      name: tr("tokens.batchSend"),
       scope: "messages:send",
-      description:
-        "在一个原子事务中提交 1 到 500 条消息，任一条失败则全部回滚。",
+      description: tr("tokens.submitToMessagesAtomicallyAnyFailure"),
       payloadKind: "json",
       examplePayload: batchPayload,
       curl: `curl --request POST '${baseURL}${prefix}/messages/batch' \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}" \\\n  --header 'Content-Type: application/json' \\\n  --data '${batchPayload}'`,
@@ -261,9 +266,9 @@ function buildEndpoints(baseURL: string, version: ApiVersion): GuideEndpoint[] {
       id: "status",
       method: "GET",
       path: `${prefix}/messages/{id}`,
-      name: "查询消息状态",
+      name: tr("common.queryMessageStatus"),
       scope: "messages:read:self",
-      description: "查询当前令牌创建的消息。其他令牌创建的消息不会被暴露。",
+      description: tr("tokens.lookUpMessagesCreatedByThis"),
       payloadKind: "none",
       examplePayload: "",
       curl: `curl --request GET "${baseURL}${prefix}/messages/\${MESSAGE_ID}" \\\n  --header "Authorization: Bearer \${NOTIFYRELAY_TOKEN}"`,
@@ -301,6 +306,7 @@ function ApiCallDialog({
   endpoint: GuideEndpoint;
   onClose: () => void;
 }) {
+  useLocale();
   const paramsKey = `notifyrelay_api_debug_params:${version === "v1" ? "" : "v2:"}${endpoint.id}`;
   const [token, setToken] = React.useState(() => {
     try {
@@ -536,21 +542,23 @@ function ApiCallDialog({
         "",
         result.body,
       ].join("\n")
-    : "尚未发起请求";
+    : tr("tokens.noRequestSentYet");
 
   const validate = () => {
-    if (!token.trim()) return "请输入 API Token";
-    if (endpoint.id === "status" && !messageID.trim()) return "请输入消息 ID";
+    if (!token.trim()) return tr("tokens.enterApiToken");
+    if (endpoint.id === "status" && !messageID.trim())
+      return tr("tokens.enterMessageId");
     if (endpoint.payloadKind === "json") {
       return jsonError(payload, batch, version, headerKey);
     }
     if (endpoint.payloadKind === "form") {
       const values = new URLSearchParams(payload);
-      if (!values.get("content")) return "表单参数 content 不能为空";
+      if (!values.get("content"))
+        return tr("tokens.formFieldContentCannotBeEmpty");
       return simpleError(values);
     }
     if (endpoint.payloadKind === "text" && !payload)
-      return "纯文本正文不能为空";
+      return tr("tokens.plainTextBodyCannotBeEmpty");
     return "";
   };
 
@@ -594,7 +602,7 @@ function ApiCallDialog({
         .map(([k, v]) => `${k}: ${v}`)
         .join("\n");
       const rawBody = await response.text();
-      let pretty = rawBody || "(空响应)";
+      let pretty = rawBody || tr("tokens.emptyResponse");
       const messageIds = new Set<string>();
       try {
         const parsed = JSON.parse(rawBody);
@@ -614,14 +622,14 @@ function ApiCallDialog({
         messageIds: [...messageIds],
         statusText: response.statusText,
         elapsed: Math.round(performance.now() - started),
-        headers: respHeaders || "(无可展示的响应头)",
+        headers: respHeaders || tr("tokens.noResponseHeadersToDisplay"),
         body: pretty,
       });
     } catch {
       setError(
         controller.signal.aborted
-          ? "请求已取消或等待超过 15 秒"
-          : "无法连接到 NotifyRelay",
+          ? tr("tokens.requestCancelledOrTimedOutAfter")
+          : tr("common.cannotConnectToNotifyrelay"),
       );
     } finally {
       window.clearTimeout(timer);
@@ -691,22 +699,22 @@ function ApiCallDialog({
     setCopied(kind);
     toast.success(
       kind === "body"
-        ? "请求参数已复制"
+        ? tr("tokens.requestParametersCopied")
         : kind === "request"
-          ? "请求内容已复制"
-          : "响应内容已复制",
+          ? tr("tokens.requestCopied")
+          : tr("tokens.responseCopied"),
     );
     window.setTimeout(() => setCopied((c) => (c === kind ? "" : c)), 1800);
   };
 
   const payloadLabel =
     endpoint.id === "simple-get"
-      ? "查询参数"
+      ? tr("tokens.queryParameters")
       : endpoint.payloadKind === "form"
-        ? "表单正文"
+        ? tr("tokens.formBody")
         : endpoint.payloadKind === "text"
-          ? "纯文本正文"
-          : "JSON 正文";
+          ? tr("tokens.plainTextBody")
+          : tr("tokens.jsonBody");
 
   return (
     <Dialog
@@ -731,7 +739,7 @@ function ApiCallDialog({
             {endpoint.payloadKind !== "none" && (
               <div
                 role="radiogroup"
-                aria-label="显示请求字段"
+                aria-label={tr("tokens.showRequestFields")}
                 className="col-span-2 row-start-2 flex w-fit shrink-0 items-center rounded-lg border border-border bg-muted p-0.5 text-xs"
               >
                 {[true, false].map((only) => (
@@ -747,7 +755,9 @@ function ApiCallDialog({
                       checked={requiredOnly === only}
                       onChange={() => showFields(only)}
                     />
-                    {only ? "仅显示必填字段" : "全部字段"}
+                    {only
+                      ? tr("tokens.requiredFieldsOnly")
+                      : tr("tokens.allFields")}
                   </label>
                 ))}
               </div>
@@ -760,7 +770,9 @@ function ApiCallDialog({
               onClick={resetParams}
             >
               <RotateCcw className="size-3.5" />
-              <span className="max-[370px]:sr-only">重置参数</span>
+              <span className="max-[370px]:sr-only">
+                {tr("tokens.resetParameters")}
+              </span>
             </Button>
           </div>
         </DialogHeader>
@@ -780,7 +792,9 @@ function ApiCallDialog({
             <div className="min-w-0 space-y-1.5">
               <Label htmlFor="api-debug-token">
                 API Token{" "}
-                <span className="ml-1 text-caption text-destructive">必填</span>
+                <span className="ml-1 text-caption text-destructive">
+                  {tr("templates.required")}
+                </span>
               </Label>
               <div className="flex items-center gap-1.5">
                 <Input
@@ -788,7 +802,7 @@ function ApiCallDialog({
                   required
                   type={showToken ? "text" : "password"}
                   autoComplete="off"
-                  placeholder="粘贴完整 API Token"
+                  placeholder={tr("tokens.pasteFullApiToken")}
                   className="font-mono text-xs"
                   value={token}
                   onChange={(e) => {
@@ -800,7 +814,9 @@ function ApiCallDialog({
                   type="button"
                   variant="outline"
                   size="icon"
-                  aria-label={showToken ? "隐藏 Token" : "显示 Token"}
+                  aria-label={
+                    showToken ? tr("tokens.hideToken") : tr("tokens.showToken")
+                  }
                   onClick={() => setShowToken((v) => !v)}
                 >
                   {showToken ? <EyeOff /> : <Eye />}
@@ -809,7 +825,7 @@ function ApiCallDialog({
                   type="button"
                   variant="outline"
                   size="icon"
-                  aria-label="清除 Token"
+                  aria-label={tr("tokens.clearToken")}
                   disabled={!token}
                   onClick={() => {
                     setToken("");
@@ -820,26 +836,26 @@ function ApiCallDialog({
                 </Button>
               </div>
               <p className="text-caption text-muted-foreground">
-                令牌仅保存在当前标签页会话中，预览会隐藏令牌。
+                {tr("tokens.theTokenStaysInThisTab")}
                 {requiredOnly &&
                   idempotencyKey.trim() &&
-                  "本次不发送幂等请求头。"}
+                  tr("tokens.noIdempotencyHeaderWillBeSent")}
               </p>
             </div>
 
             {endpoint.id === "status" && (
               <div className="space-y-1.5">
                 <Label htmlFor="api-debug-id">
-                  消息 ID{" "}
+                  {tr("common.messageId")}{" "}
                   <span className="ml-1 text-caption text-destructive">
-                    必填
+                    {tr("templates.required")}
                   </span>
                 </Label>
                 <Input
                   required
                   id="api-debug-id"
                   className="font-mono text-xs"
-                  placeholder="例如：01JZ..."
+                  placeholder={tr("tokens.eGJz")}
                   value={messageID}
                   onChange={(e) => setMessageID(e.target.value)}
                 />
@@ -851,13 +867,13 @@ function ApiCallDialog({
                 <Label htmlFor="api-debug-key">
                   Idempotency-Key{" "}
                   <span className="ml-1 text-caption text-muted-foreground">
-                    请求头 · 选填
+                    {tr("tokens.requestHeaderOptional")}
                   </span>
                 </Label>
                 <Input
                   id="api-debug-key"
                   className="font-mono text-xs"
-                  placeholder="可选"
+                  placeholder={tr("tokens.optional")}
                   value={idempotencyKey}
                   onChange={(e) => {
                     setIdempotencyKey(e.target.value);
@@ -871,21 +887,25 @@ function ApiCallDialog({
               <>
                 {!requiredOnly && (
                   <div className="space-y-1.5">
-                    <Label htmlFor="api-debug-title">标题 (title)</Label>
+                    <Label htmlFor="api-debug-title">
+                      {tr("tokens.titleTitle")}
+                    </Label>
                     <Input
                       id="api-debug-title"
-                      placeholder="可选，如：部署完成"
+                      placeholder={tr("tokens.optionalEGDeploymentComplete")}
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
                     />
                   </div>
                 )}
                 <div className="space-y-1.5">
-                  <Label htmlFor="api-debug-route">路由键 (route_key)</Label>
+                  <Label htmlFor="api-debug-route">
+                    {tr("tokens.routeKeyRouteKey")}
+                  </Label>
                   <Input
                     id="api-debug-route"
                     className="font-mono text-xs"
-                    placeholder="可选，留空使用令牌默认"
+                    placeholder={tr("tokens.optionalDefaultsToTheTokenSetting")}
                     value={routeKey}
                     onChange={(e) => setRouteKey(e.target.value)}
                   />
@@ -896,27 +916,29 @@ function ApiCallDialog({
                     [groupKey, level, source, contentFormat].filter(Boolean)
                       .length
                   }
-                  hint="分组、级别、来源与正文格式"
+                  hint={tr("tokens.groupingLevelSourceAndFormat")}
                 >
                   <div className="space-y-1.5">
                     <Label htmlFor="api-debug-group-key">
-                      分组键 (group_key)
+                      {tr("tokens.groupKeyGroupKey")}
                     </Label>
                     <Input
                       id="api-debug-group-key"
-                      placeholder="可选，如 host-1/cpu"
+                      placeholder={tr("tokens.optionalEGHostCpu")}
                       value={groupKey}
                       onChange={(e) => setGroupKey(e.target.value)}
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="api-debug-level">级别 (level)</Label>
+                    <Label htmlFor="api-debug-level">
+                      {tr("tokens.levelLevel")}
+                    </Label>
                     <NativeSelect
                       id="api-debug-level"
                       value={level}
                       onChange={(e) => setLevel(e.target.value)}
                     >
-                      <option value="">默认 (info)</option>
+                      <option value="">{tr("tokens.defaultInfo")}</option>
                       <option value="debug">debug</option>
                       <option value="info">info</option>
                       <option value="success">success</option>
@@ -926,24 +948,26 @@ function ApiCallDialog({
                     </NativeSelect>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="api-debug-source">来源 (source)</Label>
+                    <Label htmlFor="api-debug-source">
+                      {tr("tokens.sourceSource")}
+                    </Label>
                     <Input
                       id="api-debug-source"
-                      placeholder="可选，如：deploy"
+                      placeholder={tr("tokens.optionalEGDeploy")}
                       value={source}
                       onChange={(e) => setSource(e.target.value)}
                     />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="api-debug-format">
-                      正文格式 (content_format)
+                      {tr("tokens.bodyFormatContentFormat")}
                     </Label>
                     <NativeSelect
                       id="api-debug-format"
                       value={contentFormat}
                       onChange={(e) => setContentFormat(e.target.value)}
                     >
-                      <option value="">默认 (text)</option>
+                      <option value="">{tr("tokens.defaultText")}</option>
                       <option value="text">text</option>
                       <option value="markdown">markdown</option>
                     </NativeSelect>
@@ -966,7 +990,7 @@ function ApiCallDialog({
                   <div className="sticky top-0 z-10 bg-card py-1 md:hidden">
                     <div
                       role="group"
-                      aria-label="编辑方式"
+                      aria-label={tr("tokens.editMode")}
                       className="flex rounded-lg bg-muted p-1"
                     >
                       {[false, true].map((raw) => (
@@ -982,7 +1006,7 @@ function ApiCallDialog({
                             });
                           }}
                         >
-                          {raw ? payloadLabel : "字段表单"}
+                          {raw ? payloadLabel : tr("tokens.formFields")}
                         </button>
                       ))}
                     </div>
@@ -1033,14 +1057,16 @@ function ApiCallDialog({
                   <div className="flex items-center gap-2">
                     {supportsFields ? (
                       <span className="text-caption text-muted-foreground">
-                        可直接编辑
+                        {tr("tokens.editable")}
                       </span>
                     ) : (
-                      <span className="text-xs text-destructive">必填</span>
+                      <span className="text-xs text-destructive">
+                        {tr("templates.required")}
+                      </span>
                     )}
                     <Button
-                      aria-label="复制请求参数"
-                      title="复制请求参数"
+                      aria-label={tr("tokens.copyRequestParameters")}
+                      title={tr("tokens.copyRequestParameters")}
                       type="button"
                       variant="ghost"
                       size="icon-sm"
@@ -1066,8 +1092,8 @@ function ApiCallDialog({
                 {supportsFields && (
                   <p className="text-caption text-muted-foreground">
                     {requiredOnly
-                      ? "仅发送正文和已填写的路由键。选填项保留在全部字段中。"
-                      : "填写字段后自动生成，清空字段即可移除。发送以此处内容为准。"}
+                      ? tr("tokens.onlyTheBodyAndAnyEntered")
+                      : tr("tokens.generatedFromTheFieldsClearA")}
                   </p>
                 )}
                 {supportsPlainText && requiredOnly && (
@@ -1075,8 +1101,8 @@ function ApiCallDialog({
                     onClick={() => showFields(false)}
                     hint={
                       title || groupKey || level || source || contentFormat
-                        ? "本次不发送选填项"
-                        : "标题、正文格式、级别等"
+                        ? tr("tokens.optionalFieldsExcluded")
+                        : tr("tokens.titleFormatLevelAndMore")
                     }
                   />
                 )}
@@ -1087,7 +1113,9 @@ function ApiCallDialog({
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="min-w-0 space-y-1.5">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold">请求预览</h4>
+                <h4 className="text-xs font-semibold">
+                  {tr("tokens.requestPreview")}
+                </h4>
                 <Button
                   type="button"
                   variant="ghost"
@@ -1109,7 +1137,9 @@ function ApiCallDialog({
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <h4 className="text-xs font-semibold">响应结果</h4>
+                  <h4 className="text-xs font-semibold">
+                    {tr("tokens.response")}
+                  </h4>
                   {result && (
                     <Badge
                       variant={result.status < 400 ? "success" : "danger"}
@@ -1139,13 +1169,13 @@ function ApiCallDialog({
                     className="text-primary hover:underline"
                     href={`/messages?detail=${encodeURIComponent(id)}`}
                   >
-                    消息详情
+                    {tr("messages.messageDetails")}
                   </a>
                   <a
                     className="text-primary hover:underline"
                     href={`/deliveries?message_id=${encodeURIComponent(id)}`}
                   >
-                    关联投递
+                    {tr("tokens.relatedDeliveries")}
                   </a>
                 </div>
               ))}
@@ -1162,15 +1192,15 @@ function ApiCallDialog({
               <p role="alert" className="text-xs text-destructive">
                 {invalidProjection
                   ? requiredInput === null
-                    ? "请切换到全部字段修正原文。"
-                    : "请修正请求参数后再发送。"
-                  : "请修正或清空元数据后再发送。"}
+                    ? tr("tokens.switchToAllFieldsToCorrect")
+                    : tr("tokens.correctRequestParametersBeforeSending")
+                  : tr("tokens.correctOrClearMetadataBeforeSending")}
               </p>
             ) : (
               <p className="text-caption text-muted-foreground">
                 {endpoint.id !== "status"
-                  ? "发送后可能触发真实通知。"
-                  : "仅查询当前令牌拥有的消息。"}
+                  ? tr("tokens.sendingMayTriggerRealNotifications")
+                  : tr("tokens.onlyMessagesOwnedByThisToken")}
               </p>
             )}
             <Button
@@ -1182,7 +1212,7 @@ function ApiCallDialog({
               ) : (
                 <Play className="size-3.5" />
               )}
-              {busy ? "调用中..." : "发送请求"}
+              {busy ? tr("tokens.sending") : tr("tokens.sendRequest")}
             </Button>
           </div>
         </div>
@@ -1192,15 +1222,13 @@ function ApiCallDialog({
 }
 
 export function ApiGuide({ channels, tokens }: GuideProps) {
+  useLocale();
   const baseURL =
     typeof window !== "undefined"
       ? window.location.origin
       : "https://notifyrelay.example.com";
   const [version, setVersion] = useTokenView("version", ["v2", "v1"]);
-  const endpoints = React.useMemo(
-    () => buildEndpoints(baseURL, version),
-    [baseURL, version],
-  );
+  const endpoints = buildEndpoints(baseURL, version);
   const [selectedID, setSelectedID] = useTokenView(
     "endpoint",
     endpoints.map((endpoint) => endpoint.id),
@@ -1214,7 +1242,7 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
   const copyCode = async (key: string, value: string) => {
     await navigator.clipboard.writeText(value);
     setCopiedKey(key);
-    toast.success("代码已复制");
+    toast.success(tr("tokens.codeCopied"));
     window.setTimeout(() => setCopiedKey((k) => (k === key ? "" : k)), 1800);
   };
 
@@ -1230,14 +1258,15 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
             </div>
             <div className="space-y-0.5">
               <p className="text-sm font-medium text-foreground">
-                API Token 认证
+                {tr("tokens.apiTokenAuthentication")}
               </p>
               <p className="text-xs text-muted-foreground">
-                支持{" "}
+                {tr("tokens.supports")}{" "}
                 <code className="rounded bg-muted px-1 py-0.5 text-foreground">
                   Authorization: Bearer &lt;token&gt;
                 </code>
-                ；简化推送也可传 <code>token</code> 参数。基础地址：
+                {tr("tokens.simplePushAlsoAcceptsThe")} <code>token</code>{" "}
+                {tr("tokens.parameterBaseUrl")}
                 <code className="rounded bg-muted px-1 py-0.5 text-foreground">
                   {baseURL}
                 </code>
@@ -1246,15 +1275,15 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-col sm:items-end xl:flex-row xl:items-center xl:gap-3">
             <Badge variant="neutral" className="w-fit shrink-0">
-              202 表示已持久化，异步投递
+              {tr("tokens.meansSavedForAsynchronousDelivery")}
             </Badge>
             <div className="w-36 sm:w-40">
               <NativeSelect
-                aria-label="API 版本"
+                aria-label={tr("tokens.apiVersion")}
                 value={version}
                 onChange={(event) => setVersion(event.target.value)}
               >
-                <option value="v2">v2（推荐）</option>
+                <option value="v2">{tr("tokens.vRecommended")}</option>
                 <option value="v1">v1</option>
               </NativeSelect>
             </div>
@@ -1264,11 +1293,11 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[260px_minmax(0,1fr)]">
         <nav
-          aria-label="API 端点"
+          aria-label={tr("tokens.apiEndpoint")}
           className="h-fit space-y-1 rounded-lg border border-border bg-card p-2 dark:shadow-[var(--shadow-card)]"
         >
           <p className="px-2 py-1 text-caption font-semibold text-muted-foreground">
-            消息 API
+            {tr("tokens.messageApi")}
           </p>
           {endpoints.map((ep) => (
             <button
@@ -1314,7 +1343,7 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
                 </p>
                 <div className="pt-0.5">
                   <Badge variant="outline">
-                    需要权限：
+                    {tr("tokens.requiredScope")}
                     <span className="font-mono">{selected.scope}</span>
                   </Badge>
                 </div>
@@ -1325,14 +1354,16 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
                 onClick={() => setDebugEndpoint(selected)}
               >
                 <SquareTerminal className="size-3.5" />
-                在线调试
+                {tr("tokens.tryApi")}
               </Button>
             </div>
 
             {/* cURL */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold">cURL 示例</h3>
+                <h3 className="text-xs font-semibold">
+                  {tr("tokens.curlExample")}
+                </h3>
                 <Button
                   variant="ghost"
                   size="icon-sm"
@@ -1352,7 +1383,9 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold">
-                  {selected.id === "status" ? "查询响应" : "已接收响应 (202)"}
+                  {selected.id === "status"
+                    ? tr("tokens.queryResponse")
+                    : tr("tokens.acceptedResponse")}
                 </h3>
                 <Button
                   variant="ghost"
@@ -1372,7 +1405,9 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
             {/* Fields */}
             {selected.id !== "status" && (
               <div className="space-y-2.5">
-                <h3 className="text-xs font-semibold">请求字段</h3>
+                <h3 className="text-xs font-semibold">
+                  {tr("tokens.requestFields")}
+                </h3>
                 <div className="overflow-hidden rounded-lg border border-border">
                   <table className="w-full text-left text-xs">
                     <tbody className="divide-y divide-border">
@@ -1396,49 +1431,55 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
                 {(selected.id === "single" || selected.id === "batch") && (
                   <div className="space-y-2 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
                     <p>
-                      以下示例均需要 <code>messages:send</code>
-                      。批量提交时在每条消息中分别设置。
+                      {tr("tokens.allExamplesRequire")}{" "}
+                      <code>messages:send</code>
+                      {tr("tokens.inBatchesSetTheseFieldsPer")}
                       {version === "v2"
-                        ? "同时填写非空 route_key 和 channel_ids 时必须指定 target_mode。令牌默认路由键不算显式填写。"
-                        : "指定通道后默认跳过路由。"}
+                        ? tr("tokens.setTargetModeIfBothRoute")
+                        : tr("tokens.specifyingChannelsSkipsRoutingByDefault")}
                     </p>
                     <p>
-                      <strong className="text-foreground">按路由投递</strong>{" "}
-                      路由选择通道和模板。
-                      {version === "v2" && "不指定通道时默认使用 routes。"}
+                      <strong className="text-foreground">
+                        {tr("tokens.routeDelivery")}
+                      </strong>{" "}
+                      {tr("tokens.rulesSelectChannelsAndTemplates")}
+                      {version === "v2" &&
+                        tr("tokens.defaultsToRoutesWhenChannelsAre")}
                     </p>
                     <code className="block break-all">
-                      {'{"content":"告警","route_key":"ops"}'}
-                    </code>
-                    <p>
-                      <strong className="text-foreground">仅直发</strong> 需{" "}
-                      <code>messages:send:direct</code>。从允许列表复制
-                      ID，系统自动选用模板。
-                      {version === "v2" && "只指定通道时默认使用 direct。"}
-                    </p>
-                    <code className="block break-all">
-                      {'{"content":"告警","channel_ids":["my-phone"]}'}
+                      {tr("tokens.contentAlertRouteKeyOps")}
                     </code>
                     <p>
                       <strong className="text-foreground">
-                        直发并应用路由
+                        {tr("tokens.directOnly")}
                       </strong>{" "}
-                      额外需要 <code>messages:send:routes-and-direct</code>
-                      。直发给手机，同时按规则通知值班群。相同通道和模板只投递一次。
+                      {tr("tokens.requires")} <code>messages:send:direct</code>
+                      {tr("tokens.copyAnIdFromTheAllowlist")}
+                      {version === "v2" &&
+                        tr("tokens.defaultsToDirectWhenOnlyChannels")}
+                    </p>
+                    <code className="block break-all">
+                      {tr("tokens.contentAlertChannelIdsMyPhone")}
+                    </code>
+                    <p>
+                      <strong className="text-foreground">
+                        {tr("tokens.directAndRouted")}
+                      </strong>{" "}
+                      {tr("tokens.alsoRequires")}{" "}
+                      <code>messages:send:routes-and-direct</code>
+                      {tr("tokens.sendToAPhoneAndRoute")}
                     </p>
                     <code className="block break-all">
                       {version === "v2"
-                        ? '{"content":"告警","channel_ids":["my-phone"],"route_key":"ops","target_mode":"both"}'
-                        : '{"content":"告警","channel_ids":["my-phone"],"route_key":"ops","also_apply_routes":true}'}
+                        ? tr("tokens.contentAlertChannelIdsMyPhone2")
+                        : tr("tokens.contentAlertChannelIdsMyPhone3")}
                     </code>
                   </div>
                 )}
 
                 {selected.id === "simple-get" && (
                   <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
-                    GET 的消息内容和通过查询参数传入的令牌会进入
-                    URL，可能出现在代理日志中。自动化场景建议使用 POST 和 Bearer
-                    请求头。
+                    {tr("tokens.getMessageContentAndQueryTokens")}
                   </div>
                 )}
               </div>
@@ -1446,9 +1487,11 @@ export function ApiGuide({ channels, tokens }: GuideProps) {
 
             {/* Error codes */}
             <div className="space-y-2.5">
-              <h3 className="text-xs font-semibold">常见错误码</h3>
+              <h3 className="text-xs font-semibold">
+                {tr("tokens.commonErrorCodes")}
+              </h3>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {ERROR_CODES.map(([code, desc]) => (
+                {errorCodes().map(([code, desc]) => (
                   <div
                     key={code}
                     className="flex items-start gap-2.5 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs"

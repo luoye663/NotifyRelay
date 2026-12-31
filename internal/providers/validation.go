@@ -20,7 +20,17 @@ var fieldTypes = map[string]struct{}{
 	"textarea": {}, "tags": {}, "key_value": {}, "json": {}, "template": {},
 }
 
-type ValidationErrors map[string]string
+// Message 供旧客户端直接展示，Reason 和 Params 用于按字段翻译，不能包含用户提交的凭据。
+type FieldIssue struct {
+	Reason  string            `json:"reason"`
+	Params  map[string]string `json:"params,omitempty"`
+	Message string            `json:"-"`
+}
+type ValidationErrors map[string]FieldIssue
+
+func limitIssue(reason, format string, limit any) FieldIssue {
+	return FieldIssue{Reason: reason, Message: fmt.Sprintf(format, limit), Params: map[string]string{"limit": fmt.Sprint(limit)}}
+}
 
 func (e ValidationErrors) Error() string { return "provider configuration is invalid" }
 
@@ -111,7 +121,7 @@ func ValidateConfig(schema FormSchema, config map[string]any) error {
 	errorsByField := ValidationErrors{}
 	for key := range config {
 		if _, ok := known[key]; !ok {
-			errorsByField[key] = "未知字段"
+			errorsByField[key] = FieldIssue{Reason: "UNKNOWN_FIELD", Message: "Unknown field"}
 		}
 	}
 	for key, field := range known {
@@ -121,11 +131,11 @@ func ValidateConfig(schema FormSchema, config map[string]any) error {
 		}
 		if !present || emptyValue(value) {
 			if field.Required {
-				errorsByField[key] = "此字段为必填项"
+				errorsByField[key] = FieldIssue{Reason: "REQUIRED", Message: "This field is required"}
 			}
 			continue
 		}
-		if message := validateField(field, value); message != "" {
+		if message := validateField(field, value); message.Reason != "" {
 			errorsByField[key] = message
 		}
 	}
@@ -156,71 +166,71 @@ func FieldVisible(field FormField, values map[string]any) bool {
 	return false
 }
 
-func validateField(field FormField, value any) string {
+func validateField(field FormField, value any) FieldIssue {
 	v := field.Validation
 	switch field.Type {
 	case "text", "secret", "textarea", "template", "url", "email", "select", "json":
 		text, ok := value.(string)
 		if !ok {
-			return "值必须是字符串"
+			return FieldIssue{Reason: "STRING", Message: "Value must be a string"}
 		}
 		length := utf8.RuneCountInString(text)
 		if v.MinLength != nil && length < *v.MinLength {
-			return fmt.Sprintf("长度不能小于 %d", *v.MinLength)
+			return limitIssue("MIN_LENGTH", "Minimum length is %d", *v.MinLength)
 		}
 		if v.MaxLength != nil && length > *v.MaxLength {
-			return fmt.Sprintf("长度不能大于 %d", *v.MaxLength)
+			return limitIssue("MAX_LENGTH", "Maximum length is %d", *v.MaxLength)
 		}
 		if v.Pattern != "" && !regexp.MustCompile(v.Pattern).MatchString(text) {
-			return "格式不正确"
+			return FieldIssue{Reason: "FORMAT", Message: "Invalid format"}
 		}
 		if field.Type == "url" {
 			parsed, err := url.ParseRequestURI(text)
 			if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-				return "URL 不合法"
+				return FieldIssue{Reason: "URL", Message: "Invalid URL"}
 			}
 			if len(v.AllowedSchemes) > 0 && !containsString(v.AllowedSchemes, strings.ToLower(parsed.Scheme)) {
-				return "URL 协议不受支持"
+				return FieldIssue{Reason: "URL_SCHEME", Message: "Unsupported URL scheme"}
 			}
 		}
 		if field.Type == "email" {
 			if _, err := mail.ParseAddress(text); err != nil || strings.ContainsAny(text, "\r\n") {
-				return "邮箱地址不合法"
+				return FieldIssue{Reason: "EMAIL", Message: "Invalid email address"}
 			}
 		}
 		if field.Type == "json" && !json.Valid([]byte(text)) {
-			return "JSON 不合法"
+			return FieldIssue{Reason: "JSON", Message: "Invalid JSON"}
 		}
 	case "number":
 		number, ok := numberValue(value)
 		if !ok {
-			return "值必须是数字"
+			return FieldIssue{Reason: "NUMBER", Message: "Value must be a number"}
 		}
 		if v.Min != nil && number < *v.Min {
-			return fmt.Sprintf("不能小于 %g", *v.Min)
+			return limitIssue("MIN", "Minimum value is %g", *v.Min)
 		}
 		if v.Max != nil && number > *v.Max {
-			return fmt.Sprintf("不能大于 %g", *v.Max)
+			return limitIssue("MAX", "Maximum value is %g", *v.Max)
 		}
 	case "switch":
 		if _, ok := value.(bool); !ok {
-			return "值必须是布尔值"
+			return FieldIssue{Reason: "BOOLEAN", Message: "Value must be a boolean"}
 		}
 	case "email_list", "multi_select", "tags":
 		items, ok := stringSlice(value)
 		if !ok {
-			return "值必须是字符串数组"
+			return FieldIssue{Reason: "STRING_ARRAY", Message: "Value must be an array of strings"}
 		}
 		if v.ItemsMin != nil && len(items) < *v.ItemsMin {
-			return fmt.Sprintf("至少需要 %d 项", *v.ItemsMin)
+			return limitIssue("MIN_ITEMS", "Minimum item count is %d", *v.ItemsMin)
 		}
 		if v.ItemsMax != nil && len(items) > *v.ItemsMax {
-			return fmt.Sprintf("最多允许 %d 项", *v.ItemsMax)
+			return limitIssue("MAX_ITEMS", "Maximum item count is %d", *v.ItemsMax)
 		}
 		if field.Type == "email_list" {
 			for _, item := range items {
 				if _, err := mail.ParseAddress(item); err != nil || strings.ContainsAny(item, "\r\n") {
-					return "包含不合法的邮箱地址"
+					return FieldIssue{Reason: "EMAIL_LIST", Message: "Invalid email address in list"}
 				}
 			}
 		}
@@ -231,24 +241,24 @@ func validateField(field FormField, value any) string {
 					allowed = allowed || reflect.DeepEqual(option.Value, item)
 				}
 				if !allowed {
-					return "值不在允许范围内"
+					return FieldIssue{Reason: "ENUM", Message: "Value is not allowed"}
 				}
 			}
 		}
 	case "key_value":
 		if !stringMap(value) {
-			return "值必须是字符串键值对象"
+			return FieldIssue{Reason: "STRING_MAP", Message: "Value must be an object with string keys and values"}
 		}
 		count := mapLength(value)
 		if v.ItemsMin != nil && count < *v.ItemsMin {
-			return fmt.Sprintf("至少需要 %d 项", *v.ItemsMin)
+			return limitIssue("MIN_ITEMS", "Minimum item count is %d", *v.ItemsMin)
 		}
 		if v.ItemsMax != nil && count > *v.ItemsMax {
-			return fmt.Sprintf("最多允许 %d 项", *v.ItemsMax)
+			return limitIssue("MAX_ITEMS", "Maximum item count is %d", *v.ItemsMax)
 		}
 	}
 	if len(v.Enum) > 0 && !enumContains(v.Enum, value) {
-		return "值不在允许范围内"
+		return FieldIssue{Reason: "ENUM", Message: "Value is not allowed"}
 	}
 	if field.Type == "select" && len(field.Options) > 0 {
 		allowed := false
@@ -256,10 +266,10 @@ func validateField(field FormField, value any) string {
 			allowed = allowed || reflect.DeepEqual(option.Value, value)
 		}
 		if !allowed {
-			return "值不在允许范围内"
+			return FieldIssue{Reason: "ENUM", Message: "Value is not allowed"}
 		}
 	}
-	return ""
+	return FieldIssue{}
 }
 
 func SplitConfig(schema FormSchema, config map[string]any) (map[string]any, map[string]string, error) {

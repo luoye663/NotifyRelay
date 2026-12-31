@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { ListFilter, Plus, Search, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ function Filters({
   value: typeof defaults;
   change: (value: typeof defaults) => void;
 }) {
+  useLocale();
   const [open, setOpen] = React.useState(false);
   const panel = React.useRef<HTMLDivElement>(null);
   const toggle = React.useRef<HTMLButtonElement>(null);
@@ -60,9 +62,9 @@ function Filters({
           "size-8",
           !!active && "text-indigo-600 dark:text-indigo-300",
         )}
-        aria-label="筛选通道"
+        aria-label={tr("routes.filterChannels")}
         aria-expanded={open}
-        title="按平台、状态和画布使用情况筛选"
+        title={tr("routes.filterByPlatformStatusAndCanvas")}
         onClick={() => setOpen(!open)}
       >
         <ListFilter />
@@ -71,16 +73,16 @@ function Filters({
       {open && (
         <div
           role="group"
-          aria-label="通道筛选条件"
+          aria-label={tr("routes.channelFilters")}
           className="absolute inset-x-2 top-full z-10 space-y-2 rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg"
         >
           <NativeSelect
-            aria-label="平台类型"
+            aria-label={tr("routes.platform")}
             className="h-8 text-xs"
             value={value.provider}
             onChange={(e) => change({ ...value, provider: e.target.value })}
           >
-            <option value="">全部平台</option>
+            <option value="">{tr("routes.allPlatforms")}</option>
             {Array.from(platforms, ([type, label]) => (
               <option key={type} value={type}>
                 {label}
@@ -88,31 +90,32 @@ function Filters({
             ))}
           </NativeSelect>
           <NativeSelect
-            aria-label="通道状态"
+            aria-label={tr("channels.channelStatus")}
             className="h-8 text-xs"
             value={value.status}
             onChange={(e) => change({ ...value, status: e.target.value })}
           >
-            <option value="">全部状态</option>
-            <option value="enabled">已启用</option>
-            <option value="disabled">已停用</option>
+            <option value="">{tr("channels.allStatuses")}</option>
+            <option value="enabled">{tr("channels.enabled")}</option>
+            <option value="disabled">{tr("agents.disabled")}</option>
           </NativeSelect>
           <NativeSelect
-            aria-label="画布使用情况"
+            aria-label={tr("routes.canvasUse")}
             className="h-8 text-xs"
             value={value.usage}
             onChange={(e) => change({ ...value, usage: e.target.value })}
           >
-            <option value="">全部通道</option>
-            <option value="used">已在画布</option>
-            <option value="unused">未添加</option>
+            <option value="">{tr("routes.allChannels")}</option>
+            <option value="used">{tr("routes.onCanvas")}</option>
+            <option value="unused">{tr("routes.notAdded")}</option>
           </NativeSelect>
           <div className="flex justify-between">
             <Button variant="ghost" size="sm" onClick={() => change(defaults)}>
-              重置筛选
+              {tr("routes.resetFilters")}
             </Button>
             <Button size="sm" onClick={() => setOpen(false)}>
-              完成 ({count})
+              {tr("routes.done")}
+              {count})
             </Button>
           </div>
         </div>
@@ -132,6 +135,7 @@ export function ChannelPicker({
     locate: (id: string) => void;
   };
 }) {
+  useLocale();
   const [query, setQuery] = React.useState("");
   const [filters, setFilters] = React.useState(defaults);
   const term = React.useDeferredValue(query.trim().toLowerCase());
@@ -165,10 +169,14 @@ export function ChannelPicker({
         <Search className="pointer-events-none absolute left-4 size-3.5 text-muted-foreground" />
         <Input
           type="search"
-          aria-label={library ? "搜索通知通道" : "搜索要添加的通道"}
+          aria-label={
+            library
+              ? tr("routes.searchChannels")
+              : tr("routes.findChannelsToAdd")
+          }
           autoFocus={!library}
           className="h-8 min-w-0 pl-7 text-xs"
-          placeholder="名称、短 ID 或平台"
+          placeholder={tr("routes.nameShortIdOrPlatform")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -195,7 +203,8 @@ export function ChannelPicker({
       {filtered && (
         <div className="flex items-center justify-between px-3 pb-1 text-caption text-muted-foreground">
           <span aria-live="polite" className="tabular-nums">
-            {items.length}/{index.items.length} 个通道
+            {items.length}/
+            {tr("agents.channels", { count: index.items.length })}
           </span>
           <button
             className="cursor-pointer hover:text-foreground"
@@ -204,30 +213,32 @@ export function ChannelPicker({
               setFilters(defaults);
             }}
           >
-            重置
+            {tr("routes.reset")}
           </button>
         </div>
       )}
       <VirtualList
         ref={list}
-        label={library ? "通知通道列表" : "可添加通道"}
+        label={
+          library ? tr("routes.channelList") : tr("routes.availableChannels")
+        }
         items={items}
         rowHeight={48}
         empty={
           filtered ? (
-            "无匹配通道"
+            tr("routes.noMatchingChannels")
           ) : (
             <>
-              请先在{" "}
+              {tr("routes.createAChannelIn")}{" "}
               <a
                 className="underline"
                 href="/channels"
                 target="_blank"
                 rel="noreferrer"
               >
-                通知通道
+                {tr("common.channels")}
               </a>{" "}
-              中创建通道。
+              {tr("routes.first")}
             </>
           )
         }
@@ -252,9 +263,11 @@ export function ChannelPicker({
                   ch.name +
                   " · " +
                   detail +
-                  (library ? " · 点击或拖入新节点" : "")
+                  (library ? tr("routes.clickOrDragToAddA") : "")
                 }
-                aria-label={library ? "添加通道 " + ch.name : ch.name}
+                aria-label={
+                  library ? tr("routes.addChannel") + ch.name : ch.name
+                }
                 draggable={!!library}
                 onDragStart={(e) => {
                   e.dataTransfer.effectAllowed = "copy";
@@ -275,7 +288,7 @@ export function ChannelPicker({
                     <span className="truncate font-medium">{ch.name}</span>
                     {!ch.enabled && (
                       <span className="shrink-0 text-caption text-amber-700 dark:text-amber-400">
-                        停用
+                        {tr("channels.disable2")}
                       </span>
                     )}
                   </span>
@@ -292,8 +305,10 @@ export function ChannelPicker({
               </button>
               {!!ids.length && (
                 <button
-                  title={`画布上有 ${ids.length} 个节点，点击依次定位`}
-                  aria-label={"定位通道 " + ch.name}
+                  title={tr("routes.nodesOnCanvasClickToLocate", {
+                    value1: ids.length,
+                  })}
+                  aria-label={tr("routes.locateChannel") + ch.name}
                   className="min-w-6 cursor-pointer rounded border bg-card px-1 py-0.5 text-caption font-medium text-muted-foreground tabular-nums hover:text-foreground"
                   onClick={() => locateNext(ids)}
                 >

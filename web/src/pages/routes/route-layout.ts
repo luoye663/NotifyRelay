@@ -2,7 +2,11 @@ import type { CanvasPoint, Route, RouteSet, RouteTarget } from "@/api/routes";
 import type { ChannelSummary } from "@/api/channels";
 import type { MessageTemplate } from "@/api/templates";
 
-import { conditionFromAPI, conditionPayload, GROUPS } from "./route-conditions";
+import {
+  conditionFromAPI,
+  conditionPayload,
+  matchGroups,
+} from "./route-conditions";
 
 export type Positions = Record<string, CanvasPoint>;
 export type Snapshot = {
@@ -40,7 +44,7 @@ function nodeAllocator(instances: Snapshot["instances"]) {
 
 // 节点编号只用于辨认同一通道的多个实例，刷新和规则调序时保持一致。
 const nodeOrder = new Intl.Collator("en", { numeric: true });
-export function groupNodes(instances: Snapshot["instances"]) {
+export function groupNodes(instances: Snapshot["instances"], label: string) {
   const groups = new Map<string, string[]>();
   for (const [id, channel] of Object.entries(instances)) {
     const ids = groups.get(channel) ?? [];
@@ -51,7 +55,7 @@ export function groupNodes(instances: Snapshot["instances"]) {
   for (const ids of groups.values()) {
     if (ids.length < 2) continue;
     ids.sort(nodeOrder.compare);
-    ids.forEach((id, i) => nodeLabels.set(id, "节点 " + (i + 1)));
+    ids.forEach((id, i) => nodeLabels.set(id, label + (i + 1)));
   }
   function nodeTitle(id: string, name: string) {
     const label = nodeLabels.get(id);
@@ -184,7 +188,7 @@ export function toSet(
           return target;
         });
       // 输入期间保留多值条件中的末尾逗号，提交时再按 API 契约转为数组。
-      for (const [group] of GROUPS) {
+      for (const group of matchGroups) {
         const conditions = item.match[group];
         if (
           conditions?.some(

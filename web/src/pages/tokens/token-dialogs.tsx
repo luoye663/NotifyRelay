@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { Check, Copy, KeyRound, Loader2, Lock } from "lucide-react";
 import { toast } from "sonner";
@@ -61,6 +62,7 @@ export function TokenFormDialog({
   onClose: () => void;
   onSubmit: (input: TokenInput) => void;
 }) {
+  useLocale();
   const [form, setForm] = React.useState<TokenInput>(DEFAULTS);
   const [expiresLocal, setExpiresLocal] = React.useState("");
 
@@ -90,11 +92,12 @@ export function TokenFormDialog({
   );
   let directError = "";
   if (directEnabled) {
-    if (staleIDs.length) directError = "请移除已归档或不存在的通道";
+    if (staleIDs.length)
+      directError = tr("tokens.removeArchivedOrMissingChannels");
     else if (!form.allowed_channel_ids.length)
-      directError = "请至少选择一个允许直发的通道";
+      directError = tr("tokens.selectAtLeastOneAllowedDirect");
     else if (form.allowed_channel_ids.length > 500)
-      directError = "最多允许 500 个直发通道";
+      directError = tr("tokens.maximumDirectChannels");
   }
   // HTML maxlength 按 UTF-16 计数，改用与服务端一致的 Unicode 码点数。
   const routeKeyTooLong =
@@ -180,26 +183,32 @@ export function TokenFormDialog({
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <p className="text-caption font-medium text-muted-foreground">
-            访问控制
+            {tr("tokens.accessControl")}
           </p>
-          <DialogTitle>{editing ? "编辑访问令牌" : "创建访问令牌"}</DialogTitle>
+          <DialogTitle>
+            {editing
+              ? tr("tokens.editAccessToken")
+              : tr("tokens.createAccessToken")}
+          </DialogTitle>
           <DialogDescription>
-            选择调用方可执行的操作，并设置投递方式和流量限制。
+            {tr("tokens.choosePermittedActionsDeliveryModesAnd")}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="mt-3 min-w-0 space-y-4">
           {/* Basic info */}
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-foreground">基本信息</h3>
+            <h3 className="text-xs font-semibold text-foreground">
+              {tr("templates.basics")}
+            </h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="tok-name">名称 *</Label>
+                <Label htmlFor="tok-name">{tr("tokens.name")}</Label>
                 <Input
                   id="tok-name"
                   required
                   maxLength={128}
-                  placeholder="例如：生产环境部署通知"
+                  placeholder={tr("tokens.eGProductionDeployments")}
                   value={form.name}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, name: e.target.value }))
@@ -207,7 +216,7 @@ export function TokenFormDialog({
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="tok-exp">过期时间</Label>
+                <Label htmlFor="tok-exp">{tr("tokens.expiresAt")}</Label>
                 <Input
                   id="tok-exp"
                   type="datetime-local"
@@ -215,7 +224,7 @@ export function TokenFormDialog({
                   onChange={(e) => setExpiresLocal(e.target.value)}
                 />
                 <p className="text-caption text-muted-foreground">
-                  留空表示永不过期
+                  {tr("tokens.leaveBlankForNoExpiration")}
                 </p>
               </div>
               {editing && (
@@ -227,7 +236,7 @@ export function TokenFormDialog({
                         setForm((p) => ({ ...p, enabled: c === true }))
                       }
                     />
-                    启用此令牌
+                    {tr("tokens.enableToken")}
                   </label>
                 </div>
               )}
@@ -236,7 +245,9 @@ export function TokenFormDialog({
 
           {/* Scopes */}
           <div className="space-y-2.5 border-t border-border pt-4">
-            <h3 className="text-xs font-semibold text-foreground">基础权限</h3>
+            <h3 className="text-xs font-semibold text-foreground">
+              {tr("tokens.basicScopes")}
+            </h3>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {TOKEN_SCOPES.filter(
                 ({ value }) =>
@@ -270,24 +281,29 @@ export function TokenFormDialog({
                 role="alert"
                 className="text-xs text-rose-600 dark:text-rose-400"
               >
-                至少选择一个权限范围
+                {tr("tokens.selectAtLeastOneScope")}
               </p>
             )}
           </div>
 
           {/* Routing & direct send */}
           <div className="space-y-3 border-t border-border pt-4">
-            <h3 className="text-xs font-semibold text-foreground">路由设置</h3>
+            <h3 className="text-xs font-semibold text-foreground">
+              {tr("tokens.routingSettings")}
+            </h3>
             <p className="text-xs text-muted-foreground">
-              未指定通道时，路由规则决定投递目标和模板。省略{" "}
-              <code>route_key</code> 时使用下方默认值。
+              {tr("tokens.rulesSelectTargetsAndTemplatesWhen")}{" "}
+              <code>route_key</code>{" "}
+              {tr("tokens.isOmittedTheDefaultBelowApplies")}
             </p>
             <div className="space-y-1.5">
-              <Label htmlFor="tok-route-key">默认路由键</Label>
+              <Label htmlFor="tok-route-key">
+                {tr("tokens.defaultRouteKey")}
+              </Label>
               <Input
                 id="tok-route-key"
                 aria-invalid={routeKeyTooLong}
-                placeholder="例如：operations"
+                placeholder={tr("tokens.eGOperations")}
                 className="font-mono text-xs"
                 value={form.default_route_key}
                 onChange={(e) =>
@@ -296,7 +312,7 @@ export function TokenFormDialog({
               />
               {routeKeyTooLong && (
                 <p role="alert" className="text-xs text-destructive">
-                  默认路由键最多 256 个字符
+                  {tr("tokens.defaultRouteKeyCannotExceedCharacters")}
                 </p>
               )}
             </div>
@@ -307,31 +323,31 @@ export function TokenFormDialog({
                   setForm((p) => ({ ...p, reject_if_no_route: c === true }))
                 }
               />
-              没有可投递目标时拒绝请求
+              {tr("tokens.rejectIfNoDeliverableTarget")}
             </label>
           </div>
 
           <div className="space-y-3 border-t border-border pt-4 text-xs">
-            <h3 className="font-semibold">直接投递</h3>
+            <h3 className="font-semibold">{tr("common.directDelivery")}</h3>
             <label className="flex cursor-pointer items-center gap-2">
               <Checkbox
                 checked={directEnabled}
                 onCheckedChange={() => toggleScope("messages:send:direct")}
               />
-              允许通过 channel_ids 指定通道
+              {tr("tokens.allowChannelSelectionViaChannelIds")}
             </label>
             <p className="text-muted-foreground">
-              开启后自动授予发送权限。指定通道时默认跳过路由，系统自动选择同类型的可用模板。
+              {tr("tokens.alsoGrantsSendPermissionDirectDelivery")}
             </p>
             {directEnabled && (
               <>
                 <fieldset className="min-w-0 space-y-2 rounded-lg border border-border p-3">
                   <legend className="px-1 font-medium">
-                    允许直接投递的通道
+                    {tr("tokens.allowedDirectChannels")}
                   </legend>
                   <p className="text-muted-foreground">
-                    请复制 ID 填入 <code>channel_ids</code>
-                    。此列表只限制调用方直接指定的通道。
+                    {tr("tokens.copyIdsInto")} <code>channel_ids</code>
+                    {tr("tokens.thisListOnlyConstrainsExplicitlySelected")}
                   </p>
                   <div className="max-h-52 divide-y divide-border overflow-y-auto">
                     {staleIDs.map((id) => (
@@ -341,7 +357,7 @@ export function TokenFormDialog({
                       >
                         <span className="break-all text-muted-foreground">
                           {channels.find((ch) => ch.id === id)?.name ?? id}
-                          （已归档或不存在）
+                          {tr("tokens.archivedOrMissing")}
                         </span>
                         <Button
                           type="button"
@@ -349,7 +365,7 @@ export function TokenFormDialog({
                           variant="ghost"
                           onClick={() => toggleChannel(id, false)}
                         >
-                          移除
+                          {tr("common.remove")}
                         </Button>
                       </div>
                     ))}
@@ -368,7 +384,7 @@ export function TokenFormDialog({
                           <span className="break-all">{ch.name}</span>
                           {!ch.enabled && (
                             <span className="shrink-0 text-muted-foreground">
-                              已停用
+                              {tr("agents.disabled")}
                             </span>
                           )}
                         </label>
@@ -376,7 +392,9 @@ export function TokenFormDialog({
                       </div>
                     ))}
                     {!available.length && (
-                      <p className="text-muted-foreground">请先创建通知通道</p>
+                      <p className="text-muted-foreground">
+                        {tr("tokens.createAChannelFirst")}
+                      </p>
                     )}
                   </div>
                   {directError && (
@@ -398,12 +416,12 @@ export function TokenFormDialog({
                         toggleScope("messages:send:routes-and-direct")
                       }
                     />
-                    允许直发时同时匹配路由规则（高级）
+                    {tr("tokens.allowRoutingAlongsideDirectDeliveryAdvanced")}
                   </label>
                   <p className="pl-6 text-muted-foreground">
-                    v2 请求设置 <code>target_mode: "both"</code>，v1 请求设置{" "}
-                    <code>also_apply_routes: true</code>
-                    。例如，直发到手机，同时根据路由通知值班群。路由目标可以在上方列表之外。
+                    {tr("tokens.forVSet")} <code>target_mode: "both"</code>
+                    {tr("tokens.forVSet2")} <code>also_apply_routes: true</code>
+                    {tr("tokens.forExampleNotifyAPhoneDirectly")}
                   </p>
                 </div>
               </>
@@ -412,10 +430,14 @@ export function TokenFormDialog({
 
           {/* Rate limit */}
           <div className="space-y-3 border-t border-border pt-4">
-            <h3 className="text-xs font-semibold text-foreground">流量限制</h3>
+            <h3 className="text-xs font-semibold text-foreground">
+              {tr("tokens.rateLimits")}
+            </h3>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="tok-rps">请求速率（次/秒）</Label>
+                <Label htmlFor="tok-rps">
+                  {tr("tokens.requestsPerSecond")}
+                </Label>
                 <Input
                   id="tok-rps"
                   type="number"
@@ -434,12 +456,14 @@ export function TokenFormDialog({
                 />
                 <p className="text-caption text-muted-foreground tabular-nums">
                   {form.rate_per_second > 0
-                    ? `支持小数（如 0.5 表示每 2 秒 1 次）· 当前：${describeRatePerSecond(form.rate_per_second)}`
-                    : "支持小数，例如 0.5 表示每 2 秒 1 次"}
+                    ? tr("tokens.decimalsAllowedMeansOnceEverySeconds", {
+                        value1: describeRatePerSecond(form.rate_per_second),
+                      })
+                    : tr("tokens.decimalsAllowedEGMeansOnce")}
                 </p>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="tok-burst">突发容量</Label>
+                <Label htmlFor="tok-burst">{tr("tokens.burstCapacity")}</Label>
                 <Input
                   id="tok-burst"
                   type="number"
@@ -465,11 +489,15 @@ export function TokenFormDialog({
               disabled={busy}
               onClick={onClose}
             >
-              取消
+              {tr("common.cancel")}
             </Button>
             <Button type="submit" disabled={busy || !canSubmit}>
               {busy && <Loader2 className="animate-spin" />}
-              {busy ? "正在保存..." : editing ? "保存更改" : "创建令牌"}
+              {busy
+                ? tr("tokens.saving")
+                : editing
+                  ? tr("tokens.saveChanges")
+                  : tr("tokens.createToken")}
             </Button>
           </DialogFooter>
         </form>
@@ -489,6 +517,7 @@ export function TokenSecretDialog({
   mode?: "created" | "rotated";
   onClose: () => void;
 }) {
+  useLocale();
   const [copied, setCopied] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
 
@@ -502,7 +531,7 @@ export function TokenSecretDialog({
   const copySecret = async () => {
     await navigator.clipboard.writeText(secret);
     setCopied(true);
-    toast.success("令牌已复制到剪贴板");
+    toast.success(tr("tokens.tokenCopiedToClipboard"));
   };
 
   return (
@@ -528,15 +557,19 @@ export function TokenSecretDialog({
           </div>
           <DialogHeader className="pr-0">
             <p className="text-caption font-medium text-emerald-600 dark:text-emerald-400">
-              {mode === "rotated" ? "令牌已轮换" : "令牌已创建"}
+              {mode === "rotated"
+                ? tr("tokens.tokenRotated")
+                : tr("tokens.tokenCreated")}
             </p>
             <DialogTitle>
-              {revealable ? "已生成并加密保存 API 令牌" : "API 令牌仅显示一次"}
+              {revealable
+                ? tr("tokens.apiTokenGeneratedAndStoredEncrypted")
+                : tr("tokens.apiTokenShownOnce")}
             </DialogTitle>
             <DialogDescription>
               {revealable
-                ? "此令牌已使用管理员密码派生密钥加密保存，后续可在访问令牌页验证密码后再次查看。"
-                : "关闭后无法再次查看。请立即保存到密码管理器或安全的密钥存储中。"}
+                ? tr("tokens.storedUsingAKeyDerivedFrom")
+                : tr("tokens.youCannotViewThisAgainAfter")}
             </DialogDescription>
           </DialogHeader>
         </div>
@@ -556,7 +589,7 @@ export function TokenSecretDialog({
             ) : (
               <Copy className="size-3.5" />
             )}
-            {copied ? "已复制" : "复制"}
+            {copied ? tr("tokens.copied") : tr("common.copy2")}
           </Button>
         </div>
 
@@ -566,13 +599,13 @@ export function TokenSecretDialog({
               checked={saved}
               onCheckedChange={(c) => setSaved(c === true)}
             />
-            我已安全保存此令牌
+            {tr("tokens.iHaveStoredThisTokenSecurely")}
           </label>
         )}
 
         <DialogFooter>
           <Button disabled={!canClose} onClick={onClose}>
-            关闭
+            {tr("common.close")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -582,11 +615,13 @@ export function TokenSecretDialog({
 
 function formatDurationLabel(seconds: number) {
   if (seconds % 60 === 0) {
-    return `${seconds / 60} 分钟`;
+    return tr("tokens.min", { value1: seconds / 60 });
   }
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
-  return mins > 0 ? `${mins} 分 ${secs} 秒` : `${secs} 秒`;
+  return mins > 0
+    ? tr("tokens.minS", { value1: mins, value2: secs })
+    : tr("channels.s2", { value1: secs });
 }
 
 export function TokenVaultUnlockDialog({
@@ -608,6 +643,7 @@ export function TokenVaultUnlockDialog({
   onClose: () => void;
   onSubmit: (password: string) => void;
 }) {
+  useLocale();
   const [password, setPassword] = React.useState("");
 
   React.useEffect(() => {
@@ -634,17 +670,24 @@ export function TokenVaultUnlockDialog({
           </div>
           <DialogHeader className="pr-0">
             <p className="text-caption font-medium text-muted-foreground">
-              密钥保险箱
+              {tr("tokens.tokenVault")}
             </p>
             <DialogTitle>
-              {vaultInitialized ? "验证管理员密码" : "启用令牌密钥保险箱"}
+              {vaultInitialized
+                ? tr("tokens.verifyAdministratorPassword")
+                : tr("tokens.enableTokenVault")}
             </DialogTitle>
             <DialogDescription>
               {targetName
-                ? `输入管理员密码以解锁并查看“${targetName}”。解锁后 ${formatDurationLabel(ttlSeconds)} 内可在当前页面连续查看多条令牌。`
+                ? tr("tokens.enterTheAdministratorPasswordToReveal", {
+                    value1: targetName,
+                    value2: formatDurationLabel(ttlSeconds),
+                  })
                 : vaultInitialized
-                  ? `输入管理员密码以解锁令牌查看，${formatDurationLabel(ttlSeconds)} 内可连续查看多条令牌，并可随时手动锁定。`
-                  : "输入当前管理员密码以初始化加密密钥对，之后新创建或轮换的令牌都将支持验证密码后查看。"}
+                  ? tr("tokens.enterTheAdministratorPasswordToReveal2", {
+                      value1: formatDurationLabel(ttlSeconds),
+                    })
+                  : tr("tokens.enterTheCurrentAdministratorPasswordTo")}
             </DialogDescription>
           </DialogHeader>
         </div>
@@ -652,7 +695,9 @@ export function TokenVaultUnlockDialog({
         <form onSubmit={handleSubmit} className="mt-2 space-y-4">
           <ErrorAlert message={error} />
           <div className="space-y-1.5">
-            <Label htmlFor="vault-unlock-password">管理员密码</Label>
+            <Label htmlFor="vault-unlock-password">
+              {tr("common.administratorPassword")}
+            </Label>
             <Input
               id="vault-unlock-password"
               type="password"
@@ -660,7 +705,7 @@ export function TokenVaultUnlockDialog({
               autoFocus
               required
               disabled={busy}
-              placeholder="请输入当前管理员密码"
+              placeholder={tr("tokens.enterCurrentAdministratorPassword")}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -672,15 +717,15 @@ export function TokenVaultUnlockDialog({
               disabled={busy}
               onClick={onClose}
             >
-              取消
+              {tr("common.cancel")}
             </Button>
             <Button type="submit" disabled={busy || !password}>
               {busy && <Loader2 className="animate-spin" />}
               {busy
-                ? "验证中..."
+                ? tr("tokens.verifying")
                 : vaultInitialized
-                  ? "验证并解锁"
-                  : "启用并解锁"}
+                  ? tr("tokens.verifyAndUnlock")
+                  : tr("tokens.enableAndUnlock")}
             </Button>
           </DialogFooter>
         </form>

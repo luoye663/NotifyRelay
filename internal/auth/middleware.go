@@ -35,13 +35,13 @@ func (s *Service) RequireAPIToken(requiredScopes ...string) func(http.Handler) h
 			ip := RequestClientIP(r)
 			if limited, retryAfter := s.APITokenAuthRateLimited(ip); limited {
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-				response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "认证失败次数过多，请稍后重试", nil)
+				response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many authentication failures. Try again later", nil)
 				return
 			}
 			scheme, value, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 			if !ok || !strings.EqualFold(scheme, "Bearer") {
 				s.RecordAPITokenAuthFailure(ip)
-				response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "API Token 无效", nil)
+				response.Error(w, r, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid API token", nil)
 				return
 			}
 			item, err := s.AuthenticateAPIToken(r.Context(), value, requiredScopes...)
@@ -51,10 +51,10 @@ func (s *Service) RequireAPIToken(requiredScopes ...string) func(http.Handler) h
 					status = http.StatusForbidden
 				}
 				code := "INVALID_TOKEN"
-				message := "API Token 无效"
+				message := "Invalid API token"
 				if status == http.StatusForbidden {
 					code = "SCOPE_DENIED"
-					message = "API Token 权限不足"
+					message = "Insufficient API token permissions"
 				} else {
 					s.RecordAPITokenAuthFailure(ip)
 				}

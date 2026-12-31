@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { useRecordDetail } from "@/hooks/use-live-records";
 import { RecordID } from "@/components/shared/record-id";
 import * as React from "react";
@@ -27,6 +28,7 @@ import { HealthDot, StatusBadge } from "@/components/shared/status-badge";
 const VALID_STATUSES = ["", "open", "processing", "error", "flushed"];
 
 export function DigestsPage() {
+  useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const confirm = useConfirm();
 
@@ -42,7 +44,7 @@ export function DigestsPage() {
     openDetail,
     closeDetail,
     fetchDetail,
-  } = useRecordDetail("摘要桶", digestAPI.get);
+  } = useRecordDetail(tr("common.digestBuckets"), digestAPI.get);
   const [busy, setBusy] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
@@ -62,7 +64,11 @@ export function DigestsPage() {
         setError("");
       } catch (reason) {
         if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "无法加载摘要桶");
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : tr("digests.cannotLoadDigestBuckets"),
+        );
       } finally {
         if (listControllerRef.current === controller) {
           listControllerRef.current = undefined;
@@ -112,9 +118,9 @@ export function DigestsPage() {
   const runAction = async (item: DigestBucket, action: "close" | "retry") => {
     if (action === "close") {
       const ok = await confirm({
-        title: "关闭摘要桶",
-        description: "确认立即关闭此摘要桶并触发汇总输出？",
-        confirmText: "立即关闭",
+        title: tr("digests.closeDigestBucket"),
+        description: tr("digests.closeTheBucketAndSendIts"),
+        confirmText: tr("digests.closeNow"),
         destructive: true,
       });
       if (!ok) return;
@@ -122,11 +128,19 @@ export function DigestsPage() {
     setBusy(true);
     try {
       await digestAPI.action(item.id, action);
-      toast.success(action === "close" ? "摘要桶已关闭" : "已触发重试");
+      toast.success(
+        action === "close"
+          ? tr("digests.digestBucketClosed")
+          : tr("digests.retryRequested"),
+      );
       closeDetail();
       await load();
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "摘要操作失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("digests.digestActionFailed"),
+      );
     } finally {
       setBusy(false);
     }
@@ -135,32 +149,32 @@ export function DigestsPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        title="摘要桶"
-        description="查看聚合窗口、压缩计数以及被省略的样本消息。"
+        title={tr("common.digestBuckets")}
+        description={tr("digests.viewAggregationWindowsCompressionCountsAnd")}
       />
 
       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card p-3.5">
         <div className="w-48 space-y-1">
-          <Label htmlFor="digest-status">状态</Label>
+          <Label htmlFor="digest-status">{tr("agents.status")}</Label>
           <NativeSelect
             id="digest-status"
             value={status}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
-            <option value="">全部状态</option>
-            <option value="open">开放</option>
-            <option value="processing">处理中</option>
-            <option value="error">异常</option>
-            <option value="flushed">已输出</option>
+            <option value="">{tr("channels.allStatuses")}</option>
+            <option value="open">{tr("common.open")}</option>
+            <option value="processing">{tr("common.processing")}</option>
+            <option value="error">{tr("common.error")}</option>
+            <option value="flushed">{tr("common.flushed")}</option>
           </NativeSelect>
         </div>
         {status && (
           <Button variant="outline" onClick={() => setStatusFilter("")}>
-            清除筛选
+            {tr("channels.clearFilters")}
           </Button>
         )}
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-          {items.length} 个摘要桶 · 每 3 秒刷新
+          {tr("digests.bucketsRefreshesEveryS", { count: items.length })}
         </span>
       </div>
 
@@ -175,8 +189,8 @@ export function DigestsPage() {
       ) : items.length === 0 ? (
         <EmptyState
           icon={<Boxes className="size-4" />}
-          title="暂无摘要桶"
-          description="当路由目标配置为摘要投递模式后，聚合桶会显示在这里。"
+          title={tr("digests.noDigestBuckets")}
+          description={tr("digests.bucketsAppearWhenARouteTarget")}
         />
       ) : (
         <div className="nr-list nr-digests">
@@ -184,19 +198,19 @@ export function DigestsPage() {
             <thead>
               <tr>
                 <th data-cell="headline" className="px-4 py-2.5 font-medium">
-                  聚合键与窗口
+                  {tr("digests.keyAndWindow")}
                 </th>
                 <th data-cell="state" className="px-4 py-2.5 font-medium">
-                  状态
+                  {tr("agents.status")}
                 </th>
                 <th data-cell="counts" className="px-4 py-2.5 font-medium">
-                  总数 / 样本 / 省略
+                  {tr("digests.totalSamplesOmitted")}
                 </th>
                 <th
                   data-cell="actions"
                   className="px-4 py-2.5 text-right font-medium"
                 >
-                  操作
+                  {tr("common.action")}
                 </th>
               </tr>
             </thead>
@@ -257,7 +271,7 @@ export function DigestsPage() {
                           disabled={busy}
                           onClick={() => void runAction(item, "close")}
                         >
-                          立即关闭
+                          {tr("digests.closeNow")}
                         </Button>
                       )}
                       {item.status === "error" && (
@@ -267,7 +281,7 @@ export function DigestsPage() {
                           disabled={busy}
                           onClick={() => void runAction(item, "retry")}
                         >
-                          重试
+                          {tr("common.retry")}
                         </Button>
                       )}
                     </div>
@@ -286,12 +300,14 @@ export function DigestsPage() {
         }}
       >
         <DialogContent className="max-w-2xl">
-          {!selected && <DialogTitle>正在加载摘要详情…</DialogTitle>}
+          {!selected && (
+            <DialogTitle>{tr("digests.loadingDigestDetails")}</DialogTitle>
+          )}
           {selected && (
             <>
               <DialogHeader>
                 <p className="text-caption font-medium text-muted-foreground">
-                  摘要详情
+                  {tr("digests.digestDetails")}
                 </p>
                 <DialogTitle className="font-mono">
                   {selected.aggregation_key}
@@ -304,19 +320,25 @@ export function DigestsPage() {
 
                 <dl className="grid grid-cols-3 divide-x divide-border rounded-lg border border-border bg-muted/30">
                   <div className="px-3 py-2.5 text-center">
-                    <dt className="text-caption text-muted-foreground">总数</dt>
+                    <dt className="text-caption text-muted-foreground">
+                      {tr("digests.total")}
+                    </dt>
                     <dd className="mt-1 text-lg font-semibold tabular-nums">
                       {selected.item_count}
                     </dd>
                   </div>
                   <div className="px-3 py-2.5 text-center">
-                    <dt className="text-caption text-muted-foreground">样本</dt>
+                    <dt className="text-caption text-muted-foreground">
+                      {tr("digests.samples")}
+                    </dt>
                     <dd className="mt-1 text-lg font-semibold tabular-nums">
                       {selected.stored_count}
                     </dd>
                   </div>
                   <div className="px-3 py-2.5 text-center">
-                    <dt className="text-caption text-muted-foreground">省略</dt>
+                    <dt className="text-caption text-muted-foreground">
+                      {tr("digests.omitted")}
+                    </dt>
                     <dd className="mt-1 text-lg font-semibold tabular-nums">
                       {selected.dropped_count}
                     </dd>
@@ -325,7 +347,7 @@ export function DigestsPage() {
 
                 {selected.output_delivery_id && (
                   <p className="text-xs text-muted-foreground">
-                    输出投递：
+                    {tr("digests.outputDelivery")}
                     <Link
                       className="text-primary underline"
                       to={`/deliveries?detail=${encodeURIComponent(selected.output_delivery_id)}`}
@@ -337,7 +359,7 @@ export function DigestsPage() {
 
                 <div className="space-y-2">
                   <h3 className="text-xs font-semibold text-foreground">
-                    样本消息
+                    {tr("digests.sampleMessages")}
                   </h3>
                   {detailLoading && !selected.items?.length ? (
                     <Skeleton className="h-20 w-full" />
@@ -349,7 +371,7 @@ export function DigestsPage() {
                             className="text-xs font-medium text-primary hover:underline"
                             to={`/messages?detail=${encodeURIComponent(sample.id)}`}
                           >
-                            {sample.title || "(无标题)"}
+                            {sample.title || tr("digests.untitled")}
                           </Link>
                           <p className="text-xs whitespace-pre-wrap text-muted-foreground">
                             {sample.content}
@@ -358,7 +380,9 @@ export function DigestsPage() {
                       ))}
                     </ol>
                   ) : (
-                    <p className="text-xs text-muted-foreground">暂无样本</p>
+                    <p className="text-xs text-muted-foreground">
+                      {tr("digests.noSamples")}
+                    </p>
                   )}
                 </div>
               </div>

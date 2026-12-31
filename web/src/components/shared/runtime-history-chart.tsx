@@ -1,3 +1,4 @@
+import { useLocale, tr, dateFormat } from "@/i18n";
 import * as React from "react";
 import type { RuntimeMetricSample } from "@/api/management";
 import { cn } from "@/lib/utils";
@@ -10,13 +11,7 @@ interface ChartPoint {
   gcMs: number;
 }
 
-const timeFmt = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-});
-
-const shortTimeFmt = new Intl.DateTimeFormat(undefined, {
+const shortTimeFmt = dateFormat({
   hour: "2-digit",
   minute: "2-digit",
 });
@@ -26,6 +21,16 @@ export function RuntimeHistoryChart({
 }: {
   samples: RuntimeMetricSample[];
 }) {
+  const locale = useLocale();
+  const timeFmt = React.useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }),
+    [locale],
+  );
   const [hoverIndex, setHoverIndex] = React.useState<number | null>(null);
   const [hidden, setHidden] = React.useState<Record<string, boolean>>({});
   const containerRef = React.useRef<HTMLDivElement>(null);
@@ -46,7 +51,7 @@ export function RuntimeHistoryChart({
         heapMiB: Number((s.memory_heap_bytes / 1024 / 1024).toFixed(2)),
         gcMs: Number((s.gc_pause_ns / 1_000_000).toFixed(3)),
       })),
-    [samples],
+    [samples, timeFmt],
   );
 
   const hasPoints = points.length > 0;
@@ -200,17 +205,17 @@ export function RuntimeHistoryChart({
         {[
           {
             key: "rss",
-            label: "RSS 内存 (MiB)",
+            label: tr("common.rssMemoryMib"),
             dot: "bg-indigo-600 dark:bg-indigo-400",
           },
           {
             key: "heap",
-            label: "Go 堆 (MiB)",
+            label: tr("common.goHeapMib"),
             dot: "bg-slate-500 dark:bg-sky-400",
           },
           {
             key: "gc",
-            label: "GC 暂停 (ms)",
+            label: tr("common.gcPauseMs"),
             dot: "bg-amber-600 dark:bg-amber-400",
           },
         ].map((item) => (
@@ -231,7 +236,7 @@ export function RuntimeHistoryChart({
 
       {points.length === 0 ? (
         <div className="flex h-[250px] items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground dark:bg-muted/25">
-          暂无运行采样数据
+          {tr("common.noRuntimeSamplesYet")}
         </div>
       ) : (
         <div className="w-full overflow-hidden dark:rounded-lg dark:border dark:border-border/60 dark:bg-field/60 dark:p-2">
@@ -243,7 +248,7 @@ export function RuntimeHistoryChart({
               viewBox={`0 0 ${width} ${height}`}
               className="block h-[250px] w-full cursor-crosshair fill-muted-foreground font-mono select-none"
               role="img"
-              aria-label="内存占用和 GC 暂停时间折线图"
+              aria-label={tr("common.memoryUsageAndGcPauseDuration")}
               onMouseLeave={() => setHoverIndex(null)}
               onMouseMove={handleMouseMove}
             >
@@ -419,7 +424,7 @@ export function RuntimeHistoryChart({
                   <div className="flex items-center justify-between gap-4">
                     <span className="flex items-center gap-1.5 text-muted-foreground">
                       <span className="size-1.5 rounded-full bg-sky-600 dark:bg-sky-400" />
-                      Go 堆
+                      {tr("common.goHeap")}
                     </span>
                     <span className="font-semibold text-foreground">
                       {hovered.heapMiB.toFixed(2)} MiB
@@ -428,7 +433,7 @@ export function RuntimeHistoryChart({
                   <div className="flex items-center justify-between gap-4">
                     <span className="flex items-center gap-1.5 text-muted-foreground">
                       <span className="size-1.5 rounded-full bg-amber-600 dark:bg-amber-400" />
-                      GC 暂停
+                      {tr("common.gcPause")}
                     </span>
                     <span className="font-semibold text-foreground">
                       {hovered.gcMs.toFixed(3)} ms

@@ -60,7 +60,7 @@ func (h *Hub) Pause(pause bool) {
 }
 
 func (h *Hub) updateLocked(p *peer) update.Status {
-	s := update.Status{Disabled: "该节点需先手动升级到支持在线更新的版本"}
+	s := update.Status{Disabled: "Upgrade this agent manually to a version that supports online updates"}
 	if p.updates != nil {
 		s = *p.updates
 	}
@@ -77,7 +77,7 @@ func (h *Hub) UpdateStatus(id string) (update.Status, error) {
 	defer h.mu.Unlock()
 	p := h.peers[id]
 	if p == nil || !p.ready || p.embedded != nil {
-		return update.Status{}, errors.New("请选择在线的独立节点")
+		return update.Status{}, errors.New("Select an online standalone agent")
 	}
 	return h.updateLocked(p), nil
 }
@@ -117,12 +117,12 @@ func (h *Hub) Update(id, action, target, task string) error {
 	p := h.peers[id]
 	if p == nil || !p.ready || p.embedded != nil || p.updates == nil || p.updates.Disabled != "" || p.drainingUpdate || h.paused {
 		h.mu.Unlock()
-		return errors.New("节点离线、不支持更新或正在切换版本")
+		return errors.New("Agent is offline, updating, or does not support updates")
 	}
 	s := h.updateLocked(p)
 	if action != "cancel" && (!s.Available || target != s.Latest) || action != "download" && (task == "" || task != s.Task) {
 		h.mu.Unlock()
-		return errors.New("更新目标已变化，请刷新节点状态")
+		return errors.New("Update target changed. Refresh the agent status")
 	}
 	p.sequence++
 	c := command{Action: action, Task: task, Target: target, Node: id, Sequence: p.sequence}
@@ -133,7 +133,7 @@ func (h *Hub) Update(id, action, target, task string) error {
 	case "restart":
 		if s.Stage != "ready" || s.Target != target {
 			h.mu.Unlock()
-			return errors.New("节点尚未完成校验")
+			return errors.New("Agent verification is incomplete")
 		}
 		p.drainingUpdate = true
 		h.mu.Unlock()
@@ -156,7 +156,7 @@ func (h *Hub) sendUpdate(p *peer, c command) error {
 		return err
 	}
 	if !p.send(frame) {
-		return errors.New("节点连接已断开")
+		return errors.New("Agent disconnected")
 	}
 	return nil
 }
@@ -180,7 +180,7 @@ func (h *Hub) drainUpdate(p *peer, c command) {
 		}
 		if time.Now().After(deadline) {
 			p.drainingUpdate = false
-			p.updates.Error = "等待节点任务确认超时，已恢复调度"
+			p.updates.Error = "Agent confirmation timed out. Scheduling resumed"
 			progress := p.updates.Progress
 			h.mu.Unlock()
 			h.publishUpdate(c.Node, progress)
@@ -211,7 +211,7 @@ func (l *link) applyUpdate(id identity, m *pb.Envelope, seq *uint64, master stri
 		}
 	}
 	if c.Action == "restart" && len(active) > 0 {
-		err = errors.New("仍有未确认的投递，请稍后重试")
+		err = errors.New("Some deliveries are still unconfirmed. Try again later")
 	} else {
 		err = manager.Action(c.Action, c.Target, c.Task, c.Proxy)
 	}

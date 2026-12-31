@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { Archive, Ban, CheckCircle2, Clock3, PauseCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { displayStatus, statusTone } from "@/lib/format";
@@ -12,6 +13,7 @@ export function StatusBadge({
   label?: string;
   className?: string;
 }) {
+  useLocale();
   return (
     <Badge variant={statusTone(status)} className={className}>
       {label ?? displayStatus(status)}
@@ -61,6 +63,7 @@ export function HealthDot({
   status: string;
   className?: string;
 }) {
+  useLocale();
   const tone = statusTone(status);
   const dotColor = {
     success: "bg-emerald-500 ring-emerald-500/20",
@@ -77,7 +80,7 @@ export function HealthDot({
         dotColor,
         className,
       )}
-      title={`健康状态：${displayStatus(status)}`}
+      title={tr("common.health", { value1: displayStatus(status) })}
       aria-hidden="true"
     />
   );

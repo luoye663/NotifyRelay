@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -17,6 +18,7 @@ export function SecretInput({
   className,
   ...props
 }: SecretInputProps) {
+  useLocale();
   const [visible, setVisible] = React.useState(false);
 
   return (
@@ -32,8 +34,8 @@ export function SecretInput({
       <button
         type="button"
         onClick={() => setVisible((prev) => !prev)}
-        aria-label={visible ? "隐藏密钥" : "显示密钥"}
-        title={visible ? "隐藏密钥" : "显示密钥"}
+        aria-label={visible ? tr("common.hideSecret") : tr("common.showSecret")}
+        title={visible ? tr("common.hideSecret") : tr("common.showSecret")}
         className="absolute right-2 inline-flex size-6 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         {visible ? (

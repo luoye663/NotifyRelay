@@ -1,3 +1,4 @@
+import { useLocale, tr, language } from "@/i18n";
 import { GroupPicker } from "@/pages/agents/group-picker";
 import * as React from "react";
 import { Link } from "react-router";
@@ -31,27 +32,35 @@ import { useEventInvalidation } from "@/hooks/use-event-invalidation";
 import { DeviceDialog } from "./device-dialog";
 import { cn } from "@/lib/utils";
 
-const filters = ["全部设备", "在线", "离线", "待配对", "有积压"] as const;
+const filters = ["all", "online", "offline", "unpaired", "backlog"] as const;
 type Filter = (typeof filters)[number];
 function state(row: DeviceRow) {
-  return !row.paired ? "待配对" : row.online ? "在线" : "离线";
+  return !row.paired ? "unpaired" : row.online ? "online" : "offline";
 }
 function date(value: number) {
   return value
-    ? new Date(value).toLocaleString("zh-CN", {
+    ? new Date(value).toLocaleString(language(), {
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
       })
-    : "暂无";
+    : tr("channels.none");
 }
 
 export function DevicesPage() {
+  useLocale();
+  const filterLabels = {
+    all: tr("channels.allDevices"),
+    online: tr("agents.online"),
+    offline: tr("agents.offline"),
+    unpaired: tr("channels.awaitingPairing"),
+    backlog: tr("channels.withBacklog"),
+  };
   const [data, setData] = React.useState<DeviceList>();
   const [error, setError] = React.useState("");
   const [query, setQuery] = React.useState("");
-  const [filter, setFilter] = React.useState<Filter>("全部设备");
+  const [filter, setFilter] = React.useState<Filter>("all");
   const [limit, setLimit] = React.useState(50);
   const [selected, setSelected] = React.useState<{
     id: string;
@@ -75,7 +84,11 @@ export function DevicesPage() {
       }
     } catch (reason) {
       if (!current.signal.aborted)
-        setError(reason instanceof Error ? reason.message : "设备状态加载失败");
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : tr("channels.cannotLoadDeviceStatus"),
+        );
     }
   }, []);
   const connected = useEventInvalidation(load, {
@@ -122,7 +135,9 @@ export function DevicesPage() {
       void load();
     } catch (reason) {
       setCreateError(
-        reason instanceof Error ? reason.message : "添加客户端失败",
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.cannotAddClient"),
       );
     } finally {
       setBusy(false);
@@ -135,9 +150,9 @@ export function DevicesPage() {
   const keyword = query.trim().toLowerCase();
   const visible = rows.filter(
     (r) =>
-      (filter === "全部设备" ||
+      (filter === "all" ||
         filter === state(r) ||
-        (filter === "有积压" && r.pending > 0)) &&
+        (filter === "backlog" && r.pending > 0)) &&
       [r.channel_name, r.name, r.os, r.version].some((text) =>
         text.toLowerCase().includes(keyword),
       ),
@@ -151,13 +166,13 @@ export function DevicesPage() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="客户端"
-        description="管理手机和浏览器绑定，检查消息接收与连接状态。"
+        title={tr("common.devices")}
+        description={tr("channels.managePhoneAndBrowserPairingsMessage")}
         actions={
           <>
             <Button variant="outline" onClick={() => void load()}>
               <RefreshCw />
-              刷新
+              {tr("agents.refresh")}
             </Button>
             <Button
               onClick={() => {
@@ -166,14 +181,16 @@ export function DevicesPage() {
               }}
             >
               <Plus />
-              添加客户端
+              {tr("channels.addClient")}
             </Button>
           </>
         }
       />
       <ErrorAlert message={error} />
       {!data && !error && (
-        <p className="text-sm text-muted-foreground">正在读取设备状态…</p>
+        <p className="text-sm text-muted-foreground">
+          {tr("channels.loadingDeviceStatus")}
+        </p>
       )}
       {data && (
         <>
@@ -191,33 +208,33 @@ export function DevicesPage() {
                 )}
               />
               {lines
-                ? `推送服务正在监听 ${lines}`
-                : "暂无可用的推送节点，请检查节点状态及推送设置。"}
+                ? tr("channels.listeningOn", { value1: lines })
+                : tr("channels.noPushAgentsAvailableCheckAgent")}
             </div>
             <Link
               to="/settings#push-settings"
               className="flex items-center gap-1 text-xs font-medium text-primary hover:underline"
             >
               <Settings className="size-3.5" />
-              推送设置
+              {tr("channels.pushSettings")}
             </Link>
           </div>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {(
               [
-                ["已绑定", paired],
-                ["在线", online],
-                ["离线", paired - online],
-                ["待接收消息", pending],
+                ["paired", tr("channels.paired"), paired],
+                ["online", filterLabels.online, online],
+                ["offline", filterLabels.offline, paired - online],
+                ["pending", tr("channels.pendingMessages"), pending],
               ] as const
-            ).map(([label, n]) => (
-              <div className="rounded-xl border bg-card px-4 py-3" key={label}>
+            ).map(([key, label, n]) => (
+              <div className="rounded-xl border bg-card px-4 py-3" key={key}>
                 <div className="text-xs text-muted-foreground">{label}</div>
                 <div
                   className={cn(
                     "mt-1 text-2xl font-semibold tabular-nums",
-                    label === "在线" && "text-emerald-600",
-                    label === "待接收消息" && n > 0 && "text-amber-600",
+                    key === "online" && "text-emerald-600",
+                    key === "pending" && n > 0 && "text-amber-600",
                   )}
                 >
                   {n}
@@ -230,7 +247,7 @@ export function DevicesPage() {
               <div className="flex flex-wrap gap-1">
                 {filters.map((f) => (
                   <Button
-                    key={f}
+                    key={filterLabels[f]}
                     size="sm"
                     variant={filter === f ? "secondary" : "ghost"}
                     aria-pressed={filter === f}
@@ -239,7 +256,7 @@ export function DevicesPage() {
                       setLimit(50);
                     }}
                   >
-                    {f}
+                    {filterLabels[f]}
                   </Button>
                 ))}
               </div>
@@ -251,8 +268,8 @@ export function DevicesPage() {
                     setQuery(e.target.value);
                     setLimit(50);
                   }}
-                  placeholder="搜索通道、机型或版本"
-                  aria-label="搜索客户端"
+                  placeholder={tr("channels.searchChannelsModelsOrVersions")}
+                  aria-label={tr("channels.searchClients")}
                   className="pl-9"
                 />
               </div>
@@ -261,8 +278,8 @@ export function DevicesPage() {
               <div className="py-14 text-center text-sm text-muted-foreground">
                 <MonitorSmartphone className="mx-auto mb-3 size-7" />
                 {rows.length === 0
-                  ? "添加客户端后，完成配对并发送测试通知。"
-                  : "没有匹配的设备"}
+                  ? tr("channels.afterAddingAClientPairIt")
+                  : tr("channels.noMatchingDevices")}
               </div>
             ) : (
               <div>
@@ -292,8 +309,10 @@ export function DevicesPage() {
                                 : "text-muted-foreground",
                             )}
                           >
-                            {state(row)} ·{" "}
-                            {row.channel_enabled ? "已启用" : "已停用"}
+                            {filterLabels[state(row)]} ·{" "}
+                            {row.channel_enabled
+                              ? tr("channels.enabled")
+                              : tr("agents.disabled")}
                           </span>
                         </div>
                         <div className="truncate text-xs text-muted-foreground">
@@ -305,12 +324,17 @@ export function DevicesPage() {
                             )?.toUpperCase(),
                           ]
                             .filter(Boolean)
-                            .join(" · ") || "点击配对"}
+                            .join(" · ") || tr("channels.clickToPair")}
                         </div>
                         {row.paired && (
                           <div className="flex justify-between text-xs text-muted-foreground">
-                            <span>最近通信 {date(row.last_activity)}</span>
-                            <span>待接收 {row.pending}</span>
+                            <span>
+                              {tr("channels.lastActivity")}{" "}
+                              {date(row.last_activity)}
+                            </span>
+                            <span>
+                              {tr("channels.pending2")} {row.pending}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -323,13 +347,13 @@ export function DevicesPage() {
                     <thead className="bg-muted/40 text-xs text-muted-foreground">
                       <tr>
                         {[
-                          "通道 / 设备",
-                          "连接状态",
-                          "业务通道",
-                          "最近线路",
-                          "待接收",
-                          "最近通信",
-                          "操作",
+                          tr("channels.channelDevice"),
+                          tr("channels.connection"),
+                          tr("channels.channel2"),
+                          tr("channels.lastTransport"),
+                          tr("channels.pending2"),
+                          tr("channels.lastActivity"),
+                          tr("common.action"),
                         ].map((label) => (
                           <th key={label} className="px-4 py-3 font-medium">
                             {label}
@@ -350,7 +374,7 @@ export function DevicesPage() {
                             <p className="truncate text-xs text-muted-foreground">
                               {[row.name, row.os, row.version]
                                 .filter(Boolean)
-                                .join(" · ") || "尚未绑定设备"}
+                                .join(" · ") || tr("channels.noPairedDevice")}
                             </p>
                           </td>
                           <td className="px-4 py-3">
@@ -363,11 +387,13 @@ export function DevicesPage() {
                               )}
                             >
                               <span className="size-1.5 rounded-full bg-current" />
-                              {state(row)}
+                              {filterLabels[state(row)]}
                             </span>
                           </td>
                           <td className="px-4 py-3 text-xs">
-                            {row.channel_enabled ? "已启用" : "已停用"}
+                            {row.channel_enabled
+                              ? tr("channels.enabled")
+                              : tr("agents.disabled")}
                           </td>
                           <td className="px-4 py-3 text-xs">
                             {(
@@ -391,7 +417,9 @@ export function DevicesPage() {
                                 })
                               }
                             >
-                              {row.paired ? "管理设备" : "配对设备"}
+                              {row.paired
+                                ? tr("channels.manageDevice")
+                                : tr("channels.pairDevice")}
                               <ChevronRight className="size-4" />
                             </button>
                           </td>
@@ -408,7 +436,7 @@ export function DevicesPage() {
                 className="w-full"
                 onClick={() => setLimit(limit + 50)}
               >
-                加载更多
+                {tr("channels.loadMore")}
               </Button>
             )}
           </section>
@@ -431,27 +459,27 @@ export function DevicesPage() {
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>添加客户端</DialogTitle>
+            <DialogTitle>{tr("channels.addClient")}</DialogTitle>
             <DialogDescription>
-              为每台手机或浏览器创建独立通道，配对后可先测试收件，再启用业务推送。
+              {tr("channels.createASeparateChannelForEach")}
             </DialogDescription>
           </DialogHeader>
           <form className="space-y-4" onSubmit={create}>
             <ErrorAlert message={createError} />
             <div className="space-y-2">
-              <Label htmlFor="device-name">通道名称</Label>
+              <Label htmlFor="device-name">{tr("channels.channelName2")}</Label>
               <Input
                 id="device-name"
                 required
                 maxLength={128}
-                placeholder="例如，值班手机"
+                placeholder={tr("channels.eGOnCallPhone")}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
             </div>
             <GroupPicker multiple value={groups} change={setGroups} />
             <Button className="w-full" disabled={!name.trim() || busy}>
-              创建并配对
+              {tr("channels.createAndPair")}
             </Button>
           </form>
         </DialogContent>

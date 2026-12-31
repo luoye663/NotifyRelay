@@ -1,3 +1,4 @@
+import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
 import { Link } from "react-router";
 import {
@@ -54,6 +55,7 @@ const BAR_COLORS: Record<string, string> = {
 };
 
 export function DashboardPage() {
+  useLocale();
   const [data, setData] = React.useState<DashboardData | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [range, setRange] = React.useState<RuntimeRange>("24h");
@@ -96,12 +98,16 @@ export function DashboardPage() {
       if (dashboard.status === "fulfilled") {
         setData(dashboard.value);
         setUpdated(Date.now());
-      } else errors.push("概览加载失败");
+      } else errors.push(tr("dashboard.cannotLoadOverview"));
       if (traffic.status === "fulfilled") setTrends(traffic.value);
-      else errors.push("趋势加载失败");
+      else errors.push(tr("dashboard.cannotLoadTrends"));
       if (digests.status === "fulfilled") setDigestStats(digests.value);
-      else errors.push("摘要统计加载失败");
-      setError(errors.length ? errors.join("，") + "，请重试。" : "");
+      else errors.push(tr("dashboard.cannotLoadDigestStatistics"));
+      setError(
+        errors.length
+          ? errors.join(tr("common.comma")) + tr("dashboard.tryAgain")
+          : "",
+      );
       setLoading(false);
       setRefreshing(false);
       dashboardControllerRef.current = undefined;
@@ -127,7 +133,9 @@ export function DashboardPage() {
       } catch (reason) {
         if (controller.signal.aborted) return undefined;
         setRuntimeError(
-          reason instanceof Error ? reason.message : "无法加载运行指标",
+          reason instanceof Error
+            ? reason.message
+            : tr("dashboard.cannotLoadRuntimeMetrics"),
         );
         return undefined;
       } finally {
@@ -202,13 +210,14 @@ export function DashboardPage() {
   return (
     <section className="@container/dashboard space-y-5">
       <PageHeader
-        title="消息流概览"
-        description="从接入、排队到外部投递，实时掌控当前消息链路与系统运行状态。"
+        title={tr("dashboard.messageFlow")}
+        description={tr("dashboard.monitorSystemHealthAndMessageFlow")}
         actions={
           <>
             {updated > 0 && (
               <span className="text-xs tabular-nums text-muted-foreground">
-                {new Date(updated).toLocaleTimeString()} 更新
+                {new Date(updated).toLocaleTimeString(language())}{" "}
+                {tr("dashboard.updated")}
               </span>
             )}
             <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs">
@@ -226,7 +235,9 @@ export function DashboardPage() {
                 />
               </span>
               <span className="font-medium text-foreground">
-                {connected ? "实时流已连接" : "定时刷新中"}
+                {connected
+                  ? tr("dashboard.liveStreamConnected")
+                  : tr("dashboard.polling")}
               </span>
             </div>
             <Button
@@ -239,7 +250,7 @@ export function DashboardPage() {
               }}
             >
               <RefreshCw className={cn(refreshing && "animate-spin")} />
-              刷新
+              {tr("agents.refresh")}
             </Button>
           </>
         }
@@ -254,7 +265,9 @@ export function DashboardPage() {
         >
           <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <div>
-            <p className="font-semibold">存储保护已启用</p>
+            <p className="font-semibold">
+              {tr("dashboard.storageProtectionActive")}
+            </p>
             <p className="text-xs opacity-90">
               {data.storage_protection_reason}
             </p>
@@ -286,14 +299,14 @@ export function DashboardPage() {
             updated={updated}
           />
           <div
-            aria-label="系统运行资源"
+            aria-label={tr("dashboard.systemResources")}
             className="grid grid-cols-1 gap-3.5 @min-[17rem]/dashboard:grid-cols-2 @min-[44rem]/dashboard:grid-cols-4"
           >
             <Card>
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
-                    数据库 / WAL
+                    {tr("dashboard.databaseWal")}
                   </span>
                   <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-sky-500/10 dark:text-sky-400">
                     <Database className="size-3.5" />
@@ -312,7 +325,7 @@ export function DashboardPage() {
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
-                    磁盘可用
+                    {tr("dashboard.freeDisk")}
                   </span>
                   <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-violet-500/10 dark:text-violet-400">
                     <HardDrive className="size-3.5" />
@@ -321,7 +334,9 @@ export function DashboardPage() {
                 <p className="mt-2 text-lg font-semibold tabular-nums">
                   {formatBytes(data.disk_free_bytes)}
                 </p>
-                <p className="text-caption text-muted-foreground">实例数据卷</p>
+                <p className="text-caption text-muted-foreground">
+                  {tr("dashboard.dataVolume")}
+                </p>
               </CardContent>
             </Card>
 
@@ -329,7 +344,7 @@ export function DashboardPage() {
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
-                    CPU 占用
+                    {tr("dashboard.cpuUsage")}
                   </span>
                   <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-blue-500/10 dark:text-blue-400">
                     <Cpu className="size-3.5" />
@@ -340,7 +355,9 @@ export function DashboardPage() {
                     ? `${runtimeData.current.cpu_percent.toFixed(1)}%`
                     : "--"}
                 </p>
-                <p className="text-caption text-muted-foreground">进程采样</p>
+                <p className="text-caption text-muted-foreground">
+                  {tr("dashboard.processSample")}
+                </p>
               </CardContent>
             </Card>
 
@@ -348,7 +365,7 @@ export function DashboardPage() {
               <CardContent className="pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
-                    内存占用
+                    {tr("dashboard.memoryUsage")}
                   </span>
                   <span className="flex size-6 items-center justify-center rounded text-slate-500 dark:bg-indigo-500/10 dark:text-indigo-400">
                     <MemoryStick className="size-3.5" />
@@ -361,8 +378,12 @@ export function DashboardPage() {
                 </p>
                 <p className="text-caption text-muted-foreground tabular-nums">
                   {runtimeData?.current
-                    ? `Go 堆 ${formatBytes(runtimeData.current.memory_heap_bytes)}`
-                    : "等待采样"}
+                    ? tr("dashboard.goHeap", {
+                        value1: formatBytes(
+                          runtimeData.current.memory_heap_bytes,
+                        ),
+                      })
+                    : tr("dashboard.awaitingSample")}
                 </p>
               </CardContent>
             </Card>
@@ -374,17 +395,20 @@ export function DashboardPage() {
               <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
                 <div>
                   <p className="text-caption font-medium text-muted-foreground dark:text-indigo-400">
-                    运行时指标
+                    {tr("dashboard.runtimeMetrics")}
                   </p>
-                  <CardTitle className="mt-0.5">内存与 GC 历史</CardTitle>
+                  <CardTitle className="mt-0.5">
+                    {tr("dashboard.memoryAndGcHistory")}
+                  </CardTitle>
                   {runtimeData?.current && (
                     <CardDescription className="tabular-nums">
-                      最近采样 {formatDate(runtimeData.current.sampled_at)}
+                      {tr("dashboard.latestSample")}{" "}
+                      {formatDate(runtimeData.current.sampled_at)}
                     </CardDescription>
                   )}
                 </div>
                 <div
-                  aria-label="运行历史范围"
+                  aria-label={tr("dashboard.runtimeHistoryRange")}
                   className="inline-flex max-w-full flex-wrap items-center rounded-md border border-border bg-muted p-0.5"
                 >
                   {RANGES.map((range) => (
@@ -413,11 +437,13 @@ export function DashboardPage() {
 
             <div className="flex flex-col gap-4 @min-[60rem]/dashboard:col-span-4">
               {/* Compact Digest Compression — zero nested cards, zero vertical void */}
-              <Card aria-label="摘要压缩数据">
+              <Card aria-label={tr("dashboard.digestCompressionData")}>
                 <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
                   <div>
-                    <CardTitle>摘要压缩效能</CardTitle>
-                    <CardDescription>全部保留的摘要桶</CardDescription>
+                    <CardTitle>{tr("dashboard.digestPerformance")}</CardTitle>
+                    <CardDescription>
+                      {tr("dashboard.allRetainedDigestBuckets")}
+                    </CardDescription>
                   </div>
                   <Boxes className="size-4 text-slate-500 dark:text-purple-400" />
                 </CardHeader>
@@ -425,7 +451,7 @@ export function DashboardPage() {
                   <dl className="flex flex-wrap divide-x divide-border">
                     <div className="max-w-full flex-auto px-3 py-3.5 wrap-anywhere">
                       <dt className="text-caption text-muted-foreground">
-                        压缩比
+                        {tr("dashboard.compressionRatio")}
                       </dt>
                       <dd className="mt-1 text-lg font-semibold text-indigo-600 tabular-nums dark:text-foreground">
                         {digestStats?.output_deliveries
@@ -435,18 +461,22 @@ export function DashboardPage() {
                     </div>
                     <div className="max-w-full flex-auto px-3 py-3.5 wrap-anywhere">
                       <dt className="text-caption text-muted-foreground">
-                        原始消息
+                        {tr("dashboard.originalMessages")}
                       </dt>
                       <dd className="mt-1 text-lg font-semibold text-foreground tabular-nums">
-                        {digestStats?.raw_item_count.toLocaleString() ?? "—"}
+                        {digestStats?.raw_item_count.toLocaleString(
+                          language(),
+                        ) ?? "—"}
                       </dd>
                     </div>
                     <div className="max-w-full flex-auto px-3 py-3.5 wrap-anywhere">
                       <dt className="text-caption text-muted-foreground">
-                        摘要投递
+                        {tr("dashboard.digestDeliveries")}
                       </dt>
                       <dd className="mt-1 text-lg font-semibold text-foreground tabular-nums">
-                        {digestStats?.output_deliveries.toLocaleString() ?? "—"}
+                        {digestStats?.output_deliveries.toLocaleString(
+                          language(),
+                        ) ?? "—"}
                       </dd>
                     </div>
                   </dl>
@@ -457,13 +487,15 @@ export function DashboardPage() {
               <Card className="flex-1">
                 <CardHeader className="flex flex-row items-center justify-between border-b border-border py-3.5">
                   <div>
-                    <CardTitle>投递状态分布</CardTitle>
+                    <CardTitle>
+                      {tr("dashboard.deliveryStatusDistribution")}
+                    </CardTitle>
                     <CardDescription>
-                      共{" "}
+                      {tr("dashboard.total")}{" "}
                       <span className="tabular-nums">
-                        {totalDeliveries.toLocaleString()}
+                        {totalDeliveries.toLocaleString(language())}
                       </span>{" "}
-                      条保留的投递任务
+                      {tr("dashboard.retainedDeliveries")}
                     </CardDescription>
                   </div>
                   <Activity className="size-4 text-slate-500 dark:text-emerald-400" />
@@ -471,7 +503,7 @@ export function DashboardPage() {
                 <CardContent className="pt-3.5">
                   {deliveryEntries.length === 0 ? (
                     <p className="py-8 text-center text-xs text-muted-foreground">
-                      暂无投递记录
+                      {tr("dashboard.noDeliveriesYet")}
                     </p>
                   ) : (
                     <dl className="space-y-3">
@@ -490,7 +522,7 @@ export function DashboardPage() {
                                 </Link>
                               </dt>
                               <dd className="font-medium text-foreground tabular-nums">
-                                {count.toLocaleString()}
+                                {count.toLocaleString(language())}
                                 <span className="ml-1.5 text-caption text-muted-foreground">
                                   ({formatRatio(count, totalDeliveries)})
                                 </span>

@@ -128,23 +128,23 @@ func (h *Handler) templateError(w http.ResponseWriter, r *http.Request, err erro
 	var validation providers.ValidationErrors
 	switch {
 	case errors.Is(err, templates.ErrNotFound):
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "模板不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "TEMPLATE_NOT_FOUND", "Template not found")
 	case errors.Is(err, templates.ErrArchived):
-		apiError(w, r, http.StatusConflict, "TEMPLATE_ARCHIVED", "归档模板不允许此操作")
+		apiError(w, r, http.StatusConflict, "TEMPLATE_ARCHIVED", "This operation is unavailable for archived templates")
 	case errors.Is(err, templates.ErrBuiltin):
-		apiError(w, r, http.StatusConflict, "BUILTIN_TEMPLATE_IMMUTABLE", "内置模板请先克隆后编辑")
+		apiError(w, r, http.StatusConflict, "BUILTIN_TEMPLATE_IMMUTABLE", "Clone the built-in template before editing")
 	case errors.Is(err, templates.ErrReferenced):
-		apiError(w, r, http.StatusConflict, "TEMPLATE_REFERENCED", "模板仍被路由或投递历史引用，无法永久删除")
+		apiError(w, r, http.StatusConflict, "TEMPLATE_REFERENCED", "Routes or delivery history still reference this template. It cannot be deleted")
 	case errors.Is(err, templates.ErrNotArchived):
-		apiError(w, r, http.StatusConflict, "TEMPLATE_NOT_ARCHIVED", "请先归档模板，再执行永久删除")
+		apiError(w, r, http.StatusConflict, "TEMPLATE_NOT_ARCHIVED", "Archive the template before deleting it")
 	case errors.Is(err, templates.ErrVersionConflict):
-		apiError(w, r, http.StatusConflict, "TEMPLATE_VERSION_CONFLICT", "模板已被其他请求更新，请刷新后重试")
+		apiError(w, r, http.StatusConflict, "TEMPLATE_VERSION_CONFLICT", "Template changed. Refresh and try again")
 	case errors.Is(err, templates.ErrInvalid):
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "模板字段不合法")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "TEMPLATE_INVALID", "Invalid template fields")
 	case errors.Is(err, templates.ErrRender):
 		apiError(w, r, http.StatusUnprocessableEntity, "TEMPLATE_RENDER_FAILED", err.Error())
 	case errors.As(err, &validation):
-		response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "模板字段不合法", validation)
+		fieldErrors(w, r, "TEMPLATE_INVALID", "Invalid template fields", validation)
 	default:
 		internalError(w, r)
 	}

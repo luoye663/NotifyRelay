@@ -108,7 +108,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 			p.pushReady = m.PushEnabled && m.Error == "" && h.pushEnabled
 			p.failure = ""
 			if m.Error != "" {
-				p.failure = "推送端口启动失败"
+				p.failure = "Failed to start the push listener"
 			}
 			h.mu.Unlock()
 			h.wake()

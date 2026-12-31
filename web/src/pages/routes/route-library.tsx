@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import {
   ChevronDown,
@@ -50,7 +51,10 @@ function Divider({
   max: number;
   change: (next: number) => void;
 }) {
-  const label = vertical ? "调整组件库宽度" : "调整分区高度";
+  useLocale();
+  const label = vertical
+    ? tr("routes.resizeLibrary")
+    : tr("routes.resizeSection");
   const reset = vertical ? defaults.width : defaults.split;
   return (
     <div
@@ -60,7 +64,7 @@ function Divider({
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={value}
-      title={label + "，双击恢复默认"}
+      title={label + tr("routes.doubleClickToReset")}
       tabIndex={0}
       className={cn(
         "group z-10 flex touch-none items-center justify-center select-none focus-visible:outline-ring",
@@ -109,7 +113,7 @@ function Divider({
   );
 }
 
-type Section = "通知通道" | "匹配顺序";
+type Section = "channels" | "order";
 
 export function Library({
   orderList,
@@ -130,6 +134,7 @@ export function Library({
   open: boolean;
   close: () => void;
 }) {
+  useLocale();
   const [refreshing, setRefreshing] = React.useState(false);
   const [size, setSize] = React.useState(readSize);
   const [collapsed, setCollapsed] = React.useState<Section>();
@@ -158,8 +163,13 @@ export function Library({
   }
 
   function section(name: Section, count: number, content: React.ReactNode) {
+    const title =
+      name === "channels" ? tr("common.channels") : tr("routes.matchOrder");
     const expanded = solo === name || collapsed !== name;
-    const label = solo === name ? "恢复分区" : "单独展开" + name;
+    const label =
+      solo === name
+        ? tr("routes.restoreSection")
+        : tr("routes.expandOnlyThisSection", { name: title });
     return (
       <section
         hidden={!!solo && solo !== name}
@@ -168,7 +178,7 @@ export function Library({
         <div className="flex h-9 shrink-0 items-center px-2">
           <button
             aria-expanded={expanded}
-            aria-label={name}
+            aria-label={title}
             className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 font-semibold"
             onClick={() => {
               setSolo(undefined);
@@ -181,7 +191,7 @@ export function Library({
                 !expanded && "-rotate-90",
               )}
             />
-            {name}
+            {title}
             <span className="text-caption font-normal text-muted-foreground tabular-nums">
               {count}
             </span>
@@ -204,29 +214,31 @@ export function Library({
   }
   const rows = solo
     ? "1fr"
-    : collapsed === "通知通道"
+    : collapsed === "channels"
       ? "36px 1px 1fr"
-      : collapsed === "匹配顺序"
+      : collapsed === "order"
         ? "1fr 1px 36px"
         : `minmax(148px,${size.split}fr) 8px minmax(148px,${100 - size.split}fr)`;
 
   return (
     <aside
       ref={sidebar}
-      aria-label="组件库"
+      aria-label={tr("routes.library")}
       hidden={!open}
       className="relative flex h-full max-w-[max(224px,calc(100%-300px))] shrink-0 flex-col border-r bg-card text-label @max-[46rem]/board:absolute @max-[46rem]/board:inset-y-0 @max-[46rem]/board:left-0 @max-[46rem]/board:z-30 @max-[46rem]/board:max-w-full @max-[46rem]/board:shadow-xl"
       style={{ width: size.width }}
     >
       <div className="space-y-2 px-3 pt-2 pb-1">
         <div className="flex items-center gap-1">
-          <h3 className="mr-auto font-semibold">组件库</h3>
-          <span className="text-caption text-muted-foreground">点击或拖入</span>
+          <h3 className="mr-auto font-semibold">{tr("routes.library")}</h3>
+          <span className="text-caption text-muted-foreground">
+            {tr("routes.clickOrDragToAdd")}
+          </span>
           <Button
             size="icon-sm"
             variant="ghost"
-            aria-label="刷新组件库"
-            title="刷新通道和模板"
+            aria-label={tr("routes.refreshLibrary")}
+            title={tr("routes.refreshChannelsAndTemplates")}
             disabled={refreshing}
             onClick={async () => {
               setRefreshing(true);
@@ -243,7 +255,7 @@ export function Library({
             size="icon-sm"
             variant="ghost"
             className="@min-[46rem]/board:hidden"
-            aria-label="关闭组件库"
+            aria-label={tr("routes.closeLibrary")}
             onClick={close}
           >
             <X />
@@ -261,7 +273,7 @@ export function Library({
           onClick={() => pick(add)("rule")}
         >
           <Split />
-          添加规则
+          {tr("routes.addRule")}
           <Plus className="ml-auto" />
         </Button>
       </div>
@@ -270,7 +282,7 @@ export function Library({
         style={{ gridTemplateRows: rows }}
       >
         {section(
-          "通知通道",
+          "channels",
           index.items.length,
           <ChannelPicker
             index={index}
@@ -290,7 +302,7 @@ export function Library({
             />
           ))}
         {section(
-          "匹配顺序",
+          "order",
           w.items.length,
           <RuleOrder list={orderList} workspace={w} locate={pick(locate)} />,
         )}

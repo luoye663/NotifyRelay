@@ -34,6 +34,14 @@ const (
 	maxAPITokenFailures     = 60
 )
 
+// InputError 仅包含可公开的校验提示，供控制台按稳定标识展示。
+type InputError struct {
+	Reason  string
+	Message string
+}
+
+func (e InputError) Error() string { return e.Message }
+
 var (
 	ErrSetupComplete       = errors.New("setup is already complete")
 	ErrInvalidCredentials  = errors.New("invalid username or password")
@@ -493,7 +501,7 @@ func (s *Service) RecordSetupFailure(ctx context.Context, username, reason strin
 func (s *Service) Setup(ctx context.Context, username, password string, client Client) (User, Credentials, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || len(username) > 128 {
-		return User{}, Credentials{}, errors.New("username must be between 1 and 128 characters")
+		return User{}, Credentials{}, InputError{Reason: "USERNAME_LENGTH", Message: "username must be between 1 and 128 characters"}
 	}
 	now := s.clock.Now()
 	usernameKey := failureIdentity("setup:user", username)
@@ -801,7 +809,7 @@ func (s *Service) UpdateAPIToken(ctx context.Context, actor Session, item APITok
 
 func validateTokenOptions(options APITokenOptions, now time.Time) error {
 	if options.RatePerSecond <= 0 || options.RatePerSecond > 10000 || options.Burst < 1 || options.Burst > 100000 {
-		return errors.New("rate_per_second and burst must be within limits")
+		return InputError{Reason: "TOKEN_RATE", Message: "rate_per_second and burst must be within limits"}
 	}
 
 	seen := map[string]bool{}
@@ -810,13 +818,13 @@ func validateTokenOptions(options APITokenOptions, now time.Time) error {
 		scopes[scope] = true
 	}
 	if scopes["messages:send:direct"] && !scopes["messages:send"] {
-		return errors.New("messages:send:direct scope requires messages:send")
+		return InputError{Reason: "TOKEN_DIRECT_SCOPE", Message: "messages:send:direct scope requires messages:send"}
 	}
 	if scopes["messages:send:routes-and-direct"] && (!scopes["messages:send"] || !scopes["messages:send:direct"]) {
-		return errors.New("messages:send:routes-and-direct scope requires send and direct scopes")
+		return InputError{Reason: "TOKEN_BOTH_SCOPE", Message: "messages:send:routes-and-direct scope requires send and direct scopes"}
 	}
 	if len(options.AllowedChannelIDs) > 0 && !scopes["messages:send:direct"] {
-		return errors.New("allowed_channel_ids requires messages:send:direct scope")
+		return InputError{Reason: "TOKEN_ALLOWLIST_SCOPE", Message: "allowed_channel_ids requires messages:send:direct scope"}
 	}
 	if scopes["messages:send:direct"] && (len(options.AllowedChannelIDs) == 0 || len(options.AllowedChannelIDs) > 500) {
 		return ErrAllowedChannels
@@ -828,7 +836,7 @@ func validateTokenOptions(options APITokenOptions, now time.Time) error {
 		seen[id] = true
 	}
 	if !utf8.ValidString(options.DefaultRouteKey) || utf8.RuneCountInString(options.DefaultRouteKey) > 256 {
-		return errors.New("default_route_key must be at most 256 characters")
+		return InputError{Reason: "TOKEN_ROUTE_KEY", Message: "default_route_key must be at most 256 characters"}
 	}
 	return validateTokenInput(options.Name, options.Scopes, options.ExpiresAt, now)
 }
@@ -1122,23 +1130,23 @@ func newAPITokenValue() (string, []byte, string, error) {
 }
 func validateTokenInput(name string, scopes []string, expiresAt *time.Time, now time.Time) error {
 	if strings.TrimSpace(name) == "" || len(name) > 128 {
-		return errors.New("token name must be between 1 and 128 characters")
+		return InputError{Reason: "TOKEN_NAME_LENGTH", Message: "token name must be between 1 and 128 characters"}
 	}
 	if len(scopes) == 0 {
-		return errors.New("at least one scope is required")
+		return InputError{Reason: "TOKEN_SCOPE_REQUIRED", Message: "at least one scope is required"}
 	}
 	seen := map[string]bool{}
 	for _, scope := range scopes {
 		if _, ok := scopeBits[scope]; !ok {
-			return errors.New("invalid API token scope")
+			return InputError{Reason: "TOKEN_SCOPE_INVALID", Message: "invalid API token scope"}
 		}
 		if seen[scope] {
-			return errors.New("duplicate API token scope")
+			return InputError{Reason: "TOKEN_SCOPE_DUPLICATE", Message: "duplicate API token scope"}
 		}
 		seen[scope] = true
 	}
 	if expiresAt != nil && !expiresAt.After(now) {
-		return errors.New("token expiration must be in the future")
+		return InputError{Reason: "TOKEN_EXPIRATION", Message: "token expiration must be in the future"}
 	}
 	return nil
 }

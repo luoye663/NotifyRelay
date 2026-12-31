@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { Link } from "react-router";
 import { channelAPI, type Channel, type ChannelHealth } from "@/api/channels";
@@ -26,6 +27,7 @@ export function ChannelHealthDialog({
   onClose: () => void;
   reload: () => Promise<void>;
 }) {
+  useLocale();
   const [health, setHealth] = React.useState<ChannelHealth>();
   const [error, setError] = React.useState("");
   const [version, refresh] = React.useReducer((v) => v + 1, 0);
@@ -45,7 +47,9 @@ export function ChannelHealthDialog({
       .catch((reason) => {
         if (!controller.signal.aborted)
           setError(
-            reason instanceof Error ? reason.message : "无法读取健康状态",
+            reason instanceof Error
+              ? reason.message
+              : tr("channels.cannotReadHealthStatus"),
           );
       });
     return () => controller.abort();
@@ -59,7 +63,7 @@ export function ChannelHealthDialog({
     >
       <DialogContent className="gap-4">
         <DialogHeader>
-          <DialogTitle>通道健康详情</DialogTitle>
+          <DialogTitle>{tr("channels.channelHealthDetails")}</DialogTitle>
           <DialogDescription>{channel?.name ?? id}</DialogDescription>
         </DialogHeader>
         {testId && channel && (
@@ -70,28 +74,32 @@ export function ChannelHealthDialog({
           />
         )}
         <ErrorAlert message={error} />
-        {!health && !error && <p className="text-sm">正在读取健康状态…</p>}
+        {!health && !error && (
+          <p className="text-sm">{tr("channels.loadingHealthStatus")}</p>
+        )}
         {health && (
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm [&>dt]:text-muted-foreground">
-            <dt>健康状态</dt>
+            <dt>{tr("channels.health")}</dt>
             <dd>
               <StatusBadge status={health.status} />
             </dd>
-            <dt>连续失败</dt>
-            <dd>{health.consecutive_failures ?? 0} 次</dd>
+            <dt>{tr("channels.consecutiveFailures")}</dt>
+            <dd>
+              {health.consecutive_failures ?? 0} {tr("channels.times")}
+            </dd>
             {health.blocked_until && (
               <>
-                <dt>暂停投递至</dt>
+                <dt>{tr("channels.deliveryPausedUntil")}</dt>
                 <dd>{formatDate(health.blocked_until)}</dd>
               </>
             )}
-            <dt>最近测试</dt>
+            <dt>{tr("channels.lastTest")}</dt>
             <dd>{formatDate(health.last_test_at)}</dd>
-            <dt>最近成功</dt>
+            <dt>{tr("channels.lastSuccess")}</dt>
             <dd>{formatDate(health.last_success_at)}</dd>
-            <dt>最近失败</dt>
+            <dt>{tr("channels.lastFailure")}</dt>
             <dd>{formatDate(health.last_error_at)}</dd>
-            <dt>错误原因</dt>
+            <dt>{tr("channels.errorDetails")}</dt>
             <dd>
               {[health.last_error_code, health.last_error_message]
                 .filter(Boolean)
@@ -103,7 +111,7 @@ export function ChannelHealthDialog({
           className="text-sm text-primary hover:underline"
           to={`/deliveries?channel=${encodeURIComponent(id)}`}
         >
-          查看此通道的投递任务 →
+          {tr("channels.viewChannelDeliveries")}
         </Link>
       </DialogContent>
     </Dialog>

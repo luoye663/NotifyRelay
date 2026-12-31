@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { Trash2 } from "lucide-react";
 import type { ChannelSummary } from "@/api/channels";
 import type { MessageTemplate } from "@/api/templates";
@@ -9,8 +10,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { NativeSelect } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
-  CONDITION_FIELDS,
-  OPERATIONS,
+  conditionFields,
+  conditionOperations,
   type ConditionDraft,
 } from "./route-conditions";
 
@@ -23,12 +24,13 @@ export function ConditionInput({
   onChange: (value: ConditionDraft) => void;
   onRemove: () => void;
 }) {
+  useLocale();
   const metadata = c.field.startsWith("metadata.");
   return (
     <div className="flex flex-wrap items-center gap-2">
       <div className="min-w-24 flex-1">
         <NativeSelect
-          aria-label="条件字段"
+          aria-label={tr("routes.field")}
           className="h-8 text-xs"
           value={metadata ? "metadata" : c.field}
           onChange={(e) =>
@@ -39,7 +41,7 @@ export function ConditionInput({
             })
           }
         >
-          {CONDITION_FIELDS.map(([val, label]) => (
+          {conditionFields().map(([val, label]) => (
             <option key={val} value={val}>
               {label}
             </option>
@@ -48,12 +50,12 @@ export function ConditionInput({
       </div>
       <div className="min-w-24 flex-1">
         <NativeSelect
-          aria-label="条件运算符"
+          aria-label={tr("routes.operator")}
           className="h-8 text-xs"
           value={c.op}
           onChange={(e) => onChange({ ...c, op: e.target.value })}
         >
-          {OPERATIONS.map(([val, label]) => (
+          {conditionOperations().map(([val, label]) => (
             <option key={val} value={val}>
               {label}
             </option>
@@ -62,7 +64,7 @@ export function ConditionInput({
       </div>
       {metadata && (
         <Input
-          aria-label="元数据字段路径"
+          aria-label={tr("routes.metadataPath")}
           className="h-8 min-w-36 flex-1 font-mono text-xs"
           placeholder="metadata.service.name"
           value={c.field}
@@ -71,10 +73,12 @@ export function ConditionInput({
       )}
       {c.op !== "exists" && (
         <Input
-          aria-label="匹配值"
+          aria-label={tr("routes.value")}
           className="h-8 min-w-32 flex-1 font-mono text-xs"
           placeholder={
-            ["in", "not_in"].includes(c.op) ? "使用逗号分隔" : "匹配值"
+            ["in", "not_in"].includes(c.op)
+              ? tr("common.separateWithCommas")
+              : tr("routes.value")
           }
           value={c.value}
           onChange={(e) => onChange({ ...c, value: e.target.value })}
@@ -84,7 +88,7 @@ export function ConditionInput({
         type="button"
         variant="ghost"
         size="icon-sm"
-        aria-label="删除条件"
+        aria-label={tr("routes.deleteCondition")}
         onClick={onRemove}
       >
         <Trash2 />
@@ -108,6 +112,7 @@ export function TargetFields({
   locked?: boolean;
   updateTarget: (patch: Partial<RouteTarget>) => void;
 }) {
+  useLocale();
   const templatesFor = (target: RouteTarget) => {
     const ch = channelsById.get(target.channel_id);
     return templates.filter(
@@ -125,7 +130,9 @@ export function TargetFields({
       >
         {!locked && (
           <div className="min-w-0 space-y-1">
-            <Label htmlFor={`route-channel-${idx}`}>通知通道 *</Label>
+            <Label htmlFor={`route-channel-${idx}`}>
+              {tr("routes.channel")}
+            </Label>
             <NativeSelect
               id={`route-channel-${idx}`}
               className="min-w-0"
@@ -143,12 +150,12 @@ export function TargetFields({
                 })
               }
             >
-              <option value="">选择通道</option>
+              <option value="">{tr("routes.selectChannel")}</option>
               {Array.from(channelsById.values(), (ch) => (
                 <option key={ch.id} value={ch.id}>
                   {ch.name}
                   {ch.short_id ? ` · ${ch.short_id}` : ""}
-                  {ch.archived_at ? "（已归档）" : ""}
+                  {ch.archived_at ? tr("routes.archived") : ""}
                 </option>
               ))}
             </NativeSelect>
@@ -156,7 +163,9 @@ export function TargetFields({
         )}
 
         <div className="space-y-1">
-          <Label htmlFor={`route-template-${idx}`}>消息模板 *</Label>
+          <Label htmlFor={`route-template-${idx}`}>
+            {tr("routes.template")}
+          </Label>
           <NativeSelect
             id={`route-template-${idx}`}
             value={target.template_id}
@@ -167,7 +176,7 @@ export function TargetFields({
               })
             }
           >
-            <option value="">选择模板</option>
+            <option value="">{tr("routes.chooseTemplate")}</option>
             {templatesFor(target).map((tpl) => (
               <option key={tpl.id} value={tpl.id}>
                 {tpl.name}
@@ -177,7 +186,9 @@ export function TargetFields({
         </div>
 
         <div className="space-y-1">
-          <Label htmlFor={`route-delivery_mode-${idx}`}>投递方式</Label>
+          <Label htmlFor={`route-delivery_mode-${idx}`}>
+            {tr("routes.deliveryMode")}
+          </Label>
           <NativeSelect
             id={`route-delivery_mode-${idx}`}
             value={target.delivery_mode}
@@ -196,14 +207,16 @@ export function TargetFields({
               );
             }}
           >
-            <option value="immediate">即时投递</option>
-            <option value="digest">摘要投递</option>
+            <option value="immediate">{tr("routes.immediateDelivery")}</option>
+            <option value="digest">{tr("dashboard.digestDeliveries")}</option>
           </NativeSelect>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <div className="space-y-1">
-            <Label htmlFor={`route-delivery_priority-${idx}`}>投递优先级</Label>
+            <Label htmlFor={`route-delivery_priority-${idx}`}>
+              {tr("routes.priority")}
+            </Label>
             <Input
               id={`route-delivery_priority-${idx}`}
               type="number"
@@ -218,14 +231,14 @@ export function TargetFields({
           </div>
           <div className="space-y-1">
             <Label htmlFor={`route-max_attempts_override-${idx}`}>
-              最大重试
+              {tr("routes.maxRetries")}
             </Label>
             <Input
               id={`route-max_attempts_override-${idx}`}
               type="number"
               min={1}
               max={32}
-              placeholder="默认"
+              placeholder={tr("routes.default")}
               className="tabular-nums"
               value={target.max_attempts_override ?? ""}
               onChange={(e) =>
@@ -245,7 +258,7 @@ export function TargetFields({
           checked={target.enabled}
           onCheckedChange={(c) => updateTarget({ enabled: c === true })}
         />
-        启用此目标
+        {tr("routes.enableTarget")}
       </label>
 
       {target.delivery_mode === "digest" && (
@@ -257,7 +270,7 @@ export function TargetFields({
         >
           <div className="space-y-1">
             <Label htmlFor={`route-aggregate_window_ms-${idx}`}>
-              聚合窗口（毫秒）
+              {tr("routes.windowMs")}
             </Label>
             <Input
               id={`route-aggregate_window_ms-${idx}`}
@@ -274,7 +287,9 @@ export function TargetFields({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`route-aggregate_max_items-${idx}`}>最大条数</Label>
+            <Label htmlFor={`route-aggregate_max_items-${idx}`}>
+              {tr("routes.maxItems")}
+            </Label>
             <Input
               id={`route-aggregate_max_items-${idx}`}
               type="number"
@@ -291,7 +306,7 @@ export function TargetFields({
           </div>
           <div className="space-y-1">
             <Label htmlFor={`route-aggregate_key_template-${idx}`}>
-              聚合键模板
+              {tr("routes.aggregationKeyTemplate")}
             </Label>
             <Input
               id={`route-aggregate_key_template-${idx}`}
@@ -306,7 +321,9 @@ export function TargetFields({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={`route-aggregate_overflow-${idx}`}>溢出策略</Label>
+            <Label htmlFor={`route-aggregate_overflow-${idx}`}>
+              {tr("routes.overflowPolicy")}
+            </Label>
             <NativeSelect
               id={`route-aggregate_overflow-${idx}`}
               value={target.aggregate_overflow ?? "count_only"}
@@ -317,8 +334,10 @@ export function TargetFields({
                 })
               }
             >
-              <option value="count_only">仅计数</option>
-              <option value="drop_oldest_sample">丢弃最早样本</option>
+              <option value="count_only">{tr("routes.countOnly")}</option>
+              <option value="drop_oldest_sample">
+                {tr("routes.dropOldestSample")}
+              </option>
             </NativeSelect>
           </div>
         </div>

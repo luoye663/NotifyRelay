@@ -25,7 +25,7 @@ func (h *Handler) listRoutes(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) getRoute(w http.ResponseWriter, r *http.Request) {
 	item, err := h.routes.Get(r.Context(), chi.URLParam(r, "id"))
 	if errors.Is(err, routing.ErrNotFound) {
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "路由不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "ROUTE_NOT_FOUND", "Route not found")
 		return
 	}
 	if err != nil {
@@ -146,24 +146,24 @@ func (h *Handler) routeActor(r *http.Request) routing.Actor {
 }
 func routeError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, routing.ErrSetConflict) {
-		apiError(w, r, http.StatusConflict, "ROUTE_VERSION_CONFLICT", "路由配置已有变更，请重新加载后再编辑")
+		apiError(w, r, http.StatusConflict, "ROUTE_VERSION_CONFLICT", "Route configuration changed. Reload before editing")
 		return
 	}
 	if errors.Is(err, routing.ErrNotFound) {
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "路由不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "ROUTE_NOT_FOUND", "Route not found")
 		return
 	}
 	if errors.Is(err, routing.ErrInvalid) {
 		var issue *routing.RuleError
 		if errors.As(err, &issue) {
-			response.Error(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", fmt.Sprintf("第 %d 条规则无效，请检查条件及通道和模板配置，启用规则最多 %d 条", issue.Index+1, routing.MaxEnabledRules), map[string]string{"rule_index": strconv.Itoa(issue.Index)})
+			response.WriteError(w, r, http.StatusUnprocessableEntity, response.ErrorBody{Code: "VALIDATION_FAILED", Reason: "ROUTE_RULE_INVALID", Params: map[string]string{"index": strconv.Itoa(issue.Index + 1), "max": strconv.Itoa(routing.MaxEnabledRules)}, Message: fmt.Sprintf("Invalid rule %d. Check conditions, channels and templates. At most %d rules may be enabled", issue.Index+1, routing.MaxEnabledRules), Details: map[string]string{"rule_index": strconv.Itoa(issue.Index)}})
 			return
 		}
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "路由规则不合法")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "ROUTE_INVALID", "Invalid routing rule")
 		return
 	}
 	if errors.Is(err, routing.ErrInUse) {
-		apiError(w, r, http.StatusConflict, "ROUTE_IN_USE", "路由存在摘要历史，不能删除")
+		apiError(w, r, http.StatusConflict, "ROUTE_IN_USE", "Routes with digest history cannot be deleted")
 		return
 	}
 	internalError(w, r)

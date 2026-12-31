@@ -1,3 +1,5 @@
+import { useProviders, useTemplates } from "@/i18n/metadata";
+import { useLocale, tr } from "@/i18n";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import * as React from "react";
 import { useSearchParams } from "react-router";
@@ -70,14 +72,22 @@ type SampleMessage = {
 type TemplateSource = "custom" | "builtin";
 
 const FORMAT_NAMES: Record<string, string> = {
-  text: "纯文本",
+  get text() {
+    return tr("templates.plainText");
+  },
   html: "HTML",
   markdown: "Markdown",
   markdown_v2: "MarkdownV2",
   json: "JSON",
-  post: "飞书富文本",
-  card: "飞书卡片",
-  digest: "摘要",
+  get post() {
+    return tr("templates.feishuRichText");
+  },
+  get card() {
+    return tr("templates.feishuCard");
+  },
+  get digest() {
+    return tr("audit.summary");
+  },
 };
 
 const LEVELS = ["debug", "info", "success", "warning", "error", "critical"];
@@ -85,8 +95,8 @@ const LEVELS = ["debug", "info", "success", "warning", "error", "critical"];
 function defaultSample(): SampleMessage {
   return {
     id: "preview-message",
-    title: "数据库延迟过高",
-    content: "p95 延迟超过 800ms",
+    title: tr("templates.highDatabaseLatency"),
+    content: tr("templates.pLatencyExceededMs"),
     content_format: "text",
     level: "warning",
     source: "monitoring",
@@ -121,11 +131,14 @@ function zeroValue(type: VariableDefinition["type"]): unknown {
 }
 
 export function TemplatesPage() {
+  useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const confirm = useConfirm();
 
-  const [items, setItems] = React.useState<MessageTemplate[]>([]);
-  const [providers, setProviders] = React.useState<ProviderDefinition[]>([]);
+  const [templateData, setItems] = React.useState<MessageTemplate[]>([]);
+  const items = useTemplates(templateData);
+  const [providerData, setProviders] = React.useState<ProviderDefinition[]>([]);
+  const providers = useProviders(providerData);
   const [providerFilter, setProviderFilter] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<
     "active" | "archived" | "all"
@@ -219,7 +232,11 @@ export function TemplatesPage() {
       setItems(templateList);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(reason instanceof Error ? reason.message : "无法加载模板");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("templates.cannotLoadTemplates"),
+      );
     } finally {
       if (loadControllerRef.current === controller) {
         loadControllerRef.current = undefined;
@@ -232,7 +249,11 @@ export function TemplatesPage() {
     try {
       setItems(await templateAPI.list());
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "无法加载模板");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("templates.cannotLoadTemplates"),
+      );
     }
   }, []);
 
@@ -415,10 +436,10 @@ export function TemplatesPage() {
         return false;
       setAnalyzeError(
         reason instanceof APIError && reason.status === 405
-          ? "当前后端尚未加载模板变量接口，请重启 NotifyRelay 后端"
+          ? tr("templates.restartNotifyrelayToLoadTheTemplate")
           : reason instanceof Error
             ? reason.message
-            : "无法分析模板变量",
+            : tr("templates.cannotInspectTemplateVariables"),
       );
       setPreview(null);
       setPreviewError("");
@@ -456,7 +477,7 @@ export function TemplatesPage() {
     if (sampleMode === "json") {
       const parsed = JSON.parse(sampleText) as SampleMessage;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        throw new Error("示例消息必须是 JSON 对象");
+        throw new Error(tr("templates.sampleMessageMustBeAJson"));
       }
       if (!parsed.metadata || typeof parsed.metadata !== "object") {
         parsed.metadata = {};
@@ -498,7 +519,9 @@ export function TemplatesPage() {
     } catch (reason) {
       if (seq === previewSeqRef.current && !controller.signal.aborted) {
         setPreview(null);
-        setPreviewError(reason instanceof Error ? reason.message : "预览失败");
+        setPreviewError(
+          reason instanceof Error ? reason.message : tr("routes.previewFailed"),
+        );
       }
     } finally {
       if (previewControllerRef.current === controller) {
@@ -542,14 +565,14 @@ export function TemplatesPage() {
         setSampleText(JSON.stringify(message, null, 2));
         setPreviewError("");
       } catch {
-        setPreviewError("自定义 JSON 变量的值不合法");
+        setPreviewError(tr("templates.invalidCustomJsonVariable"));
         return;
       }
     } else {
       try {
         const parsed = JSON.parse(sampleText) as SampleMessage;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("示例消息必须是 JSON 对象");
+          throw new Error(tr("templates.sampleMessageMustBeAJson"));
         }
         if (!parsed.metadata || typeof parsed.metadata !== "object") {
           parsed.metadata = {};
@@ -567,7 +590,9 @@ export function TemplatesPage() {
         setPreviewError("");
       } catch (reason) {
         setPreviewError(
-          reason instanceof Error ? reason.message : "示例消息 JSON 不合法",
+          reason instanceof Error
+            ? reason.message
+            : tr("templates.invalidSampleMessageJson"),
         );
         return;
       }
@@ -577,18 +602,22 @@ export function TemplatesPage() {
 
   const handleSave = async () => {
     if (!draft.name.trim() || !draft.body_template) {
-      setError("名称和正文模板不能为空");
+      setError(tr("templates.nameAndBodyTemplateAreRequired"));
       return;
     }
     if (analyzeError) {
-      setError("请先修正模板变量或语法错误");
+      setError(tr("templates.fixVariableOrSyntaxErrorsFirst"));
       return;
     }
     let normalizedDraft: TemplateDraft;
     try {
       normalizedDraft = buildNormalizedPayload().normalizedDraft;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "默认值不合法");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("templates.invalidDefaultValue"),
+      );
       return;
     }
     setBusy(true);
@@ -596,11 +625,16 @@ export function TemplatesPage() {
     try {
       if (editing) await templateAPI.update(editing.id, normalizedDraft);
       else await templateAPI.create(normalizedDraft);
-      toast.success(editing ? "模板已更新" : "模板已创建");
+      toast.success(
+        editing
+          ? tr("templates.templateUpdated")
+          : tr("templates.templateCreated"),
+      );
       setMode("list");
       await reloadTemplates();
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "保存失败";
+      const msg =
+        reason instanceof Error ? reason.message : tr("channels.saveFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -614,9 +648,11 @@ export function TemplatesPage() {
   ) => {
     if (name === "archive") {
       const ok = await confirm({
-        title: "归档模板",
-        description: `归档“${item.name}”？该模板将停止参与新的消息投递。`,
-        confirmText: "归档",
+        title: tr("templates.archiveTemplate"),
+        description: tr("templates.archiveItWillNoLongerBe", {
+          value1: item.name,
+        }),
+        confirmText: tr("channels.archive"),
         destructive: true,
       });
       if (!ok) return;
@@ -625,7 +661,11 @@ export function TemplatesPage() {
     setError("");
     try {
       const result = await templateAPI.action(item.id, name);
-      toast.success(name === "clone" ? "模板已克隆，可编辑副本" : "模板已归档");
+      toast.success(
+        name === "clone"
+          ? tr("templates.templateClonedYouCanEditThe")
+          : tr("templates.templateArchived"),
+      );
       if (name === "archive") setStatusFilter("archived");
       await reloadTemplates();
       if (name === "clone" && "id" in result) {
@@ -633,7 +673,10 @@ export function TemplatesPage() {
         openEditor(result, "edit");
       }
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "操作失败";
+      const msg =
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.operationFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -644,9 +687,11 @@ export function TemplatesPage() {
   const handleDelete = async (item: MessageTemplate) => {
     if (!item.can_delete) return;
     const ok = await confirm({
-      title: "永久删除模板",
-      description: `永久删除“${item.name}”？此操作不可恢复，审计记录仍会保留。`,
-      confirmText: "永久删除",
+      title: tr("templates.permanentlyDeleteTemplate"),
+      description: tr("templates.permanentlyDeleteThisCannotBeUndone", {
+        value1: item.name,
+      }),
+      confirmText: tr("templates.deletePermanently"),
       destructive: true,
     });
     if (!ok) return;
@@ -654,10 +699,11 @@ export function TemplatesPage() {
     setError("");
     try {
       await templateAPI.remove(item.id);
-      toast.success("模板已永久删除");
+      toast.success(tr("templates.templateDeletedPermanently"));
       await reloadTemplates();
     } catch (reason) {
-      const msg = reason instanceof Error ? reason.message : "删除失败";
+      const msg =
+        reason instanceof Error ? reason.message : tr("routes.deleteFailed");
       setError(msg);
       toast.error(msg);
     } finally {
@@ -685,19 +731,19 @@ export function TemplatesPage() {
       <PageHeader
         title={
           mode === "list"
-            ? "消息模板"
+            ? tr("common.templates")
             : mode === "builtin-preview"
-              ? "预览内置模板"
+              ? tr("templates.previewBuiltInTemplate")
               : editing
-                ? "编辑模板"
-                : "新建模板"
+                ? tr("templates.editTemplate")
+                : tr("templates.newTemplate")
         }
         description={
           mode === "list"
-            ? "模板决定消息的标题、正文和格式。路由可为各目标指定模板，直接投递会自动选择同类型的可用模板。"
+            ? tr("templates.templatesDefineTheTitleBodyAnd")
             : mode === "builtin-preview"
-              ? "查看系统内置模板，并使用示例消息验证渲染结果。"
-              : "配置模板内容，实时验证示例消息输出。"
+              ? tr("templates.reviewBuiltInTemplatesAndCheck")
+              : tr("templates.editTheTemplateAndPreviewRendered")
         }
         actions={
           <>
@@ -713,13 +759,13 @@ export function TemplatesPage() {
                 }}
               >
                 <ArrowLeft />
-                返回列表
+                {tr("channels.backToList")}
               </Button>
             )}
             {mode === "edit" && (
               <Button disabled={busy} onClick={() => void handleSave()}>
                 {busy ? <Loader2 className="animate-spin" /> : <Save />}
-                {busy ? "保存中..." : "保存模板"}
+                {busy ? tr("channels.saving") : tr("templates.saveTemplate")}
               </Button>
             )}
             {mode === "builtin-preview" && editing && (
@@ -728,13 +774,13 @@ export function TemplatesPage() {
                 onClick={() => void handleAction(editing, "clone")}
               >
                 <Copy />
-                克隆并编辑
+                {tr("templates.cloneAndEdit")}
               </Button>
             )}
             {mode === "list" && (
               <Button onClick={() => openEditor(undefined, "edit")}>
                 <Plus />
-                新建模板
+                {tr("templates.newTemplate")}
               </Button>
             )}
           </>
@@ -752,13 +798,13 @@ export function TemplatesPage() {
             >
               <TabsList>
                 <TabsTrigger value="custom">
-                  自定义模板
+                  {tr("templates.customTemplates")}
                   <span className="ml-1 text-caption tabular-nums">
                     {customCount}
                   </span>
                 </TabsTrigger>
                 <TabsTrigger value="builtin">
-                  内置模板
+                  {tr("templates.builtInTemplates")}
                   <span className="ml-1 text-caption tabular-nums">
                     {builtinCount}
                   </span>
@@ -770,9 +816,9 @@ export function TemplatesPage() {
               <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-xs">
                 {(
                   [
-                    ["active", "当前"],
-                    ["archived", "已归档"],
-                    ["all", "全部"],
+                    ["active", tr("dashboard.current")],
+                    ["archived", tr("channels.archived")],
+                    ["all", tr("common.all")],
                   ] as const
                 ).map(([val, label]) => (
                   <button
@@ -798,23 +844,23 @@ export function TemplatesPage() {
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={searchText}
-                placeholder="搜索模板名称或提供方"
+                placeholder={tr("templates.searchTemplateOrProvider")}
                 className="pl-8"
                 onChange={(e) => setSearchText(e.target.value)}
               />
             </div>
             <div className="w-48">
               <NativeSelect
-                aria-label="筛选提供方"
+                aria-label={tr("templates.filterProviders")}
                 value={providerFilter}
                 onChange={(e) => setProviderFilter(e.target.value)}
               >
-                <option value="">全部提供方</option>
+                <option value="">{tr("templates.allProviders")}</option>
                 <ProviderOptions providers={providerTypes} />
               </NativeSelect>
             </div>
             <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-              {visibleItems.length} 个模板
+              {tr("templates.templates", { count: visibleItems.length })}
             </span>
           </div>
 
@@ -829,13 +875,13 @@ export function TemplatesPage() {
               icon={<FileText className="size-4" />}
               title={
                 source === "custom" && !searchText && !providerFilter
-                  ? "还没有自定义模板"
-                  : "没有符合条件的模板"
+                  ? tr("templates.noCustomTemplatesYet")
+                  : tr("templates.noMatchingTemplates")
               }
               description={
                 source === "custom"
-                  ? "可以新建模板，或从内置模板克隆后按需调整。"
-                  : "尝试清除筛选条件。"
+                  ? tr("templates.createATemplateOrCloneAnd")
+                  : tr("templates.tryClearingFilters")
               }
               action={
                 source === "custom" && (
@@ -844,7 +890,7 @@ export function TemplatesPage() {
                     onClick={() => openEditor(undefined, "edit")}
                   >
                     <Plus />
-                    新建模板
+                    {tr("templates.newTemplate")}
                   </Button>
                 )
               }
@@ -858,28 +904,28 @@ export function TemplatesPage() {
                       data-cell="headline"
                       className="px-4 py-2.5 font-medium"
                     >
-                      模板
+                      {tr("templates.template")}
                     </th>
                     <th
                       data-cell="provider"
                       className="px-4 py-2.5 font-medium"
                     >
-                      提供方
+                      {tr("templates.provider")}
                     </th>
                     <th data-cell="state" className="px-4 py-2.5 font-medium">
-                      状态
+                      {tr("agents.status")}
                     </th>
                     <th
                       data-cell="refs"
                       className="px-4 py-2.5 text-right font-medium"
                     >
-                      引用
+                      {tr("templates.references")}
                     </th>
                     <th
                       data-cell="actions"
                       className="px-4 py-2.5 text-right font-medium"
                     >
-                      操作
+                      {tr("common.action")}
                     </th>
                   </tr>
                 </thead>
@@ -921,10 +967,10 @@ export function TemplatesPage() {
                             }
                             label={
                               archived
-                                ? "已归档"
+                                ? tr("channels.archived")
                                 : item.enabled
-                                  ? "已启用"
-                                  : "已停用"
+                                  ? tr("channels.enabled")
+                                  : tr("agents.disabled")
                             }
                           />
                         </td>
@@ -940,8 +986,8 @@ export function TemplatesPage() {
                               <Button
                                 variant="ghost"
                                 size="icon-sm"
-                                title="预览模板"
-                                aria-label="预览模板"
+                                title={tr("templates.previewTemplate")}
+                                aria-label={tr("templates.previewTemplate")}
                                 disabled={busy}
                                 onClick={() =>
                                   openEditor(item, "builtin-preview")
@@ -954,8 +1000,8 @@ export function TemplatesPage() {
                               <Button
                                 variant="ghost"
                                 size="icon-sm"
-                                title="编辑模板"
-                                aria-label="编辑模板"
+                                title={tr("templates.editTemplate")}
+                                aria-label={tr("templates.editTemplate")}
                                 disabled={busy}
                                 onClick={() => openEditor(item, "edit")}
                               >
@@ -965,8 +1011,8 @@ export function TemplatesPage() {
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              title="克隆模板"
-                              aria-label="克隆模板"
+                              title={tr("templates.cloneTemplate")}
+                              aria-label={tr("templates.cloneTemplate")}
                               disabled={busy || archived}
                               onClick={() => void handleAction(item, "clone")}
                             >
@@ -976,8 +1022,8 @@ export function TemplatesPage() {
                               <Button
                                 variant="ghost"
                                 size="icon-sm"
-                                title="归档模板"
-                                aria-label="归档模板"
+                                title={tr("templates.archiveTemplate")}
+                                aria-label={tr("templates.archiveTemplate")}
                                 disabled={busy}
                                 onClick={() =>
                                   void handleAction(item, "archive")
@@ -993,10 +1039,17 @@ export function TemplatesPage() {
                                 className="hover:text-rose-600 dark:hover:text-rose-400"
                                 title={
                                   item.can_delete
-                                    ? "永久删除模板"
-                                    : `存在 ${item.deletion_reference_count} 条路由或历史引用，无法永久删除`
+                                    ? tr("templates.permanentlyDeleteTemplate")
+                                    : tr(
+                                        "templates.cannotDeleteReferencedByRoutesOr",
+                                        {
+                                          value1: item.deletion_reference_count,
+                                        },
+                                      )
                                 }
-                                aria-label="永久删除模板"
+                                aria-label={tr(
+                                  "templates.permanentlyDeleteTemplate",
+                                )}
                                 disabled={busy || !item.can_delete}
                                 onClick={() => void handleDelete(item)}
                               >
@@ -1027,7 +1080,9 @@ export function TemplatesPage() {
                   : "text-muted-foreground",
               )}
             >
-              {isBuiltinPreview ? "模板定义" : "编辑模板"}
+              {isBuiltinPreview
+                ? tr("templates.templateDefinition")
+                : tr("templates.editTemplate")}
             </button>
             <button
               type="button"
@@ -1039,7 +1094,7 @@ export function TemplatesPage() {
                   : "text-muted-foreground",
               )}
             >
-              实时预览
+              {tr("templates.livePreview")}
             </button>
           </div>
 
@@ -1053,27 +1108,36 @@ export function TemplatesPage() {
             >
               <Card>
                 <CardHeader>
-                  <CardTitle>基本信息</CardTitle>
+                  <CardTitle>{tr("templates.basics")}</CardTitle>
                   <CardDescription>
-                    提供方和格式决定模板最终生成的消息结构。
+                    {tr("templates.providerAndFormatDetermineTheStructure")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-1.5 sm:col-span-2">
-                    <Label htmlFor="tpl-name">模板名称 *</Label>
+                    <Label htmlFor="tpl-name">
+                      {tr("templates.templateName")}
+                    </Label>
                     <Input
                       id="tpl-name"
                       readOnly={isBuiltinPreview}
                       maxLength={128}
-                      placeholder="例如：生产环境延迟告警"
-                      value={draft.name}
+                      placeholder={tr("templates.eGProductionLatencyAlert")}
+                      value={
+                        isBuiltinPreview
+                          ? (items.find((item) => item.id === editing?.id)
+                              ?.name ?? draft.name)
+                          : draft.name
+                      }
                       onChange={(e) =>
                         setDraft((p) => ({ ...p, name: e.target.value }))
                       }
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="tpl-provider">服务提供方</Label>
+                    <Label htmlFor="tpl-provider">
+                      {tr("common.provider")}
+                    </Label>
                     <NativeSelect
                       id="tpl-provider"
                       disabled={Boolean(editing) || isBuiltinPreview}
@@ -1101,7 +1165,9 @@ export function TemplatesPage() {
                     </NativeSelect>
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="tpl-format">消息格式</Label>
+                    <Label htmlFor="tpl-format">
+                      {tr("templates.messageFormat")}
+                    </Label>
                     <NativeSelect
                       id="tpl-format"
                       disabled={Boolean(editing) || isBuiltinPreview}
@@ -1120,10 +1186,12 @@ export function TemplatesPage() {
                   <div className="flex items-center justify-between rounded-md border border-border bg-muted/30 px-3 py-2.5 sm:col-span-2">
                     <div>
                       <p className="text-xs font-medium text-foreground">
-                        启用状态
+                        {tr("templates.enabled")}
                       </p>
                       <p className="text-caption text-muted-foreground">
-                        {draft.enabled ? "保存后可用于投递" : "暂不用于投递"}
+                        {draft.enabled
+                          ? tr("templates.availableForDeliveryAfterSaving")
+                          : tr("templates.unavailableForDelivery")}
                       </p>
                     </div>
                     <Switch
@@ -1139,17 +1207,17 @@ export function TemplatesPage() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>模板内容</CardTitle>
+                  <CardTitle>{tr("templates.templateContent")}</CardTitle>
                   <CardDescription>
-                    使用 Go Template 语法组合消息字段和自定义变量。
+                    {tr("templates.useGoTemplatesToCombineMessage")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="tpl-subject">
-                      主题模板{" "}
+                      {tr("templates.subjectTemplate")}{" "}
                       <span className="font-normal text-muted-foreground">
-                        （主要用于邮件主题，可留空）
+                        {tr("templates.optionalMainlyUsedForEmail")}
                       </span>
                     </Label>
                     <Input
@@ -1168,9 +1236,9 @@ export function TemplatesPage() {
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="tpl-title">
-                      标题模板{" "}
+                      {tr("templates.titleTemplate")}{" "}
                       <span className="font-normal text-muted-foreground">
-                        （支持标题的平台会使用此内容）
+                        {tr("templates.forProvidersThatSupportTitles")}
                       </span>
                     </Label>
                     <Input
@@ -1190,7 +1258,9 @@ export function TemplatesPage() {
                   {draft.provider_type === "notifyrelay" && (
                     <>
                       <div className="space-y-1.5">
-                        <Label htmlFor="push-action">点击通知时</Label>
+                        <Label htmlFor="push-action">
+                          {tr("templates.onNotificationClick")}
+                        </Label>
                         <NativeSelect
                           id="push-action"
                           disabled={isBuiltinPreview}
@@ -1206,9 +1276,15 @@ export function TemplatesPage() {
                             }));
                           }}
                         >
-                          <option value="detail">查看消息详情</option>
-                          <option value="url">打开链接</option>
-                          <option value="app">启动应用</option>
+                          <option value="detail">
+                            {tr("messages.viewMessageDetails")}
+                          </option>
+                          <option value="url">
+                            {tr("templates.openLink")}
+                          </option>
+                          <option value="app">
+                            {tr("templates.launchApp")}
+                          </option>
                         </NativeSelect>
                       </div>
                       {["url", "app"].includes(
@@ -1217,8 +1293,8 @@ export function TemplatesPage() {
                         <div className="space-y-1.5">
                           <Label htmlFor="push-target">
                             {draft.extra_template_fields.action === "app"
-                              ? "Android 应用包名"
-                              : "HTTP / HTTPS 链接模板"}
+                              ? tr("templates.androidPackageName")
+                              : tr("templates.httpHttpsLinkTemplate")}
                           </Label>
                           <Input
                             id="push-target"
@@ -1241,14 +1317,16 @@ export function TemplatesPage() {
                             }
                           />
                           <p className="text-xs text-muted-foreground">
-                            目标不可用时，客户端显示消息详情。
+                            {tr("templates.clientsShowMessageDetailsIfThe")}
                           </p>
                         </div>
                       )}
                     </>
                   )}
                   <div className="space-y-1.5">
-                    <Label htmlFor="tpl-body">正文模板 *</Label>
+                    <Label htmlFor="tpl-body">
+                      {tr("templates.bodyTemplate")}
+                    </Label>
                     <Textarea
                       id="tpl-body"
                       readOnly={isBuiltinPreview}
@@ -1268,20 +1346,20 @@ export function TemplatesPage() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>自定义变量</CardTitle>
+                  <CardTitle>{tr("templates.customVariables")}</CardTitle>
                   <CardDescription>
-                    在模板中输入{" "}
+                    {tr("templates.enter")}{" "}
                     <code className="rounded bg-muted px-1 py-0.5 text-caption">
                       {"{{ .Content1 }}"}
                     </code>{" "}
-                    后会自动识别并生成变量配置。
+                    {tr("templates.inTheTemplateToGenerateVariable")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <ErrorAlert message={analyzeError} />
                   {!analyzeError && draft.variable_definitions.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      当前模板只使用内置变量。
+                      {tr("templates.thisTemplateUsesOnlyBuiltIn")}
                     </p>
                   ) : (
                     <div className="space-y-3">
@@ -1333,9 +1411,15 @@ export function TemplatesPage() {
                                     }
                                   }}
                                 >
-                                  <option value="text">文本</option>
-                                  <option value="number">数字</option>
-                                  <option value="boolean">布尔值</option>
+                                  <option value="text">
+                                    {tr("templates.text")}
+                                  </option>
+                                  <option value="number">
+                                    {tr("templates.number")}
+                                  </option>
+                                  <option value="boolean">
+                                    {tr("templates.boolean")}
+                                  </option>
                                   <option value="json">JSON</option>
                                 </NativeSelect>
                               </div>
@@ -1350,7 +1434,7 @@ export function TemplatesPage() {
                                     }))
                                   }
                                 />
-                                必填
+                                {tr("templates.required")}
                               </label>
                               <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
                                 <Checkbox
@@ -1373,7 +1457,7 @@ export function TemplatesPage() {
                                     }
                                   }}
                                 />
-                                默认值
+                                {tr("templates.defaultValue")}
                               </label>
                             </div>
                           </div>
@@ -1381,7 +1465,7 @@ export function TemplatesPage() {
                           {def.has_default && (
                             <div className="space-y-1">
                               <Label className="text-muted-foreground">
-                                缺失时使用
+                                {tr("templates.useIfMissing")}
                               </Label>
                               {def.type === "json" ? (
                                 <Textarea
@@ -1447,18 +1531,21 @@ export function TemplatesPage() {
               <Card className="sticky top-18">
                 <CardHeader className="flex flex-row items-start justify-between gap-2">
                   <div>
-                    <CardTitle>实时预览</CardTitle>
+                    <CardTitle>{tr("templates.livePreview")}</CardTitle>
                     <CardDescription className="tabular-nums">
                       {preview
-                        ? `${preview.character_length} 字符 · ${preview.byte_length} 字节`
-                        : "修改模板或示例自动渲染"}
+                        ? tr("templates.charactersBytes", {
+                            value1: preview.character_length,
+                            value2: preview.byte_length,
+                          })
+                        : tr("templates.updatesWhenTheTemplateOrSample")}
                     </CardDescription>
                   </div>
                   <Button
                     variant="outline"
                     size="icon-sm"
-                    title="刷新预览"
-                    aria-label="刷新预览"
+                    title={tr("templates.refreshPreview")}
+                    aria-label={tr("templates.refreshPreview")}
                     onClick={async () => {
                       const ok =
                         mode === "edit" ? await runAnalyze(draft) : true;
@@ -1472,18 +1559,24 @@ export function TemplatesPage() {
                 <CardContent className="space-y-4">
                   <details className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
                     <summary className="cursor-pointer font-medium text-foreground">
-                      模板内置变量说明
+                      {tr("templates.builtInTemplateVariables")}
                     </summary>
                     <div className="mt-2 space-y-1.5 text-muted-foreground">
                       <p>
-                        <code>.Title</code> 标题 · <code>.Content</code> 正文 ·{" "}
-                        <code>.Level</code> 级别 · <code>.Source</code> 来源 ·{" "}
-                        <code>.RouteKey</code> 路由键 · <code>.URL</code> 链接
+                        <code>.Title</code> {tr("templates.title")}{" "}
+                        <code>.Content</code> {tr("templates.body")}{" "}
+                        <code>.Level</code> {tr("templates.level")}{" "}
+                        <code>.Source</code> {tr("templates.source")}{" "}
+                        <code>.RouteKey</code> {tr("templates.routeKey")}{" "}
+                        <code>.URL</code> {tr("templates.link")}
                       </p>
                       <p>
-                        自定义变量 <code>.Content1</code> 严格读取{" "}
-                        <code>metadata.Content1</code>。JSON 模板请使用{" "}
-                        <code>{"{{ json .Content1 }}"}</code>。
+                        {tr("templates.customVariables")} <code>.Content1</code>{" "}
+                        {tr("templates.strictLookup")}{" "}
+                        <code>metadata.Content1</code>
+                        {tr("templates.forJsonTemplatesUse")}{" "}
+                        <code>{"{{ json .Content1 }}"}</code>
+                        {tr("common.period")}
                       </p>
                     </div>
                   </details>
@@ -1492,7 +1585,7 @@ export function TemplatesPage() {
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
                       <h4 className="text-xs font-semibold text-foreground">
-                        示例消息
+                        {tr("templates.sampleMessage")}
                       </h4>
                       <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-caption">
                         <button
@@ -1505,7 +1598,7 @@ export function TemplatesPage() {
                               : "text-muted-foreground",
                           )}
                         >
-                          表单
+                          {tr("routes.form")}
                         </button>
                         <button
                           type="button"
@@ -1526,7 +1619,7 @@ export function TemplatesPage() {
                       <div className="space-y-2.5">
                         <div className="space-y-1">
                           <Label>
-                            标题{" "}
+                            {tr("routes.title")}{" "}
                             <code className="text-muted-foreground">
                               .Title
                             </code>
@@ -1544,7 +1637,7 @@ export function TemplatesPage() {
                         </div>
                         <div className="space-y-1">
                           <Label>
-                            正文{" "}
+                            {tr("templates.body2")}{" "}
                             <code className="text-muted-foreground">
                               .Content
                             </code>
@@ -1562,7 +1655,7 @@ export function TemplatesPage() {
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           <div className="space-y-1">
-                            <Label>级别</Label>
+                            <Label>{tr("common.level")}</Label>
                             <NativeSelect
                               className="h-8 text-xs"
                               value={sample.level}
@@ -1581,7 +1674,7 @@ export function TemplatesPage() {
                             </NativeSelect>
                           </div>
                           <div className="space-y-1">
-                            <Label>来源</Label>
+                            <Label>{tr("common.source")}</Label>
                             <Input
                               className="h-8 text-xs"
                               value={sample.source}
@@ -1595,7 +1688,7 @@ export function TemplatesPage() {
                           </div>
                         </div>
                         <div className="space-y-1">
-                          <Label>路由键</Label>
+                          <Label>{tr("common.routeKey")}</Label>
                           <Input
                             className="h-8 font-mono text-xs"
                             value={sample.route_key}
@@ -1611,7 +1704,7 @@ export function TemplatesPage() {
                         {draft.variable_definitions.length > 0 && (
                           <div className="space-y-2 border-t border-border pt-2.5">
                             <p className="text-caption font-semibold text-muted-foreground">
-                              自定义变量值
+                              {tr("templates.customVariableValues")}
                             </p>
                             {draft.variable_definitions.map((def) => (
                               <div key={def.name} className="space-y-1">
@@ -1699,13 +1792,17 @@ export function TemplatesPage() {
                       variant="warning"
                       className="w-full justify-start py-1.5 whitespace-normal"
                     >
-                      {preview.warning}
+                      {preview.warning_limit
+                        ? tr("templates.payloadWarning", {
+                            limit: preview.warning_limit,
+                          })
+                        : preview.warning}
                     </Badge>
                   )}
 
                   <div className="space-y-1.5 border-t border-border pt-3">
                     <h4 className="text-xs font-semibold text-foreground">
-                      输出结果
+                      {tr("templates.output")}
                     </h4>
                     {preview ? (
                       <pre className="max-h-[300px] overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100">
@@ -1713,7 +1810,7 @@ export function TemplatesPage() {
                       </pre>
                     ) : (
                       <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
-                        填写示例消息后将在这里显示输出。
+                        {tr("templates.enterASampleMessageToPreview")}
                       </p>
                     )}
                   </div>
@@ -1728,16 +1825,17 @@ export function TemplatesPage() {
 }
 
 function ActionPreview({ payload }: { payload: unknown }) {
+  useLocale();
   const action = (payload as { action?: { kind?: number; target?: string } })
     ?.action;
   return (
     <p className="rounded-md bg-muted p-3 text-xs break-all">
-      点击通知将
+      {tr("templates.clickingTheNotificationWill")}
       {action?.kind === 1
-        ? "打开链接 " + action.target
+        ? tr("templates.openLink2") + action.target
         : action?.kind === 2
-          ? "启动应用 " + action.target
-          : "查看消息详情"}
+          ? tr("templates.launchApp2") + action.target
+          : tr("messages.viewMessageDetails")}
     </p>
   );
 }

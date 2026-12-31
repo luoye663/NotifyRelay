@@ -30,7 +30,7 @@ func TestValidateConfigRequiredURLRangeAndVisibility(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 	for _, key := range []string{"endpoint", "port", "token"} {
-		if fields[key] == "" {
+		if fields[key].Message == "" || fields[key].Reason == "" {
 			t.Errorf("missing error for %s", key)
 		}
 	}
@@ -76,7 +76,7 @@ func TestAllControlledValidationCapabilities(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 	for _, key := range []string{"name", "tags", "in_ab"} {
-		if fields[key] == "" {
+		if fields[key].Message == "" || fields[key].Reason == "" {
 			t.Errorf("missing validation error for %q", key)
 		}
 	}

@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import { apiRequest, toQuery } from "./client";
 
 export type TokenScope =
@@ -13,23 +14,39 @@ export const TOKEN_SCOPES: Array<{
 }> = [
   {
     value: "messages:send",
-    name: "发送消息",
-    description: "默认按路由规则选择通道和模板。",
+    get name() {
+      return tr("common.sendMessages");
+    },
+    get description() {
+      return tr("common.routesSelectChannelsAndTemplatesBy");
+    },
   },
   {
     value: "messages:read:self",
-    name: "查询消息状态",
-    description: "只可查询由此令牌创建的消息及处理状态。",
+    get name() {
+      return tr("common.queryMessageStatus");
+    },
+    get description() {
+      return tr("common.onlyMessagesCreatedByThisToken");
+    },
   },
   {
     value: "messages:send:direct",
-    name: "直接投递",
-    description: "允许调用方通过 channel_ids 指定通道。",
+    get name() {
+      return tr("common.directDelivery");
+    },
+    get description() {
+      return tr("common.allowCallersToSpecifyChannelsWith");
+    },
   },
   {
     value: "messages:send:routes-and-direct",
-    name: "直接投递并应用路由",
-    description: "允许调用方通过 also_apply_routes 同时匹配路由。",
+    get name() {
+      return tr("common.directDeliveryWithRouting");
+    },
+    get description() {
+      return tr("common.allowCallersToAlsoApplyRoutes");
+    },
   },
 ];
 

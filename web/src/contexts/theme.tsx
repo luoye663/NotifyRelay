@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -33,6 +34,7 @@ function readSystemDark(): boolean {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  useLocale();
   const [mode, setModeState] = React.useState<ThemeMode>(readStoredMode);
   const [systemDark, setSystemDark] = React.useState<boolean>(readSystemDark);
 
@@ -77,10 +79,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const label =
     mode === "light"
-      ? "浅色主题（点击切换深色）"
+      ? tr("common.lightThemeSwitchToDark")
       : mode === "dark"
-        ? "深色主题（点击跟随系统）"
-        : "跟随系统主题（点击切换浅色）";
+        ? tr("common.darkThemeFollowSystem")
+        : tr("common.systemThemeSwitchToLight");
 
   return (
     <ThemeContext.Provider

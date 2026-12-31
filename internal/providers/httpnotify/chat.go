@@ -107,7 +107,7 @@ var GoogleChat = Platform{
 	validate: func(c config) error {
 		u, err := url.Parse(c.text("webhook_url"))
 		if err != nil || u.Query().Get("key") == "" || u.Query().Get("token") == "" {
-			return providers.ValidationErrors{"webhook_url": "Google Chat Webhook 地址必须包含 key 和 token"}
+			return providers.ValidationErrors{"webhook_url": {Reason: "CHAT_URL_INVALID", Message: "Google Chat webhook URL must include key and token"}}
 		}
 		return nil
 	},

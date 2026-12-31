@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { ArrowUpRight } from "lucide-react";
@@ -9,11 +10,21 @@ import { ErrorAlert } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 const DEVICE_STATES = {
-  read: "已读",
-  received: "已接收",
-  cancelled: "已取消",
-  expired: "已过期",
-  enqueued: "已入箱",
+  get read() {
+    return tr("deliveries.read");
+  },
+  get received() {
+    return tr("common.accepted");
+  },
+  get cancelled() {
+    return tr("common.cancelled");
+  },
+  get expired() {
+    return tr("channels.expired");
+  },
+  get enqueued() {
+    return tr("deliveries.inInbox");
+  },
 } as const;
 
 function hasDeliveryError(item: Delivery) {
@@ -22,13 +33,27 @@ function hasDeliveryError(item: Delivery) {
 }
 
 const resultLabels: Record<string, string> = {
-  succeeded: "发送成功",
-  pending: "等待发送",
-  processing: "正在发送",
-  retry: "等待重试",
-  cancelled: "已取消",
-  skipped: "已跳过",
-  dead: "投递失败",
+  get succeeded() {
+    return tr("deliveries.sent");
+  },
+  get pending() {
+    return tr("channels.queued");
+  },
+  get processing() {
+    return tr("channels.sending");
+  },
+  get retry() {
+    return tr("common.awaitingRetry");
+  },
+  get cancelled() {
+    return tr("common.cancelled");
+  },
+  get skipped() {
+    return tr("common.skipped");
+  },
+  get dead() {
+    return tr("channels.deliveryFailed");
+  },
 };
 
 export function DeliveryResult({ item }: { item: Delivery }) {
@@ -55,17 +80,25 @@ export function DeliveryResult({ item }: { item: Delivery }) {
 }
 
 function keyTime(item: Delivery) {
-  if (item.completed_at) return { label: "完成", value: item.completed_at };
+  if (item.completed_at)
+    return { label: tr("channels.done"), value: item.completed_at };
   if (item.status === "retry")
-    return { label: "下次重试", value: item.available_at };
+    return { label: tr("deliveries.nextRetry"), value: item.available_at };
   if (item.status === "pending")
-    return { label: "计划发送", value: item.available_at };
+    return { label: tr("deliveries.scheduled"), value: item.available_at };
   if (item.first_attempt_at)
-    return { label: "首次尝试", value: item.first_attempt_at };
-  return { label: "创建", value: item.created_at || item.available_at };
+    return {
+      label: tr("deliveries.firstAttempt"),
+      value: item.first_attempt_at,
+    };
+  return {
+    label: tr("deliveries.created"),
+    value: item.created_at || item.available_at,
+  };
 }
 
 export function DeliveryTime({ item }: { item: Delivery }) {
+  useLocale();
   const kt = keyTime(item);
   return (
     <>
@@ -78,12 +111,13 @@ export function DeliveryTime({ item }: { item: Delivery }) {
 }
 
 export function DeliveryStatus({ item }: { item: Delivery }) {
+  useLocale();
   return (
     <>
       <StatusBadge status={item.status} />
       {item.device_status && (
         <span className="mt-1 block text-xs text-muted-foreground">
-          设备 · {DEVICE_STATES[item.device_status]}
+          {tr("deliveries.device")} {DEVICE_STATES[item.device_status]}
         </span>
       )}
     </>
@@ -101,34 +135,39 @@ export function DeliveryDetails({
   inline?: boolean;
   actions?: ReactNode;
 }) {
+  useLocale();
   return (
     <>
       {!inline && (
         <dl className="grid grid-cols-1 gap-3 rounded-lg border border-border p-1.5 text-caption @min-[15rem]:grid-cols-2 @min-[15rem]:p-3.5 @lg:grid-cols-3">
           <div>
-            <dt className="text-muted-foreground">状态</dt>
+            <dt className="text-muted-foreground">{tr("agents.status")}</dt>
             <dd className="mt-1">
               <DeliveryStatus item={selected} />
             </dd>
           </div>
           <div>
-            <dt className="text-muted-foreground">投递类型</dt>
+            <dt className="text-muted-foreground">
+              {tr("deliveries.deliveryType")}
+            </dt>
             <dd className="mt-1 font-mono text-foreground">
               {selected.provider_type} · {selected.kind}
             </dd>
           </div>
           <div>
-            <dt className="text-muted-foreground">尝试次数</dt>
+            <dt className="text-muted-foreground">
+              {tr("deliveries.attempts")}
+            </dt>
             <dd className="mt-1 text-foreground tabular-nums">
               {selected.attempt_count}/{selected.max_attempts}
             </dd>
           </div>
           <div className="@lg:col-span-2">
-            <dt className="text-muted-foreground">消息 ID</dt>
+            <dt className="text-muted-foreground">{tr("common.messageId")}</dt>
             <dd className="mt-1">
               <Link
                 to={`/messages?detail=${encodeURIComponent(selected.message_id)}`}
-                title="查看对应消息详情"
+                title={tr("deliveries.viewRelatedMessage")}
                 className="group inline-flex max-w-full items-center gap-1 font-mono text-primary hover:underline"
               >
                 <code className="break-all">{selected.message_id}</code>
@@ -137,7 +176,9 @@ export function DeliveryDetails({
             </dd>
           </div>
           <div>
-            <dt className="text-muted-foreground">重试策略</dt>
+            <dt className="text-muted-foreground">
+              {tr("deliveries.retryPolicy")}
+            </dt>
             <dd className="mt-1 font-mono text-foreground">
               {selected.retry_policy_id}
             </dd>
@@ -150,19 +191,22 @@ export function DeliveryDetails({
             <DeliveryTime item={selected} />
           </div>
           <span className="text-muted-foreground">
-            重试策略 <code>{selected.retry_policy_id}</code>
+            {tr("deliveries.retryPolicy")}{" "}
+            <code>{selected.retry_policy_id}</code>
           </span>
           {selected.device_status && (
-            <span>设备 · {DEVICE_STATES[selected.device_status]}</span>
+            <span>
+              {tr("deliveries.device")} {DEVICE_STATES[selected.device_status]}
+            </span>
           )}
         </div>
       )}
       {selected.replay_of_delivery_id && (
         <p className="text-caption text-muted-foreground">
-          重放来源{" "}
+          {tr("deliveries.replayedFrom")}{" "}
           <Link
             to={`/deliveries?detail=${encodeURIComponent(selected.replay_of_delivery_id)}`}
-            title="查看原投递详情"
+            title={tr("deliveries.viewOriginalDelivery")}
             className="group inline-flex max-w-full items-center gap-1 font-mono text-primary hover:underline"
           >
             <code className="break-all">{selected.replay_of_delivery_id}</code>
@@ -172,12 +216,14 @@ export function DeliveryDetails({
       )}
       {hasDeliveryError(selected) && (
         <ErrorAlert
-          message={`${selected.last_error_code ? `[${selected.last_error_code}] ` : ""}${selected.last_error_message || "投递失败"}`}
+          message={`${selected.last_error_code ? `[${selected.last_error_code}] ` : ""}${selected.last_error_message || tr("channels.deliveryFailed")}`}
         />
       )}
 
       <div className="space-y-2">
-        <h3 className="text-xs font-semibold text-foreground">尝试记录</h3>
+        <h3 className="text-xs font-semibold text-foreground">
+          {tr("deliveries.attempts2")}
+        </h3>
         {detailLoading && !selected.attempts?.length ? (
           <Skeleton className="h-16 w-full" />
         ) : selected.attempts?.length ? (
@@ -204,12 +250,13 @@ export function DeliveryDetails({
                 </div>
                 {a.agent_id && (
                   <p className="text-caption text-muted-foreground wrap-anywhere">
-                    节点 {a.agent_id}{" "}
+                    {tr("agents.agent")} {a.agent_id}{" "}
                     {a.provider_duration_ms != null &&
                       a.duration_ms != null && (
                         <>
                           {" "}
-                          · 平台 {a.provider_duration_ms} ms · 调度与通信{" "}
+                          {tr("deliveries.provider")} {a.provider_duration_ms}{" "}
+                          {tr("deliveries.msSchedulingAndTransport")}{" "}
                           {Math.max(0, a.duration_ms - a.provider_duration_ms)}{" "}
                           ms
                         </>
@@ -226,7 +273,9 @@ export function DeliveryDetails({
             ))}
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">暂无尝试记录</p>
+          <p className="text-xs text-muted-foreground">
+            {tr("deliveries.noAttemptsYet")}
+          </p>
         )}
       </div>
       {actions && <div className="flex justify-end">{actions}</div>}

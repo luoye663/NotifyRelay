@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import {
   ArrowDown,
@@ -117,14 +118,15 @@ function OrderMenu({
   move: (index: number) => void;
   specify: () => void;
 }) {
+  useLocale();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           size="icon-sm"
           variant="ghost"
-          aria-label={"更多操作 " + name}
-          title="调整匹配顺序"
+          aria-label={tr("routes.moreActionsFor") + name}
+          title={tr("routes.changeMatchOrder")}
           className="shrink-0 text-muted-foreground"
         >
           <Ellipsis />
@@ -133,30 +135,30 @@ function OrderMenu({
       <DropdownMenuContent align="start" collisionPadding={8}>
         <DropdownMenuItem disabled={!index} onSelect={() => move(index - 1)}>
           <ArrowUp />
-          上移
+          {tr("routes.moveUp")}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={index === count - 1}
           onSelect={() => move(index + 1)}
         >
           <ArrowDown />
-          下移
+          {tr("routes.moveDown")}
         </DropdownMenuItem>
         <DropdownMenuItem disabled={!index} onSelect={() => move(0)}>
           <ArrowUpToLine />
-          置顶
+          {tr("routes.moveToTop")}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={index === count - 1}
           onSelect={() => move(count - 1)}
         >
           <ArrowDownToLine />
-          置底
+          {tr("routes.moveToBottom")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem disabled={count < 2} onSelect={specify}>
           <Hash />
-          移到指定序号
+          {tr("routes.moveToPosition")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -172,6 +174,7 @@ export function RuleOrder({
   workspace: RouteWorkspace;
   locate: (id: string) => void;
 }) {
+  useLocale();
   const [query, setQuery] = React.useState("");
   const term = React.useDeferredValue(query.trim().toLowerCase());
   const [moving, setMoving] = React.useState<number>();
@@ -235,8 +238,8 @@ export function RuleOrder({
         <Search className="pointer-events-none absolute left-4 size-3.5 text-muted-foreground" />
         <Input
           type="search"
-          aria-label="搜索规则"
-          placeholder="规则名或 #序号"
+          aria-label={tr("routes.searchRules")}
+          placeholder={tr("routes.ruleNameOrPosition")}
           className="h-8 min-w-0 pl-7 text-xs"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -250,16 +253,19 @@ export function RuleOrder({
         <div className="flex items-center justify-between px-3 pb-1 text-caption text-muted-foreground">
           <span aria-live="polite" className="tabular-nums">
             {matches.length
-              ? `${active + 1}/${matches.length} 个匹配`
-              : "无匹配规则"}
+              ? tr("routes.matches2", {
+                  value1: active + 1,
+                  value2: matches.length,
+                })
+              : tr("routes.noMatchingRules")}
           </span>
           <div className="flex">
             <Button
               variant="ghost"
               size="icon-sm"
               className="size-6"
-              aria-label="上一个匹配"
-              title="上一个匹配 (Shift+Enter)"
+              aria-label={tr("routes.previousMatch")}
+              title={tr("routes.previousMatchShiftEnter")}
               disabled={!matches.length}
               onClick={() => jump(-1)}
             >
@@ -269,8 +275,8 @@ export function RuleOrder({
               variant="ghost"
               size="icon-sm"
               className="size-6"
-              aria-label="下一个匹配"
-              title="下一个匹配 (Enter)"
+              aria-label={tr("routes.nextMatch")}
+              title={tr("routes.nextMatchEnter")}
               disabled={!matches.length}
               onClick={() => jump(1)}
             >
@@ -283,8 +289,8 @@ export function RuleOrder({
         ref={list}
         items={items}
         rowHeight={rowHeight}
-        label="匹配顺序列表"
-        empty="还没有规则"
+        label={tr("routes.matchOrderList")}
+        empty={tr("routes.noRulesYet")}
         pinned={drag.source}
         insertAt={drag.slot}
         {...drag.events}
@@ -304,7 +310,7 @@ export function RuleOrder({
             )}
           >
             <GripVertical
-              aria-label="拖动排序"
+              aria-label={tr("routes.dragToReorder")}
               className="size-3.5 shrink-0 text-muted-foreground"
             />
             <button
@@ -316,7 +322,9 @@ export function RuleOrder({
               <span className="text-caption text-muted-foreground tabular-nums">
                 {String(i + 1).padStart(2, "0")}
               </span>
-              <span className="truncate">{r.name || "未命名规则"}</span>
+              <span className="truncate">
+                {r.name || tr("routes.untitledRule")}
+              </span>
             </button>
             <OrderMenu
               name={r.name}
@@ -339,9 +347,12 @@ export function RuleOrder({
       >
         {moving !== undefined && (
           <DialogContent className="max-w-sm">
-            <DialogTitle>移到指定序号</DialogTitle>
+            <DialogTitle>{tr("routes.moveToPosition")}</DialogTitle>
             <DialogDescription className="mt-2">
-              将第 {moving + 1} 条规则「{items[moving].name}」移动到新位置。
+              {tr("routes.moveRule", {
+                number: moving + 1,
+                name: items[moving].name,
+              })}
             </DialogDescription>
             <form
               onSubmit={(e) => {
@@ -352,7 +363,7 @@ export function RuleOrder({
               }}
             >
               <Input
-                aria-label="目标序号"
+                aria-label={tr("routes.targetPosition")}
                 inputMode="numeric"
                 autoFocus
                 onFocus={(e) => e.target.select()}
@@ -367,7 +378,7 @@ export function RuleOrder({
                   !valid && "text-destructive",
                 )}
               >
-                请输入 1 到 {items.length} 之间的整数
+                {tr("routes.enterAnIntegerBetweenAnd", { max: items.length })}
               </p>
               <DialogFooter>
                 <Button
@@ -375,13 +386,13 @@ export function RuleOrder({
                   variant="outline"
                   onClick={() => setMoving(undefined)}
                 >
-                  取消
+                  {tr("common.cancel")}
                 </Button>
                 <Button
                   type="submit"
                   disabled={!valid || Number(position) === moving + 1}
                 >
-                  移动
+                  {tr("routes.move")}
                 </Button>
               </DialogFooter>
             </form>

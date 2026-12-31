@@ -1,3 +1,4 @@
+import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { MonitorSmartphone } from "lucide-react";
@@ -52,6 +53,7 @@ export function DeviceDialog({
   channel: Pick<Channel, "id" | "name">;
   onClose: () => void;
 }) {
+  useLocale();
   const [status, setStatus] = React.useState<DeviceStatus>();
   const [qr, setQr] = React.useState<Pairing | RouteUpdate>();
   const [updating, setUpdating] = React.useState(false);
@@ -93,7 +95,9 @@ export function DeviceDialog({
       } catch (reason) {
         if (!controller.signal.aborted)
           setLoadError(
-            reason instanceof Error ? reason.message : "设备状态加载失败",
+            reason instanceof Error
+              ? reason.message
+              : tr("channels.cannotLoadDeviceStatus"),
           );
       } finally {
         if (!controller.signal.aborted)
@@ -135,21 +139,25 @@ export function DeviceDialog({
         if (typeof task.delivery_id === "string") setTestId(task.delivery_id);
       } else if (action === "enable") {
         await channelAPI.action(channel.id, "enable");
-        toast.success("业务通道已启用");
+        toast.success(tr("channels.channelEnabled2"));
       } else if (action === "disable") {
         await channelAPI.disable(channel.id, "retain");
         setDisabling(false);
-        toast.success("已停用通道，保留待发任务");
+        toast.success(tr("channels.channelDisabledQueuedJobsRetained"));
       } else if (action !== "pair") {
         await deviceAPI.action(channel.id, action, token);
         setQr(undefined);
         if (action === "revoke") {
-          toast.success("设备已解绑，通道已停用");
+          toast.success(tr("channels.deviceUnpairedChannelDisabled"));
           onClose();
         }
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "设备操作失败");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("channels.deviceOperationFailed"),
+      );
     } finally {
       setBusy(false);
       setPassword("");
@@ -167,29 +175,31 @@ export function DeviceDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MonitorSmartphone className="size-4" />
-            管理设备
+            {tr("channels.manageDevice")}
           </DialogTitle>
           <DialogDescription>{channel.name} · NRP/2 · TLS</DialogDescription>
         </DialogHeader>
         <ErrorAlert message={error || loadError} />
-        {!status && !loadError && <p className="text-sm">正在读取设备状态…</p>}
+        {!status && !loadError && (
+          <p className="text-sm">{tr("channels.loadingDeviceStatus")}</p>
+        )}
         {status && !status.enabled && (
           <p className="text-sm text-muted-foreground">
-            推送端口未监听，请在
+            {tr("channels.noPushListenerEnablePushIn")}
             <a
               href="/settings#push-settings"
               className="font-medium text-primary underline underline-offset-4"
             >
-              系统设置 → 原生推送
+              {tr("channels.systemSettingsNativePush")}
             </a>
-            中启用推送，并在节点管理中配置连接地址。
+            {tr("channels.andConfigureTheConnectionAddressIn")}
           </p>
         )}
         {status?.paired && (
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-3">
               <strong className="truncate text-sm">
-                {status.name || "已绑定设备"}
+                {status.name || tr("channels.pairedDevice")}
               </strong>
               <span
                 className={
@@ -198,43 +208,49 @@ export function DeviceDialog({
                     : "text-xs text-muted-foreground"
                 }
               >
-                {status.online ? "在线" : "离线"}
+                {status.online ? tr("agents.online") : tr("agents.offline")}
               </span>
             </div>
             {status.channel_enabled === false && (
               <p className="rounded-lg bg-muted px-3 py-2 text-xs">
-                业务通道已停用。可先测试设备收件，确认后启用通道。
+                {tr("channels.channelDisabledTestDeliveryToThe")}
               </p>
             )}
             <dl className="grid grid-cols-2 gap-3 rounded-lg border p-3 text-xs">
               {Object.entries({
-                系统: status.os,
-                客户端版本: status.version,
-                ...(status.agent_id ? { 当前节点: status.agent_id } : {}),
-                [status.online ? "当前线路" : "最近线路"]: (
+                [tr("channels.device.os")]: status.os,
+                [tr("channels.device.clientVersion")]: status.version,
+                ...(status.agent_id
+                  ? { [tr("channels.device.activeAgent")]: status.agent_id }
+                  : {}),
+                [status.online
+                  ? tr("channels.currentTransport")
+                  : tr("channels.lastTransport")]: (
                   status.transport || status.last_transport
                 )?.toUpperCase(),
-                最近连接: status.last_connected
-                  ? new Date(status.last_connected).toLocaleString()
+                [tr("channels.device.lastConnection")]: status.last_connected
+                  ? new Date(status.last_connected).toLocaleString(language())
                   : "",
-                最近离线: status.last_offline
-                  ? new Date(status.last_offline).toLocaleString()
+                [tr("channels.device.lastDisconnect")]: status.last_offline
+                  ? new Date(status.last_offline).toLocaleString(language())
                   : "",
-                本次服务运行期间切换: status.transport_switches,
-                传输加密:
+                [tr("channels.device.switches")]: status.transport_switches,
+                [tr("channels.device.encryption")]:
                   status.transport === "wss"
                     ? status.inner_tls
                       ? `WSS + ${status.tls_version}`
-                      : "仅 WSS 外层"
+                      : tr("channels.outerWssOnly")
                     : status.tls_version,
-                当前网络: status.network,
-                心跳间隔: status.heartbeat_seconds
-                  ? `${status.heartbeat_seconds} 秒`
+                [tr("channels.device.network")]: status.network,
+                [tr("channels.device.heartbeat")]: status.heartbeat_seconds
+                  ? tr("channels.s2", { value1: status.heartbeat_seconds })
                   : "",
-                最近通信: status.last_activity
-                  ? new Date(status.last_activity).toLocaleString()
+                [tr("channels.device.activity")]: status.last_activity
+                  ? new Date(status.last_activity).toLocaleString(language())
                   : "",
-                待接收: `${status.pending} 条`,
+                [tr("channels.device.outstanding")]: tr("channels.pending", {
+                  value1: status.pending,
+                }),
               }).map(([label, value]) => (
                 <div key={label}>
                   <dt className="text-muted-foreground">{label}</dt>
@@ -251,7 +267,7 @@ export function DeviceDialog({
                   disabled={busy || !status.enabled}
                   onClick={() => void run("test")}
                 >
-                  测试发送
+                  {tr("channels.sendTest")}
                 </Button>
                 <Button
                   size="sm"
@@ -259,7 +275,7 @@ export function DeviceDialog({
                   disabled={busy || !status.online}
                   onClick={() => void run("disconnect")}
                 >
-                  断开连接
+                  {tr("agents.disconnect")}
                 </Button>
                 {!status.distributed && (
                   <Button
@@ -268,7 +284,7 @@ export function DeviceDialog({
                     disabled={busy || !status.enabled}
                     onClick={() => setUpdating(true)}
                   >
-                    更新连接配置
+                    {tr("channels.updateConnectionSettings")}
                   </Button>
                 )}
                 <Button
@@ -278,7 +294,7 @@ export function DeviceDialog({
                   disabled={busy}
                   onClick={() => setRevoking(true)}
                 >
-                  解除绑定
+                  {tr("channels.unpair")}
                 </Button>
                 {status.channel_enabled !== undefined && (
                   <Button
@@ -291,14 +307,16 @@ export function DeviceDialog({
                         : void run("enable")
                     }
                   >
-                    {status.channel_enabled ? "停用通道" : "启用通道"}
+                    {status.channel_enabled
+                      ? tr("channels.disableChannel")
+                      : tr("channels.enableChannel")}
                   </Button>
                 )}
                 <a
                   className="self-center text-xs text-primary hover:underline"
                   href={`/deliveries?channel=${encodeURIComponent(channel.id)}`}
                 >
-                  查看投递记录
+                  {tr("channels.viewDeliveries")}
                 </a>
               </div>
             )}
@@ -307,7 +325,7 @@ export function DeviceDialog({
         {status?.paired && disabling && (
           <div className="space-y-2 rounded-lg border p-3">
             <p className="text-sm">
-              停用后将暂停业务消息，保留待发任务和设备绑定。
+              {tr("channels.disablingPausesRegularMessagesAndPreserves")}
             </p>
             <div className="flex gap-2">
               <Button
@@ -315,14 +333,14 @@ export function DeviceDialog({
                 variant="outline"
                 onClick={() => setDisabling(false)}
               >
-                取消
+                {tr("common.cancel")}
               </Button>
               <Button
                 size="sm"
                 disabled={busy}
                 onClick={() => void run("disable")}
               >
-                确认停用
+                {tr("channels.confirmDisable")}
               </Button>
             </div>
           </div>
@@ -337,18 +355,19 @@ export function DeviceDialog({
               value={JSON.stringify(qr)}
               size={320}
               marginSize={4}
-              title="连接配置更新二维码"
+              title={tr("channels.connectionUpdateQrCode")}
             />
             <p className="text-xs text-muted-foreground">
-              使用已绑定手机的「设置 → 更新连接配置」扫码，
-              {new Date(qr.expires_at).toLocaleTimeString()} 失效。
+              {tr("channels.scanWithSettingsUpdateConnectionSettings", {
+                time: new Date(qr.expires_at).toLocaleTimeString(language()),
+              })}
             </p>
             <Button
               size="sm"
               variant="outline"
               onClick={() => setQr(undefined)}
             >
-              完成
+              {tr("channels.done")}
             </Button>
           </div>
         )}
@@ -361,7 +380,7 @@ export function DeviceDialog({
               value={JSON.stringify(qr)}
               size={320}
               marginSize={4}
-              title="设备配对二维码"
+              title={tr("channels.pairingQrCode")}
             />
             {qr.address && (
               <p className="break-all font-mono text-xs">{qr.address}</p>
@@ -375,23 +394,26 @@ export function DeviceDialog({
                   }
                 >
                   {qr.inner_tls
-                    ? "WSS + 内层 TLS"
-                    : "仅 WSS 外层，代理可读取和篡改消息"}
+                    ? tr("channels.wssInnerTls")
+                    : tr("channels.outerWssOnlyProxiesCanRead")}
                 </p>
               </>
             )}
             <p className="text-xs text-muted-foreground">
-              {qr.version === 4 ? "节点目录地址" : "服务器公钥指纹"}
+              {qr.version === 4
+                ? tr("channels.agentDirectoryUrl")
+                : tr("channels.serverKeyFingerprint")}
             </p>
             <code className="block break-all text-xs">
               {qr.master_url ?? qr.server_spki_sha256}
             </code>
             <p className="text-xs text-muted-foreground">
               {qr.version === 4
-                ? "手机扫码或复制配对码到浏览器扩展。浏览器需要 WSS 节点。"
-                : "请用客户端扫码。"}
-              {new Date(qr.expires_at).toLocaleTimeString()}{" "}
-              失效。请勿分享或截图。
+                ? tr("channels.scanWithYourPhoneOrCopy")
+                : tr("channels.scanWithTheClient")}{" "}
+              {tr("channels.expiresDoNotShareOrTake", {
+                time: new Date(qr.expires_at).toLocaleTimeString(language()),
+              })}
             </p>
             {qr.version === 4 && (
               <Button
@@ -403,14 +425,16 @@ export function DeviceDialog({
                   try {
                     await navigator.clipboard.writeText(JSON.stringify(qr));
                     toast.success(
-                      "已复制，请尽快粘贴到浏览器扩展，勿分享给他人",
+                      tr("channels.copiedPasteIntoTheBrowserExtension"),
                     );
                   } catch {
-                    toast.error("复制失败，请检查浏览器剪贴板权限");
+                    toast.error(
+                      tr("channels.copyFailedCheckClipboardPermissions"),
+                    );
                   }
                 }}
               >
-                复制配对码
+                {tr("channels.copyPairingCode")}
               </Button>
             )}
             <Button
@@ -419,7 +443,7 @@ export function DeviceDialog({
               disabled={busy}
               onClick={() => void run("cancel")}
             >
-              取消配对
+              {tr("channels.cancelPairing")}
             </Button>
           </div>
         )}
@@ -438,13 +462,17 @@ export function DeviceDialog({
               <p className="text-sm">
                 {status.paired
                   ? updating
-                    ? "更新码有效期 5 分钟，仅此设备可用。更新后保留绑定和历史消息。"
-                    : "解绑将停用该通道，撤销凭证并取消未接收的消息。"
+                    ? tr("channels.validForMinutesOnThisDevice")
+                    : tr(
+                        "channels.unpairingDisablesTheChannelRevokesCredentials",
+                      )
                   : status.pair_until > Date.now()
-                    ? "已有配对码，重新生成会使旧码失效。"
-                    : "验证管理员身份后，生成有效期 5 分钟的配对二维码。"}
+                    ? tr("channels.generatingANewCodeInvalidatesThe")
+                    : tr("channels.verifyYourAdministratorPasswordToGenerate")}
               </p>
-              <Label htmlFor="push-password">管理员密码</Label>
+              <Label htmlFor="push-password">
+                {tr("common.administratorPassword")}
+              </Label>
               <Input
                 id="push-password"
                 type="password"
@@ -465,7 +493,7 @@ export function DeviceDialog({
                       setPassword("");
                     }}
                   >
-                    返回
+                    {tr("channels.back")}
                   </Button>
                 ) : (
                   status.pair_until > Date.now() && (
@@ -475,7 +503,7 @@ export function DeviceDialog({
                       disabled={busy}
                       onClick={() => void run("cancel")}
                     >
-                      取消配对
+                      {tr("channels.cancelPairing")}
                     </Button>
                   )
                 )}
@@ -486,9 +514,9 @@ export function DeviceDialog({
                 >
                   {status.paired
                     ? updating
-                      ? "生成更新码"
-                      : "确认解绑"
-                    : "生成配对码"}
+                      ? tr("channels.generateUpdateCode")
+                      : tr("channels.confirmUnpairing")
+                    : tr("channels.generatePairingCode")}
                 </Button>
               </div>
             </form>

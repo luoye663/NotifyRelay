@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import * as React from "react";
 import { AlertTriangle, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -42,18 +43,19 @@ export class RouteErrorBoundary extends React.Component<
             <AlertTriangle className="size-5" />
           </span>
           <h2 className="text-sm font-semibold text-foreground">
-            页面渲染失败
+            {tr("common.pageFailedToRender")}
           </h2>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {this.state.error.message || "发生未知错误，请重试或刷新页面。"}
+            {this.state.error.message ||
+              tr("common.unknownErrorRetryOrRefreshThe")}
           </p>
           <div className="mt-5 flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={this.handleRetry}>
               <RotateCcw className="size-3.5" />
-              重试
+              {tr("common.retry")}
             </Button>
             <Button size="sm" onClick={() => window.location.reload()}>
-              刷新页面
+              {tr("common.refreshPage")}
             </Button>
           </div>
         </div>

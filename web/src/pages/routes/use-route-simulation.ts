@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import * as React from "react";
 import { APIError } from "@/api/client";
 import type { SimulationMessage } from "./route-sample";
@@ -45,7 +46,12 @@ export function useRouteSimulation<T>(
         reason.code === "ROUTE_VERSION_CONFLICT"
       )
         onConflict();
-      else setError(reason instanceof Error ? reason : new Error("模拟失败"));
+      else
+        setError(
+          reason instanceof Error
+            ? reason
+            : new Error(tr("routes.simulationFailed")),
+        );
     } finally {
       if (request.current === controller) {
         request.current = null;

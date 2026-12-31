@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { Link } from "react-router";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
@@ -19,6 +20,7 @@ export function MessageDeliveries({
   refresh: () => Promise<void>;
   disabled: boolean;
 }) {
+  useLocale();
   const deliveries = message.deliveries ?? [];
   const [expandedId, setExpandedId] = React.useState("");
   const expanded = deliveries.find((item) => item.id === expandedId);
@@ -43,7 +45,11 @@ export function MessageDeliveries({
       },
       (reason) => {
         if (signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "无法加载投递详情");
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : tr("messages.cannotLoadDeliveryDetails"),
+        );
       },
     );
     return () => controller.abort();
@@ -53,19 +59,21 @@ export function MessageDeliveries({
     <section className="space-y-2 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">
-          关联投递（{deliveries.length}）
+          {tr("messages.relatedDeliveries", { number: deliveries.length })}
         </h3>
         {deliveries.length > 0 && (
           <Link
             to={`/deliveries?message_id=${encodeURIComponent(message.id)}`}
             className="text-primary hover:underline"
           >
-            在投递列表查看
+            {tr("messages.viewDeliveries")}
           </Link>
         )}
       </div>
       {deliveries.length === 0 ? (
-        <p className="text-muted-foreground">无直接投递</p>
+        <p className="text-muted-foreground">
+          {tr("messages.noDirectDeliveries")}
+        </p>
       ) : (
         <div className="divide-y rounded-lg border">
           {deliveries.map((item) => {
@@ -92,16 +100,16 @@ export function MessageDeliveries({
                         {item.channel_name}
                       </span>
                       <span className="text-caption text-muted-foreground tabular-nums">
-                        {item.replay_of_delivery_id && "重放 · "}
-                        {item.provider_type} · 尝试 {item.attempt_count}/
-                        {item.max_attempts}
+                        {item.replay_of_delivery_id && tr("messages.replay")}
+                        {item.provider_type} {tr("messages.attempt")}{" "}
+                        {item.attempt_count}/{item.max_attempts}
                       </span>
                     </span>
                     <StatusBadge status={item.status} />
                   </button>
                   <Link
                     to={`/${item.status === "dead" ? "dead-letters" : "deliveries"}?detail=${encodeURIComponent(item.id)}`}
-                    title="在任务列表中查看投递详情"
+                    title={tr("messages.viewInDeliveryList")}
                     className="inline-flex items-center gap-1 text-primary hover:underline @max-[24rem]:mb-2 @max-[24rem]:ml-9"
                   >
                     <ShortID value={item.id} />

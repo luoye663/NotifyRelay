@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { nodeHeight } from "./route-layout";
 import {
   BaseEdge,
@@ -12,6 +13,7 @@ import { cn } from "@/lib/utils";
 import type { Card, Delivery } from "./route-graph";
 
 export function CardNode({ data: d, selected }: NodeProps<Card>) {
+  useLocale();
   const rule = d.index !== undefined;
   return (
     <div
@@ -60,8 +62,14 @@ export function CardNode({ data: d, selected }: NodeProps<Card>) {
         type={rule ? "source" : "target"}
         position={rule ? Position.Right : Position.Left}
         isConnectable={!d.archived}
-        aria-label={rule ? "从 " + d.title + " 拖出连线" : "连接到 " + d.title}
-        title={rule ? "拖到通道左侧圆点" : "连接规则"}
+        aria-label={
+          rule
+            ? tr("routes.from") + d.title + tr("routes.dragAConnection")
+            : tr("routes.connectTo") + d.title
+        }
+        title={
+          rule ? tr("routes.dragToThePortOnThe") : tr("routes.connectRule")
+        }
         style={{
           width: 16,
           height: 16,
@@ -81,6 +89,7 @@ export function DeliveryEdge({
   targetY: ty,
   data,
 }: EdgeProps<Delivery>) {
+  useLocale();
   const d = data!;
   // 同一对节点的多个投递目标共用端口，中点错开以便逐条编辑。
   const midX = (x + tx) / 2;

@@ -38,7 +38,7 @@ func mkdir(dir string) error {
 	}
 	f, e := os.Lstat(dir)
 	if e != nil || !f.IsDir() {
-		return errors.New("更新路径必须是本地目录")
+		return errors.New("Update path must be a local directory")
 	}
 	return nil
 }
@@ -82,7 +82,7 @@ func load(dir string) (journal, error) {
 		return j, e
 	}
 	if json.Unmarshal(raw, &j) != nil || (j.Active != "" && !Stable(j.Active)) || (j.Trial != "" && !Newer(j.Trial, j.Active)) || (j.Backup != "" && (!filepath.IsLocal(j.Backup) || filepath.Base(j.Backup) != j.Backup || !strings.HasPrefix(j.Backup, "notifyrelay-") || !strings.HasSuffix(j.Backup, ".db"))) {
-		return j, errors.New("更新状态损坏，已停止自动切换")
+		return j, errors.New("Update state is corrupt. Automatic switching stopped")
 	}
 	return j, nil
 }
@@ -111,7 +111,7 @@ func verified(dir, version string) (string, error) {
 	for _, p := range []string{"", "update.json", "update.json.sig", "notifyd"} {
 		info, e := os.Lstat(filepath.Join(dir, p))
 		if e != nil || p == "" && !info.IsDir() || p != "" && !info.Mode().IsRegular() || strings.HasPrefix(p, "update.") && info.Size() > 64<<10 {
-			return "", errors.New("更新目录或文件无效")
+			return "", errors.New("Invalid update directory or file")
 		}
 	}
 	body, e := os.ReadFile(filepath.Join(dir, "update.json"))
@@ -129,7 +129,7 @@ func verified(dir, version string) (string, error) {
 	binary := filepath.Join(dir, "notifyd")
 	hash, e := checksum(binary)
 	if e != nil || hash != asset.BinarySHA256 {
-		return "", errors.New("程序 SHA-256 校验失败")
+		return "", errors.New("Executable SHA-256 verification failed")
 	}
 	return binary, nil
 }
@@ -159,7 +159,7 @@ func (l launcher) prepare(ctx context.Context, j journal, bin string) error {
 	s := filepath.Join(l.root, "staging")
 	p, e := staged(s)
 	if e != nil || !Newer(p.Target, j.Active) {
-		return errors.New("待更新版本已失效")
+		return errors.New("Pending update expired")
 	}
 	if _, e = verified(s, p.Target); e != nil {
 		return e
@@ -171,7 +171,7 @@ func (l launcher) prepare(ctx context.Context, j journal, bin string) error {
 		now := time.Now().UTC()
 		j.Backup = fmt.Sprintf("notifyrelay-%s-%09d.db", now.Format("20060102T150405"), now.Nanosecond())
 		if e = backupCommand(ctx, bin, "create", "--data-dir", l.dir, "--output", l.backupPath(j)); e != nil {
-			return errors.New("升级前备份失败")
+			return errors.New("Pre-upgrade backup failed")
 		}
 		if e = syncDir(filepath.Join(l.dir, "backups")); e != nil {
 			return e
@@ -197,7 +197,7 @@ func (l launcher) rollback(ctx context.Context, j journal) error {
 			return e
 		}
 		if j.Backup == "" || backupCommand(ctx, bin, "verify", l.backupPath(j)) != nil {
-			return errors.New("升级备份校验失败，需手动恢复")
+			return errors.New("Backup verification failed. Manual recovery required")
 		}
 		// 使用独立副本原子替换主库。清除失败版本的 WAL，断电后仍可从原备份重试。
 		db := filepath.Join(l.dir, "notifyrelay.db")
@@ -227,7 +227,7 @@ func (l launcher) rollback(ctx context.Context, j journal) error {
 			return e
 		}
 	}
-	j.Trial, j.Result, j.Reason = "", "rolled_back", "新版本未通过启动检查，已恢复原版本"
+	j.Trial, j.Result, j.Reason = "", "rolled_back", "Startup check failed. Previous version restored"
 	if e := save(l.root, "state.json", j); e != nil {
 		return e
 	}
@@ -245,7 +245,7 @@ func Commit(dir string) error {
 		return e
 	}
 	if j.Trial != buildinfo.Version {
-		return errors.New("试运行版本不匹配")
+		return errors.New("Trial version mismatch")
 	}
 	j.Previous, j.Active, j.Trial, j.Result = j.Active, j.Trial, "", "success"
 	if e = save(root, "state.json", j); e != nil {
@@ -256,7 +256,7 @@ func Commit(dir string) error {
 
 // 回退失败时保留恢复材料并停止业务，等待运维处理，避免 Docker 或 systemd 反复覆盖现场。
 func holdRecovery(ctx context.Context, err error) error {
-	fmt.Fprintln(os.Stderr, "更新回退失败，请停服检查 updates/state.json 和 backups 目录：", err)
+	fmt.Fprintln(os.Stderr, "Update rollback failed. Stop the service and check updates/state.json and backups:", err)
 	<-ctx.Done()
 	return nil
 }
@@ -295,7 +295,7 @@ func Launch(ctx context.Context, dir string, args []string) error {
 	}
 	defer lock.Close()
 	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		return errors.New("数据目录已由其他进程使用")
+		return errors.New("Data directory is in use by another process")
 	}
 	j, e := load(l.root)
 	if e != nil {
@@ -349,7 +349,7 @@ func Launch(ctx context.Context, dir string, args []string) error {
 			if e = l.prepare(ctx, j, bin); e != nil {
 				j.Task, j.Target = p.Task, p.Target
 				fmt.Fprintln(os.Stderr, "update preparation failed:", e)
-				j.Result, j.Reason = "failed", "版本切换准备失败，请检查备份、可用空间及服务日志"
+				j.Result, j.Reason = "failed", "Version switch preparation failed. Check backups, free space and service logs"
 				if e = save(l.root, "state.json", j); e != nil {
 					return e
 				}

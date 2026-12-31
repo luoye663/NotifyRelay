@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { RecordID, ShortID } from "@/components/shared/record-id";
 import { MessageTrace } from "./message-trace";
 import { MessageDeliveries } from "./message-deliveries";
@@ -42,6 +43,7 @@ const deliveryStates: (keyof DeliverySummary)[] = [
 ];
 
 function MessageResult({ item }: { item: MessageItem }) {
+  useLocale();
   const summary = item.delivery_summary;
   const states =
     summary && deliveryStates.filter((state) => summary[state] > 0);
@@ -49,7 +51,9 @@ function MessageResult({ item }: { item: MessageItem }) {
   if (!summary || !states?.length) return <StatusBadge status={item.status} />;
   return (
     <div
-      title={`消息状态 · ${displayStatus(item.status)}`}
+      title={tr("messages.messageStatus", {
+        value1: displayStatus(item.status),
+      })}
       className="flex w-max max-w-[min(100%,13rem)] flex-wrap gap-1"
     >
       {states.map((state) => (
@@ -64,6 +68,7 @@ function MessageResult({ item }: { item: MessageItem }) {
 }
 
 export function MessagesPage() {
+  useLocale();
   const [searchParams] = useSearchParams();
   const confirm = useConfirm();
 
@@ -95,7 +100,11 @@ export function MessagesPage() {
         setError("");
       } catch (reason) {
         if (controller.signal.aborted) return;
-        setError(reason instanceof Error ? reason.message : "无法加载消息");
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : tr("messages.cannotLoadMessages"),
+        );
       } finally {
         if (listControllerRef.current === controller) {
           listControllerRef.current = undefined;
@@ -123,7 +132,7 @@ export function MessagesPage() {
     openDetail,
     closeDetail,
     refresh,
-  } = useLiveRecords("消息", load, managementAPI.message);
+  } = useLiveRecords(tr("messages.message"), load, managementAPI.message);
 
   const detailHref = (id: string) => {
     const next = new URLSearchParams(searchParams);
@@ -134,19 +143,23 @@ export function MessagesPage() {
   const cancelSelected = async () => {
     if (!selected) return;
     const ok = await confirm({
-      title: "取消消息",
-      description: "确认取消此消息及尚未处理的投递？已发送内容不会撤回。",
-      confirmText: "取消消息",
+      title: tr("messages.cancelMessage"),
+      description: tr("messages.cancelThisMessageAndItsUnprocessed"),
+      confirmText: tr("messages.cancelMessage"),
       destructive: true,
     });
     if (!ok) return;
     try {
       await managementAPI.cancelMessage(selected.id);
-      toast.success("消息已取消");
+      toast.success(tr("messages.messageCancelled"));
       closeDetail();
       await load(true);
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "取消失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("messages.cancellationFailed"),
+      );
       await refresh();
     }
   };
@@ -166,8 +179,8 @@ export function MessagesPage() {
       ) : items.length === 0 ? (
         <EmptyState
           icon={<MessageSquareText className="size-4" />}
-          title="没有匹配消息"
-          description="尝试放宽时间范围或清除筛选条件。"
+          title={tr("messages.noMatchingMessages")}
+          description={tr("messages.tryAWiderTimeRangeOr")}
         />
       ) : (
         <div className="nr-list nr-messages">
@@ -175,28 +188,28 @@ export function MessagesPage() {
             <thead>
               <tr>
                 <th data-cell="level" className="px-4 py-2.5 font-medium">
-                  级别
+                  {tr("common.level")}
                 </th>
                 <th data-cell="headline" className="px-4 py-2.5 font-medium">
-                  消息
+                  {tr("messages.message")}
                 </th>
                 <th data-cell="source" className="px-4 py-2.5 font-medium">
-                  来源
+                  {tr("common.source")}
                 </th>
                 <th data-cell="secondary" className="px-4 py-2.5 font-medium">
                   Token
                 </th>
                 <th data-cell="secondary" className="px-4 py-2.5 font-medium">
-                  调用者 IP
+                  {tr("messages.callerIp")}
                 </th>
                 <th data-cell="state" className="px-4 py-2.5 font-medium">
-                  投递结果
+                  {tr("messages.deliveryResult")}
                 </th>
                 <th data-cell="time" className="px-4 py-2.5 font-medium">
-                  接入时间
+                  {tr("messages.received")}
                 </th>
                 <th data-cell="identity" className="px-4 py-2.5 font-medium">
-                  消息 ID
+                  {tr("common.messageId")}
                 </th>
               </tr>
             </thead>
@@ -226,7 +239,7 @@ export function MessagesPage() {
                   </td>
                   <td data-cell="headline" className="min-w-44 px-4 py-3">
                     <p className="line-clamp-2 font-medium text-foreground @min-[43rem]/records:line-clamp-1">
-                      {item.title || "(无标题)"}
+                      {item.title || tr("digests.untitled")}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
                       {truncateText(item.content, 110) || "-"}
@@ -271,7 +284,7 @@ export function MessagesPage() {
                       replace
                       onClick={(e) => e.stopPropagation()}
                       onKeyDown={(e) => e.stopPropagation()}
-                      title="查看消息详情"
+                      title={tr("messages.viewMessageDetails")}
                       className={ID_LINK_CLASS}
                     >
                       <ShortID value={item.id} />
@@ -300,9 +313,11 @@ export function MessagesPage() {
             <>
               <DialogHeader>
                 <p className="text-caption font-medium text-muted-foreground">
-                  消息详情
+                  {tr("messages.messageDetails")}
                 </p>
-                <DialogTitle>{selected.title || "(无标题)"}</DialogTitle>
+                <DialogTitle>
+                  {selected.title || tr("digests.untitled")}
+                </DialogTitle>
                 <RecordID value={selected.id} />
               </DialogHeader>
 
@@ -314,35 +329,48 @@ export function MessagesPage() {
 
                 <dl className="grid grid-cols-1 gap-3 rounded-lg border border-border p-1.5 text-caption @min-[15rem]:grid-cols-2 @min-[15rem]:p-3.5 @lg:grid-cols-4">
                   <div>
-                    <dt className="text-muted-foreground">状态</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("agents.status")}
+                    </dt>
                     <dd className="mt-1">
                       <StatusBadge status={selected.status} />
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">来源</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("common.source")}
+                    </dt>
                     <dd className="mt-1 font-medium text-foreground">
                       {selected.source || "-"}
                     </dd>
                   </div>
                   {selected.group_key && (
                     <div>
-                      <dt className="text-muted-foreground">客户端分组键</dt>
+                      <dt className="text-muted-foreground">
+                        {tr("messages.clientGroupKey")}
+                      </dt>
                       <dd className="mt-1 font-mono wrap-anywhere text-foreground">
                         {selected.group_key}
                       </dd>
                     </div>
                   )}
                   <div>
-                    <dt className="text-muted-foreground">路由键</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("common.routeKey")}
+                    </dt>
                     <dd className="mt-1 font-mono text-foreground">
                       {selected.route_key || "-"}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">请求 ID</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("audit.requestId")}
+                    </dt>
                     <dd className="mt-1 text-foreground">
-                      <RecordID label="请求 ID" value={selected.request_id} />
+                      <RecordID
+                        label={tr("audit.requestId")}
+                        value={selected.request_id}
+                      />
                     </dd>
                   </div>
                   <div className="@min-[15rem]:col-span-2">
@@ -352,9 +380,14 @@ export function MessagesPage() {
                     </dd>
                   </div>
                   <div className="@min-[15rem]:col-span-2">
-                    <dt className="text-muted-foreground">调用者 IP</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("messages.callerIp")}
+                    </dt>
                     <dd className="mt-1 text-foreground">
-                      <RecordID label="调用者 IP" value={selected.caller_ip} />
+                      <RecordID
+                        label={tr("messages.callerIp")}
+                        value={selected.caller_ip}
+                      />
                     </dd>
                   </div>
                 </dl>
@@ -388,7 +421,7 @@ export function MessagesPage() {
                         size="sm"
                         onClick={() => void cancelSelected()}
                       >
-                        取消消息
+                        {tr("messages.cancelMessage")}
                       </Button>
                     </DialogFooter>
                   )}
@@ -398,9 +431,11 @@ export function MessagesPage() {
             <div className="space-y-4 py-2">
               <DialogHeader>
                 <p className="text-caption font-medium text-muted-foreground">
-                  消息详情
+                  {tr("messages.messageDetails")}
                 </p>
-                <DialogTitle>正在加载消息详情...</DialogTitle>
+                <DialogTitle>
+                  {tr("messages.loadingMessageDetails")}
+                </DialogTitle>
                 {detailId && (
                   <code className="text-xs text-muted-foreground">
                     {detailId}

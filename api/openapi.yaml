@@ -2424,7 +2424,17 @@ components:
                 required: [code, message]
                 properties:
                   code: { type: string }
-                  message: { type: string }
+                  message: { type: string, description: English diagnostic text for humans }
+                  reason: { type: string, description: Specific machine-readable reason }
+                  params: { type: object, additionalProperties: { type: string } }
+                  field_errors:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [reason]
+                      properties:
+                        reason: { type: string }
+                        params: { type: object, additionalProperties: { type: string } }
                   details:
                     { type: object, additionalProperties: { type: string } }
               request_id: { type: string }

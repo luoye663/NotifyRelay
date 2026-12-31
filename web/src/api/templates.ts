@@ -47,6 +47,7 @@ export interface PreviewResult {
   byte_length: number;
   truncated: boolean;
   warning?: string;
+  warning_limit?: number;
 }
 
 export const templateAPI = {

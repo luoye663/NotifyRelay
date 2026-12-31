@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import {
   Ban,
@@ -65,10 +66,18 @@ type TokenStatus = "active" | "disabled" | "expired" | "revoked";
 const REVOKED_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
 
 const STATUS_LABELS: Record<TokenStatus, string> = {
-  active: "使用中",
-  disabled: "已停用",
-  expired: "已过期",
-  revoked: "已撤销",
+  get active() {
+    return tr("tokens.active");
+  },
+  get disabled() {
+    return tr("agents.disabled");
+  },
+  get expired() {
+    return tr("channels.expired");
+  },
+  get revoked() {
+    return tr("tokens.revoked");
+  },
 };
 
 function tokenStatus(item: APIToken): TokenStatus {
@@ -80,6 +89,7 @@ function tokenStatus(item: APIToken): TokenStatus {
 }
 
 export function TokensPage() {
+  useLocale();
   const confirm = useConfirm();
 
   const [items, setItems] = React.useState<APIToken[]>([]);
@@ -176,7 +186,9 @@ export function TokensPage() {
     } catch (reason) {
       if (controller.signal.aborted) return;
       setLoadError(
-        reason instanceof Error ? reason.message : "无法加载访问令牌",
+        reason instanceof Error
+          ? reason.message
+          : tr("tokens.cannotLoadAccessTokens"),
       );
     } finally {
       if (loadControllerRef.current === controller) {
@@ -195,7 +207,9 @@ export function TokensPage() {
       setLoadError("");
     } catch (reason) {
       setLoadError(
-        reason instanceof Error ? reason.message : "无法加载访问令牌",
+        reason instanceof Error
+          ? reason.message
+          : tr("tokens.cannotLoadAccessTokens"),
       );
     }
   }, []);
@@ -234,7 +248,7 @@ export function TokensPage() {
     try {
       if (editing) {
         await tokenAPI.update(editing.id, input);
-        toast.success(`已保存“${input.name}”的设置`);
+        toast.success(tr("tokens.settingsSavedFor", { value1: input.name }));
       } else {
         const created = await tokenAPI.create(input);
         setSecretState({
@@ -242,13 +256,15 @@ export function TokensPage() {
           revealable: created.revealable,
           mode: "created",
         });
-        toast.success(`已创建“${input.name}”`);
+        toast.success(tr("tokens.created", { value1: input.name }));
       }
       setFormOpen(false);
       setEditing(null);
       await reloadTokens();
     } catch (reason) {
-      setFormError(reason instanceof Error ? reason.message : "保存令牌失败");
+      setFormError(
+        reason instanceof Error ? reason.message : tr("tokens.cannotSaveToken"),
+      );
     } finally {
       setBusy(false);
     }
@@ -266,11 +282,13 @@ export function TokensPage() {
         setPendingRevealToken(item);
         setUnlockError("");
         setUnlockOpen(true);
-        toast.error("解锁已过期，请重新输入管理员密码");
+        toast.error(tr("tokens.vaultExpiredEnterTheAdministratorPassword"));
         return;
       }
       toast.error(
-        reason instanceof Error ? reason.message : "无法查看令牌密钥",
+        reason instanceof Error
+          ? reason.message
+          : tr("tokens.cannotRevealToken"),
       );
     } finally {
       setRevealingId(null);
@@ -315,10 +333,14 @@ export function TokensPage() {
       if (target) {
         await revealWithGrant(target, nextGrant.token);
       } else {
-        toast.success("令牌查看已解锁");
+        toast.success(tr("tokens.tokenVaultUnlocked"));
       }
     } catch (reason) {
-      setUnlockError(reason instanceof Error ? reason.message : "密码验证失败");
+      setUnlockError(
+        reason instanceof Error
+          ? reason.message
+          : tr("tokens.passwordVerificationFailed"),
+      );
     } finally {
       setUnlockBusy(false);
     }
@@ -335,13 +357,13 @@ export function TokensPage() {
         // Local state is already cleared; server grant will expire naturally.
       }
     }
-    toast.success("已锁定令牌查看");
+    toast.success(tr("tokens.tokenVaultLocked"));
   };
 
   const handleCopyRevealed = async (id: string, value: string) => {
     await navigator.clipboard.writeText(value);
     setCopiedId(id);
-    toast.success("令牌已复制到剪贴板");
+    toast.success(tr("tokens.tokenCopiedToClipboard"));
     globalThis.setTimeout(() => {
       setCopiedId((current) => (current === id ? null : current));
     }, 2000);
@@ -349,9 +371,11 @@ export function TokensPage() {
 
   const handleRotate = async (item: APIToken) => {
     const ok = await confirm({
-      title: "轮换访问令牌",
-      description: `轮换“${item.name}”？旧令牌将立即失效。`,
-      confirmText: "轮换令牌",
+      title: tr("tokens.rotateAccessToken"),
+      description: tr("tokens.rotateTheOldTokenStopsWorking", {
+        value1: item.name,
+      }),
+      confirmText: tr("tokens.rotateToken"),
     });
     if (!ok) return;
     setBusy(true);
@@ -368,10 +392,14 @@ export function TokensPage() {
         revealable: rotated.revealable,
         mode: "rotated",
       });
-      toast.success(`已轮换“${item.name}”`);
+      toast.success(tr("tokens.rotated", { value1: item.name }));
       await reloadTokens();
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "轮换令牌失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("tokens.cannotRotateToken"),
+      );
     } finally {
       setBusy(false);
     }
@@ -379,9 +407,9 @@ export function TokensPage() {
 
   const handleRevoke = async (item: APIToken) => {
     const ok = await confirm({
-      title: "撤销访问令牌",
-      description: `撤销“${item.name}”？此操作不可恢复。`,
-      confirmText: "撤销令牌",
+      title: tr("tokens.revokeAccessToken"),
+      description: tr("tokens.revokeThisCannotBeUndone", { value1: item.name }),
+      confirmText: tr("tokens.revokeToken"),
       destructive: true,
     });
     if (!ok) return;
@@ -394,10 +422,14 @@ export function TokensPage() {
         delete next[item.id];
         return next;
       });
-      toast.success(`已撤销“${item.name}”`);
+      toast.success(tr("tokens.revoked2", { value1: item.name }));
       await reloadTokens();
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "撤销令牌失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("tokens.cannotRevokeToken"),
+      );
     } finally {
       setBusy(false);
     }
@@ -405,31 +437,40 @@ export function TokensPage() {
 
   const handleRemove = async (item: APIToken) => {
     if (!item.revoked_at) {
-      toast.error("仅已撤销的令牌可以删除");
+      toast.error(tr("tokens.onlyRevokedTokensCanBeDeleted"));
       return;
     }
     const availableAt =
       new Date(item.revoked_at).getTime() + REVOKED_DELETE_DELAY_MS;
     if (Date.now() < availableAt) {
       toast.error(
-        `“${item.name}”需在撤销满 24 小时后才能删除（预计 ${formatDate(availableAt)} 后可删除）`,
+        tr("tokens.waitHoursAfterRevokingToDelete", {
+          value1: item.name,
+          value2: formatDate(availableAt),
+        }),
       );
       return;
     }
     const ok = await confirm({
-      title: "删除访问令牌",
-      description: `永久删除已撤销的令牌“${item.name}”？此操作不可恢复。`,
-      confirmText: "删除令牌",
+      title: tr("tokens.deleteAccessToken"),
+      description: tr("tokens.permanentlyDeleteRevokedTokenThisCannot", {
+        value1: item.name,
+      }),
+      confirmText: tr("tokens.deleteToken"),
       destructive: true,
     });
     if (!ok) return;
     setBusy(true);
     try {
       await tokenAPI.remove(item.id);
-      toast.success(`已删除“${item.name}”`);
+      toast.success(tr("tokens.deleted", { value1: item.name }));
       await reloadTokens();
     } catch (reason) {
-      toast.error(reason instanceof Error ? reason.message : "删除令牌失败");
+      toast.error(
+        reason instanceof Error
+          ? reason.message
+          : tr("tokens.cannotDeleteToken"),
+      );
     } finally {
       setBusy(false);
     }
@@ -438,8 +479,8 @@ export function TokensPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        title="访问令牌"
-        description="管理外部调用凭据、权限范围，并在线调试消息接入 API。"
+        title={tr("common.tokens")}
+        description={tr("tokens.manageCredentialsAndPermissionsAndTest")}
         actions={
           activeTab === "tokens" && (
             <Button
@@ -450,7 +491,7 @@ export function TokensPage() {
               }}
             >
               <Plus />
-              创建令牌
+              {tr("tokens.createToken")}
             </Button>
           )
         }
@@ -460,11 +501,11 @@ export function TokensPage() {
         <TabsList>
           <TabsTrigger value="tokens">
             <KeyRound />
-            访问令牌
+            {tr("common.tokens")}
           </TabsTrigger>
           <TabsTrigger value="api">
             <BookOpen />
-            API 调用与调试
+            {tr("tokens.apiGuideAndTesting")}
           </TabsTrigger>
         </TabsList>
 
@@ -472,25 +513,25 @@ export function TokensPage() {
           <div className="nr-token-counts grid grid-cols-2 gap-1.5 sm:gap-3.5 @min-[18rem]/shell:grid-cols-4">
             {[
               {
-                label: "全部令牌",
+                label: tr("tokens.allTokens"),
                 val: counts.total,
                 darkBorder: "dark:border-t-2 dark:border-t-blue-500/70",
                 text: "text-foreground",
               },
               {
-                label: "使用中",
+                label: tr("tokens.active"),
                 val: counts.active,
                 darkBorder: "dark:border-t-2 dark:border-t-emerald-500/75",
                 text: "text-emerald-600 dark:text-emerald-400",
               },
               {
-                label: "已停用",
+                label: tr("agents.disabled"),
                 val: counts.disabled,
                 darkBorder: "dark:border-t-2 dark:border-t-amber-500/75",
                 text: "text-amber-600 dark:text-amber-400",
               },
               {
-                label: "过期或撤销",
+                label: tr("tokens.expiredOrRevoked"),
                 val: counts.unavailable,
                 darkBorder: "dark:border-t-2 dark:border-t-rose-500/70",
                 text: "text-red-600 dark:text-rose-400",
@@ -516,28 +557,28 @@ export function TokensPage() {
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
-                placeholder="搜索名称或令牌前缀"
+                placeholder={tr("tokens.searchNameOrTokenPrefix")}
                 className="pl-8"
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
             <div className="w-40">
               <NativeSelect
-                aria-label="筛选令牌状态"
+                aria-label={tr("tokens.filterTokenStatus")}
                 value={statusFilter}
                 onChange={(e) =>
                   setStatusFilter(e.target.value as "" | TokenStatus)
                 }
               >
-                <option value="">全部状态</option>
-                <option value="active">使用中</option>
-                <option value="disabled">已停用</option>
-                <option value="expired">已过期</option>
-                <option value="revoked">已撤销</option>
+                <option value="">{tr("channels.allStatuses")}</option>
+                <option value="active">{tr("tokens.active")}</option>
+                <option value="disabled">{tr("agents.disabled")}</option>
+                <option value="expired">{tr("channels.expired")}</option>
+                <option value="revoked">{tr("tokens.revoked")}</option>
               </NativeSelect>
             </div>
             <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-              {filteredItems.length} 个令牌
+              {tr("tokens.tokens", { count: filteredItems.length })}
             </span>
           </div>
 
@@ -546,7 +587,7 @@ export function TokensPage() {
               <div className="flex items-center gap-2">
                 <ShieldAlert className="size-4 shrink-0" />
                 <span>
-                  密钥保险箱尚未初始化：输入一次管理员密码启用后，新创建或轮换的令牌将支持加密保存与验证密码查看。
+                  {tr("tokens.vaultNotInitializedEnterTheAdministrator")}
                 </span>
               </div>
               <Button
@@ -559,7 +600,7 @@ export function TokensPage() {
                 }}
               >
                 <Lock className="size-3.5" />
-                启用保险箱
+                {tr("tokens.enableVault")}
               </Button>
             </div>
           )}
@@ -569,11 +610,11 @@ export function TokensPage() {
               <div className="flex items-center gap-2">
                 <LockOpen className="size-4 shrink-0" />
                 <span>
-                  已解锁令牌查看 · 剩余{" "}
+                  {tr("tokens.vaultUnlockedRemaining")}{" "}
                   <span className="font-semibold tabular-nums">
                     {formatCountdown(remainingSeconds)}
                   </span>
-                  （期间可连续点击查看多条密钥，到期或离开页面自动锁定）
+                  {tr("tokens.revealMultipleTokensUntilYouLeave")}
                 </span>
               </div>
               <Button
@@ -582,7 +623,7 @@ export function TokensPage() {
                 onClick={() => void handleLockVault()}
               >
                 <Lock className="size-3.5" />
-                立即锁定
+                {tr("tokens.lockNow")}
               </Button>
             </div>
           )}
@@ -591,7 +632,7 @@ export function TokensPage() {
             message={loadError}
             action={
               <Button variant="outline" size="sm" onClick={() => void load()}>
-                重新加载
+                {tr("auth.reload")}
               </Button>
             }
           />
@@ -606,9 +647,11 @@ export function TokensPage() {
             <EmptyState
               icon={<KeyRound className="size-4" />}
               title={
-                items.length ? "没有符合筛选条件的令牌" : "尚未创建访问令牌"
+                items.length
+                  ? tr("tokens.noTokensMatchTheFilters")
+                  : tr("tokens.noAccessTokensYet")
               }
-              description="创建 API Token 后即可通过 HTTP 接口向 NotifyRelay 推送消息。"
+              description={tr("tokens.createAnApiTokenToSend")}
               action={
                 !items.length && (
                   <Button
@@ -620,7 +663,7 @@ export function TokensPage() {
                     }}
                   >
                     <Plus />
-                    创建令牌
+                    {tr("tokens.createToken")}
                   </Button>
                 )
               }
@@ -634,22 +677,22 @@ export function TokensPage() {
                       data-cell="headline"
                       className="px-4 py-2.5 font-medium"
                     >
-                      令牌
+                      {tr("tokens.token")}
                     </th>
                     <th data-cell="scopes" className="px-4 py-2.5 font-medium">
-                      权限与限流
+                      {tr("tokens.permissionsAndLimits")}
                     </th>
                     <th data-cell="usage" className="px-4 py-2.5 font-medium">
-                      使用情况
+                      {tr("tokens.usage")}
                     </th>
                     <th data-cell="state" className="px-4 py-2.5 font-medium">
-                      状态
+                      {tr("agents.status")}
                     </th>
                     <th
                       data-cell="actions"
                       className="px-4 py-2.5 text-right font-medium"
                     >
-                      操作
+                      {tr("common.action")}
                     </th>
                   </tr>
                 </thead>
@@ -671,7 +714,9 @@ export function TokensPage() {
                               {item.name}
                             </p>
                             {!item.revealable && !item.revoked_at && (
-                              <Badge variant="neutral">历史令牌</Badge>
+                              <Badge variant="neutral">
+                                {tr("tokens.legacyToken")}
+                              </Badge>
                             )}
                           </div>
                           {revealed ? (
@@ -684,8 +729,10 @@ export function TokensPage() {
                                 variant="ghost"
                                 size="icon-sm"
                                 className="size-6 shrink-0"
-                                title="复制令牌"
-                                aria-label={`复制 ${item.name} 密钥`}
+                                title={tr("tokens.copyToken")}
+                                aria-label={tr("tokens.copySecretFor", {
+                                  value1: item.name,
+                                })}
                                 onClick={() =>
                                   void handleCopyRevealed(item.id, revealed)
                                 }
@@ -703,7 +750,8 @@ export function TokensPage() {
                             </p>
                           )}
                           <p className="mt-0.5 text-caption text-muted-foreground tabular-nums">
-                            创建于 {formatDate(item.created_at)}
+                            {tr("tokens.created2")}{" "}
+                            {formatDate(item.created_at)}
                           </p>
                         </td>
                         <td data-cell="scopes" className="px-4 py-3">
@@ -716,16 +764,22 @@ export function TokensPage() {
                               >
                                 {scopeName(s)}
                                 {s === "messages:send:direct" &&
-                                  ` · ${item.allowed_channel_ids?.length ?? 0} 个通道`}
+                                  tr("tokens.channels", {
+                                    value1:
+                                      item.allowed_channel_ids?.length ?? 0,
+                                  })}
                               </Badge>
                             ))}
                           </div>
                           <p className="mt-1 text-caption text-muted-foreground tabular-nums">
                             {formatRatePerSecond(item.rate_per_second)}
                             {shortRateInterval(item.rate_per_second)
-                              ? `（${shortRateInterval(item.rate_per_second)}）`
+                              ? tr("common.inParentheses", {
+                                  text: shortRateInterval(item.rate_per_second),
+                                })
                               : ""}
-                            {" · "}突发 {item.burst}
+                            {" · "}
+                            {tr("tokens.burst")} {item.burst}
                           </p>
                         </td>
                         <td
@@ -735,13 +789,13 @@ export function TokensPage() {
                           <p className="text-foreground">
                             {item.last_used_at
                               ? formatDate(item.last_used_at)
-                              : "从未使用"}
+                              : tr("tokens.neverUsed")}
                           </p>
                           <p className="mt-0.5 text-caption text-muted-foreground">
-                            过期：
+                            {tr("tokens.expires")}
                             {item.expires_at
                               ? formatDate(item.expires_at)
-                              : "永不过期"}
+                              : tr("tokens.neverExpires")}
                           </p>
                         </td>
                         <td data-cell="state" className="px-4 py-3">
@@ -757,17 +811,25 @@ export function TokensPage() {
                               size="icon-sm"
                               title={
                                 revealed
-                                  ? "隐藏密钥"
+                                  ? tr("common.hideSecret")
                                   : canReveal
-                                    ? "查看密钥"
+                                    ? tr("tokens.revealSecret")
                                     : item.revoked_at
-                                      ? "已撤销令牌不支持查看"
-                                      : "历史令牌不支持查看，轮换后可查看"
+                                      ? tr(
+                                          "tokens.revokedTokensCannotBeRevealed",
+                                        )
+                                      : tr(
+                                          "tokens.rotateThisLegacyTokenToEnable",
+                                        )
                               }
                               aria-label={
                                 revealed
-                                  ? `隐藏 ${item.name} 密钥`
-                                  : `查看 ${item.name} 密钥`
+                                  ? tr("tokens.hideSecretFor", {
+                                      value1: item.name,
+                                    })
+                                  : tr("tokens.revealSecretFor", {
+                                      value1: item.name,
+                                    })
                               }
                               disabled={busy || isRevealing || !canReveal}
                               onClick={() => handleToggleReveal(item)}
@@ -783,8 +845,10 @@ export function TokensPage() {
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              title="编辑"
-                              aria-label={`编辑 ${item.name}`}
+                              title={tr("agents.edit")}
+                              aria-label={tr("tokens.edit", {
+                                value1: item.name,
+                              })}
                               disabled={busy || Boolean(item.revoked_at)}
                               onClick={() => {
                                 setEditing(item);
@@ -797,8 +861,10 @@ export function TokensPage() {
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              title="轮换令牌"
-                              aria-label={`轮换 ${item.name}`}
+                              title={tr("tokens.rotateToken")}
+                              aria-label={tr("tokens.rotate", {
+                                value1: item.name,
+                              })}
                               disabled={busy || Boolean(item.revoked_at)}
                               onClick={() => void handleRotate(item)}
                             >
@@ -809,8 +875,10 @@ export function TokensPage() {
                                 variant="ghost"
                                 size="icon-sm"
                                 className="hover:text-rose-600 dark:hover:text-rose-400"
-                                title="撤销令牌"
-                                aria-label={`撤销 ${item.name}`}
+                                title={tr("tokens.revokeToken")}
+                                aria-label={tr("tokens.revoke", {
+                                  value1: item.name,
+                                })}
                                 disabled={busy}
                                 onClick={() => void handleRevoke(item)}
                               >
@@ -821,8 +889,12 @@ export function TokensPage() {
                                 variant="ghost"
                                 size="icon-sm"
                                 className="hover:text-rose-600 dark:hover:text-rose-400"
-                                title="删除令牌（撤销满 24 小时后可删除）"
-                                aria-label={`删除 ${item.name}`}
+                                title={tr(
+                                  "tokens.deleteTokenHoursAfterRevocation",
+                                )}
+                                aria-label={tr("tokens.delete", {
+                                  value1: item.name,
+                                })}
                                 disabled={busy}
                                 onClick={() => void handleRemove(item)}
                               >

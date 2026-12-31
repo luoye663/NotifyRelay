@@ -1,3 +1,5 @@
+import { APIError } from "@/api/client";
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import {
   createBrowserRouter,
@@ -30,7 +32,7 @@ import { TemplatesPage } from "@/pages/templates/templates-page";
 
 function pageLoadFailure(cause: unknown): never {
   // 已打开的控制台可能仍引用旧版分块，交给路由错误页提示用户手动刷新。
-  throw new Error("页面资源加载失败，请刷新页面后重试。", { cause });
+  throw new Error(tr("common.pageResourcesFailedToLoadRefresh"), { cause });
 }
 
 const TokensPage = React.lazy(async () => ({
@@ -47,9 +49,16 @@ const MessageTrackingPage = React.lazy(async () => ({
 }));
 
 function AppGate() {
+  useLocale();
   const auth = useAuth();
   const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState("");
+  const [failure, setError] = React.useState<Error | string>("");
+  const error =
+    failure instanceof APIError
+      ? failure.localizedMessage()
+      : failure instanceof Error
+        ? failure.message
+        : failure;
 
   const runAuthAction = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -57,7 +66,7 @@ function AppGate() {
     try {
       await action();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "请求失败");
+      setError(reason instanceof Error ? reason : tr("common.requestFailed"));
     } finally {
       setBusy(false);
     }
@@ -70,7 +79,7 @@ function AppGate() {
         className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground"
       >
         <Loader2 className="mr-2 size-4 animate-spin" />
-        正在加载 NotifyRelay...
+        {tr("common.loadingNotifyrelay")}
       </main>
     );
   }

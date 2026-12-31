@@ -64,7 +64,7 @@ func NewHandler(root fs.FS) http.Handler {
 	index, _ := fs.ReadFile(root, "index.html")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
-			response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "接口不存在", nil)
+			response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Endpoint not found", nil)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

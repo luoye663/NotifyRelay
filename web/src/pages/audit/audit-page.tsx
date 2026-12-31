@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { RecordID } from "@/components/shared/record-id";
 import { useRecordQuery } from "@/hooks/use-record-query";
 import { RecordFilters, RecordPager } from "@/components/shared/record-filters";
@@ -20,6 +21,7 @@ import {
 } from "@/components/shared/page-header";
 
 export function AuditPage() {
+  useLocale();
   const [items, setItems] = React.useState<AuditItem[]>([]);
   const [selected, setSelected] = React.useState<AuditItem | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -44,7 +46,11 @@ export function AuditPage() {
       setError("");
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(reason instanceof Error ? reason.message : "无法加载审计日志");
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : tr("audit.cannotLoadAuditLog"),
+      );
     } finally {
       if (listControllerRef.current === controller) {
         listControllerRef.current = undefined;
@@ -63,8 +69,8 @@ export function AuditPage() {
   return (
     <section className="space-y-6">
       <PageHeader
-        title="审计日志"
-        description="追踪管理员操作、资源变更事件以及对应请求 ID。"
+        title={tr("common.audit")}
+        description={tr("audit.trackAdministratorActionsResourceChangesAnd")}
       />
 
       <RecordFilters records={records} />
@@ -80,8 +86,8 @@ export function AuditPage() {
       ) : items.length === 0 ? (
         <EmptyState
           icon={<FileClock className="size-4" />}
-          title="暂无审计记录"
-          description="当前筛选条件下没有找到审计日志。"
+          title={tr("audit.noAuditEvents")}
+          description={tr("audit.noAuditRecordsMatchTheCurrent")}
         />
       ) : (
         <div className="nr-list">
@@ -89,22 +95,22 @@ export function AuditPage() {
             <thead>
               <tr>
                 <th data-cell="time" className="px-4 py-2.5 font-medium">
-                  时间
+                  {tr("audit.time")}
                 </th>
                 <th data-cell="headline" className="px-4 py-2.5 font-medium">
-                  操作
+                  {tr("common.action")}
                 </th>
                 <th data-cell="actor" className="px-4 py-2.5 font-medium">
-                  操作者
+                  {tr("common.actor")}
                 </th>
                 <th data-cell="resource" className="px-4 py-2.5 font-medium">
-                  资源
+                  {tr("audit.resource")}
                 </th>
                 <th data-cell="secondary" className="px-4 py-2.5 font-medium">
-                  请求 ID
+                  {tr("audit.requestId")}
                 </th>
                 <th data-cell="secondary" className="px-4 py-2.5 font-medium">
-                  摘要
+                  {tr("audit.summary")}
                 </th>
               </tr>
             </thead>
@@ -186,7 +192,7 @@ export function AuditPage() {
             <>
               <DialogHeader>
                 <p className="text-caption font-medium text-muted-foreground">
-                  审计详情
+                  {tr("audit.auditDetails")}
                 </p>
                 <DialogTitle className="font-mono">
                   {selected.action}
@@ -197,27 +203,35 @@ export function AuditPage() {
               <div className="mt-3 space-y-4">
                 <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-border p-3.5 text-xs">
                   <div>
-                    <dt className="text-muted-foreground">时间</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("audit.time")}
+                    </dt>
                     <dd className="mt-1 text-foreground tabular-nums">
                       {formatDate(selected.created_at)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">操作者</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("common.actor")}
+                    </dt>
                     <dd className="mt-1 font-mono text-foreground">
                       {selected.actor_type} /{" "}
                       <RecordID value={selected.actor_id ?? ""} />
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">资源</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("audit.resource")}
+                    </dt>
                     <dd className="mt-1 font-mono text-foreground">
                       {selected.resource_type} /{" "}
                       <RecordID value={selected.resource_id ?? ""} />
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">请求 ID</dt>
+                    <dt className="text-muted-foreground">
+                      {tr("audit.requestId")}
+                    </dt>
                     <dd className="mt-1 font-mono text-foreground">
                       <RecordID value={selected.request_id ?? ""} />
                     </dd>
@@ -226,7 +240,7 @@ export function AuditPage() {
 
                 <div className="space-y-1.5">
                   <h3 className="text-xs font-semibold text-foreground">
-                    变更摘要
+                    {tr("audit.changeSummary")}
                   </h3>
                   <pre className="max-h-72 overflow-auto rounded-lg border border-border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100">
                     {JSON.stringify(selected.summary, null, 2)}

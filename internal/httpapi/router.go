@@ -123,7 +123,7 @@ func protectMetrics(expectedToken string, next http.Handler) http.Handler {
 		scheme, provided, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(provided), expected) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Metrics 鉴权失败", nil)
+			response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Metrics authentication failed", nil)
 			return
 		}
 		next.ServeHTTP(w, r)

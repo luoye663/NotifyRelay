@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { toast } from "sonner";
 import { managementAPI, type AdminSession } from "@/api/management";
@@ -19,6 +20,7 @@ import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { formatDate } from "@/lib/format";
 
 export function AccountPage() {
+  useLocale();
   const { user } = useAuth();
   const confirm = useConfirm();
   const [sessions, setSessions] = React.useState<AdminSession[]>();
@@ -42,7 +44,11 @@ export function AccountPage() {
       })
       .catch((reason) => {
         if (!controller.signal.aborted)
-          setError(reason instanceof Error ? reason.message : "会话加载失败");
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : tr("auth.cannotLoadSessions"),
+          );
       });
     return () => controller.abort();
   }, [refreshId]);
@@ -51,7 +57,7 @@ export function AccountPage() {
     event.preventDefault();
     if (busy || next !== repeat) return;
     if (Array.from(next).length < 12 || Array.from(next).length > 128) {
-      setPasswordError("新密码长度应为 12 至 128 个字符");
+      setPasswordError(tr("auth.useToCharactersForTheNew"));
       return;
     }
     setBusy(true);
@@ -62,11 +68,13 @@ export function AccountPage() {
       setNext("");
       setRepeat("");
       setSessions((items) => items?.filter((s) => s.current));
-      toast.success("密码已修改，其他会话已退出");
+      toast.success(tr("auth.passwordChangedOtherSessionsSignedOut"));
       refresh();
     } catch (reason) {
       setPasswordError(
-        reason instanceof Error ? reason.message : "修改密码失败",
+        reason instanceof Error
+          ? reason.message
+          : tr("auth.cannotChangePassword"),
       );
     } finally {
       setBusy(false);
@@ -77,9 +85,11 @@ export function AccountPage() {
       session.current ||
       busy ||
       !(await confirm({
-        title: "撤销登录会话？",
-        description: `来自 ${session.ip_address} 的会话将立即退出。`,
-        confirmText: "撤销会话",
+        title: tr("auth.revokeSession"),
+        description: tr("auth.theSessionFromWillBeSigned", {
+          value1: session.ip_address,
+        }),
+        confirmText: tr("auth.revokeSession2"),
         destructive: true,
       }))
     )
@@ -88,23 +98,25 @@ export function AccountPage() {
     try {
       await managementAPI.revokeSession(session.id);
       setSessions((items) => items?.filter((s) => s.id !== session.id));
-      toast.success("会话已撤销");
+      toast.success(tr("auth.sessionRevoked"));
       refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "撤销失败");
+      setError(
+        reason instanceof Error ? reason.message : tr("auth.revocationFailed"),
+      );
     } finally {
       setBusy(false);
     }
   }
   return (
     <section className="space-y-6">
-      <PageHeader title="账号安全" />
+      <PageHeader title={tr("common.accountSecurity")} />
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <Card>
           <CardHeader>
-            <CardTitle>修改密码</CardTitle>
+            <CardTitle>{tr("auth.changePassword")}</CardTitle>
             <CardDescription>
-              新密码需包含 12 至 128 个字符。保存后会退出其他登录会话。
+              {tr("auth.useToCharactersSavingSignsOut")}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -116,7 +128,9 @@ export function AccountPage() {
                 value={user?.username ?? ""}
               />
               <div className="space-y-1.5">
-                <Label htmlFor="current-password">当前密码</Label>
+                <Label htmlFor="current-password">
+                  {tr("auth.currentPassword")}
+                </Label>
                 <Input
                   type="password"
                   autoComplete="current-password"
@@ -128,7 +142,7 @@ export function AccountPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="new-password">新密码</Label>
+                <Label htmlFor="new-password">{tr("auth.newPassword")}</Label>
                 <Input
                   type="password"
                   autoComplete="new-password"
@@ -140,7 +154,9 @@ export function AccountPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="confirm-password">确认新密码</Label>
+                <Label htmlFor="confirm-password">
+                  {tr("auth.confirmNewPassword")}
+                </Label>
                 <Input
                   type="password"
                   autoComplete="new-password"
@@ -152,29 +168,33 @@ export function AccountPage() {
                 />
               </div>
               <ErrorAlert
-                message={mismatch ? "两次输入的新密码不一致" : passwordError}
+                message={
+                  mismatch ? tr("auth.newPasswordsDoNotMatch") : passwordError
+                }
               />
               <Button type="submit" disabled={busy || mismatch}>
-                保存新密码
+                {tr("auth.saveNewPassword")}
               </Button>
             </form>
           </CardContent>
         </Card>
         <Card>
           <CardHeader className="flex-row items-center justify-between">
-            <CardTitle>登录会话</CardTitle>
+            <CardTitle>{tr("auth.sessions")}</CardTitle>
             <Button
               variant="outline"
               size="sm"
               onClick={refresh}
               disabled={busy}
             >
-              刷新
+              {tr("agents.refresh")}
             </Button>
           </CardHeader>
           <CardContent className="space-y-3">
             <ErrorAlert message={error} />
-            {!sessions && !error && <p className="text-xs">正在加载会话…</p>}
+            {!sessions && !error && (
+              <p className="text-xs">{tr("auth.loadingSessions")}</p>
+            )}
             {sessions?.map((session) => (
               <article
                 key={session.id}
@@ -182,10 +202,10 @@ export function AccountPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="text-sm text-foreground">
-                    {session.ip_address || "未知 IP"}
+                    {session.ip_address || tr("auth.unknownIp")}
                   </strong>
                   {session.current ? (
-                    <Badge variant="success">当前会话</Badge>
+                    <Badge variant="success">{tr("auth.currentSession")}</Badge>
                   ) : (
                     <Button
                       size="sm"
@@ -193,15 +213,17 @@ export function AccountPage() {
                       onClick={() => void revoke(session)}
                       disabled={busy}
                     >
-                      撤销会话
+                      {tr("auth.revokeSession2")}
                     </Button>
                   )}
                 </div>
                 <p>{session.user_agent}</p>
-                <p>登录于 {formatDate(session.created_at)}</p>
                 <p>
-                  最近活动 {formatDate(session.last_seen_at)} · 到期{" "}
-                  {formatDate(session.expires_at)}
+                  {tr("auth.signedIn")} {formatDate(session.created_at)}
+                </p>
+                <p>
+                  {tr("auth.lastActive")} {formatDate(session.last_seen_at)}{" "}
+                  {tr("auth.expires")} {formatDate(session.expires_at)}
                 </p>
               </article>
             ))}

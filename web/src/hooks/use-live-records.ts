@@ -1,3 +1,4 @@
+import { tr } from "@/i18n";
 import * as React from "react";
 import { useSearchParams } from "react-router";
 import { APIError } from "@/api/client";
@@ -53,10 +54,13 @@ export function useRecordDetail<T extends RecordItem>(
         const missing = reason instanceof APIError && reason.status === 404;
         setDetailError(
           missing
-            ? `未找到${label} ${detailId}，可能已被清理或不存在。`
+            ? tr("common.notFoundItMayHaveBeen", {
+                value1: label,
+                value2: detailId,
+              })
             : reason instanceof Error
               ? reason.message
-              : `无法加载${label}详情`,
+              : tr("common.cannotLoadDetails", { value1: label }),
         );
         if (!silent || missing) closeDetail();
       } finally {

@@ -324,8 +324,8 @@ func TestProviderTypesRequireSession(t *testing.T) {
 	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"telegram"`) || !strings.Contains(listed.Body.String(), `"schema_version":1`) {
 		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	detail := request(handler, http.MethodGet, "/provider-types/telegram", "", "127.0.0.1:1234", map[string]string{"Cookie": cookie.String()})
-	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"bot_token"`) {
+	detail := request(handler, http.MethodGet, "/provider-types/telegram", "", "127.0.0.1:1234", map[string]string{"Cookie": cookie.String(), "Accept-Language": "zh-CN"})
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"bot_token"`) || !strings.Contains(detail.Body.String(), `"label":"Parse mode"`) {
 		t.Fatalf("detail status=%d body=%s", detail.Code, detail.Body.String())
 	}
 	missing := request(handler, http.MethodGet, "/provider-types/missing", "", "127.0.0.1:1234", map[string]string{"Cookie": cookie.String()})
@@ -349,6 +349,12 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	headers := map[string]string{"Cookie": setup.Result().Cookies()[0].String(), "X-CSRF-Token": setupBody.Data.CSRF}
+	// 中文浏览器同样拿到英文诊断，表单可按结构化原因展示翻译。
+	headers["Accept-Language"] = "zh-CN"
+	missing := request(handler, http.MethodPost, "/channels", `{"name":"Missing token","provider_type":"telegram","config":{"chat_id":"chat-1"}}`, "127.0.0.1:1234", headers)
+	if missing.Code != 422 || !strings.Contains(missing.Body.String(), `"bot_token":"This field is required"`) || !strings.Contains(missing.Body.String(), `"bot_token":{"reason":"REQUIRED"}`) {
+		t.Fatalf("field errors: %s", missing.Body.String())
+	}
 	created := request(handler, http.MethodPost, "/channels", `{"name":"telegram one","short_id":"ops-1","provider_type":"telegram","config":{"bot_token":"api-secret-value","chat_id":"chat-1"}}`, "127.0.0.1:1234", headers)
 	if created.Code != http.StatusCreated || strings.Contains(created.Body.String(), "api-secret-value") || !strings.Contains(created.Body.String(), `"masked":"********"`) {
 		t.Fatalf("create status=%d body=%s", created.Code, created.Body.String())
@@ -386,7 +392,7 @@ func TestChannelAPISecretResponseAndLifecycle(t *testing.T) {
 	}
 	checkSummary("ops-1", false)
 	invalid := request(handler, http.MethodPut, "/channels/"+id, `{"short_id":"bad id"}`, "127.0.0.1:1234", headers)
-	if invalid.Code != http.StatusUnprocessableEntity {
+	if invalid.Code != http.StatusUnprocessableEntity || !strings.Contains(invalid.Body.String(), `"reason":"CHANNEL_SHORT_ID_INVALID"`) {
 		t.Fatalf("invalid short ID: %s", invalid.Body.String())
 	}
 	updated := request(handler, http.MethodPut, "/channels/"+id, `{"short_id":"ops_2"}`, "127.0.0.1:1234", headers)

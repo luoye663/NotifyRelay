@@ -98,7 +98,7 @@ func definition(category, providerType, name, description string, capabilities p
 func telegramDefinition() providers.ProviderDefinition {
 	token := field("bot_token", "Bot Token", "secret", true, true)
 	chat := field("chat_id", "Chat ID", "text", true, false)
-	thread := field("message_thread_id", "话题 ID", "number", false, false)
+	thread := field("message_thread_id", "Topic ID", "number", false, false)
 	thread.Advanced = true
 	min := float64(1)
 	thread.Validation.Min = &min
@@ -106,9 +106,9 @@ func telegramDefinition() providers.ProviderDefinition {
 	api.Default = "https://api.telegram.org"
 	api.Advanced = true
 	api.Validation.AllowedSchemes = []string{"https"}
-	return definition(providers.CategoryChat, "telegram", "Telegram Bot", "通过 Telegram Bot API 投递消息", providers.Capabilities{SupportsTitle: true, SupportsHTML: true, SupportsMarkdown: true}, limits(.9, 1, 1), 15000, []string{"text", "html", "markdown"},
-		providers.FormSection{Key: "connection", Title: "连接", Fields: []providers.FormField{token, chat, thread, api}},
-		providers.FormSection{Key: "message", Title: "消息", Fields: []providers.FormField{selectField("parse_mode", "解析模式", false, "HTML", option("HTML", "HTML"), option("MarkdownV2", "MarkdownV2"), option("纯文本", "")), switchField("disable_notification", "静默通知", false), switchField("protect_content", "保护内容", false), selectField("oversize_policy", "超长内容处理", true, "truncate", option("截断", "truncate"), option("拒绝", "reject"))}},
+	return definition(providers.CategoryChat, "telegram", "Telegram Bot", "Send messages via the Telegram Bot API", providers.Capabilities{SupportsTitle: true, SupportsHTML: true, SupportsMarkdown: true}, limits(.9, 1, 1), 15000, []string{"text", "html", "markdown"},
+		providers.FormSection{Key: "connection", Title: "Connection", Fields: []providers.FormField{token, chat, thread, api}},
+		providers.FormSection{Key: "message", Title: "Message", Fields: []providers.FormField{selectField("parse_mode", "Parse mode", false, "HTML", option("HTML", "HTML"), option("MarkdownV2", "MarkdownV2"), option("Plain text", "")), switchField("disable_notification", "Silent notification", false), switchField("protect_content", "Protect content", false), selectField("oversize_policy", "Oversize handling", true, "truncate", option("Truncate", "truncate"), option("Reject", "reject"))}},
 	)
 }
 
@@ -116,50 +116,50 @@ func smtpDefinition() providers.ProviderDefinition {
 	host := field("host", "SMTP Host", "text", true, false)
 	hostMax := 253
 	host.Validation.MaxLength = &hostMax
-	port := field("port", "端口", "number", true, false)
+	port := field("port", "Port", "number", true, false)
 	port.Default = 587
 	min, max := float64(1), float64(65535)
 	port.Validation.Min, port.Validation.Max = &min, &max
-	password := field("password", "密码", "secret", false, true)
-	to := field("to", "收件人", "email_list", true, false)
+	password := field("password", "Password", "secret", false, true)
+	to := field("to", "Recipients", "email_list", true, false)
 	one, recipientsMax := 1, 100
 	to.Validation.ItemsMin = &one
 	to.Validation.ItemsMax = &recipientsMax
-	security := selectField("security", "连接安全", true, "starttls", option("TLS", "tls"), option("STARTTLS", "starttls"), option("明文", "plain"))
-	security.Help = "明文模式不加密邮件内容，且禁止发送登录凭证。"
-	fromName := field("from_name", "发件人名称", "text", false, false)
+	security := selectField("security", "Connection security", true, "starttls", option("TLS", "tls"), option("STARTTLS", "starttls"), option("Plaintext", "plain"))
+	security.Help = "Plaintext mode sends unencrypted email and forbids login credentials."
+	fromName := field("from_name", "Sender name", "text", false, false)
 	fromNameMax := 256
 	fromName.Validation.MaxLength = &fromNameMax
-	cc := field("cc", "抄送", "email_list", false, false)
-	bcc := field("bcc", "密送", "email_list", false, false)
+	cc := field("cc", "Cc", "email_list", false, false)
+	bcc := field("bcc", "Bcc", "email_list", false, false)
 	cc.Validation.ItemsMax, bcc.Validation.ItemsMax = &recipientsMax, &recipientsMax
-	subjectPrefix := field("subject_prefix", "主题前缀", "text", false, false)
+	subjectPrefix := field("subject_prefix", "Subject prefix", "text", false, false)
 	subjectPrefixMax := 128
 	subjectPrefix.Validation.MaxLength = &subjectPrefixMax
-	return definition(providers.CategoryGeneral, "smtp", "SMTP 邮件", "通过 SMTP 服务器投递邮件", providers.Capabilities{SupportsTitle: true, SupportsHTML: true}, limits(5, 5, 2), 30000, []string{"text", "html"},
-		providers.FormSection{Key: "connection", Title: "服务器", Fields: []providers.FormField{host, port, security, field("username", "用户名", "text", false, false), password}},
-		providers.FormSection{Key: "addresses", Title: "邮件地址", Fields: []providers.FormField{field("from_address", "发件地址", "email", true, false), fromName, to, cc, bcc, field("reply_to", "回复地址", "email", false, false)}},
-		providers.FormSection{Key: "message", Title: "消息", Fields: []providers.FormField{subjectPrefix, switchField("send_html", "发送 HTML", true)}},
+	return definition(providers.CategoryGeneral, "smtp", "SMTP email", "Send email through an SMTP server", providers.Capabilities{SupportsTitle: true, SupportsHTML: true}, limits(5, 5, 2), 30000, []string{"text", "html"},
+		providers.FormSection{Key: "connection", Title: "Server", Fields: []providers.FormField{host, port, security, field("username", "Username", "text", false, false), password}},
+		providers.FormSection{Key: "addresses", Title: "Email addresses", Fields: []providers.FormField{field("from_address", "From address", "email", true, false), fromName, to, cc, bcc, field("reply_to", "Reply-to address", "email", false, false)}},
+		providers.FormSection{Key: "message", Title: "Message", Fields: []providers.FormField{subjectPrefix, switchField("send_html", "Send HTML", true)}},
 	)
 }
 
 func dingtalkDefinition() providers.ProviderDefinition {
-	return robotDefinition("dingtalk_robot", "钉钉群机器人", "通过钉钉群自定义机器人投递消息", []providers.FormField{
-		secretURLField("webhook_url", "Webhook URL"), field("sign_secret", "签名密钥", "secret", false, true),
-		selectField("message_type", "消息类型", true, "markdown", option("文本", "text"), option("Markdown", "markdown")), field("at_mobiles", "@ 手机号", "tags", false, false), field("at_user_ids", "@ 用户 ID", "tags", false, false), switchField("at_all", "@ 所有人", false), oversizeField(),
+	return robotDefinition("dingtalk_robot", "DingTalk bot", "Send messages via a custom DingTalk group bot", []providers.FormField{
+		secretURLField("webhook_url", "Webhook URL"), field("sign_secret", "Signing secret", "secret", false, true),
+		selectField("message_type", "Message type", true, "markdown", option("Text", "text"), option("Markdown", "markdown")), field("at_mobiles", "Mention phone numbers", "tags", false, false), field("at_user_ids", "Mention user IDs", "tags", false, false), switchField("at_all", "Mention everyone", false), oversizeField(),
 	})
 }
 
 func feishuDefinition() providers.ProviderDefinition {
-	locale := selectField("locale", "语言", true, "zh_cn", option("简体中文", "zh_cn"), option("English", "en_us"))
-	return robotDefinition("feishu_robot", "飞书群机器人", "通过飞书群自定义机器人投递消息", []providers.FormField{
-		secretURLField("webhook_url", "Webhook URL"), field("sign_secret", "签名密钥", "secret", false, true), selectField("message_type", "消息类型", true, "text", option("文本", "text"), option("富文本", "post"), option("卡片", "interactive")), locale, oversizeField(),
+	locale := selectField("locale", "Language", true, "zh_cn", option("Simplified Chinese", "zh_cn"), option("English", "en_us"))
+	return robotDefinition("feishu_robot", "Feishu bot", "Send messages via a custom Feishu group bot", []providers.FormField{
+		secretURLField("webhook_url", "Webhook URL"), field("sign_secret", "Signing secret", "secret", false, true), selectField("message_type", "Message type", true, "text", option("Text", "text"), option("Rich text", "post"), option("Card", "interactive")), locale, oversizeField(),
 	})
 }
 
 func wecomDefinition() providers.ProviderDefinition {
-	return robotDefinition("wecom_robot", "企业微信群机器人", "通过企业微信群机器人投递消息", []providers.FormField{
-		secretURLField("webhook_url", "Webhook URL"), selectField("message_type", "消息类型", true, "markdown", option("文本", "text"), option("Markdown", "markdown"), option("Markdown V2", "markdown_v2")), field("mentioned_list", "@ 用户", "tags", false, false), field("mentioned_mobile_list", "@ 手机号", "tags", false, false), oversizeField(),
+	return robotDefinition("wecom_robot", "WeCom bot", "Send messages via a WeCom group bot", []providers.FormField{
+		secretURLField("webhook_url", "Webhook URL"), selectField("message_type", "Message type", true, "markdown", option("Text", "text"), option("Markdown", "markdown"), option("Markdown V2", "markdown_v2")), field("mentioned_list", "Mention users", "tags", false, false), field("mentioned_mobile_list", "Mention phone numbers", "tags", false, false), oversizeField(),
 	})
 }
 
@@ -170,49 +170,49 @@ func robotDefinition(providerType, name, description string, fields []providers.
 	} else if providerType == "wecom_robot" {
 		formats = []string{"text", "markdown", "markdown_v2"}
 	}
-	return definition(providers.CategoryChat, providerType, name, description, providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(.25, 1, 1), 15000, formats, providers.FormSection{Key: "message", Title: "机器人配置", Fields: fields})
+	return definition(providers.CategoryChat, providerType, name, description, providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(.25, 1, 1), 15000, formats, providers.FormSection{Key: "message", Title: "Bot settings", Fields: fields})
 }
 func oversizeField() providers.FormField {
-	return selectField("oversize_policy", "超长内容处理", true, "truncate", option("截断", "truncate"), option("拒绝", "reject"))
+	return selectField("oversize_policy", "Oversize handling", true, "truncate", option("Truncate", "truncate"), option("Reject", "reject"))
 }
 
 func webhookDefinition() providers.ProviderDefinition {
 	urlField := secretURLField("url", "Webhook URL")
-	headers := field("headers", "请求 Headers", "key_value", false, true)
-	authType := selectField("auth_type", "认证方式", true, "none", option("无", "none"), option("Bearer", "bearer"), option("Basic", "basic"), option("自定义 Header", "header"))
+	headers := field("headers", "Request headers", "key_value", false, true)
+	authType := selectField("auth_type", "Authentication method", true, "none", option("None", "none"), option("Bearer", "bearer"), option("Basic", "basic"), option("Custom header", "header"))
 	bearer := field("bearer_token", "Bearer Token", "secret", true, true)
 	bearer.VisibleWhen = &providers.VisibilityRule{Field: "auth_type", Op: "equals", Value: "bearer"}
-	username := field("basic_username", "Basic 用户名", "text", true, false)
+	username := field("basic_username", "Basic username", "text", true, false)
 	username.VisibleWhen = &providers.VisibilityRule{Field: "auth_type", Op: "equals", Value: "basic"}
-	password := field("basic_password", "Basic 密码", "secret", true, true)
+	password := field("basic_password", "Basic password", "secret", true, true)
 	password.VisibleWhen = &providers.VisibilityRule{Field: "auth_type", Op: "equals", Value: "basic"}
-	headerName := field("auth_header_name", "认证 Header 名", "text", true, false)
+	headerName := field("auth_header_name", "Auth header name", "text", true, false)
 	headerName.VisibleWhen = &providers.VisibilityRule{Field: "auth_type", Op: "equals", Value: "header"}
-	headerValue := field("auth_header_value", "认证 Header 值", "secret", true, true)
+	headerValue := field("auth_header_value", "Auth header value", "secret", true, true)
 	headerValue.VisibleWhen = &providers.VisibilityRule{Field: "auth_type", Op: "equals", Value: "header"}
-	signatureSecret := field("signature_secret", "签名密钥", "secret", true, true)
+	signatureSecret := field("signature_secret", "Signing secret", "secret", true, true)
 	signatureSecret.VisibleWhen = &providers.VisibilityRule{Field: "signature_type", Op: "equals", Value: "hmac_sha256"}
-	signatureHeader := field("signature_header", "签名 Header", "text", true, false)
+	signatureHeader := field("signature_header", "Signature header", "text", true, false)
 	signatureHeader.Default = "X-Signature"
 	signatureHeader.VisibleWhen = signatureSecret.VisibleWhen
-	timestampHeader := field("timestamp_header", "时间戳 Header", "text", true, false)
+	timestampHeader := field("timestamp_header", "Timestamp header", "text", true, false)
 	timestampHeader.Default = "X-Timestamp"
 	timestampHeader.VisibleWhen = signatureSecret.VisibleWhen
-	timeout := field("timeout_ms", "请求超时（毫秒）", "number", true, false)
+	timeout := field("timeout_ms", "Request timeout (ms)", "number", true, false)
 	timeout.Default = 15000
 	min, max := float64(1000), float64(120000)
 	timeout.Validation.Min, timeout.Validation.Max = &min, &max
-	statuses := field("success_statuses", "成功状态码", "text", true, false)
+	statuses := field("success_statuses", "Success status codes", "text", true, false)
 	statuses.Default = "200-299"
 	statuses.Validation.Pattern = `^[1-5][0-9]{2}(-[1-5][0-9]{2})?(,[1-5][0-9]{2}(-[1-5][0-9]{2})?)*$`
 	contentType := field("content_type", "Content-Type", "text", true, false)
 	contentType.Default = "application/json"
-	bodyTemplate := field("body_template", "Body 模板", "template", true, false)
+	bodyTemplate := field("body_template", "Body template", "template", true, false)
 	bodyTemplate.Default = "{{ .Body }}"
-	return definition(providers.CategoryGeneral, "generic_webhook", "通用 HTTP Webhook", "向可配置 HTTP 端点投递消息", providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(10, 20, 8), 15000, []string{"text", "markdown", "json"},
-		providers.FormSection{Key: "request", Title: "请求", Fields: []providers.FormField{urlField, selectField("method", "HTTP 方法", true, "POST", option("POST", "POST"), option("PUT", "PUT"), option("PATCH", "PATCH")), contentType, headers, switchField("follow_redirects", "跟随重定向", false), timeout}},
-		providers.FormSection{Key: "authentication", Title: "认证", Fields: []providers.FormField{authType, bearer, username, password, headerName, headerValue}},
-		providers.FormSection{Key: "payload", Title: "Payload", Fields: []providers.FormField{bodyTemplate, selectField("signature_type", "签名方式", true, "none", option("无", "none"), option("HMAC-SHA256", "hmac_sha256")), signatureSecret, signatureHeader, timestampHeader}},
-		providers.FormSection{Key: "success", Title: "成功判断", Fields: []providers.FormField{statuses, field("success_json_path", "成功 JSON 路径", "text", false, false), field("success_expected_value", "期望值", "text", false, false)}},
+	return definition(providers.CategoryGeneral, "generic_webhook", "Generic HTTP webhook", "Send messages to a configurable HTTP endpoint", providers.Capabilities{SupportsTitle: true, SupportsMarkdown: true}, limits(10, 20, 8), 15000, []string{"text", "markdown", "json"},
+		providers.FormSection{Key: "request", Title: "Request", Fields: []providers.FormField{urlField, selectField("method", "HTTP method", true, "POST", option("POST", "POST"), option("PUT", "PUT"), option("PATCH", "PATCH")), contentType, headers, switchField("follow_redirects", "Follow redirects", false), timeout}},
+		providers.FormSection{Key: "authentication", Title: "Authentication", Fields: []providers.FormField{authType, bearer, username, password, headerName, headerValue}},
+		providers.FormSection{Key: "payload", Title: "Payload", Fields: []providers.FormField{bodyTemplate, selectField("signature_type", "Signing method", true, "none", option("None", "none"), option("HMAC-SHA256", "hmac_sha256")), signatureSecret, signatureHeader, timestampHeader}},
+		providers.FormSection{Key: "success", Title: "Success criteria", Fields: []providers.FormField{statuses, field("success_json_path", "Success JSON path", "text", false, false), field("success_expected_value", "Expected value", "text", false, false)}},
 	)
 }

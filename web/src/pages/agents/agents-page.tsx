@@ -1,3 +1,5 @@
+import { useLocale, tr, language, diagnosticText } from "@/i18n";
+import { groupLabel } from "@/i18n/metadata";
 import * as React from "react";
 import { UpdateDialog } from "@/components/shared/update-dialog";
 import { Plus, RefreshCw, Server } from "lucide-react";
@@ -77,6 +79,7 @@ function editNode(n: Agent): Agent {
   };
 }
 export function AgentsPage() {
+  useLocale();
   const [updating, setUpdating] = React.useState<{
     id: string;
     name: string;
@@ -125,19 +128,19 @@ export function AgentsPage() {
       !(await confirm({
         title: (
           {
-            register: "重新签发接入码",
-            revoke: "吊销节点凭据",
-            delete: "删除节点",
-            delete_group: "删除节点组",
-            disconnect: "断开连接",
+            register: tr("agents.reissueJoinCode"),
+            revoke: tr("agents.revokeAgentCredentials"),
+            delete: tr("agents.deleteAgent"),
+            delete_group: tr("agents.deleteAgentGroup"),
+            disconnect: tr("agents.disconnect"),
           } as Record<string, string>
         )[action],
         description:
           action === "delete_group"
-            ? "仅可删除没有成员和通道的自建组。"
+            ? tr("agents.onlyCustomGroupsWithoutAgentsOr")
             : action === "disconnect"
-              ? "运行中的 Agent 将自动尝试重连。"
-              : "已有凭据将失效，节点上的设备会断开，在途任务可能等待租约恢复。",
+              ? tr("agents.runningAgentsWillTryToReconnect")
+              : tr("agents.credentialsWillBeInvalidatedAndDevices"),
         destructive: true,
       }))
     )
@@ -161,10 +164,9 @@ export function AgentsPage() {
     if (
       disable &&
       !(await confirm({
-        title: "关闭节点的 WSS 内层 TLS",
-        description:
-          "终止 TLS 的代理可以读取和修改消息及回执。主节点与 Agent 之间仅使用外层加密时，代理还能读取通道凭据。",
-        confirmText: "确认关闭",
+        title: tr("agents.disableInnerWssTlsForThis"),
+        description: tr("agents.tlsTerminatingProxiesCanReadAnd"),
+        confirmText: tr("agents.confirmDisable"),
         destructive: true,
       }))
     )
@@ -177,7 +179,7 @@ export function AgentsPage() {
         : await agentAPI.change(action, id, model);
       setDraft(undefined);
       if (r.code) setJoin({ code: r.code, until: r.expires_at! });
-      else toast.success("节点配置已更新");
+      else toast.success(tr("agents.agentConfigurationUpdated"));
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -203,8 +205,8 @@ export function AgentsPage() {
         />
       )}
       <PageHeader
-        title="节点管理"
-        description="管理内嵌节点和独立 Agent，按组分配外部投递和客户端接入。"
+        title={tr("common.agents")}
+        description={tr("agents.manageEmbeddedAndStandaloneAgentsAssign")}
         actions={
           <>
             <Button
@@ -215,13 +217,13 @@ export function AgentsPage() {
               }}
             >
               <RefreshCw />
-              刷新
+              {tr("agents.refresh")}
             </Button>
             <Button
               variant="outline"
               onClick={() => edit({ name: "", proxy: "", id: "" })}
             >
-              新建组
+              {tr("agents.newGroup")}
             </Button>
             <Button
               variant="outline"
@@ -231,18 +233,18 @@ export function AgentsPage() {
                     ? editNode(local)
                     : {
                         ...empty,
-                        name: "内嵌节点",
+                        name: tr("agents.embeddedAgent"),
                         node_type: "embedded",
                         enabled: false,
                       },
                 )
               }
             >
-              内嵌节点
+              {tr("agents.embeddedAgent")}
             </Button>
             <Button onClick={() => edit(empty)}>
               <Plus />
-              添加节点
+              {tr("agents.addAgent")}
             </Button>
           </>
         }
@@ -250,10 +252,16 @@ export function AgentsPage() {
       {!draft && <ErrorAlert message={error} />}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
-          ["在线节点", online.length + " / " + data.nodes.length],
-          ["节点组", data.groups.length],
-          ["执行中", online.reduce((s, n) => s + n.inflight, 0)],
-          ["在线设备", online.reduce((s, n) => s + n.devices, 0)],
+          [
+            tr("agents.onlineAgents"),
+            online.length + " / " + data.nodes.length,
+          ],
+          [tr("agents.agentGroup"), data.groups.length],
+          [tr("agents.running"), online.reduce((s, n) => s + n.inflight, 0)],
+          [
+            tr("agents.onlineDevices"),
+            online.reduce((s, n) => s + n.devices, 0),
+          ],
         ].map(([k, v]) => (
           <Card key={k}>
             <CardContent className="px-4 py-3">
@@ -276,21 +284,24 @@ export function AgentsPage() {
               <div className="min-w-0 space-y-1">
                 <CardTitle className="flex items-center gap-2 wrap-anywhere">
                   <Server className="size-4 text-muted-foreground" />
-                  {g.name}
+                  {groupLabel(g)}
                 </CardTitle>
                 <div className="text-xs leading-relaxed text-muted-foreground">
-                  {g.strategy === "latency" ? "延迟优先" : "容量优先"} ·{" "}
-                  {nodes.length} 个节点 · {g.backlog} 条积压 ·{" "}
+                  {g.strategy === "latency"
+                    ? tr("agents.preferLatency")
+                    : tr("agents.preferCapacity")}{" "}
+                  · {tr("agents.agents", { count: nodes.length })} {g.backlog}{" "}
+                  {tr("agents.queued")}{" "}
                   {g.proxy === "direct"
-                    ? "直连"
+                    ? tr("agents.direct")
                     : g.proxy
-                      ? "组代理"
-                      : "继承全局代理"}
+                      ? tr("agents.groupProxy")
+                      : tr("agents.inheritGlobalProxy")}
                 </div>
                 {related.length > 0 && (
                   <details className="text-xs text-muted-foreground">
                     <summary className="cursor-pointer">
-                      {related.length} 个关联通道
+                      {tr("agents.linkedChannels", { count: related.length })}
                     </summary>
                     <ul className="mt-2 space-y-1">
                       {related.map((c) => (
@@ -306,7 +317,7 @@ export function AgentsPage() {
                               className="px-0 text-xs"
                               onClick={() => setPerformance(c)}
                             >
-                              节点性能
+                              {tr("agents.agentPerformance2")}
                             </Button>
                           )}
                         </li>
@@ -317,7 +328,7 @@ export function AgentsPage() {
               </div>
               <div className="flex flex-wrap gap-1">
                 <Button size="sm" variant="ghost" onClick={() => edit(g)}>
-                  编辑组
+                  {tr("agents.editGroup")}
                 </Button>
                 {g.id !== "default" && !nodes.length && !related.length && (
                   <Button
@@ -325,7 +336,7 @@ export function AgentsPage() {
                     variant="ghost"
                     onClick={() => void apply("delete_group", g.id)}
                   >
-                    删除组
+                    {tr("agents.deleteGroup")}
                   </Button>
                 )}
                 <Button
@@ -333,13 +344,13 @@ export function AgentsPage() {
                   variant="outline"
                   onClick={() => edit({ ...empty, group_id: g.id })}
                 >
-                  添加节点
+                  {tr("agents.addAgent")}
                 </Button>
               </div>
             </CardHeader>
             {nodes.length === 0 ? (
               <p className="border-t px-4 py-6 text-sm text-muted-foreground">
-                可启用内嵌节点，或添加独立节点并使用接入码启动 Agent。
+                {tr("agents.enableTheEmbeddedAgentOrAdd")}
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -347,14 +358,14 @@ export function AgentsPage() {
                   <thead className="hidden bg-muted/40 text-xs text-muted-foreground md:table-header-group">
                     <tr>
                       {[
-                        "节点 / 版本",
-                        "状态",
-                        "优先级",
-                        "往返延迟",
-                        "执行 / 容量",
-                        "24 h 成功率",
-                        "设备",
-                        "操作",
+                        tr("agents.agentVersion"),
+                        tr("agents.status"),
+                        tr("agents.priority"),
+                        tr("agents.roundTrip"),
+                        tr("agents.activeCapacity"),
+                        tr("agents.hSuccess"),
+                        tr("agents.devices"),
+                        tr("common.action"),
                       ].map((k) => (
                         <th key={k} className="px-4 py-3 font-medium">
                           {k}
@@ -372,9 +383,11 @@ export function AgentsPage() {
                           <p className="wrap-anywhere font-medium">{n.name}</p>
                           <p className="text-xs text-muted-foreground">
                             {[
-                              n.node_type === "embedded" ? "内嵌" : "独立",
-                              n.delivery && "投递",
-                              n.push && "推送",
+                              n.node_type === "embedded"
+                                ? tr("agents.embedded")
+                                : tr("agents.standalone"),
+                              n.delivery && tr("agents.delivery"),
+                              n.push && tr("agents.push"),
                               n.version,
                             ]
                               .filter(Boolean)
@@ -393,21 +406,22 @@ export function AgentsPage() {
                                 aria-hidden="true"
                               />
                               {n.update.disabled
-                                ? "需手动更新"
+                                ? tr("agents.manualUpdateRequired")
                                 : n.update.stage === "ready"
-                                  ? "等待重启"
+                                  ? tr("agents.awaitingRestart")
                                   : n.update.stage === "downloading"
-                                    ? "下载中 " +
+                                    ? tr("agents.downloading") +
                                       Math.floor(
                                         (n.update.downloaded_bytes * 100) /
                                           Math.max(n.update.total_bytes, 1),
                                       ) +
                                       "%"
                                     : n.update.stage === "draining"
-                                      ? "正在等待投递完成"
+                                      ? tr("agents.waitingForDeliveries")
                                       : n.update.error
-                                        ? "更新失败"
-                                        : "有更新 " + n.update.latest_version}
+                                        ? tr("common.updateFailed")
+                                        : tr("agents.updateAvailable") +
+                                          n.update.latest_version}
                             </button>
                           )}
                         </td>
@@ -420,72 +434,77 @@ export function AgentsPage() {
                             }
                           >
                             {n.node_type === "embedded" && !n.enabled
-                              ? "已停用"
+                              ? tr("agents.disabled")
                               : n.draining
-                                ? "维护中"
+                                ? tr("agents.maintenance")
                                 : n.online
-                                  ? "在线"
+                                  ? tr("agents.online")
                                   : n.registered
-                                    ? "离线"
-                                    : "待接入"}
+                                    ? tr("agents.offline")
+                                    : tr("agents.awaitingConnection")}
                           </span>
                           {n.node_type !== "embedded" && !n.registered && (
                             <p className="text-xs text-muted-foreground">
-                              旧版节点请升级并重新发码
+                              {tr("agents.upgradeLegacyAgentAndReissueCode")}
                             </p>
                           )}
                           {n.online && n.transport && (
                             <p className="text-xs text-muted-foreground">
                               {n.transport === "embedded"
-                                ? "进程内调用"
+                                ? tr("agents.inProcess")
                                 : n.transport === "unix"
-                                  ? "Unix 套接字"
+                                  ? tr("agents.unixSocket")
                                   : n.tls_version
                                     ? "WSS + " + n.tls_version
-                                    : "仅 WSS"}
+                                    : tr("agents.wssOnly")}
                             </p>
                           )}
                           {n.online && n.batching && (
                             <p className="text-xs text-muted-foreground">
-                              V4 批量 ·{" "}
+                              {tr("agents.vBatch")}{" "}
                               {n.batch_frames
-                                ? `平均 ${n.average_batch_size?.toFixed(1)} 条`
-                                : "暂无批次"}
+                                ? tr("agents.average", {
+                                    value1: n.average_batch_size?.toFixed(1),
+                                  })
+                                : tr("agents.noBatchesYet")}
                             </p>
                           )}
                           {n.error && (
                             <p className="text-xs text-destructive">
-                              {n.error}
+                              {diagnosticText(n.error)}
                             </p>
                           )}
                         </td>
                         <td className="px-4">
                           <span className="block text-xs text-muted-foreground md:hidden">
-                            优先级
+                            {tr("agents.priority")}
                           </span>
 
                           {n.priority}
                         </td>
                         <td className="px-4">
                           <span className="block text-xs text-muted-foreground md:hidden">
-                            往返延迟
+                            {tr("agents.roundTrip")}
                           </span>
                           {n.online ? n.rtt_ms + " ms" : "—"}
                         </td>
                         <td className="px-4">
                           <span className="block text-xs text-muted-foreground md:hidden">
-                            执行 / 容量
+                            {tr("agents.activeCapacity")}
                           </span>
                           {n.delivery ? n.inflight + " / " + n.capacity : "—"}
                           {n.online && n.delivery && (
                             <p className="text-xs text-muted-foreground">
-                              缓存 {n.cached_channels ?? 0} 个通道
+                              {tr("agents.cache")}{" "}
+                              {tr("agents.channels", {
+                                count: n.cached_channels ?? 0,
+                              })}
                             </p>
                           )}
                         </td>
                         <td className="px-4">
                           <span className="block text-xs text-muted-foreground md:hidden">
-                            24 h 成功率
+                            {tr("agents.hSuccess")}
                           </span>
                           {n.attempts
                             ? ((n.success * 100) / n.attempts).toFixed(1) + "%"
@@ -493,7 +512,7 @@ export function AgentsPage() {
                         </td>
                         <td className="px-4">
                           <span className="block text-xs text-muted-foreground md:hidden">
-                            设备
+                            {tr("agents.devices")}
                           </span>
                           {n.push ? n.devices : "—"}
                         </td>
@@ -503,7 +522,7 @@ export function AgentsPage() {
                             variant="outline"
                             onClick={() => edit(editNode(n))}
                           >
-                            管理
+                            {tr("agents.manage")}
                           </Button>
                         </td>
                       </tr>
@@ -530,15 +549,19 @@ export function AgentsPage() {
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>
-              {draft?.id ? "编辑" : "新建"}
-              {embedded ? "内嵌节点" : node ? "节点" : "节点组"}
+              {draft?.id ? tr("agents.edit") : tr("agents.new")}
+              {embedded
+                ? tr("agents.embeddedAgent")
+                : node
+                  ? tr("agents.agent")
+                  : tr("agents.agentGroup")}
             </DialogTitle>
             <DialogDescription>
               {embedded
-                ? "由主节点直接执行，无需接入码。停用后停止接收新任务，已开始的平台请求会继续完成。"
+                ? tr("agents.runsOnTheMainServerWithout")
                 : node
-                  ? "优先级数值越小越优先，同级按节点组策略分配。"
-                  : "通道通过节点组指定可用的执行节点。"}
+                  ? tr("agents.lowerNumbersTakePriorityTiesUse")
+                  : tr("agents.channelsSelectEligibleAgentsByGroup")}
             </DialogDescription>
           </DialogHeader>
           {draft && (
@@ -562,11 +585,11 @@ export function AgentsPage() {
                       setDraft({ ...node, enabled: v === true })
                     }
                   />
-                  启用内嵌节点
+                  {tr("agents.enableEmbeddedAgent")}
                 </Label>
               )}
               <Label className="grid gap-2">
-                名称
+                {tr("agents.name")}
                 <Input
                   required
                   maxLength={100}
@@ -576,7 +599,7 @@ export function AgentsPage() {
               </Label>
               {group && (
                 <Label className="grid gap-2">
-                  调度策略
+                  {tr("agents.schedulingPolicy")}
                   <NativeSelect
                     value={group.strategy ?? "capacity"}
                     onChange={(e) =>
@@ -587,11 +610,15 @@ export function AgentsPage() {
                       })
                     }
                   >
-                    <option value="capacity">容量优先</option>
-                    <option value="latency">延迟优先</option>
+                    <option value="capacity">
+                      {tr("agents.preferCapacity")}
+                    </option>
+                    <option value="latency">
+                      {tr("agents.preferLatency")}
+                    </option>
                   </NativeSelect>
                   <span className="text-xs leading-relaxed font-normal text-muted-foreground">
-                    仅比较同优先级的外部投递节点。样本不足或耗时接近时，优先使用剩余容量较大的节点。
+                    {tr("agents.comparesDeliveryAgentsAtTheSame")}
                   </span>
                 </Label>
               )}
@@ -599,7 +626,7 @@ export function AgentsPage() {
                 <>
                   <div className="grid grid-cols-3 gap-3">
                     <Label className="grid gap-2">
-                      节点组
+                      {tr("agents.agentGroup")}
                       <NativeSelect
                         value={node.group_id}
                         onChange={(e) =>
@@ -608,13 +635,13 @@ export function AgentsPage() {
                       >
                         {data.groups.map((g) => (
                           <option key={g.id} value={g.id}>
-                            {g.name}
+                            {groupLabel(g)}
                           </option>
                         ))}
                       </NativeSelect>
                     </Label>
                     <Label className="grid gap-2">
-                      优先级
+                      {tr("agents.priority")}
                       <Input
                         required
                         type="number"
@@ -627,7 +654,7 @@ export function AgentsPage() {
                       />
                     </Label>
                     <Label className="grid gap-2">
-                      并发容量
+                      {tr("agents.concurrency")}
                       <Input
                         required
                         type="number"
@@ -643,9 +670,9 @@ export function AgentsPage() {
                   <div className="flex flex-wrap gap-5">
                     {(
                       [
-                        ["delivery", "外部投递"],
-                        ["push", "原生推送"],
-                        ["draining", "维护模式"],
+                        ["delivery", tr("agents.externalDelivery")],
+                        ["push", tr("agents.nativePush")],
+                        ["draining", tr("agents.maintenanceMode")],
                       ] as const
                     ).map(([key, title]) => (
                       <Label key={key} className="flex items-center gap-2">
@@ -662,7 +689,7 @@ export function AgentsPage() {
                   {node.push && (
                     <>
                       <Label className="grid gap-2">
-                        TCP 公网地址
+                        {tr("agents.publicTcpAddress")}
                         <Input
                           placeholder="hk.example.com:26549"
                           value={node.address}
@@ -673,7 +700,7 @@ export function AgentsPage() {
                         />
                       </Label>
                       <Label className="grid gap-2">
-                        WSS 公网地址
+                        {tr("agents.publicWssUrl")}
                         <Input
                           placeholder="wss://hk.example.com/v2/push"
                           value={node.wss_url}
@@ -683,15 +710,15 @@ export function AgentsPage() {
                         />
                       </Label>
                       <p className="text-xs text-muted-foreground">
-                        至少填写一个客户端可访问的地址，并在系统设置中开启原生推送。
+                        {tr("agents.enterAtLeastOneAddressReachable")}
                       </p>
                     </>
                   )}
                   <div className="grid gap-3 sm:grid-cols-2">
                     {(
                       [
-                        ["agent_wss_inner_tls", "主节点与 Agent"],
-                        ["push_wss_inner_tls", "Agent 与客户端"],
+                        ["agent_wss_inner_tls", tr("agents.serverToAgent")],
+                        ["push_wss_inner_tls", tr("agents.agentToClient")],
                       ] as const
                     ).map(([key, title]) => {
                       if (embedded && key === "agent_wss_inner_tls")
@@ -704,7 +731,7 @@ export function AgentsPage() {
                       const inherited = data[key] ?? true;
                       return (
                         <Label key={key} className="grid gap-2">
-                          {title} · WSS 内层 TLS
+                          {title} {tr("agents.innerWssTls")}
                           <NativeSelect
                             value={
                               node[key] == null ? "inherit" : String(node[key])
@@ -720,22 +747,30 @@ export function AgentsPage() {
                             }
                           >
                             <option value="inherit">
-                              继承全局（{inherited ? "开启" : "关闭"}）
+                              {tr("agents.inheritGlobal", {
+                                state: inherited
+                                  ? tr("agents.on")
+                                  : tr("agents.off"),
+                              })}
                             </option>
-                            <option value="true">强制开启</option>
-                            <option value="false">强制关闭</option>
+                            <option value="true">{tr("agents.forceOn")}</option>
+                            <option value="false">
+                              {tr("agents.forceOff")}
+                            </option>
                           </NativeSelect>
                         </Label>
                       );
                     })}
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    仅影响 WSS。保存后，策略变化的连接会自动重连。
+                    {tr(
+                      "agents.wssOnlyAffectedConnectionsReconnectAutomatically",
+                    )}
                   </p>
                 </>
               )}
               <Label className="grid gap-2">
-                HTTP 出站代理
+                {tr("agents.outboundHttpProxy")}
                 <NativeSelect
                   value={proxy && proxy !== "direct" ? "custom" : proxy}
                   onChange={(e) =>
@@ -748,14 +783,18 @@ export function AgentsPage() {
                     })
                   }
                 >
-                  <option value="">继承{node ? "组配置" : "全局配置"}</option>
-                  <option value="direct">直连</option>
-                  <option value="custom">指定代理</option>
+                  <option value="">
+                    {node
+                      ? tr("agents.inheritGroup")
+                      : tr("agents.inheritGlobalSettings")}
+                  </option>
+                  <option value="direct">{tr("agents.direct")}</option>
+                  <option value="custom">{tr("agents.useCustomProxy")}</option>
                 </NativeSelect>
               </Label>
               {proxy && proxy !== "direct" && (
                 <Input
-                  aria-label="代理地址"
+                  aria-label={tr("agents.proxyUrl")}
                   type="url"
                   required
                   value={proxy}
@@ -767,7 +806,7 @@ export function AgentsPage() {
               )}
               {embedded && local?.server_spki_sha256 && (
                 <p className="text-xs wrap-anywhere text-muted-foreground">
-                  推送公钥指纹 · {local.server_spki_sha256}
+                  {tr("agents.pushKeyFingerprint")} {local.server_spki_sha256}
                 </p>
               )}
               {!embedded && node?.id && (
@@ -775,19 +814,20 @@ export function AgentsPage() {
                   <p className="text-xs wrap-anywhere text-muted-foreground">
                     ID · {node.id}
                     <br />
-                    主节点 ML-DSA-65 公钥指纹 · {data.master_fingerprint || "—"}
+                    {tr("agents.serverMlDsaFingerprint")}{" "}
+                    {data.master_fingerprint || "—"}
                     <br />
-                    推送公钥指纹 ·{" "}
+                    {tr("agents.pushKeyFingerprint")}{" "}
                     {data.nodes.find((n) => n.id === node.id)
-                      ?.server_spki_sha256 || "待接入"}
+                      ?.server_spki_sha256 || tr("agents.awaitingConnection")}
                   </p>
                   <div className="flex flex-wrap gap-2 border-t pt-3">
                     {(
                       [
-                        ["disconnect", "断开"],
-                        ["register", "重新发码"],
-                        ["revoke", "吊销"],
-                        ["delete", "删除"],
+                        ["disconnect", tr("agents.disconnect2")],
+                        ["register", tr("agents.reissueCode")],
+                        ["revoke", tr("agents.revoke")],
+                        ["delete", tr("agents.delete")],
                       ] as const
                     ).map(([a, b]) => (
                       <Button
@@ -806,12 +846,12 @@ export function AgentsPage() {
               )}
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => edit()}>
-                  取消
+                  {tr("common.cancel")}
                 </Button>
                 <Button
                   disabled={busy || !!(node && !node.delivery && !node.push)}
                 >
-                  保存
+                  {tr("agents.save")}
                 </Button>
               </DialogFooter>
             </form>
@@ -821,26 +861,30 @@ export function AgentsPage() {
       <Dialog open={!!join} onOpenChange={() => setJoin(undefined)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>接入 Agent</DialogTitle>
+            <DialogTitle>{tr("agents.connectAgent")}</DialogTitle>
             <DialogDescription>
-              将接入码填入 Agent
-              的环境配置。接入码包含主节点公钥指纹，请通过可信渠道传递。接入成功后移除接入码，保留节点数据目录。
+              {tr("agents.setTheJoinCodeInThe")}
             </DialogDescription>
           </DialogHeader>
           {join && (
             <>
               <p className="text-sm">
-                接入码仅显示一次，{new Date(join.until).toLocaleTimeString()}{" "}
-                失效。
+                {tr("agents.shownOnlyOnceExpiresAt", {
+                  time: new Date(join.until).toLocaleTimeString(language()),
+                })}
               </p>
               <code className="rounded-md bg-muted p-3 text-sm wrap-anywhere select-all">
                 AGENT_JOIN_CODE={join.code}
               </code>
-              <p className="text-xs text-muted-foreground">异地连接</p>
+              <p className="text-xs text-muted-foreground">
+                {tr("agents.remote")}
+              </p>
               <code className="text-xs wrap-anywhere select-all">
                 AGENT_MASTER=wss://{window.location.host}/api/agent/v4/connect
               </code>
-              <p className="text-xs text-muted-foreground">同机连接</p>
+              <p className="text-xs text-muted-foreground">
+                {tr("agents.sameHost")}
+              </p>
               <code className="text-xs wrap-anywhere select-all">
                 AGENT_MASTER=unix:///run/notifyrelay/agent.sock
               </code>

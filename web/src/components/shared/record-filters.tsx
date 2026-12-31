@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { ChevronLeft, ChevronRight, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,28 +23,48 @@ type Field = {
 };
 const messageID = {
   key: "message_id",
-  label: "消息 ID",
-  placeholder: "按消息 ID 筛选",
+  get label() {
+    return tr("common.messageId");
+  },
+  get placeholder() {
+    return tr("common.filterByMessageId");
+  },
   maxLength: 128,
 };
 const channel = {
   key: "channel",
-  label: "通道 ID",
-  placeholder: "通道系统 ID",
+  get label() {
+    return tr("common.channelId");
+  },
+  get placeholder() {
+    return tr("common.channelSystemId");
+  },
   maxLength: 128,
 };
-const provider = { key: "provider", label: "服务提供方", maxLength: 64 };
+const provider = {
+  key: "provider",
+  get label() {
+    return tr("common.provider");
+  },
+  maxLength: 64,
+};
 const fields: Record<Query["kind"], Field[]> = {
   messages: [
     {
       key: "q",
-      label: "关键词",
-      placeholder: "标题、正文或来源",
+      get label() {
+        return tr("common.keyword");
+      },
+      get placeholder() {
+        return tr("common.titleBodyOrSource");
+      },
       maxLength: 200,
     },
     {
       key: "status",
-      label: "消息状态",
+      get label() {
+        return tr("common.messageStatus");
+      },
       options: [
         "accepted",
         "routed",
@@ -57,18 +78,38 @@ const fields: Record<Query["kind"], Field[]> = {
     },
     {
       key: "level",
-      label: "级别",
+      get label() {
+        return tr("common.level");
+      },
       options: ["debug", "info", "success", "warning", "error", "critical"],
     },
-    { key: "source", label: "来源" },
-    { key: "route_key", label: "路由键" },
-    { key: "origin", label: "接入方式", options: ["external", "internal"] },
+    {
+      key: "source",
+      get label() {
+        return tr("common.source");
+      },
+    },
+    {
+      key: "route_key",
+      get label() {
+        return tr("common.routeKey");
+      },
+    },
+    {
+      key: "origin",
+      get label() {
+        return tr("common.ingestionMethod");
+      },
+      options: ["external", "internal"],
+    },
   ],
   deliveries: [
     messageID,
     {
       key: "status",
-      label: "投递状态",
+      get label() {
+        return tr("common.deliveryStatus");
+      },
       options: [
         "backlog",
         "succeeded_or_dead",
@@ -86,21 +127,46 @@ const fields: Record<Query["kind"], Field[]> = {
   ],
   dead: [messageID, channel, provider],
   audit: [
-    { key: "action", label: "操作", maxLength: 128 },
+    {
+      key: "action",
+      get label() {
+        return tr("common.action");
+      },
+      maxLength: 128,
+    },
     {
       key: "actor",
-      label: "操作者",
+      get label() {
+        return tr("common.actor");
+      },
       options: ["admin", "api_token", "system"],
     },
-    { key: "resource", label: "资源类型", maxLength: 64 },
+    {
+      key: "resource",
+      get label() {
+        return tr("common.resourceType");
+      },
+      maxLength: 64,
+    },
   ],
 };
 const times: Field[] = [
-  { key: "from_ms", label: "开始时间" },
-  { key: "to_ms", label: "结束时间" },
+  {
+    key: "from_ms",
+    get label() {
+      return tr("common.startTime");
+    },
+  },
+  {
+    key: "to_ms",
+    get label() {
+      return tr("common.endTime");
+    },
+  },
 ];
 
 export function RecordFilters({ records }: { records: Query }) {
+  useLocale();
   const { activeFilters, kind, apply } = records;
   const [advanced, setAdvanced] = React.useState(false);
   const [draft, setDraft] = React.useState(activeFilters);
@@ -115,7 +181,7 @@ export function RecordFilters({ records }: { records: Query }) {
   const submit = (values: Record<string, string>) => {
     if (Number(values.from_ms) > Number(values.to_ms) && values.to_ms) {
       setAdvanced(true);
-      setError("开始时间不能晚于结束时间");
+      setError(tr("common.startTimeCannotBeLaterThan"));
       return;
     }
     setError("");
@@ -142,7 +208,7 @@ export function RecordFilters({ records }: { records: Query }) {
         <Label htmlFor={id}>{label}</Label>
         {options ? (
           <NativeSelect id={id} value={value} onChange={onChange}>
-            <option value="">全部{label}</option>
+            <option value="">{tr("common.anyField", { label })}</option>
             {options.map((v) => (
               <option key={v} value={v}>
                 {displayStatus(v)}
@@ -184,10 +250,10 @@ export function RecordFilters({ records }: { records: Query }) {
             onClick={() => setAdvanced(!advanced)}
           >
             <SlidersHorizontal />
-            高级筛选
+            {tr("common.advancedFilters")}
           </Button>
           <Button type="submit" className="max-sm:flex-1">
-            筛选
+            {tr("common.filter")}
           </Button>
         </div>
       </div>
@@ -212,7 +278,9 @@ export function RecordFilters({ records }: { records: Query }) {
                   });
                 }}
               >
-                最近{hours === 168 ? " 7 天" : " " + hours + " 小时"}
+                {hours === 168
+                  ? tr("common.lastWeek")
+                  : tr("common.lastHours", { count: hours })}
               </Button>
             ))}
           </div>
@@ -237,7 +305,7 @@ export function RecordFilters({ records }: { records: Query }) {
               <button
                 type="button"
                 key={key}
-                aria-label={"移除" + label + "筛选"}
+                aria-label={tr("common.removeFilter", { label })}
                 className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md bg-secondary px-2 py-1 text-xs hover:bg-accent"
                 onClick={() => apply({ ...activeFilters, [key]: "" })}
               >
@@ -254,7 +322,7 @@ export function RecordFilters({ records }: { records: Query }) {
             variant="ghost"
             onClick={() => apply({})}
           >
-            清除
+            {tr("common.clear")}
           </Button>
         </div>
       )}
@@ -271,6 +339,7 @@ export function RecordPager({
   next: string;
   loading: boolean;
 }) {
+  useLocale();
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       <Button
@@ -280,7 +349,9 @@ export function RecordPager({
         onClick={() => records.turn()}
       >
         <ChevronLeft />
-        {records.firstOnly && records.canGoBack ? "返回首页" : "上一页"}
+        {records.firstOnly && records.canGoBack
+          ? tr("common.home")
+          : tr("common.previous")}
       </Button>
       <Button
         variant="outline"
@@ -288,7 +359,7 @@ export function RecordPager({
         disabled={loading || !next}
         onClick={() => records.turn(next)}
       >
-        下一页
+        {tr("common.next")}
         <ChevronRight />
       </Button>
     </div>

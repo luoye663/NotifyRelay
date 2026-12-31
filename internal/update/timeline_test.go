@@ -21,10 +21,10 @@ func TestProgramDiagnostics(t *testing.T) {
 		mode               os.FileMode
 	}{
 		{"illegal instruction", "#!/bin/sh\nulimit -c 0\nkill -ILL $$\n", "SIGILL", 0700},
-		{"permissions", "#!/bin/sh\nexit 0\n", "执行权限", 0600},
-		{"format", "not an executable", "架构不匹配", 0700},
-		{"mismatch", "#!/bin/sh\necho 'notifyd v2.0.10'\n", "预期 v2.0.1，实际 v2.0.10", 0700},
-		{"bad output", "#!/bin/sh\necho invalid\n", "版本输出无效", 0700},
+		{"permissions", "#!/bin/sh\nexit 0\n", "directory permissions", 0600},
+		{"format", "not an executable", "format or architecture", 0700},
+		{"mismatch", "#!/bin/sh\necho 'notifyd v2.0.10'\n", "Expected v2.0.1, got v2.0.10", 0700},
+		{"bad output", "#!/bin/sh\necho invalid\n", "Invalid version output", 0700},
 		{"exit code", "#!/bin/sh\nexit 9\n", "exit status 9", 0700},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,7 +39,7 @@ func TestProgramDiagnostics(t *testing.T) {
 	}
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if err := checkVersion(ctx, "/bin/true", "v2.0.1"); err == nil || !strings.Contains(err.Error(), "自检超时") {
+	if err := checkVersion(ctx, "/bin/true", "v2.0.1"); err == nil || !strings.Contains(err.Error(), "self-check timed out") {
 		t.Fatal(err)
 	}
 }

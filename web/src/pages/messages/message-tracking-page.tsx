@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { useLocation, useNavigate } from "react-router";
 import { PageHeader } from "@/components/shared/page-header";
@@ -11,6 +12,7 @@ export function MessageTrackingPage({
 }: {
   view: (typeof trackingViews)[number]["path"];
 }) {
+  useLocale();
   const navigate = useNavigate();
   const { search } = useLocation();
   const queries = React.useRef(new Map<string, string>());
@@ -30,10 +32,10 @@ export function MessageTrackingPage({
       }
     >
       <PageHeader
-        title="消息追踪"
-        description="查看消息的路由和投递结果，按通道排查失败，或在死信队列批量处理任务。"
+        title={tr("common.messages")}
+        description={tr("messages.traceRoutingAndDeliveryInvestigateFailures")}
         actions={
-          <TabsList aria-label="消息追踪视图">
+          <TabsList aria-label={tr("messages.trackingView")}>
             {trackingViews.map(({ path, label, icon: Icon }) => (
               <TabsTrigger key={path} value={path} className="max-sm:px-2">
                 <Icon className="max-sm:hidden" />

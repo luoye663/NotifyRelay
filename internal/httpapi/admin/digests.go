@@ -63,11 +63,11 @@ func (h *Handler) digestActor(r *http.Request) digest.Actor {
 func digestError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, digest.ErrNotFound):
-		apiError(w, r, http.StatusNotFound, "NOT_FOUND", "摘要桶不存在")
+		apiErrorReason(w, r, http.StatusNotFound, "NOT_FOUND", "DIGEST_NOT_FOUND", "Digest bucket not found")
 	case errors.Is(err, digest.ErrConflict):
-		apiError(w, r, http.StatusConflict, "DIGEST_STATE_CONFLICT", "当前摘要桶状态不允许此操作")
+		apiError(w, r, http.StatusConflict, "DIGEST_STATE_CONFLICT", "Operation not allowed in the current digest bucket state")
 	case errors.Is(err, digest.ErrInvalid):
-		apiError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "摘要桶查询参数不合法")
+		apiErrorReason(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "DIGEST_QUERY_INVALID", "Invalid digest query parameters")
 	default:
 		internalError(w, r)
 	}

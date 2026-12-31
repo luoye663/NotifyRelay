@@ -1,3 +1,4 @@
+import { useLocale, tr } from "@/i18n";
 import { Copy } from "lucide-react";
 import { toast } from "sonner";
 
@@ -10,6 +11,7 @@ export function RecordID({
   label?: string;
   compact?: boolean;
 }) {
+  useLocale();
   if (!value) return <>-</>;
   return (
     <span className="inline-flex max-w-full items-center gap-1 align-middle text-xs">
@@ -20,16 +22,16 @@ export function RecordID({
       </code>
       <button
         type="button"
-        title={"复制" + label}
-        aria-label={"复制" + label}
+        title={tr("common.copyLabel", { label })}
+        aria-label={tr("common.copyLabel", { label })}
         className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent"
         onClick={async (e) => {
           e.stopPropagation();
           try {
             await navigator.clipboard.writeText(value);
-            toast.success(label + " 已复制");
+            toast.success(label + tr("common.copied2"));
           } catch {
-            toast.error("剪贴板不可用，请在详情中手动复制");
+            toast.error(tr("common.clipboardUnavailableCopyManuallyFromThe"));
           }
         }}
       >

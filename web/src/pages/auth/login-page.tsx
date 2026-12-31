@@ -1,3 +1,4 @@
+import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -57,6 +58,7 @@ export function LoginPage({
   turnstileSiteKey?: string;
   onSubmit: (username: string, password: string, token: string) => void;
 }) {
+  const locale = useLocale();
   const [username, setUsername] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [turnstileToken, setTurnstileToken] = React.useState("");
@@ -82,9 +84,15 @@ export function LoginPage({
     setTurnstileError("");
     try {
       const api = await loadTurnstile();
-      if (!containerRef.current) return;
+      if (
+        !containerRef.current ||
+        widgetRef.current !== undefined ||
+        locale !== language()
+      )
+        return;
       widgetRef.current = api.render(containerRef.current, {
         sitekey: turnstileSiteKey,
+        language: locale,
         action: "login",
         theme: "auto",
         size: "flexible",
@@ -94,16 +102,17 @@ export function LoginPage({
         },
         "expired-callback": resetTurnstile,
         "error-callback": () => {
-          setTurnstileError("人机验证加载失败，请重试");
+          setTurnstileError(tr("auth.verificationFailedToLoadTryAgain"));
           resetTurnstile();
         },
       });
     } catch {
-      setTurnstileError("无法加载人机验证，请检查网络后重试");
+      setTurnstileError(tr("auth.cannotLoadVerificationCheckYourNetwork"));
     }
-  }, [turnstileEnabled, turnstileSiteKey, resetTurnstile]);
+  }, [turnstileEnabled, turnstileSiteKey, resetTurnstile, locale]);
 
   React.useEffect(() => {
+    setTurnstileToken("");
     void renderTurnstile();
     return () => {
       if (widgetRef.current !== undefined && window.turnstile) {
@@ -144,16 +153,20 @@ export function LoginPage({
     >
       <div className="space-y-1">
         <p className="text-caption font-medium text-muted-foreground">
-          管理控制台
+          {tr("auth.adminConsole")}
         </p>
-        <h2 className="text-lg font-semibold">登录 NotifyRelay</h2>
-        <p className="text-xs text-muted-foreground">使用管理员账户继续。</p>
+        <h2 className="text-lg font-semibold">
+          {tr("auth.signInToNotifyrelay")}
+        </h2>
+        <p className="text-xs text-muted-foreground">
+          {tr("auth.continueWithYourAdministratorAccount")}
+        </p>
       </div>
 
       <ErrorAlert message={error} />
 
       <div className="space-y-1.5">
-        <Label htmlFor="login-username">用户名</Label>
+        <Label htmlFor="login-username">{tr("auth.username")}</Label>
         <Input
           id="login-username"
           name="username"
@@ -166,7 +179,7 @@ export function LoginPage({
       </div>
 
       <div className="space-y-1.5">
-        <Label htmlFor="login-password">密码</Label>
+        <Label htmlFor="login-password">{tr("auth.password")}</Label>
         <Input
           id="login-password"
           name="password"
@@ -193,7 +206,7 @@ export function LoginPage({
                 onClick={() => void retryTurnstile()}
               >
                 <RefreshCw className="size-3" />
-                重新加载
+                {tr("auth.reload")}
               </Button>
             </div>
           )}
@@ -206,7 +219,7 @@ export function LoginPage({
         disabled={busy || (turnstileEnabled && !turnstileToken)}
       >
         {busy && <Loader2 className="size-4 animate-spin" />}
-        {busy ? "正在登录..." : "登录"}
+        {busy ? tr("auth.signingIn") : tr("auth.signIn")}
       </Button>
     </form>
   );

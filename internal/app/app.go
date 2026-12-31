@@ -297,7 +297,7 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		ok := a.Ready(ctx)
 		a.ready.Store(false)
 		if !ok {
-			return errors.Join(errors.New("新版本启动检查失败"), listener.Close(), a.shutdown("update_not_ready"))
+			return errors.Join(errors.New("New version failed its startup check"), listener.Close(), a.shutdown("update_not_ready"))
 		}
 		if err := update.Commit(filepath.Dir(a.db.Path)); err != nil {
 			return errors.Join(err, listener.Close(), a.shutdown("update_failed"))
