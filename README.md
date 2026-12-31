@@ -15,8 +15,6 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 
 ## 快速开始
 
-控制台、Android 和浏览器扩展分别保存语言偏好。默认跟随浏览器或系统，按语言列表顺序选择首个支持的语言。中文各地区使用简体中文，其他未匹配的语言回退到英语。在控制台登录页或顶栏的语言按钮、Android 欢迎页或设置、扩展配对页或设置中可切换语言，选择跟随模式可恢复自动选择。API 系统提示统一使用英文，消息内容、用户模板和自定义名称保留原文。
-
 1. **启动服务** — 按 [部署指南 · 快速部署](docs/deployment.md#快速部署docker-compose) 用单容器 Docker Compose 启动（约 2 分钟完成），或使用 [Linux 安装脚本](docs/deployment.md#linux-安装脚本systemd)。
 2. **发送第一条通知** — 按 [快速上手](docs/getting-started.md) 初始化管理员、启用内嵌节点、配置通道与路由并调用 API 发送消息。
 3. **按需扩展（可选）** — 需要外网域名访问时配置 [Nginx 反向代理](docs/deployment.md#反向代理nginx)；需要多机/异地网络出口或手机原生推送时，查看 [独立部署 Agent](docs/deployment.md#独立部署-agent) 与 [原生推送端口](docs/deployment.md#原生推送端口)。

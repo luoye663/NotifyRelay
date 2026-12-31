@@ -4,6 +4,9 @@
 /web/dist/*
 !/web/dist/embed-placeholder.txt
 
+# Local browser extension publishing notes
+/docs/browser-extension-store/
+
 # Local environment files
 .env
 .env.*
