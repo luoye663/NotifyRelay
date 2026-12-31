@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
@@ -35,7 +36,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 )
 
@@ -104,7 +105,7 @@ func soakDialer(t *testing.T, s *Service, transport string) func(wire.Credential
 
 func fixture(t *testing.T, n int) (*storage.Database, *secrets.Manager) {
 	t.Helper()
-	db, err := storage.Open(t.Context(), t.TempDir())
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +177,10 @@ func prepareLoad(t *testing.T, db *storage.Database) {
 	if err := (storage.TemplateStore{DB: db}).Seed(t.Context(), templates.DefaultTemplates(time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('load','load','load',randomblob(32),1,1);
- UPDATE channels SET enabled=1,max_concurrency=4`); err != nil {
+	if _, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,created_at_ms,updated_at_ms) VALUES('load','load','load',?,1,1)`, make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Write.Exec(`UPDATE channels SET enabled=1,max_concurrency=4`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -303,6 +306,17 @@ func TestSoak(t *testing.T) {
 		fds, _ := os.ReadDir("/proc/self/fd")
 		t.Logf("elapsed=%s online=%d pushes=%d pongs=%d heap_mib=%.2f goroutines=%d fd=%d", time.Since(start).Round(time.Second), online, got.Load(), heartbeats.Load(), float64(ms.HeapAlloc)/(1<<20), runtime.NumGoroutine(), len(fds))
 		if online != n {
+			// 长测失败时取一个掉线样本，区分回执超时、心跳超时和传输故障。
+			for i, cred := range creds {
+				if s.find(fmt.Sprintf("ch-%d", i)) != nil {
+					continue
+				}
+				if events := s.events.forDevice(cred.DeviceID); len(events) > 0 {
+					last := events[0]
+					t.Logf("ch-%d stage=%s result=%s duration_ms=%d", i, last.Stage, last.Result, last.Duration)
+					break
+				}
+			}
 			t.Fatalf("lost %d sessions", n-online)
 		}
 	}

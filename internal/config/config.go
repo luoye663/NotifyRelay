@@ -30,6 +30,8 @@ type Push struct {
 }
 
 type Config struct {
+	IngestMemoryBudgetMiB      int
+	Database                   Database
 	Push                       Push
 	Bind                       string
 	DataDir                    string
@@ -84,6 +86,11 @@ func Defaults() Config {
 
 func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	cfg := Defaults()
+	database, dbErr := LoadDatabase(lookup)
+	if dbErr != nil {
+		return Config{}, dbErr
+	}
+	cfg.Database = database
 	environmentError := applyEnvironment(&cfg, lookup)
 	env := func(key, fallback string) string {
 		if lookup != nil {
@@ -101,6 +108,13 @@ func Load(args []string, lookup LookupEnv, output io.Writer) (Config, error) {
 	proxies := fs.String("push-ws-trusted-proxies", env("APP_PUSH_WS_TRUSTED_PROXIES", "127.0.0.1/32,::1/128"), "")
 	fs.StringVar(&cfg.Push.PublicAddr, "push-public-addr", env("APP_PUSH_PUBLIC_ADDR", ""), "")
 	maxConns := fs.String("push-max-connections", env("APP_PUSH_MAX_CONNECTIONS", strconv.Itoa(cfg.Push.MaxConnections)), "")
+	if value := env("APP_INGEST_MEMORY_BUDGET_MIB", ""); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 16 || n > 4096 {
+			return Config{}, ValidationErrors{{"ingest_memory_budget_mib", "must be an integer between 16 and 4096"}}
+		}
+		cfg.IngestMemoryBudgetMiB = n
+	}
 	enabled := env("APP_PUSH_ENABLED", "false")
 	fs.BoolVar(&cfg.Push.Enabled, "push-enabled", enabled == "true", "")
 	fs.Usage = func() {}

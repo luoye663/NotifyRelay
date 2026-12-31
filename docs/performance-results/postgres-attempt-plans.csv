@@ -1,0 +1,7 @@
+variant,max_open,max_idle,kind,plan,n,ms,hit_pages,rows
+join,20,20,attempt,Hash Join Bitmap Heap Scan,166,2.674,3359.5,256.0
+join,20,20,attempt,Hash Join idx_attempts_running,1,1.146,544,256
+point,20,20,attempt,"Nested Loop,Nested Loop idx_attempts_running* Tid Scan",142,0.3585,535.0,64.0
+join,20,5,attempt,Hash Join Bitmap Heap Scan,59,1.253,1487,256
+join,20,5,attempt,Nested Loop idx_attempts_running*,52,0.3215,503.5,32.0
+join,20,5,attempt,Nested Loop Bitmap Heap Scan,37,0.361,505,32

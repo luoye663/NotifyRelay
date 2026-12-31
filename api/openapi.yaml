@@ -736,6 +736,7 @@ paths:
   /api/admin/v1/dashboard/digests:
     get:
       operationId: getDigestDashboard
+      description: Digest totals include sampled_at_ms and refresh_after_ms. The server reuses each sample for up to 60 seconds.
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/templates:
@@ -941,7 +942,11 @@ paths:
   /api/admin/v1/dashboard:
     get:
       operationId: getDashboard
-      description: recent_failures lists up to five retained deliveries in dead or retry status, ordered by most recent update.
+      description: >
+        sampled_at_ms gives the start of the overview sample in Unix milliseconds.
+        refresh_after_ms is its remaining lifetime, at most 60000 ms.
+        Storage protection uses the latest disk monitor reading and current settings.
+        recent_failures lists up to five retained deliveries in dead or retry status, ordered by most recent update.
       responses:
         "200": { $ref: "#/components/responses/Success" }
   /api/admin/v1/dashboard/trends:
@@ -952,6 +957,8 @@ paths:
         Each bucket contains start_ms, ingest and no_route for external messages, and deliveries,
         succeeded and dead for delivery tasks. Counts use creation time and current status of
         retained records. Seven days uses 14 buckets, other ranges use 12.
+        Ranges are sampled independently. sampled_at_ms equals to_ms and
+        refresh_after_ms gives the time until the next sample, up to 60000 ms.
       parameters:
         - name: range
           in: query
@@ -1103,7 +1110,10 @@ paths:
       operationId: streamAdminEvents
       responses:
         "200":
-          description: Best-effort invalidation stream with 20 second heartbeats
+          description: >
+            Best-effort invalidation stream with 20 second heartbeats. Queue and delivery
+            hints are coalesced over 100 ms. Read the corresponding resource for its
+            current state. Channel tests, warnings and upgrade progress are sent immediately.
           content:
             text/event-stream:
               schema: { type: string }
@@ -1111,6 +1121,7 @@ paths:
   /api/admin/v1/maintenance/checkpoint:
     post:
       operationId: checkpointDatabase
+      description: Runs a SQLite WAL checkpoint. PostgreSQL manages checkpoints automatically.
       parameters:
         [
           { $ref: "#/components/parameters/CSRF" },
@@ -1118,10 +1129,12 @@ paths:
         ]
       responses:
         "200": { $ref: "#/components/responses/Success" }
+        "400": { description: Checkpoints are managed by PostgreSQL }
         "403": { $ref: "#/components/responses/Error" }
   /api/admin/v1/maintenance/integrity-check:
     post:
       operationId: integrityCheckDatabase
+      description: Runs SQLite integrity_check or checks PostgreSQL application data, queue counts, migrations and index validity.
       parameters:
         [
           { $ref: "#/components/parameters/CSRF" },
@@ -1132,10 +1145,12 @@ paths:
   /api/admin/v1/backups:
     get:
       operationId: listBackups
+      description: Lists backup files, database driver, client tool availability and the latest PostgreSQL backup job (running, succeeded or failed).
       responses:
         "200": { $ref: "#/components/responses/Success" }
     post:
       operationId: createBackup
+      description: SQLite returns the completed file. PostgreSQL starts a background job with an id and status. Poll GET /api/admin/v1/backups for the latest job and its backup on success.
       parameters:
         [
           { $ref: "#/components/parameters/CSRF" },
@@ -1143,6 +1158,9 @@ paths:
         ]
       responses:
         "201": { $ref: "#/components/responses/Success" }
+        "202": { $ref: "#/components/responses/Success" }
+        "409": { description: A backup is already running }
+        "503": { description: PostgreSQL client tools unavailable }
   /api/v1/messages:
     post:
       operationId: ingestMessage
@@ -1196,11 +1214,11 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "413": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/IngestTooLarge" }
         "415": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/IngestBusy" }
   /api/v1/messages/batch:
     post:
       operationId: ingestMessageBatch
@@ -1215,11 +1233,11 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "413": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/IngestTooLarge" }
         "415": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/IngestBusy" }
   /api/v1/messages/{id}:
     get:
       operationId: getOwnMessage
@@ -1254,9 +1272,10 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/IngestTooLarge" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/IngestBusy" }
     post:
       operationId: simplePushPost
       description: Submit a simple message using a URL-encoded form. Supply either token or bearer authentication; if both are present, they must match.
@@ -1267,11 +1286,11 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
-        "413": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/IngestTooLarge" }
         "415": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/IngestBusy" }
   /api/v2/messages:
     post:
       operationId: ingestMessageV2
@@ -1743,6 +1762,22 @@ components:
           { type: integer, minimum: 5, maximum: 300, default: 15 }
         runtime_history_retention_hours:
           { type: integer, minimum: 1, maximum: 720, default: 168 }
+        ingest_memory_budget_mib:
+          description: Zero selects automatic sizing. Only editable without deployment limits. Omit to keep the saved value.
+          oneOf:
+            - { type: integer, const: 0 }
+            - { type: integer, minimum: 16, maximum: 4096 }
+        ingest_memory:
+          type: object
+          readOnly: true
+          properties:
+            source: { type: string, enum: [default, cap, cgroup, gomemlimit, environment, settings] }
+            cgroup_status: { type: string, enum: [limited, unlimited, unknown] }
+            cgroup_bytes: { type: integer, format: int64 }
+            go_limit_bytes: { type: integer, format: int64 }
+            budget_bytes: { type: integer, format: int64 }
+            used_bytes: { type: integer, format: int64 }
+            editable: { type: boolean }
         max_pending_deliveries:
           { type: integer, minimum: 100, maximum: 10000000 }
         max_open_digest_buckets: { type: integer, minimum: 1, maximum: 1000000 }
@@ -2413,7 +2448,7 @@ components:
       description: Error response
       headers:
         X-Request-ID: { schema: { type: string } }
-      content:
+      content: &errorContent
         application/json:
           schema:
             type: object
@@ -2438,3 +2473,12 @@ components:
                   details:
                     { type: object, additionalProperties: { type: string } }
               request_id: { type: string }
+
+    IngestTooLarge:
+      description: BODY_TOO_LARGE for body size or INGEST_MEMORY_LIMIT_EXCEEDED for estimated memory after decoding and expansion.
+      content: *errorContent
+    IngestBusy:
+      description: QUEUE_INGEST_OVERLOADED for queue or memory pressure, INGEST_PROTECTED for storage protection.
+      headers:
+        Retry-After: { schema: { type: integer, example: 1 } }
+      content: *errorContent

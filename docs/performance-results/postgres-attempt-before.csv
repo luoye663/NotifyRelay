@@ -1,0 +1,11 @@
+backend,scene,round,version,n,ns/op,B/op,allocs/op,msg/s,http-p50-us,http-p95-us,http-p99-us,wal-B/req,wal-file-B,rounds/req,rounds/tx,valid-p95-us,cycle-p95-us,expiry-ms,ping-us,ack/s,deliveries/s,first-us,pool-idle-closed,pool-waits,pool-wait-ms,process-wall-s,process-user-s,process-sys-s,process-rss-KiB
+postgres,FakeBacklogEightChannels,1,ref,100000,36888,10860,54,,,,,,,,,3427646,12685,,,,,,21.00,0,0,7.67,2.49,1.08,34324
+postgres,FakeBacklogEightChannels,1,opt,100000,36908,6189,40,,,,,,,,,3439060,11955,,,,,,0,0,0,8.01,1.72,0.82,33240
+postgres,FakeBacklogEightChannels,2,opt,100000,36838,6188,40,,,,,,,,,3435522,11783,,,,,,0,0,0,7.87,1.61,0.92,33276
+postgres,FakeBacklogEightChannels,2,ref,100000,35291,10860,54,,,,,,,,,3321701,12447,,,,,,21.00,0,0,7.52,2.49,1.06,34452
+postgres,FakeBacklogEightChannels,3,ref,100000,32908,10869,54,,,,,,,,,3088920,10371,,,,,,30.00,0,0,7.42,2.31,1.18,34724
+postgres,FakeBacklogEightChannels,3,opt,100000,37260,6190,40,,,,,,,,,3458653,11987,,,,,,0,0,0,7.96,1.58,0.98,33476
+postgres,FakeBacklogEightChannels,4,opt,100000,37545,6191,40,,,,,,,,,3496633,11933,,,,,,0,0,0,7.97,1.63,0.91,34016
+postgres,FakeBacklogEightChannels,4,ref,100000,34760,10857,54,,,,,,,,,3266791,11795,,,,,,21.00,0,0,7.57,2.44,1.11,34200
+postgres,FakeBacklogEightChannels,5,ref,100000,33770,10861,54,,,,,,,,,3164868,11800,,,,,,22.00,0,0,7.34,2.42,1.10,34756
+postgres,FakeBacklogEightChannels,5,opt,100000,38288,6191,40,,,,,,,,,3558853,12425,,,,,,0,0,0,8.15,1.77,0.77,32972

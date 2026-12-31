@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"cmp"
+	"container/heap"
 	"context"
 	"encoding/json"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/queue"
@@ -104,6 +107,7 @@ func (h *Hub) globalChanged() {
 }
 
 func (h *Hub) nodeChanged(n Node) {
+	h.byGroup = nil
 	if hist := h.history[n.ID]; hist != nil && (hist.group != n.GroupID || hist.proxy != n.Proxy || !n.Delivery) {
 		delete(h.history, n.ID)
 	}
@@ -155,66 +159,163 @@ func (p *peer) rttMS() int64 {
 
 func remaining(p *peer) int { return p.node.Capacity - p.used }
 
-// 先确定在线的最高优先级，再排除满载节点。只有本级全部不可用才允许转向备用级。
-// 比较差距时统一以最短耗时为基准，避免多个接近的节点因遍历顺序发生链式偏移。
-func (h *Hub) choose(group, channel string, now time.Time) (*peer, string) {
-	var available []*peer
+// 成员或优先级改变才重建索引。在线状态、维护和容量仍在每批预留时检查。
+func (h *Hub) groupPeers(group string) []*peer {
+	if h.byGroup == nil {
+		h.byGroup = make(map[string][]*peer)
+		for _, p := range h.peers {
+			g := p.node.GroupID
+			h.byGroup[g] = append(h.byGroup[g], p)
+		}
+		for _, peers := range h.byGroup {
+			slices.SortFunc(peers, func(a, b *peer) int {
+				if n := cmp.Compare(a.node.Priority, b.node.Priority); n != 0 {
+					return n
+				}
+				return cmp.Compare(a.node.ID, b.node.ID)
+			})
+		}
+	}
+	return h.byGroup[group]
+}
+
+type candidate struct {
+	p         *peer
+	score     float64
+	preferred bool
+}
+
+type candidates []candidate
+
+func (c candidates) Len() int { return len(c) }
+func (c candidates) Less(i, j int) bool {
+	if c[i].preferred != c[j].preferred {
+		return c[i].preferred
+	}
+	// 容量相同时优先选择最久未获名额的节点，低负载下也能积累延迟样本。
+	if a, b := remaining(c[i].p), remaining(c[j].p); a != b {
+		return a > b
+	}
+	return c[i].p.lastReserved < c[j].p.lastReserved
+}
+func (c candidates) Swap(i, j int) { c[i], c[j] = c[j], c[i] }
+func (c *candidates) Push(v any)   { *c = append(*c, v.(candidate)) }
+func (c *candidates) Pop() any {
+	n := len(*c) - 1
+	v := (*c)[n]
+	*c = (*c)[:n]
+	return v
+}
+
+type selection struct {
+	available        candidates
+	strategy, reason string
+	total            int
+}
+
+// 扫描一次所属组。在线的最高优先级即使全部忙也不降级。
+// 同批次内 RTT、样本和路由配置使用一致的快照，只调整剩余名额。
+// 预留与管理端试算都持有 h.mu，堆只在锁内使用。调用方在取走名额前
+// 登记清空原切片，避免缓冲区持有已经离线的节点。
+func (h *Hub) selectGroup(group, channel string, now time.Time) *selection {
+	s := &h.selectionBuffer
+	*s = selection{strategy: h.strategy(group), reason: "offline", available: s.available[:0]}
+	peers := h.groupPeers(group)
 	priority := math.MaxInt
-	for _, p := range h.peers {
-		n := p.node
-		if p.drainingUpdate || !p.ready || !n.Delivery || n.Draining || p.Err() != nil || n.GroupID != group || n.Priority > priority {
+	for _, p := range peers {
+		n := &p.node
+		if n.Priority > priority {
+			break
+		}
+		if p.drainingUpdate || !p.ready || !n.Delivery || n.Draining || p.Err() != nil {
 			continue
 		}
-		if n.Priority < priority {
-			priority = n.Priority
-			available = available[:0]
-		}
-		if remaining(p) > 0 {
-			available = append(available, p)
-		}
-	}
-	if priority == math.MaxInt {
-		return nil, "offline"
-	}
-	if len(available) == 0 {
-		return nil, "busy"
-	}
-	best := available[0]
-	for _, p := range available[1:] {
-		if remaining(p) > remaining(best) {
-			best = p
-		}
-	}
-	if h.strategy(group) == strategyCapacity {
-		return best, "capacity"
-	}
-	if len(available) == 1 {
-		return best, "only"
-	}
-	scores := make([]float64, len(available))
-	fastest := math.Inf(1)
-	for i, p := range available {
-		v := h.sampleAt(p.node.ID, channel, now)
-		if v.count < minSamples {
-			return best, "cold"
-		}
-		scores[i] = v.mean + float64(p.rttMS())
-		fastest = min(fastest, scores[i])
-	}
-	best = nil
-	reason := "latency"
-	for i, p := range available {
-		if scores[i]-fastest >= max(5, fastest*0.1) {
+		priority = n.Priority
+		s.reason = "busy"
+		if remaining(p) <= 0 {
 			continue
 		}
-		if best != nil {
-			reason = "close"
+		if s.available == nil {
+			s.available = make(candidates, 0, min(16, len(peers)))
 		}
-		if best == nil || remaining(p) > remaining(best) {
-			best = p
+		c := candidate{p: p}
+		if s.strategy == strategyLatency {
+			v := h.sampleAt(n.ID, channel, now)
+			if v.count < minSamples {
+				c.score = -1
+			} else {
+				c.score = v.mean + float64(p.rttMS())
+			}
+		}
+		s.available = append(s.available, c)
+		s.total += remaining(p)
+	}
+	s.rank()
+	return s
+}
+
+func (s *selection) rank() {
+	if len(s.available) == 0 {
+		return
+	}
+	s.reason = "capacity"
+	if s.strategy == strategyLatency {
+		if len(s.available) == 1 {
+			s.reason = "only"
+			return
+		}
+		fastest := math.Inf(1)
+		for _, c := range s.available {
+			fastest = min(fastest, c.score)
+		}
+		if fastest < 0 {
+			s.reason = "cold"
+		} else {
+			selected := 0
+			for i, c := range s.available {
+				s.available[i].preferred = c.score-fastest < max(5, fastest*0.1)
+				if s.available[i].preferred {
+					selected++
+				}
+			}
+			s.reason = "latency"
+			if selected > 1 {
+				s.reason = "close"
+			}
 		}
 	}
-	return best, reason
+	heap.Init(&s.available)
+}
+
+func (s *selection) take(seq uint64) *peer {
+	best := s.available[0].p
+	best.used++
+	best.lastReserved = seq
+	if len(s.available) == 1 {
+		if remaining(best) == 0 {
+			s.available = s.available[:0]
+		}
+		return best
+	}
+	if remaining(best) > 0 {
+		heap.Fix(&s.available, 0)
+	} else {
+		heap.Pop(&s.available)
+		// 最快或尚未积累样本的节点满载后，下一名额重新比较剩余节点。
+		if s.strategy == strategyLatency {
+			s.rank()
+		}
+	}
+	return best
+}
+
+func (h *Hub) choose(group, channel string, now time.Time) (*peer, string) {
+	s := h.selectGroup(group, channel, now)
+	defer clear(s.available)
+	if len(s.available) == 0 {
+		return nil, s.reason
+	}
+	return s.available[0].p, s.reason
 }
 
 type Performance struct {

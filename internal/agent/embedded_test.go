@@ -14,13 +14,14 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
 func TestEmbeddedPortRollbackAndRestart(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestEmbeddedUpdateDrainsStartedCallsAndRejectsOldReservations(t *testing.T)
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	keys, _ := secrets.NewManager(make([]byte, 32))
-	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}, waiting: map[string]map[string]func(){}}
+	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}}
 	defer h.Close()
 	n := Node{ID: embeddedID, GroupID: "g", Capacity: 2, Delivery: true, Enabled: true}
 	h.installEmbedded(n, proxy.URL)

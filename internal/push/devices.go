@@ -15,7 +15,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 var ErrState = errors.New("device state conflict")
@@ -80,7 +80,7 @@ func (s *Service) Devices(ctx context.Context) ([]Status, error) { return s.devi
 
 func (s *Service) devices(ctx context.Context, channel string) ([]Status, error) {
 	enabled := s.Enabled()
-	// 列表用同一个 SQLite 快照，待收取数只扫描该设备的未确认索引。
+	// 列表用同一个数据库快照，待收取数只扫描该设备的未确认索引。
 	query := `SELECT c.id,c.name,c.enabled,coalesce(p.id,''),p.paired_at_ms IS NOT NULL,
         coalesce(p.name,''),coalesce(p.os,''),coalesce(p.version,''),coalesce(p.pair_until_ms,0),
         coalesce(p.last_connected_ms,0),coalesce(p.last_activity_ms,0),coalesce(p.last_offline_ms,0),
@@ -138,7 +138,7 @@ func (s *Service) overlay(st *Status, id string) {
 }
 
 func audit(ctx context.Context, tx *sql.Tx, channel, action string, actor channels.Actor) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,created_at_ms) VALUES(lower(hex(randomblob(16))),'admin',?,?,'channel',?,?,?,?)`, actor.ID, "push."+action, channel, actor.RequestID, actor.IPAddress, time.Now().UnixMilli())
+	_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,created_at_ms) VALUES(?,'admin',?,?,'channel',?,?,?,?)`, storage.AuditID(), actor.ID, "push."+action, channel, actor.RequestID, actor.IPAddress, time.Now().UnixMilli())
 	return err
 }
 
@@ -169,7 +169,7 @@ func (s *Service) Pair(ctx context.Context, channel string, actor channels.Actor
 	if err != nil {
 		return Pairing{}, err
 	}
-	err = storage.WithTx(ctx, s.db.Write, func(tx *sql.Tx) error {
+	err = s.db.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO push_devices(id,channel_id,cipher_version,nonce,ciphertext,pair_until_ms)
    SELECT ?,id,?,?,?,? FROM channels WHERE id=? AND provider_type='notifyrelay' AND archived_at_ms IS NULL
    ON CONFLICT(channel_id) DO UPDATE SET id=excluded.id,cipher_version=excluded.cipher_version,nonce=excluded.nonce,ciphertext=excluded.ciphertext,pair_until_ms=excluded.pair_until_ms

@@ -256,10 +256,38 @@ func (c *providerCache) provider(opt builtin.RegistryOptions, name string) (prov
 	return c.registry.Provider(name)
 }
 
-func (c *providerCache) execute(parent context.Context, t *pb.Task, config *pb.ChannelConfig, current func() bool) *pb.Result {
+// 每个通道配置版本独占一个 sendConfig，内嵌和独立 Agent 共用。只缓存静态
+// 校验通过的只读配置，代理和私网访问策略仍由每个任务选择，目的地址在 Send 时核对。
+type sendConfig struct {
+	provider string
+	mu       sync.Mutex
+	raw      []byte
+	secrets  map[string]string
+	decoded  any
+	ready    bool
+}
+
+func (c *sendConfig) load(ctx context.Context, p providers.Provider) (any, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ready {
+		return c.decoded, true
+	}
+	value, err := p.DecodeConfig(c.raw, c.secrets)
+	if err != nil || p.ValidateConfig(ctx, value) != nil {
+		return nil, false
+	}
+	// 解码可能展开配置和凭据，成功后不再同时保留原始输入。配置失效或
+	// 过期时随原缓存条目一起释放，已开始的调用仍持有自己的只读快照。
+	c.raw, c.secrets = nil, nil
+	c.decoded, c.ready = value, true
+	return value, true
+}
+
+func (c *providerCache) execute(parent context.Context, t *pb.Task, config *sendConfig, current func() bool) *pb.Result {
 	r, duration, ok := c.deliver(parent, invocation{
 		timeout: t.TimeoutMs, deadline: time.UnixMilli(t.DeadlineMs), proxy: t.Proxy, private: t.PrivateTargets,
-		provider: config.Provider, config: config.Config, secrets: config.Secrets, payload: t.Payload,
+		config: config, payload: t.Payload,
 	}, current)
 	if !ok {
 		return nil
@@ -273,12 +301,12 @@ func (c *providerCache) execute(parent context.Context, t *pb.Task, config *pb.C
 
 // 两种 Agent 共用执行器，进程内投递直接传递平台参数与结果。
 type invocation struct {
-	timeout         int64
-	deadline        time.Time
-	proxy, provider string
-	private         bool
-	config, payload []byte
-	secrets         map[string]string
+	timeout  int64
+	deadline time.Time
+	proxy    string
+	private  bool
+	config   *sendConfig
+	payload  []byte
 }
 
 func (c *providerCache) deliver(parent context.Context, t invocation, current func() bool) (providers.SendResult, int64, bool) {
@@ -292,12 +320,12 @@ func (c *providerCache) deliver(parent context.Context, t invocation, current fu
 	}
 	ctx, stop := context.WithTimeout(parent, min(remaining, time.Duration(t.timeout)*time.Millisecond))
 	defer stop()
-	p, err := c.provider(builtin.RegistryOptions{AllowPrivateWebhookTargets: t.private, UseOutboundProxy: t.proxy != "", OutboundProxyURL: t.proxy}, t.provider)
+	p, err := c.provider(builtin.RegistryOptions{AllowPrivateWebhookTargets: t.private, UseOutboundProxy: t.proxy != "", OutboundProxyURL: t.proxy}, t.config.provider)
 	if err != nil {
 		return fail, 0, true
 	}
-	conf, err := p.DecodeConfig(t.config, t.secrets)
-	if err != nil || p.ValidateConfig(ctx, conf) != nil {
+	conf, ok := t.config.load(ctx, p)
+	if !ok {
 		return fail, 0, true
 	}
 	var payload any

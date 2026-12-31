@@ -16,8 +16,9 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestFlusherCreatesExactlyOneSystemDeliveryAndQueueSendsIt(t *testing.T) {
@@ -266,7 +267,7 @@ func (s *cancelLoadStore) LoadClaim(ctx context.Context, _ digest.Claim) (digest
 
 func digestFixture(t *testing.T, buckets int) (*storage.Database, storage.DigestStore, time.Time) {
 	t.Helper()
-	db, err := storage.Open(context.Background(), t.TempDir())
+	db, err := storage.OpenWith(context.Background(), t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}

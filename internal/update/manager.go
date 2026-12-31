@@ -52,15 +52,16 @@ type Status struct {
 }
 
 type Manager struct {
-	mu          sync.Mutex
-	dir         string
-	status      Status
-	etag        string
-	cancel      context.CancelFunc
-	restart     chan struct{}
-	publish     func(Status)
-	lastAttempt time.Time
-	failures    int
+	mu           sync.Mutex
+	dir          string
+	status       Status
+	etag         string
+	cancel       context.CancelFunc
+	restart      chan struct{}
+	publish      func(Status)
+	lastAttempt  time.Time
+	failures     int
+	postgresDisk *operations.DiskMonitor
 }
 
 func New(dir string) *Manager {
@@ -105,6 +106,16 @@ func New(dir string) *Manager {
 		m.restoreTimeline()
 	}
 	return m
+}
+
+// ConfigurePostgres 使用本地备份卷和远端应用数据量预估升级空间。
+func (m *Manager) ConfigurePostgres(disk *operations.DiskMonitor, available bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.postgresDisk = disk
+	if !available && m.status.Disabled == "" {
+		m.status.Disabled = "Install matching PostgreSQL client tools to enable backups"
+	}
 }
 
 func staged(dir string) (Progress, error) {
@@ -347,11 +358,16 @@ func (m *Manager) prepareWithClient(ctx context.Context, dir, target string, c *
 		return e
 	}
 	// 独立 Agent 没有主库，必须用真实存在的更新目录探测卷空间。
-	probePath := filepath.Join(filepath.Dir(m.dir), "notifyrelay.db")
-	if _, err := os.Stat(probePath); errors.Is(err, os.ErrNotExist) {
-		probePath = m.dir
+	var disk operations.DiskSnapshot
+	if m.postgresDisk != nil {
+		disk = m.postgresDisk.Refresh(ctx)
+	} else {
+		probePath := filepath.Join(filepath.Dir(m.dir), "notifyrelay.db")
+		if _, err := os.Stat(probePath); errors.Is(err, os.ErrNotExist) {
+			probePath = m.dir
+		}
+		disk = (operations.OSProbe{}).Probe(ctx, probePath)
 	}
-	disk := (operations.OSProbe{}).Probe(ctx, probePath)
 	if disk.Err != nil || disk.FreeBytes < uint64(a.Size+maxBinary+2*(disk.DatabaseBytes+disk.WALBytes)) {
 		return errors.New("Insufficient space for extraction and backup")
 	}

@@ -71,7 +71,7 @@ func TestAdminQueryInjectionInputsNeverExposeInternalErrors(t *testing.T) {
 		request.AddCookie(sessionCookie)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		if response.Code >= 500 || strings.Contains(strings.ToLower(response.Body.String()), "sqlite") || strings.Contains(response.Body.String(), database.Path) || !json.Valid(response.Body.Bytes()) {
+		if response.Code >= 500 || strings.Contains(strings.ToLower(response.Body.String()), "sqlite") || strings.Contains(response.Body.String(), database.DataDir) || strings.Contains(strings.ToLower(response.Body.String()), "postgres") || !json.Valid(response.Body.Bytes()) {
 			t.Fatalf("path=%s status=%d body=%s", path, response.Code, response.Body.String())
 		}
 	}

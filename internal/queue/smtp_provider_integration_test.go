@@ -29,7 +29,7 @@ import (
 	providerSMTP "github.com/luoye663/NotifyRelay/internal/providers/smtp"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 func TestSMTPProviderMovesPendingThroughQueueOutcomes(t *testing.T) {
@@ -49,7 +49,7 @@ func TestSMTPProviderMovesPendingThroughQueueOutcomes(t *testing.T) {
 			}
 			seedSMTPQueue(t, db, secretManager, server.port, password)
 			var logs bytes.Buffer
-			manager := queue.NewManager(sqlite.QueueStore{DB: db}, registry, secretManager, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(&logs, nil)), func(delay time.Duration) time.Duration { return delay })
+			manager := queue.NewManager(storage.QueueStore{DB: db}, registry, secretManager, clock.System{}, ids.NewULIDGenerator(), slog.New(slog.NewTextHandler(&logs, nil)), func(delay time.Duration) time.Duration { return delay })
 			startManager(t, manager)
 			want := map[string]string{"success": "succeeded", "retry": "retry", "dead": "dead"}[outcome]
 			waitStatus(t, db, "delivery", want)
@@ -181,7 +181,7 @@ func queueSMTPWrite(writer *bufio.Writer, value string) {
 	_ = writer.Flush()
 }
 
-func seedSMTPQueue(t *testing.T, db *sqlite.Database, manager *secrets.Manager, port int, password string) {
+func seedSMTPQueue(t *testing.T, db *storage.Database, manager *secrets.Manager, port int, password string) {
 	t.Helper()
 	now := time.Now()
 	public := map[string]any{"host": "localhost", "port": port, "security": "tls", "username": "relay", "from_address": "relay@example.com", "from_name": "NotifyRelay", "to": []string{"ops@example.com"}, "cc": []string{}, "bcc": []string{}, "reply_to": "", "subject_prefix": "", "send_html": false}

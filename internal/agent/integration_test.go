@@ -26,7 +26,8 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
 )
@@ -49,7 +50,7 @@ func TestDistributedDelivery(t *testing.T) {
 func testDistributedDelivery(t *testing.T, embedded bool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +104,14 @@ func testDistributedDelivery(t *testing.T, embedded bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertBacklog := func(want int) {
+		t.Helper()
+		view, err := hub.Overview(ctx)
+		if err != nil || len(view.Groups) != 1 || view.Groups[0].ID != "default" || view.Groups[0].Backlog != want {
+			t.Fatalf("groups=%+v err=%v, want default backlog %d", view.Groups, err, want)
+		}
+	}
+	assertBacklog(2)
 	if _, err = db.Write.Exec(`UPDATE messages SET expires_at_ms=? WHERE id=(SELECT message_id FROM deliveries WHERE id=?)`, time.Now().Add(150*time.Millisecond).UnixMilli(), expired); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +142,7 @@ func testDistributedDelivery(t *testing.T, embedded bool) {
 		v, e := store.Get(ctx, expired)
 		return e == nil && v.Status == "cancelled" && v.AttemptCount == 0 && v.LastErrorCode == "MESSAGE_EXPIRED"
 	})
+	assertBacklog(1)
 	start := func(o Options) {
 		child, stop := context.WithCancel(ctx)
 		done := make(chan error, 1)

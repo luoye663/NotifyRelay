@@ -34,6 +34,8 @@ type link struct {
 	conn          *websocket.Conn
 	secure        *tls.Conn
 	readLimit     uint32
+	readBuf       frameBuffer
+	writeBuf      frameBuffer
 	control, data chan *pb.Envelope
 	incoming      []*pb.Envelope
 	batches       batchStats
@@ -76,10 +78,29 @@ func (l *link) enableTLS(ctx context.Context, config *tls.Config, server bool) e
 	return nil
 }
 
+// 收发协程各自复用一个缓冲区，编解码后清空。超过 16 KiB 的帧单独分配，
+// 避免长连接长期保留偶发的大载荷。
+const maxFrameBuffer = 16 << 10
+
+type frameBuffer []byte
+
+func (b *frameBuffer) space(size int) []byte {
+	if size > maxFrameBuffer {
+		return make([]byte, size)
+	}
+	if cap(*b) < size {
+		*b = make([]byte, max(512, size))
+	}
+	return (*b)[:size]
+}
+
 func (l *link) read(ctx context.Context) (*pb.Envelope, error) {
 	if len(l.incoming) > 0 {
 		v := l.incoming[0]
 		l.incoming = l.incoming[1:]
+		if len(l.incoming) == 0 {
+			l.incoming = nil
+		}
 		return v, nil
 	}
 	var b []byte
@@ -98,15 +119,16 @@ func (l *link) read(ctx context.Context) (*pb.Envelope, error) {
 		if err := l.secure.SetReadDeadline(deadline); err != nil {
 			return nil, err
 		}
-		var header [4]byte
-		if _, err := io.ReadFull(l.secure, header[:]); err != nil {
+		header := l.readBuf.space(4)
+		if _, err := io.ReadFull(l.secure, header); err != nil {
 			return nil, err
 		}
-		n := binary.BigEndian.Uint32(header[:])
+		n := binary.BigEndian.Uint32(header)
 		if n == 0 || n > l.readLimit {
 			return nil, ErrInput
 		}
-		b = make([]byte, n)
+		b = l.readBuf.space(int(n))
+		defer clear(b)
 		if _, err := io.ReadFull(l.secure, b); err != nil {
 			return nil, err
 		}
@@ -127,29 +149,70 @@ func (l *link) read(ctx context.Context) (*pb.Envelope, error) {
 }
 
 func (l *link) write(v *pb.Envelope) error {
+	_, err := l.writeReady(v, nil)
+	return err
+}
+
+// collectBatch 遇到不同类型时已取出了下一帧。内层 TLS 承载长度前缀字节流，
+// 两个小帧可以一次写出，仍各自编码并保持顺序。返回尚未发送的下一帧。
+func (l *link) writeReady(v, next *pb.Envelope) (*pb.Envelope, error) {
 	size := proto.Size(v)
 	if size > maxFrame {
-		return ErrInput
+		return nil, ErrInput
 	}
-	if l.secure != nil {
-		b, err := proto.MarshalOptions{}.MarshalAppend(make([]byte, 4, 4+size), v)
+	if l.secure == nil {
+		// 仅有外层 WSS 时，WebSocket 消息本身就是帧边界。
+		ctx, cancel := context.WithTimeout(l, 10*time.Second)
+		defer cancel()
+		b, err := proto.Marshal(v)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		binary.BigEndian.PutUint32(b, uint32(len(b)-4))
-		if err = l.secure.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
-			return err
-		}
-		_, err = l.secure.Write(b)
-		return err
+		return next, l.conn.Write(ctx, websocket.MessageBinary, b)
 	}
-	ctx, cancel := context.WithTimeout(l, 10*time.Second)
-	defer cancel()
-	b, err := proto.Marshal(v)
+	size += 4
+	var extra *pb.Envelope
+	// 控制消息优先。仅合并已就绪的任务和回执，不等下一帧或跨越配置变更。
+	if next != nil && len(l.control) == 0 && batchKind(next.Kind) != pb.Envelope_UNKNOWN {
+		if total := size + 4 + proto.Size(next); total <= maxFrameBuffer {
+			size = total
+			extra, next = next, nil
+		}
+	}
+	buf := l.writeBuf.space(size)
+	defer clear(buf)
+	b, err := appendFrame(buf[:0], v)
+	if err == nil && extra != nil {
+		b, err = appendFrame(b, extra)
+	}
 	if err != nil {
+		return nil, err
+	}
+	return next, writeStreamFrame(l.secure, b)
+}
+
+// 内层 TLS 和转发给设备的字节流都可能经过 WebSocket。成功后立即停掉
+// 本次写超时，避免空闲期间到期的旧回调误取消下一次写入。
+func writeStreamFrame(conn net.Conn, b []byte) error {
+	if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
 	}
-	return l.conn.Write(ctx, websocket.MessageBinary, b)
+	if n, err := conn.Write(b); err != nil {
+		return err
+	} else if n != len(b) {
+		return io.ErrShortWrite
+	}
+	return conn.SetWriteDeadline(time.Time{})
+}
+
+func appendFrame(dst []byte, v *pb.Envelope) ([]byte, error) {
+	start := len(dst)
+	b, err := proto.MarshalOptions{}.MarshalAppend(binary.BigEndian.AppendUint32(dst, 0), v)
+	if err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint32(b[start:], uint32(len(b)-start-4))
+	return b, nil
 }
 
 func (l *link) send(v *pb.Envelope) bool {
@@ -211,8 +274,9 @@ func (l *link) start() {
 				}
 			}
 			frame, next := collectBatch(pending, l.data)
-			pending = next
-			if l.write(frame) != nil {
+			var err error
+			pending, err = l.writeReady(frame, next)
+			if err != nil {
 				return
 			}
 			l.batches.observe(frame)
@@ -277,8 +341,7 @@ func (l *link) pipe(ctx context.Context, id string, s *stream) {
 					s.stop()
 					return
 				}
-				s.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if _, err := s.conn.Write(b); err != nil {
+				if err := writeStreamFrame(s.conn, b); err != nil {
 					s.stop()
 					return
 				}

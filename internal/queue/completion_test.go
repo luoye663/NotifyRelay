@@ -156,6 +156,14 @@ func TestRemoteCycleSharesCapacityAndRefundsRollback(t *testing.T) {
 		}
 		first.released, second.released = 0, 0
 	}
+	// 提交结果未知时归还补领预留，不得拆批重写、确认 Agent 或提前更新通道健康。
+	store.err = ErrCommitUnknown
+	old := &testReservation{}
+	r.health.failures = 1
+	next := r.flush([]sendOutcome{{item: ClaimedDelivery{ID: "uncertain", slot: old}, result: providers.SendResult{Success: true}, finished: now}})
+	if len(next) != 0 || first.released != 1 || old.committed != 0 || store.commits != 1 || r.health.failures != 1 || r.limiter.tokens != 3 {
+		t.Fatalf("uncertain commit: slots=%+v ack=%+v commits=%d health=%+v", first, old, store.commits, r.health)
+	}
 	m.dispatcher = testDispatcher{}
 	_, err := r.commitBatch(t.Context(), store, make([]Completion, 1))
 	if err != nil || store.commits != 2 || r.limiter.tokens != 3 {

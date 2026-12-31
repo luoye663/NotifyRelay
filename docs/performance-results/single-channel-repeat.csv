@@ -1,0 +1,11 @@
+backend,scene,round,version,n,ns/op,B/op,allocs/op,msg/s,http-p50-us,http-p95-us,http-p99-us,wal-B/req,wal-file-B,rounds/req,rounds/tx,valid-p95-us,cycle-p95-us,expiry-ms,ping-us,ack/s,deliveries/s,first-us,process-wall-s,process-user-s,process-sys-s,process-rss-KiB
+postgres,HTTPIngest/EndToEnd,1,ref,50,63077792,3813248,26951,1585,103453,112695,113497,709714,,,,,,,,,,,4.31,0.65,0.41,34556
+postgres,HTTPIngest/EndToEnd,1,opt,50,17499689,2297235,19601,5714,22478,28682,28808,683066,,,,,,,,,,,2.05,0.35,0.11,36700
+postgres,HTTPIngest/EndToEnd,2,opt,50,17803960,2298861,19602,5617,22174,28453,28589,685218,,,,,,,,,,,2.09,0.36,0.10,36832
+postgres,HTTPIngest/EndToEnd,2,ref,50,68546406,3812792,26950,1459,105936,114947,117863,709073,,,,,,,,,,,4.60,0.63,0.43,35308
+postgres,HTTPIngest/EndToEnd,3,ref,50,56204936,3809086,26948,1779,104471,107433,112413,708676,,,,,,,,,,,3.97,0.63,0.42,34820
+postgres,HTTPIngest/EndToEnd,3,opt,50,17281172,2298687,19603,5787,22296,28581,28745,682592,,,,,,,,,,,2.03,0.33,0.13,37116
+postgres,HTTPIngest/EndToEnd,4,opt,50,17267575,2298865,19609,5791,23165,28091,28705,682466,,,,,,,,,,,2.03,0.32,0.15,36624
+postgres,HTTPIngest/EndToEnd,4,ref,50,68685845,3811747,26947,1456,103818,118889,121843,709184,,,,,,,,,,,4.58,0.55,0.51,35240
+postgres,HTTPIngest/EndToEnd,5,ref,50,36939081,3809710,26951,2707,103665,109421,111242,713418,,,,,,,,,,,2.99,0.59,0.45,34324
+postgres,HTTPIngest/EndToEnd,5,opt,50,17363000,2299801,19599,5759,22589,27850,28522,682800,,,,,,,,,,,2.04,0.35,0.11,37224

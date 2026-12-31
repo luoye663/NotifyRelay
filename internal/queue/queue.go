@@ -28,10 +28,11 @@ import (
 )
 
 var (
-	ErrNotFound   = errors.New("delivery not found")
-	ErrConflict   = errors.New("delivery state conflict")
-	ErrInvalid    = errors.New("invalid delivery operation")
-	ErrStaleLease = errors.New("stale delivery lease")
+	ErrNotFound      = errors.New("delivery not found")
+	ErrConflict      = errors.New("delivery state conflict")
+	ErrInvalid       = errors.New("invalid delivery operation")
+	ErrStaleLease    = errors.New("stale delivery lease")
+	ErrCommitUnknown = errors.New("queue transaction commit outcome unknown")
 )
 
 // Slot 在领取事务之前预留，避免节点离线时不断消耗任务尝试次数。
@@ -45,16 +46,13 @@ type Dispatcher interface {
 	SyncChannels([]Channel)
 	Reserve(group string, limit int, channel string, wake func()) []Slot
 }
-type remoteStore interface {
-	cycleStore
-	ExpirePending(context.Context, string, time.Time) (time.Time, error)
-}
 
 type Channel struct {
 	ConfigVersion                int64
 	AgentGroup                   string
 	ID, ProviderType, ConfigJSON string
 	Enabled                      bool
+	IdleAtLoad                   bool // 载入通道时没有待领、重试或在途投递
 	RatePerSecond                float64
 	Burst, MaxConcurrency        int
 	TimeoutMS                    int
@@ -93,6 +91,7 @@ type ClaimedDelivery struct {
 type Completion struct {
 	ProviderDurationMS                                                        *int64
 	DeliveryID, ChannelID, Kind, LeaseToken, Outcome, ErrorCode, ErrorMessage string
+	MessageID                                                                 string
 	ProviderMessageID, ResponseExcerpt                                        string
 	HTTPStatus                                                                int
 	Retryable                                                                 bool
@@ -149,6 +148,13 @@ type Delivery struct {
 
 type Actor struct{ ID, RequestID, IPAddress string }
 
+const MaxDeadLetterBatch = 100
+
+// BatchResult 只在整批提交后交给调度器。Created 按请求顺序排列，Channels 已去重。
+type BatchResult struct {
+	Created, Channels []string
+}
+
 type ListOptions struct {
 	Dead                                 bool
 	Cursor                               *management.Cursor
@@ -167,6 +173,8 @@ type Store interface {
 	ClaimDue(context.Context, string, string, int, time.Time, time.Time) ([]ClaimedDelivery, error)
 	NextWake(context.Context, string, time.Time) (time.Time, bool, error)
 	DiscoverDue(context.Context, time.Time) ([]string, error)
+	NextPendingExpiry(context.Context) (time.Time, bool, error)
+	ExpirePendingBatch(context.Context, time.Time) (int, error)
 	NextLeaseExpiry(context.Context) (time.Time, bool, error)
 	Complete(context.Context, Completion) (bool, error)
 	RecoverExpired(context.Context, time.Time, int, func(int, retrypolicy.Policy) time.Duration) (int, error)
@@ -175,10 +183,10 @@ type Store interface {
 	Cancel(context.Context, string, Actor, time.Time) error
 	RetryNow(context.Context, string, Actor, time.Time) error
 	Replay(context.Context, string, Actor, time.Time, string) (string, error)
-	Batch(context.Context, []string, bool, Actor, time.Time, func() (string, error)) ([]string, error)
+	Batch(context.Context, []string, bool, Actor, time.Time, func() (string, error)) (BatchResult, error)
 }
 
-// 批量写回必须原子提交，失败后调度器会逐条重试。
+// 批量写回必须原子提交，只有确定回滚后才能拆批重试。
 type batchCompleter interface {
 	CompleteBatch(context.Context, []Completion) error
 }
@@ -203,17 +211,22 @@ type Manager struct {
 	workCancel   context.CancelFunc
 	mu           sync.Mutex
 	runtimes     map[string]*runtime
+	idle         map[string]Channel
+	reloadWake   map[string]struct{}
 	schedulers   sync.WaitGroup
 	workers      sync.WaitGroup
 	maintenance  sync.WaitGroup
 	running      atomic.Bool
 	leaseWake    chan struct{}
+	expiryWake   chan struct{}
 	onCompleted  func(Completion)
 	onBatch      func(time.Time)
 	metrics      *observability.Metrics
 }
 
 type runtime struct {
+	waitingAgent  atomic.Bool
+	slotReady     atomic.Bool
 	ctx           context.Context
 	configMu      sync.Mutex
 	configVersion uint64
@@ -245,17 +258,25 @@ func NewManager(store Store, registry *providers.Registry, manager *secrets.Mana
 	if err != nil {
 		owner = fmt.Sprintf("worker-%d", time.Now().UnixNano())
 	}
-	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1)}
+	return &Manager{store: store, providers: registry, secrets: manager, clock: timeSource, ids: generator, logger: logger, jitter: jitter, customJitter: customJitter, owner: owner, runtimes: map[string]*runtime{}, leaseWake: make(chan struct{}, 1), expiryWake: make(chan struct{}, 1)}
 }
 
-func (m *Manager) SetDispatcher(d Dispatcher)                { m.dispatcher = d }
-func (m *Manager) AgentsChanged()                            { m.wakeAll() }
+func (m *Manager) SetDispatcher(d Dispatcher) { m.dispatcher = d }
+func (m *Manager) AgentsChanged() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.runtimes {
+		if r.waitingAgent.Load() {
+			r.notify()
+		}
+	}
+}
 func (m *Manager) SetOnBatch(callback func(time.Time))       { m.onBatch = callback }
 func (m *Manager) SetOnCompleted(callback func(Completion))  { m.onCompleted = callback }
 func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
 
 func (m *Manager) Start(ctx context.Context) error {
-	if _, ok := m.store.(remoteStore); m.dispatcher != nil && !ok {
+	if _, ok := m.store.(cycleStore); m.dispatcher != nil && !ok {
 		return errors.New("agent dispatch requires remote queue storage")
 	}
 	m.mu.Lock()
@@ -281,8 +302,8 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.workCancel()
 		return err
 	}
-	m.maintenance.Add(1)
-	go func() { defer m.maintenance.Done(); m.maintenanceLoop() }()
+	m.maintenance.Go(m.maintenanceLoop)
+	m.maintenance.Go(m.expiryLoop)
 	return nil
 }
 
@@ -291,12 +312,19 @@ func (m *Manager) Ready() bool { return m.running.Load() }
 func (m *Manager) Reload(ctx context.Context) error {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
+	// 读库期间沿用当前调度器。快照之后提交的任务可能属于新通道，
+	// 记录收到的唤醒，在切换时一并交给新的调度器，避免等到下次定期对账。
+	m.mu.Lock()
+	m.reloadWake = make(map[string]struct{})
+	m.mu.Unlock()
 	channels, err := m.store.ListChannels(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	woken := m.reloadWake
+	m.reloadWake = nil
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.running.Load() {
 		return nil
 	}
@@ -307,15 +335,27 @@ func (m *Manager) Reload(ctx context.Context) error {
 	if m.dispatcher != nil {
 		m.dispatcher.SyncChannels(channels)
 	}
-	m.runtimes = make(map[string]*runtime, len(channels))
+	m.runtimes = make(map[string]*runtime)
+	m.idle = nil
 	for _, channel := range channels {
-		rctx, cancel := context.WithCancel(m.ctx)
-		r := &runtime{ctx: rctx, channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), health: runtimeHealth{failures: channel.ConsecutiveFailures}, wake: make(chan struct{}, 1)}
-		m.runtimes[channel.ID] = r
-		m.schedulers.Add(1)
-		go func() { defer m.schedulers.Done(); r.run(rctx) }()
+		if _, changed := woken[channel.ID]; channel.IdleAtLoad && !changed {
+			if m.idle == nil {
+				m.idle = make(map[string]Channel, len(channels))
+			}
+			m.idle[channel.ID] = channel
+			continue
+		}
+		m.startChannelLocked(channel)
 	}
 	return nil
+}
+
+// 仅在持有 m.mu 且管理器运行时调用。空通道在首次唤醒时才创建令牌桶和调度协程。
+func (m *Manager) startChannelLocked(channel Channel) {
+	ctx, cancel := context.WithCancel(m.ctx)
+	r := &runtime{ctx: ctx, channel: channel, cancel: cancel, manager: m, limiter: newTokenBucket(channel.RatePerSecond, channel.Burst, m.clock.Now()), health: runtimeHealth{failures: channel.ConsecutiveFailures}, wake: make(chan struct{}, 1)}
+	m.runtimes[channel.ID] = r
+	m.schedulers.Go(func() { r.run(ctx) })
 }
 
 func (m *Manager) Close(ctx context.Context) error {
@@ -328,6 +368,7 @@ func (m *Manager) Close(ctx context.Context) error {
 		r.cancel()
 	}
 	m.runtimes = map[string]*runtime{}
+	m.idle = nil
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -348,7 +389,11 @@ func (m *Manager) Close(ctx context.Context) error {
 }
 
 func (m *Manager) Wake(channelIDs ...string) {
-	if m.metrics != nil && len(channelIDs) > 0 {
+	if len(channelIDs) == 0 {
+		return
+	}
+	m.signalExpiryChange()
+	if m.metrics != nil {
 		m.metrics.SchedulerWakeups.WithLabelValues("queue", "notify").Inc()
 	}
 	m.mu.Lock()
@@ -357,8 +402,14 @@ func (m *Manager) Wake(channelIDs ...string) {
 		return
 	}
 	for _, id := range channelIDs {
+		if m.reloadWake != nil {
+			m.reloadWake[id] = struct{}{}
+		}
 		if r := m.runtimes[id]; r != nil {
 			r.notify()
+		} else if ch, ok := m.idle[id]; ok {
+			delete(m.idle, id)
+			m.startChannelLocked(ch)
 		}
 	}
 }
@@ -381,6 +432,14 @@ func (m *Manager) signalLeaseChange() {
 func (m *Manager) maintenanceLoop() {
 	reconcile := time.NewTicker(time.Minute)
 	defer reconcile.Stop()
+	// 连续补领只触发一次租约核对，已安排的恢复定时器独立运行，不能被推迟。
+	var recheck *time.Timer
+	var recheckC <-chan time.Time
+	defer func() {
+		if recheck != nil {
+			recheck.Stop()
+		}
+	}()
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	resetLeaseTimer := func() {
@@ -418,6 +477,11 @@ func (m *Manager) maintenanceLoop() {
 		case <-m.ctx.Done():
 			return
 		case <-m.leaseWake:
+			if recheckC == nil {
+				recheck, recheckC = resetTimer(recheck, 25*time.Millisecond)
+			}
+		case <-recheckC:
+			recheckC = nil
 			resetLeaseTimer()
 		case <-timerC:
 			if m.metrics != nil {
@@ -428,9 +492,12 @@ func (m *Manager) maintenanceLoop() {
 			} else if count > 0 {
 				m.logger.Warn("expired delivery leases recovered", "component", "queue", "count", count)
 				m.wakeAll()
+				m.signalExpiryChange()
 			}
 			resetLeaseTimer()
 		case <-reconcile.C:
+			// 连接中断时，服务端可能在首次核对之后才完成提交，定期补查遗留租约。
+			resetLeaseTimer()
 			if m.metrics != nil {
 				m.metrics.SchedulerWakeups.WithLabelValues("queue", "reconcile").Inc()
 			}
@@ -469,8 +536,16 @@ func (r *runtime) run(ctx context.Context) {
 			}
 		}
 		immediate = false
-		// 被节点上线事件唤醒的通道可能根本没有任务，先检查到期时间，避免空队列占用其他通道的节点名额。
-		if r.remote() {
+		// 满载通道由写回协程释放名额后唤醒。节点归还名额时通道曾确认有到期任务，
+		// 直接尝试领取；事务仍检查时效、权限和熔断状态。空领会把名额转给下一位。
+		r.mu.Lock()
+		full := r.inflight >= r.channel.MaxConcurrency
+		r.mu.Unlock()
+		if full {
+			continue
+		}
+		r.waitingAgent.Store(false)
+		if r.remote() && !r.slotReady.Swap(false) {
 			now := r.manager.clock.Now()
 			next, ok, err := r.manager.store.NextWake(ctx, r.channel.ID, now)
 			if err != nil {
@@ -508,24 +583,18 @@ func (r *runtime) run(ctx context.Context) {
 		var items []ClaimedDelivery
 		var err error
 		if r.remote() {
-			slots := r.reserve(&req, r.notify)
-			store := r.manager.store.(remoteStore)
+			// 在 Reserve 前设置标记，覆盖检查与节点上线同时发生的情况。
+			r.waitingAgent.Store(true)
+			slots := r.reserve(&req, r.slotAvailable)
+			store := r.manager.store.(cycleStore)
 			if len(slots) == 0 {
 				r.mu.Lock()
 				r.limiter.refund(allowed)
 				r.mu.Unlock()
-				// 无执行名额时只为过期清理设定时器。连接变化或空位释放会主动唤醒等待通道。
-				expiry, expireErr := store.ExpirePending(ctx, r.channel.ID, now)
-				if expireErr != nil {
-					r.manager.logger.Error("pending expiry failed", "error", expireErr)
-					timer, timerC = resetTimer(timer, backoff)
-					backoff = min(5*time.Second, backoff*2)
-				} else if !expiry.IsZero() {
-					timer, timerC = resetTimer(timer, max(0, expiry.Sub(now)))
-				}
-
+				// 节点上线或空位释放会主动唤醒通道。过期清理由全局调度器负责。
 				continue
 			}
+			r.waitingAgent.Store(false)
 			items, err = claimReserved(ctx, store, nil, req, slots)
 		} else if grouped, ok := r.manager.store.(groupedCycleStore); ok && r.channel.ProviderType == "notifyrelay" {
 			items, err = grouped.GroupedCycle(ctx, nil, req)
@@ -541,6 +610,10 @@ func (r *runtime) run(ctx context.Context) {
 		r.limiter.refund(unused)
 		r.mu.Unlock()
 		if err != nil {
+			if errors.Is(err, ErrCommitUnknown) {
+				// 首次领取可能已提交，且没有 worker 启动来唤醒空闲的租约恢复器。
+				r.manager.signalLeaseChange()
+			}
 			if r.manager.metrics != nil {
 				r.manager.metrics.SchedulerRuns.WithLabelValues("queue", "error").Inc()
 			}
@@ -563,9 +636,17 @@ func (r *runtime) run(ctx context.Context) {
 		if len(items) > 0 {
 			r.mu.Lock()
 			r.launchLocked(items)
+			full = r.inflight >= r.channel.MaxConcurrency
 			r.mu.Unlock()
-			immediate = true
-			continue
+			if full {
+				continue
+			}
+			// 本地领取未满时先查下一次到期时间，避免为剩余名额再开一次空写事务。
+			// 远程领取还受节点名额限制，继续由下一轮在预留前检查到期时间。
+			if r.remote() || len(items) == allowed {
+				immediate = true
+				continue
+			}
 		}
 		next, ok, err := r.manager.store.NextWake(ctx, r.channel.ID, now)
 		if err != nil {
@@ -597,6 +678,10 @@ func (r *runtime) launchLocked(items []ClaimedDelivery) {
 	r.manager.signalLeaseChange()
 }
 
+func (r *runtime) slotAvailable() {
+	r.slotReady.Store(true)
+	r.notify()
+}
 func (r *runtime) notify() {
 	select {
 	case r.wake <- struct{}{}:
@@ -698,6 +783,12 @@ func (r *runtime) work(item ClaimedDelivery) {
 		r.mu.Lock()
 		r.inflight -= len(batch)
 		if len(next) > 0 {
+			if r.pending == nil {
+				// 写回期间没有其他完成项，补领任务可复用本批缓冲。
+				// 先清掉旧载荷和执行器引用，避免长时间滞留。
+				clear(batch)
+				r.pending = batch[:0]
+			}
 			r.launchLocked(next)
 		} else {
 			r.manager.signalLeaseChange()
@@ -714,7 +805,8 @@ func (r *runtime) work(item ClaimedDelivery) {
 func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if store, ok := r.manager.store.(batchCompleter); ok && (r.remote() || len(batch) > 1 || r.channel.MaxConcurrency > 1) {
+	// 并发为 1 的本地通道也可在写回时补领，提交成功后才把唯一名额交给下一条。
+	if store, ok := r.manager.store.(batchCompleter); ok {
 		candidate := r.health
 		items := make([]Completion, len(batch))
 		for i, out := range batch {
@@ -730,6 +822,14 @@ func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 			}
 			return next
 		}
+		// 提交应答丢失时，原批及补领任务可能已经持久化。禁止确认或拆批重试，
+		// 未完成的租约由恢复协程接管。
+		if errors.Is(err, ErrCommitUnknown) {
+			// 旧批可能已转为等待重试，此时不会经过 completed 的到期调度。
+			r.manager.signalExpiryChange()
+			r.manager.logger.Warn("delivery commit uncertain", "component", "queue", "channel_id", r.channel.ID, "error", err)
+			return nil
+		}
 		// 整批已回滚，跳过失效租约后必须基于实际提交顺序重算后续结果。
 		if !errors.Is(err, ErrStaleLease) {
 			r.manager.logger.Warn("delivery batch failed", "component", "queue", "error", err)
@@ -741,6 +841,9 @@ func (r *runtime) flush(batch []sendOutcome) []ClaimedDelivery {
 		completion := r.classify(out, &candidate)
 		updated, err := r.manager.store.Complete(ctx, completion)
 		if err != nil {
+			if errors.Is(err, ErrCommitUnknown) && completion.Outcome == "retry" {
+				r.manager.signalExpiryChange()
+			}
 			r.manager.logger.Error("delivery completion failed", "component", "queue", "delivery_id", out.item.ID, "error", err)
 			continue
 		}
@@ -833,7 +936,7 @@ func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch [
 		r.manager.metrics.CombinedCycles.Inc()
 		r.manager.metrics.RefillClaims.Add(float64(len(next)))
 	}
-	if err != nil && !errors.Is(err, ErrStaleLease) {
+	if err != nil && !errors.Is(err, ErrStaleLease) && !errors.Is(err, ErrCommitUnknown) {
 		if r.ctx.Err() == nil {
 			r.manager.logger.Warn("claim during completion failed", "component", "queue", "channel_id", r.channel.ID, "error", err)
 		}
@@ -845,9 +948,11 @@ func (r *runtime) commitBatch(ctx context.Context, store batchCompleter, batch [
 func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion {
 	item, result, now := out.item, out.result, out.finished
 	retryable := r.retryable(result, item.RetryPolicy)
-	completion := Completion{DeliveryID: item.ID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
+	completion := Completion{DeliveryID: item.ID, MessageID: item.MessageID, ChannelID: item.ChannelID, Kind: item.Kind, LeaseToken: item.LeaseToken, FinishedAt: now, HTTPStatus: result.HTTPStatus, ProviderMessageID: result.ProviderMessageID, ErrorCode: result.ProviderCode, ResponseExcerpt: result.ResponseExcerpt, Retryable: retryable}
 	if item.slot != nil {
-		completion.ProviderDurationMS = &item.durationMS
+		// 只保留耗时，回调持有结果时不应连带保留整条载荷和租约。
+		duration := item.durationMS
+		completion.ProviderDurationMS = &duration
 	}
 	if result.Err != nil {
 		completion.ErrorMessage = result.Err.Error()
@@ -909,6 +1014,14 @@ func (r *runtime) classify(out sendOutcome, candidate *runtimeHealth) Completion
 
 func (r *runtime) completed(out sendOutcome, completion Completion) {
 	item, result, now := out.item, out.result, out.finished
+	if completion.Outcome == "retry" {
+		if r.ctx.Err() != nil {
+			// 热更新后，旧调度器的在途投递仍可完成。重试要交给当前通道安排。
+			r.manager.Wake(r.channel.ID)
+		} else {
+			r.manager.signalExpiryChange()
+		}
+	}
 	if item.slot != nil {
 		item.slot.Commit(completion)
 	}
@@ -1132,28 +1245,14 @@ func (s *Service) Replay(ctx context.Context, id string, actor Actor) (string, e
 	return created, err
 }
 func (s *Service) Batch(ctx context.Context, ids []string, replay bool, actor Actor) ([]string, error) {
-	if len(ids) < 1 || len(ids) > 100 {
+	if len(ids) < 1 || len(ids) > MaxDeadLetterBatch {
 		return nil, ErrInvalid
 	}
-	channels := map[string]struct{}{}
-	if replay {
-		for _, id := range ids {
-			item, err := s.store.Get(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-			channels[item.ChannelID] = struct{}{}
-		}
-	}
-	created, err := s.store.Batch(ctx, ids, replay, actor, s.clock.Now(), s.ids.New)
+	result, err := s.store.Batch(ctx, ids, replay, actor, s.clock.Now(), s.ids.New)
 	if err == nil && replay && s.onChange != nil {
-		channelIDs := make([]string, 0, len(channels))
-		for id := range channels {
-			channelIDs = append(channelIDs, id)
-		}
-		s.onChange(channelIDs...)
+		s.onChange(result.Channels...)
 	}
-	return created, err
+	return result.Created, err
 }
 
 func (r *runtime) decodeSecrets() (map[string]string, error) {

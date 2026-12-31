@@ -67,6 +67,8 @@ curl --fail-with-body -i http://127.0.0.1:8080/api/v2/messages \
 | `scheduled_at` / `expires_at` | RFC 3339 时间；定时最多提前 30 天，过期须晚于定时 |
 | 幂等与大小 | 单条请求体 ≤ 1 MiB；请求头 `Idempotency-Key` 或正文 `idempotency_key`（≤ 256 字节无换行，同传须一致），相同键+相同内容复用结果，内容冲突返回 `409` |
 
+设置 `expires_at` 后，任务到期即停止新领取和重试，已领取的投递可继续执行。后台会将等待发送或重试的过期任务分批标记为 `cancelled`，原因是 `MESSAGE_EXPIRED`。查询结果和队列容量统计可能短暂滞后，详见[积压排查](operations.md#排查投递积压)。
+
 ### 纯文本与管道
 
 适合 Shell 脚本或管道快速推送（正文即 `content`）：
@@ -110,7 +112,7 @@ curl --fail-with-body http://127.0.0.1:8080/api/v2/messages/batch \
 
 ## 响应与排错
 
-写入 SQLite 后立即返回 `202 Accepted`（响应头 `Location` 指向 `GET /api/v2/messages/{id}`，可用原令牌查询 `delivery_summary`；无匹配规则且令牌允许时状态为 `no_route`）。排查时可用响应头 `X-Request-ID` 关联服务端日志。
+数据库事务提交后立即返回 `202 Accepted`（响应头 `Location` 指向 `GET /api/v2/messages/{id}`，可用原令牌查询 `delivery_summary`；无匹配规则且令牌允许时状态为 `no_route`）。排查时可用响应头 `X-Request-ID` 关联服务端日志。
 
 ```json
 {"error":{"code":"VALIDATION_FAILED","message":"Invalid message parameters"},"request_id":"01..."}
@@ -124,9 +126,12 @@ API 的系统提示统一使用英文。程序应按 HTTP 状态码、`error.cod
 | `401` | 检查令牌内容、启用状态及有效期（同 IP 多次无效令牌会触发限流） |
 | `403` | 检查 `error.details.required_scope` 所需权限，或确认 `channel_ids` 在允许列表中 |
 | `409` | 核对幂等键对应的原始内容；`CHANNEL_DISABLED` / `CHANNEL_ARCHIVED` 表示通道不可用 |
+| `413` | `BODY_TOO_LARGE` 表示请求体超限。`INGEST_MEMORY_LIMIT_EXCEEDED` 表示单个请求解码或展开后的估算内存超过接入预算，请拆分批次或减少目标与模板输出 |
 | `422 DIRECT_TEMPLATE_UNAVAILABLE` | 为对应平台创建或启用消息模板 |
 | `429` | 查看 `X-RateLimit-*` 与 `Retry-After`；`burst_exceeded` 时拆分批次或调大突发容量 |
-| `503` | 检查服务就绪状态、积压和磁盘空间，按 `Retry-After` 退避重试（保留原幂等键） |
+| `503` | `QUEUE_INGEST_OVERLOADED` 表示队列或并发内存预算暂满，`INGEST_PROTECTED` 表示存储保护生效。按 `Retry-After` 退避重试并保留原幂等键 |
+
+对较大的 HTTP/1.1 批量请求，客户端可发送 `Content-Length` 和 `Expect: 100-continue`，并配置等待时间。服务端可在接收正文前根据声明的长度和剩余预算返回 `413` 或 `503`。`100 Continue` 只表示可以继续上传，仍需等待最终结果。若上传中途超出预算，服务端会拒绝请求。未能及时读完剩余正文时会关闭该 HTTP/1 连接。详见[两种发送方式的内存压力对照](performance-results/dual-backend.md#内存压力与恢复)。
 
 ## 从 v1 迁移
 
@@ -142,6 +147,10 @@ API 的系统提示统一使用英文。程序应按 HTTP 状态码、`error.cod
 > 注意：v1 在 JSON/简化推送中保留 `route_key` 首尾空白，v2 会自动去除；迁移前检查依赖空白的规则，跨版本幂等重试时保持规范化字段一致。
 
 ## 管理接口
+
+概览 `/api/admin/v1/dashboard`、趋势 `/api/admin/v1/dashboard/trends` 和摘要统计 `/api/admin/v1/dashboard/digests` 返回采样开始时间 `sampled_at_ms`（Unix 毫秒）和剩余有效时间 `refresh_after_ms`（0–60000 毫秒）。同一范围内的并发查询共用一次采样。查询具体消息或投递时直接读取明细接口。
+
+`GET /api/admin/v1/events` 提供 SSE 刷新提示。服务端在 100 ms 内分别合并 `queue.stats.updated` 和 `delivery.updated`，投递提示至多包含最后一条变更。收到提示后重新查询所需资源。通道测试、告警和升级进度立即发送。
 
 [在线更新 API 与 SSE 事件](web-update.md#管理-api-与进度事件)涵盖主服务和独立节点的版本检查、下载、取消与重启。
 

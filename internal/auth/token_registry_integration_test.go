@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
-	"github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 type countedTokenStore struct {
-	sqlite.AuthStore
+	storage.AuthStore
 	loads, touches int
 }
 
@@ -49,7 +49,7 @@ func TestAPITokenRestartAndLookupWithoutReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := &countedTokenStore{AuthStore: sqlite.AuthStore{DB: db}}
+	store := &countedTokenStore{AuthStore: storage.AuthStore{DB: db}}
 	restarted, err := auth.NewService(ctx, store, clock, &sequenceIDs{})
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +172,7 @@ func TestAPITokenSnapshotFailure(t *testing.T) {
 		t.Fatal("accepted malformed rotation")
 	}
 	restart := func() (*auth.Service, error) {
-		return auth.NewService(ctx, sqlite.AuthStore{DB: db}, clock, &sequenceIDs{})
+		return auth.NewService(ctx, storage.AuthStore{DB: db}, clock, &sequenceIDs{})
 	}
 	restarted, err := restart()
 	if err != nil {

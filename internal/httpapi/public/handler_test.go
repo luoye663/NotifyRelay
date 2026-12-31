@@ -1,17 +1,22 @@
 package public
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,10 +26,12 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/management"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/routing"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestSimplePushGETAndPOST(t *testing.T) {
@@ -265,10 +272,10 @@ func newHTTPIngestHarness(t *testing.T, burst int) (http.Handler, *storage.Datab
 	return api.Routes(), db, token
 }
 
-func newIngestAPI(t *testing.T, burst int) (*Handler, *storage.Database, string) {
+func newIngestAPI(t testing.TB, burst int, budget ...*operations.IngestBudget) (*Handler, *storage.Database, string) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +303,7 @@ func newIngestAPI(t *testing.T, burst int) (*Handler, *storage.Database, string)
 	if err = registry.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
-	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), ingest.QueueCapacity)
+	writer := ingest.NewWriter(storage.IngestStore{DB: db}, registry, templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.Fixed{Time: now}, ids.NewULIDGenerator(), ingest.QueueCapacity, budget...)
 	t.Cleanup(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -671,7 +678,6 @@ func (httpErrorStatusStore) Persist(context.Context, []ingest.PreparedCommand) [
 func (s httpErrorStatusStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
 	return ingest.MessageStatus{}, s.err
 }
-func (httpErrorStatusStore) Protected(context.Context, bool) error { return nil }
 
 type httpEmptyLoader struct{}
 
@@ -701,7 +707,6 @@ func (s *httpBlockingStore) Persist(_ context.Context, commands []ingest.Prepare
 func (s *httpBlockingStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
 	return ingest.MessageStatus{}, nil
 }
-func (s *httpBlockingStore) Protected(context.Context, bool) error { return nil }
 
 func TestMessageCallerSnapshotSurvivesReplayAndTokenRemoval(t *testing.T) {
 	api, db, token := newIngestAPI(t, 1000)
@@ -839,4 +844,192 @@ func TestDirectConfigurationErrors(t *testing.T) {
 	if got.Code != 403 || !strings.Contains(got.Body.String(), `"required_scope":"messages:send:direct"`) {
 		t.Fatalf("missing direct scope: %d %s", got.Code, got.Body.String())
 	}
+}
+
+func TestIngestMemoryLimitAndRecovery(t *testing.T) {
+	budget := operations.NewIngestBudget(16, 0)
+	api, db, token := newIngestAPI(t, 1000, budget)
+	handler := api.RoutesV2()
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/messages/batch", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.ContentLength = -1
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	// 分别在解码及逐条渲染过程中耗尽预算。原子批量不能留下部分消息。
+	item := `{"route_key":"immediate","content":"` + strings.Repeat("a", 64<<10) + `"}`
+	for _, n := range []int{96, 64} {
+		res := post(`{"messages":[` + strings.Repeat(item+",", n-1) + item + `]}`)
+		if res.Code != 413 || !strings.Contains(res.Body.String(), "INGEST_MEMORY_LIMIT_EXCEEDED") || budget.Snapshot().UsedBytes != 0 {
+			t.Fatalf("n=%d status=%d %s budget=%+v", n, res.Code, res.Body, budget.Snapshot())
+		}
+	}
+	var count int
+	if err := db.Read.QueryRow("SELECT count(*) FROM messages").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partially committed: %d %v", count, err)
+	}
+	if res := post(`{"messages":[{"content":"ok"}]}`); res.Code != 202 || budget.Snapshot().UsedBytes != 0 {
+		t.Fatal(res.Code, res.Body, budget.Snapshot())
+	}
+}
+
+func TestIngestBudgetHeldAfterHTTPDisconnect(t *testing.T) {
+	api, _, token := newIngestAPI(t, 1000)
+	budget := operations.NewIngestBudget(16, 0)
+	store := &httpBlockingStore{started: make(chan struct{}), release: make(chan struct{})}
+	writer := ingest.NewWriter(store, routing.NewRegistry(httpEmptyLoader{}), templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, ids.NewULIDGenerator(), 1, budget)
+	handler := New(api.auth, writer, clock.System{}).Routes()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/messages", strings.NewReader(`{"content":"test"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	returned := make(chan struct{})
+	go func() { handler.ServeHTTP(httptest.NewRecorder(), req); close(returned) }()
+	<-store.started
+	cancel()
+	<-returned
+	state := budget.Snapshot()
+	if state.UsedBytes == 0 || !budget.TryReserve(state.BudgetBytes-state.UsedBytes, state.BudgetBytes) {
+		t.Error(state)
+	}
+	other := performPublicRequest(handler, token, "/messages", []byte(`{"content":"retry"}`), "")
+	if other.Code != 503 || other.Header().Get("Retry-After") != "1" || !strings.Contains(other.Body.String(), "QUEUE_INGEST_OVERLOADED") {
+		t.Error(other.Code, other.Body)
+	}
+	budget.Release(state.BudgetBytes - state.UsedBytes)
+	close(store.release)
+	if err := writer.Close(t.Context()); err != nil || budget.Snapshot().UsedBytes != 0 {
+		t.Fatal(err, budget.Snapshot())
+	}
+}
+
+func TestIngestRejectedUpload(t *testing.T) {
+	budget := operations.NewIngestBudget(16, 0)
+	api, _, token := newIngestAPI(t, 1000, budget)
+	server := httptest.NewServer(middleware.APIBodyLimit(http.StripPrefix("/api/v2", api.RoutesV2())))
+	defer server.Close()
+	limit := budget.Snapshot().BudgetBytes
+	if !budget.TryReserve(limit, limit) {
+		t.Fatal("reserve ingest budget")
+	}
+	defer budget.Release(limit)
+
+	// 用真实 HTTP/1 连接检查首个响应。等待 100 的客户端和中途停传的客户端都不再发送正文。
+	const size = 512 << 10
+	for _, mode := range []string{"direct", "expect", "stalled"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 3*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			extra, body := "", ""
+			switch mode {
+			case "direct":
+				body = strings.Repeat("a", size)
+			case "expect":
+				extra = "Expect: 100-continue\r\n"
+			case "stalled":
+				body = "{"
+			}
+			if _, err := fmt.Fprintf(conn, "POST /api/v2/messages/batch HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n%s\r\n%s", token, size, extra, body); err != nil {
+				t.Fatal(err)
+			}
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != 503 || res.Header.Get("Retry-After") != "1" || res.Close != (mode != "direct") {
+				t.Fatalf("status=%d headers=%v close=%t", res.StatusCode, res.Header, res.Close)
+			}
+		})
+	}
+}
+
+// 每轮 32 个 1.5 MiB 的并发请求，随后用同一令牌验证小请求立即恢复。
+func BenchmarkHTTPOverload(b *testing.B) {
+	b.Run("Expect", func(b *testing.B) { benchmarkOverload(b, true) })
+	b.Run("Direct", func(b *testing.B) { benchmarkOverload(b, false) })
+}
+
+func benchmarkOverload(b *testing.B, expect bool) {
+	budget := operations.NewIngestBudget(0, 0)
+	api, db, token := newIngestAPI(b, 1000000, budget)
+	server := httptest.NewServer(middleware.APIBodyLimit(http.StripPrefix("/api/v2", api.RoutesV2())))
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 20 * time.Second
+	ctx := b.Context()
+	var continued atomic.Int64
+	if expect {
+		// httptest 的 Transport 默认不等待 100。在发送正文前留出一次握手机会，
+		// 并计数实际收到的中间响应，避免两个场景都变成直接发送。
+		client.Transport.(*http.Transport).ExpectContinueTimeout = time.Second
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Got100Continue: func() { continued.Add(1) }})
+	}
+	item := `{"route_key":"immediate","content":"` + strings.Repeat("a", 64<<10) + `"}`
+	payload := `{"messages":[` + strings.Repeat(item+",", 23) + item + `]}`
+	post := func(body string) int {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v2/messages/batch", strings.NewReader(body))
+		if err != nil {
+			b.Error(err)
+			return 0
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		if expect {
+			req.Header.Set("Expect", "100-continue")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			b.Error(err)
+			return 0
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode == 503 && (res.Header.Get("Retry-After") != "1" || !bytes.Contains(data, []byte("QUEUE_INGEST_OVERLOADED"))) {
+			b.Error(err, res.StatusCode, string(data))
+		}
+		return res.StatusCode
+	}
+	var accepted, busy int
+	b.ResetTimer()
+	for range b.N {
+		codes := make(chan int, 32)
+		for range cap(codes) {
+			go func() { codes <- post(payload) }()
+		}
+		for range cap(codes) {
+			switch code := <-codes; code {
+			case 202:
+				accepted++
+			case 503:
+				busy++
+			default:
+				b.Errorf("unexpected status %d", code)
+			}
+		}
+		if budget.Snapshot().UsedBytes != 0 || post(`{"messages":[{"content":"ok"}]}`) != 202 {
+			b.Fatal("failed to recover", budget.Snapshot())
+		}
+	}
+	b.StopTimer()
+	var count int
+	if err := db.Read.QueryRow("SELECT count(*) FROM messages").Scan(&count); err != nil || count != 24*accepted+b.N {
+		b.Fatal(count, accepted, err)
+	}
+	if expect && continued.Load() < int64(accepted+b.N) {
+		b.Fatalf("received %d 100 Continue responses for %d accepted requests", continued.Load(), accepted+b.N)
+	}
+	b.ReportMetric(float64(continued.Load()), "continues")
+	b.ReportMetric(float64(accepted)/float64(b.N), "accepted/round")
+	b.ReportMetric(float64(busy)/float64(b.N), "busy/round")
+	b.ReportMetric(float64(budget.Snapshot().BudgetBytes), "budget-B")
+	b.ReportMetric(float64(budget.Snapshot().CgroupBytes), "cgroup-B")
 }

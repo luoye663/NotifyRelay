@@ -18,6 +18,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/domain"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 )
 
@@ -123,12 +124,15 @@ type TrendBucket struct {
 }
 
 type Trends struct {
+	operations.Sample
 	FromMS  int64         `json:"from_ms"`
 	ToMS    int64         `json:"to_ms"`
 	Buckets []TrendBucket `json:"buckets"`
 }
 
 type Dashboard struct {
+	operations.Sample
+	DatabaseDriver          string           `json:"database_driver"`
 	RecentFailures          []map[string]any `json:"recent_failures"`
 	Ingest                  map[string]int64 `json:"ingest"`
 	Deliveries              map[string]int64 `json:"deliveries"`
@@ -145,14 +149,15 @@ type Dashboard struct {
 }
 
 type Settings struct {
-	UpdateInterval      int    `json:"update_check_interval_minutes"`
-	AgentWSSInnerTLS    bool   `json:"agent_wss_inner_tls"`
-	PushTransportMode   string `json:"push_transport_mode"`
-	PushWSSURL          string `json:"push_wss_url"`
-	PushWSSInnerTLS     bool   `json:"push_wss_inner_tls"`
-	PushWSSMaxHeartbeat int    `json:"push_wss_max_heartbeat"`
-	PushEnabled         bool   `json:"push_enabled"`
-	PushPublicAddr      string `json:"push_public_addr"`
+	IngestMemoryBudgetMiB int    `json:"ingest_memory_budget_mib"`
+	UpdateInterval        int    `json:"update_check_interval_minutes"`
+	AgentWSSInnerTLS      bool   `json:"agent_wss_inner_tls"`
+	PushTransportMode     string `json:"push_transport_mode"`
+	PushWSSURL            string `json:"push_wss_url"`
+	PushWSSInnerTLS       bool   `json:"push_wss_inner_tls"`
+	PushWSSMaxHeartbeat   int    `json:"push_wss_max_heartbeat"`
+	PushEnabled           bool   `json:"push_enabled"`
+	PushPublicAddr        string `json:"push_public_addr"`
 	// RetentionDays and BacklogWarningThreshold only read stage-11 JSON and
 	// requests. New responses persist the explicit stage-12 fields below.
 	RetentionDays                int                `json:"retention_days,omitempty"`
@@ -203,6 +208,7 @@ type Store interface {
 }
 
 type Service struct {
+	IngestBudget      *operations.IngestBudget
 	AgentPush         bool
 	store             Store
 	clock             clock.Clock
@@ -212,15 +218,16 @@ type Service struct {
 	settingsSet       bool
 	prepareSettings   func(Settings) (func(bool), error)
 	onSettingsChanged func(context.Context, Settings) error
-	dashboardMu       sync.Mutex
-	dashboard         Dashboard
-	dashboardAt       time.Time
-	trendsMu          sync.Mutex
-	trends            map[time.Duration]Trends
+	Disk              *operations.DiskMonitor
+	dashboard         operations.Statistic[Dashboard]
+	trends            map[time.Duration]*operations.Statistic[Trends]
 }
 
 func New(store Store, timeSource clock.Clock) *Service {
-	return &Service{store: store, clock: timeSource}
+	// 只有管理 API 支持的四个范围进入缓存，互不阻塞，也不会随任意时间参数增长。
+	return &Service{store: store, clock: timeSource, trends: map[time.Duration]*operations.Statistic[Trends]{
+		time.Hour: {}, 6 * time.Hour: {}, 24 * time.Hour: {}, 7 * 24 * time.Hour: {},
+	}}
 }
 
 // SetPrepareSettings 注册需要先预留资源、再随数据库提交或回滚的运行时设置。
@@ -303,44 +310,42 @@ func (s *Service) AuditLogs(ctx context.Context, cursor string, limit int, filte
 	return s.store.AuditLogs(ctx, opts)
 }
 
-// 按时间范围短暂缓存，避免多个控制台同时刷新时重复扫描投递记录。
 func (s *Service) Trends(ctx context.Context, history time.Duration) (Trends, error) {
-	s.trendsMu.Lock()
-	defer s.trendsMu.Unlock()
-	now := s.clock.Now()
-	if cached, ok := s.trends[history]; ok && now.UnixMilli() < cached.ToMS+5000 {
-		return cached, nil
+	cache := s.trends[history]
+	if cache == nil {
+		return s.store.Trends(ctx, s.clock.Now(), history)
 	}
-	result, err := s.store.Trends(ctx, now, history)
-	if err == nil {
-		if s.trends == nil {
-			s.trends = make(map[time.Duration]Trends)
-		}
-		s.trends[history] = result
-	}
-	return result, err
+	value, sample, err := cache.Get(ctx, s.clock, func(ctx context.Context, at time.Time) (Trends, error) {
+		return s.store.Trends(ctx, at, history)
+	})
+	value.Sample = sample
+	return value, err
 }
 
 func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) {
-	s.dashboardMu.Lock()
-	defer s.dashboardMu.Unlock()
-	now := s.clock.Now()
-	if !s.dashboardAt.IsZero() && now.Sub(s.dashboardAt) < 5*time.Second {
-		return s.dashboard, nil
+	value, sample, err := s.dashboard.Get(ctx, s.clock, s.store.Dashboard)
+	if err != nil {
+		return Dashboard{}, err
 	}
-	value, err := s.store.Dashboard(ctx, now)
-	if err == nil {
-		if settings, settingsErr := s.store.Settings(ctx); settingsErr == nil {
-			value.EffectiveSettings = map[string]any{"max_pending_deliveries": settings.MaxPendingDeliveries, "max_open_digest_buckets": settings.MaxOpenDigestBuckets, "max_database_bytes": settings.MaxDatabaseBytes, "min_free_disk_bytes": settings.MinFreeDiskBytes, "min_free_disk_percent": settings.MinFreeDiskPercent}
-			if value.Pending >= int64(settings.MaxPendingDeliveries) {
-				if warnings, ok := value.Warnings.([]map[string]any); ok {
-					value.Warnings = append(warnings, map[string]any{"action": "queue.backlog.warning", "summary_json": "{\"code\":\"QUEUE_BACKLOG\"}"})
-				}
-			}
+	value.Sample = sample
+	// 限额和磁盘保护取当前设置及监视器的最新读数，独立于历史数据采样。
+	settings, err := s.Settings(ctx)
+	if err != nil {
+		return Dashboard{}, err
+	}
+	if s.Disk != nil {
+		disk := s.Disk.Snapshot()
+		value.DatabaseBytes, value.WALBytes, value.DiskFreeBytes = disk.DatabaseBytes, disk.WALBytes, disk.FreeBytes
+		protection := operations.EvaluateStorage(disk, settings.MaxDatabaseBytes, settings.MinFreeDiskBytes, settings.MinFreeDiskPercent)
+		value.StorageProtected, value.StorageProtectionReason = protection.Critical, protection.Reason
+	}
+	value.EffectiveSettings = map[string]any{"max_pending_deliveries": settings.MaxPendingDeliveries, "max_open_digest_buckets": settings.MaxOpenDigestBuckets, "max_database_bytes": settings.MaxDatabaseBytes, "min_free_disk_bytes": settings.MinFreeDiskBytes, "min_free_disk_percent": settings.MinFreeDiskPercent}
+	if value.Pending >= int64(settings.MaxPendingDeliveries) {
+		if warnings, ok := value.Warnings.([]map[string]any); ok {
+			value.Warnings = append(slices.Clip(warnings), map[string]any{"action": "queue.backlog.warning", "summary_json": "{\"code\":\"QUEUE_BACKLOG\"}"})
 		}
-		s.dashboard, s.dashboardAt = value, now
 	}
-	return value, err
+	return value, nil
 }
 func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	s.settingsMu.Lock()
@@ -355,6 +360,9 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return value, err
 }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
+	if n := value.IngestMemoryBudgetMiB; n != 0 && (n < 16 || n > 4096) {
+		return Settings{}, ErrInvalid
+	}
 	value.PushPublicAddr = strings.TrimSpace(value.PushPublicAddr)
 	value.PushWSSURL = strings.TrimSpace(value.PushWSSURL)
 	if value.PushTransportMode == "" && value.PushWSSMaxHeartbeat == 0 {
@@ -430,6 +438,15 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 	// 此时不持有设置缓存锁，避免阻塞普通消息接入和 HTTP 探活。
 	s.settingsWriteMu.Lock()
 	defer s.settingsWriteMu.Unlock()
+	if s.IngestBudget != nil && !s.IngestBudget.Snapshot().Editable {
+		previous, err := s.Settings(ctx)
+		if err != nil {
+			return Settings{}, err
+		}
+		if previous.IngestMemoryBudgetMiB != value.IngestMemoryBudgetMiB {
+			return Settings{}, ErrInvalid
+		}
+	}
 	s.settingsMu.Lock()
 	prepare, callback := s.prepareSettings, s.onSettingsChanged
 	s.settingsMu.Unlock()
@@ -450,14 +467,15 @@ func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Acto
 	}
 	s.settingsMu.Lock()
 	s.settings, s.settingsSet = updated, true
+	if s.IngestBudget != nil {
+		s.IngestBudget.Apply(updated.IngestMemoryBudgetMiB)
+	}
 	s.settingsMu.Unlock()
 	if callback != nil {
 		if callbackErr := callback(ctx, updated); callbackErr != nil {
 			return Settings{}, callbackErr
 		}
 	}
-	s.dashboardMu.Lock()
-	s.dashboardAt = time.Time{}
-	s.dashboardMu.Unlock()
+	s.dashboard.Invalidate()
 	return updated, nil
 }

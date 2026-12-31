@@ -59,6 +59,24 @@ make test-go SQLITE_DRIVER=purego    # 验证纯 Go 后端
 
 两个驱动使用相同的 SQLite 文件和迁移记录。切换驱动前，备份数据库和 `master.key`，停止原服务，再使用相同的数据目录启动新版本。仅切换驱动无需导出或转换数据。
 
+## PostgreSQL 联调
+
+`SQLITE_DRIVER` 仅控制 SQLite 的编译方式。所有构建都内置 pgx。主服务按[连接配置](postgresql.md#linux-二进制)选择 PostgreSQL 后，用 `make run-api` 即可联调。`notifybench` 中直接打开 SQLite 文件的辅助操作仅适用于 SQLite。
+
+在专用测试实例上准备 PostgreSQL 16+ 和同主版本的客户端，角色与配置可参考 [CI](../.github/workflows/ci.yml)。`make test-postgres` 只运行关键集成用例，涵盖事务迁移、并发入队和领取、鉴权、路由、摘要、Agent、推送、清理和升级恢复。
+
+| 测试变量 | 用途 |
+|---|---|
+| `NOTIFYRELAY_TEST_POSTGRES` | 必填，业务账号的测试 URL |
+| `NOTIFYRELAY_TEST_OWNER` | 持有测试 schema 的维护账号，默认用业务 URL |
+| `NOTIFYRELAY_TEST_ADMIN` | 创建并删除随机临时数据库的测试管理员，默认用维护 URL。须能以维护角色为库所有者创建测试库 |
+
+三个变量均使用测试实例上已存在数据库的 URL。每个用例单独建库，完成后删除该库。单角色开发实例可以只设置第一个变量。不要给实际部署的账号授予测试建库权限。
+
+[双库性能对照](performance-results/dual-backend.md#复测)使用 [perf-compare.py](../scripts/perf-compare.py) 交替运行两个版本的基准程序。HTTP 和队列的延迟基准以及提交断线测试需要读取 PostgreSQL 协议响应。使用本机 Unix 套接字或环回 IP 地址（如 `127.0.0.1`）的测试库，并设置 `sslmode=disable`。其他连接会跳过这两类测试。
+
+修改持久化模型时，分别在 `migrations/` 与 `migrations/postgres/` 添加下一版本迁移，两端独立编号。业务查询优先复用 `internal/storage` 的参数化 SQL 和事务。新增参数使用 `?` 或 `?1`，动态标识符采用固定列表。PostgreSQL 特有的 DDL 直接写在迁移脚本中。
+
 ## 扩展通知通道
 
 1. 在 [providers](../internal/providers) 中实现通道，声明支持的消息格式、配置字段、敏感字段和限额。控制台根据注册的定义生成表单。

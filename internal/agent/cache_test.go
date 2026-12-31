@@ -38,7 +38,7 @@ func TestConfigCacheExpiryLRUAndRefill(t *testing.T) {
 	config("one", 2, 2)
 	cache.update(&pb.Envelope{Kind: pb.Envelope_CHANNEL_INVALIDATE, Id: "one", Generation: 1})
 	current := cache.get(ctx, m)
-	if first.config.Version != 1 || current.config.Version != 2 {
+	if first.version != 1 || current.version != 2 {
 		t.Fatal("stale invalidation removed current config")
 	}
 	cache.mu.Lock()
@@ -53,7 +53,7 @@ func TestConfigCacheExpiryLRUAndRefill(t *testing.T) {
 	for range 32 {
 		wg.Go(func() {
 			e := cache.get(ctx, m)
-			if e == nil || e.config.Version != 3 {
+			if e == nil || e.version != 3 {
 				t.Error("refill failed")
 			}
 		})

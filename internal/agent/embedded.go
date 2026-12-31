@@ -13,7 +13,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/queue"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 // 与 V4 目录中的独立节点 ID 等长，固定值不参与接入码注册。
@@ -26,7 +26,7 @@ type embeddedExecutor struct {
 type embeddedConfig struct {
 	version int64
 	last    time.Time
-	secrets map[string]string
+	config  sendConfig
 }
 
 // 管理修改沿用同一 peer 和 used 计数，缩容、停用后立即重启也要扣除尚未返回的平台请求。
@@ -166,9 +166,13 @@ func (h *Hub) changeEmbedded(ctx context.Context, c Change, actor channels.Actor
 		if err := tx.QueryRowContext(ctx, "SELECT proxy FROM agent_groups WHERE id=?", n.GroupID).Scan(&proxy); err != nil {
 			return err
 		}
+		enabled := 0
+		if n.Enabled {
+			enabled = 1
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO agents(id,group_id,name,config,node_type,embedded_enabled,spki)
    VALUES(?,?,?,?,'embedded',?,?) ON CONFLICT(id) DO UPDATE SET group_id=excluded.group_id,name=excluded.name,
-   config=excluded.config,embedded_enabled=excluded.embedded_enabled,spki=excluded.spki`, embeddedID, n.GroupID, n.Name, string(raw), n.Enabled, pin)
+   config=excluded.config,embedded_enabled=excluded.embedded_enabled,spki=excluded.spki`, embeddedID, n.GroupID, n.Name, string(raw), enabled, pin)
 		if err != nil {
 			return err
 		}
@@ -223,14 +227,16 @@ func (s *slot) sendEmbedded(ctx context.Context, c queue.Channel, d queue.Claime
 			}
 			delete(cache, oldest)
 		}
-		entry = &embeddedConfig{version: c.ConfigVersion, secrets: values}
+		entry = &embeddedConfig{version: c.ConfigVersion, config: sendConfig{
+			provider: c.ProviderType, raw: []byte(c.ConfigJSON), secrets: values,
+		}}
 		cache[c.ID] = entry
 	}
 	entry.last = now
 	h.mu.Unlock()
 	result, duration, ok := p.embedded.providers.deliver(ctx, invocation{
 		timeout: int64(c.TimeoutMS), deadline: d.LeaseUntil, proxy: s.proxy, private: s.private,
-		provider: c.ProviderType, config: []byte(c.ConfigJSON), secrets: entry.secrets, payload: []byte(d.PayloadJSON),
+		config: &entry.config, payload: []byte(d.PayloadJSON),
 	}, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return valid() && p.embedded.configs[c.ID] == entry })
 	if !ok {
 		return changed, 0, true

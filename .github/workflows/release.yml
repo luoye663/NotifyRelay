@@ -256,14 +256,17 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJSON(needs.validate.outputs.image_arches) }}
+        variant: [standard, postgres]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
     # GitHub 合并矩阵输出时会忽略空值，按架构分别返回摘要，避免后完成的任务覆盖前一个。
     outputs:
-      amd64: ${{ matrix.arch == 'amd64' && steps.build.outputs.digest || '' }}
-      arm64: ${{ matrix.arch == 'arm64' && steps.build.outputs.digest || '' }}
+      amd64: ${{ matrix.variant == 'standard' && matrix.arch == 'amd64' && steps.build.outputs.digest || '' }}
+      arm64: ${{ matrix.variant == 'standard' && matrix.arch == 'arm64' && steps.build.outputs.digest || '' }}
+      pg_amd64: ${{ matrix.variant == 'postgres' && matrix.arch == 'amd64' && steps.build.outputs.digest || '' }}
+      pg_arm64: ${{ matrix.variant == 'postgres' && matrix.arch == 'arm64' && steps.build.outputs.digest || '' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -280,6 +283,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          target: ${{ matrix.variant }}
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ needs.validate.outputs.image_labels }}
@@ -288,11 +292,14 @@ jobs:
             VERSION=${{ needs.validate.outputs.version }}
             COMMIT=${{ needs.validate.outputs.target_sha }}
             BUILD_TIME=${{ needs.validate.outputs.build_time }}
-          cache-from: type=gha,scope=notifyrelay-image-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=notifyrelay-image-${{ matrix.arch }}
+          cache-from: type=gha,scope=notifyrelay-image-${{ matrix.variant == 'postgres' && 'postgres-' || '' }}${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=notifyrelay-image-${{ matrix.variant == 'postgres' && 'postgres-' || '' }}${{ matrix.arch }}
 
   image:
     needs: [validate, build-image, sign]
+    strategy:
+      matrix:
+        variant: [standard, postgres]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -314,11 +321,20 @@ jobs:
         env:
           IMAGE_ARCHES: ${{ join(fromJSON(needs.validate.outputs.image_arches), ' ') }}
           IMAGE_TAGS: ${{ needs.validate.outputs.image_tags }}
+          VARIANT: ${{ matrix.variant }}
           AMD64_DIGEST: ${{ needs.build-image.outputs.amd64 }}
           ARM64_DIGEST: ${{ needs.build-image.outputs.arm64 }}
+          PG_AMD64_DIGEST: ${{ needs.build-image.outputs.pg_amd64 }}
+          PG_ARM64_DIGEST: ${{ needs.build-image.outputs.pg_arm64 }}
         run: |
           set -euo pipefail
           read -ra arches <<< "$IMAGE_ARCHES"
+          suffix=""
+          if [[ "$VARIANT" == postgres ]]; then
+            suffix="-pg16"
+            AMD64_DIGEST="$PG_AMD64_DIGEST"
+            ARM64_DIGEST="$PG_ARM64_DIGEST"
+          fi
           declare -A digests=([amd64]="$AMD64_DIGEST" [arm64]="$ARM64_DIGEST")
           sources=()
           for arch in "${arches[@]}"; do
@@ -326,9 +342,8 @@ jobs:
           done
 
           # 单架构发布使用独立标签，避免覆盖其他架构仍在使用的通用标签。
-          suffix=""
           if [[ ${#arches[@]} == 1 ]]; then
-            suffix="-${arches[0]}"
+            suffix+="-${arches[0]}"
           fi
           tags=()
           while IFS= read -r tag; do

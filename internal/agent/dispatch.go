@@ -72,6 +72,8 @@ func (h *Hub) SyncChannels(channels []queue.Channel) {
 	h.mu.Lock()
 	h.clearChangedChannels(next)
 	h.channels = next
+	// 调度器重建后，旧运行时登记的回调不能再接收唤醒。
+	clear(h.waiting)
 	peers := make(map[*peer]string, len(h.peers))
 	for _, p := range h.peers {
 		if p.embedded != nil {
@@ -136,7 +138,7 @@ func (h *Hub) dispatchTask(p *peer, job *pendingTask, task *pb.Task) error {
 		var found bool
 		err := h.db.Read.QueryRowContext(p, `SELECT EXISTS(SELECT 1 FROM deliveries d JOIN channels c ON c.id=d.channel_id
     WHERE d.id=? AND d.channel_id=? AND d.lease_token=? AND d.status='processing' AND d.lease_until_ms>?
-    AND c.archived_at_ms IS NULL AND (c.enabled OR d.kind='test') AND c.config_version=? AND json_extract(c.agent_groups,'$[0]')=?)`, d.ID, ch.ID, d.LeaseToken, time.Now().UnixMilli(), ch.ConfigVersion, ch.AgentGroup).Scan(&found)
+    AND c.archived_at_ms IS NULL AND (c.enabled=1 OR d.kind='test') AND c.config_version=? AND (c.agent_groups ->> 0)=?)`, d.ID, ch.ID, d.LeaseToken, time.Now().UnixMilli(), ch.ConfigVersion, ch.AgentGroup).Scan(&found)
 		if err != nil || !found {
 			return ErrInput
 		}

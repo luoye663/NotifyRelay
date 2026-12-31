@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"path/filepath"
+
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,9 +32,10 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 	"github.com/luoye663/NotifyRelay/internal/update"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
 const ShutdownTimeout = 30 * time.Second
@@ -64,9 +65,10 @@ type App struct {
 }
 
 type Options struct {
-	AgentSocket string
-	Push        push.Options
-	DiskProbe   operations.DiskProbe
+	IngestMemoryBudgetMiB int
+	AgentSocket           string
+	Push                  push.Options
+	DiskProbe             operations.DiskProbe
 }
 
 func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, db *storage.Database, secretManager *secrets.Manager, templateLocation *time.Location, allowPrivateWebhookTargets bool, config httpapi.Config, options ...Options) (*App, error) {
@@ -86,11 +88,18 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	if err != nil {
 		return nil, err
 	}
-	diskMonitor := operations.NewDiskMonitor(db.Path, opts.DiskProbe)
+	path := db.Path
+	if db.Postgres() {
+		path = db.DataDir
+		if opts.DiskProbe == nil {
+			opts.DiskProbe = operations.PostgresProbe{DB: db.Read}
+		}
+	}
+	diskMonitor := operations.NewDiskMonitor(path, opts.DiskProbe)
 	diskMonitor.Refresh(context.Background())
 	application.disk = diskMonitor
 	settingsStore := storage.ManagementStore{
-		DB: db, Secrets: secretManager, Disk: diskMonitor,
+		DB: db, Secrets: secretManager,
 		Defaults: management.Settings{
 			PushEnabled: opts.Push.Enabled, PushPublicAddr: opts.Push.PublicAddr,
 			CompletedDays: 7, DeadDays: 30, AuditDays: 90,
@@ -115,10 +124,10 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	}
 	application.providers = providerRegistry
 	channelService := channels.NewService(storage.ChannelStore{DB: db}, providerRegistry, secretManager, timeSource, generator)
-	queueStore := storage.QueueStore{DB: db}
+	queueStore := storage.QueueStore{DB: db, Clock: timeSource}
 	queueManager := queue.NewManager(queueStore, providerRegistry, secretManager, timeSource, generator, logger, nil)
 	eventBus := events.NewBus()
-	application.updates = update.New(filepath.Dir(db.Path))
+	application.updates = update.New(db.DataDir)
 	report := func(id string, p update.Progress) {
 		kind := "agent.update.progress"
 		if id == "master" {
@@ -133,8 +142,13 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	}
 	application.updates.OnProgress(func(s update.Status) { report("master", s.Progress) })
 	report("master", application.updates.Status().Progress)
-	metrics := observability.NewMetrics()
+	metrics := observability.NewDatabaseMetrics(db.Options.Driver)
 	application.metrics = metrics
+	if db.Read == db.Write {
+		metrics.Registry.MustRegister(collectors.NewDBStatsCollector(db.Read, "shared"))
+	} else {
+		metrics.Registry.MustRegister(collectors.NewDBStatsCollector(db.Read, "read"), collectors.NewDBStatsCollector(db.Write, "write"))
+	}
 	// 主节点只管理设备和收件箱，设备监听器归属 Agent。
 	application.push = push.New(db, secretManager, push.Options{Bind: opts.Push.Bind, WSBind: opts.Push.WSBind, TrustedProxies: opts.Push.TrustedProxies, MaxConnections: opts.Push.MaxConnections}, metrics.Registry, logger)
 	application.socket = opts.AgentSocket
@@ -151,17 +165,15 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		eventBus.Publish(events.Event{Type: "device.updated", At: at})
 	})
 	application.push.SetOnReceipts(func(at time.Time) {
-		eventBus.Publish(events.Event{Type: "delivery.updated", At: at})
+		eventBus.DeliveryUpdated(at, "", "", "")
 	})
 	queueManager.SetMetrics(metrics)
-	queueManager.SetOnBatch(func(at time.Time) {
-		eventBus.Publish(events.Event{Type: "queue.stats.updated", At: at})
-	})
+	queueManager.SetOnBatch(eventBus.QueueUpdated)
 	queueManager.SetOnCompleted(func(item queue.Completion) {
 		if item.Outcome == "success" && application.push.Enabled() {
 			application.push.Wake(item.ChannelID)
 		}
-		eventBus.Publish(events.Event{Type: "delivery.updated", At: item.FinishedAt, Data: map[string]any{"delivery_id": item.DeliveryID, "channel_id": item.ChannelID, "outcome": item.Outcome}})
+		eventBus.DeliveryUpdated(item.FinishedAt, item.DeliveryID, item.ChannelID, item.Outcome)
 		if item.Kind == "test" {
 			eventBus.Publish(events.Event{Type: "channel.test.updated", At: item.FinishedAt, Data: map[string]any{"channel_id": item.ChannelID, "delivery_id": item.DeliveryID}})
 		}
@@ -184,7 +196,11 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	digestService := digest.NewService(digestStore, timeSource)
 	digestService.SetOnChange(application.digest.Notify)
 	managementService := management.New(settingsStore, timeSource)
+	managementService.Disk = diskMonitor
 	managementService.AgentPush = true
+	budget := operations.NewIngestBudget(opts.IngestMemoryBudgetMiB, runtimeSettings.IngestMemoryBudgetMiB)
+	managementService.IngestBudget = budget
+	metrics.TrackIngestMemory(budget)
 	managementService.SetPrepareSettings(application.agents.PreparePolicy)
 	managementService.SetOnSettingsChanged(func(_ context.Context, updated management.Settings) error {
 		return application.applyRuntimeSettings(updated)
@@ -199,8 +215,11 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 	runtimeMonitor := observability.NewRuntimeMonitor(storage.RuntimeStore{DB: db}, timeSource, managementService.Settings, metrics, logger)
 	application.runtime = runtimeMonitor
 	application.settings = managementService.Settings
-	maintenanceService := maintenance.New(db, filepath.Dir(db.Path), timeSource, managementService.Settings, diskMonitor, metrics, eventBus, logger)
+	maintenanceService := maintenance.New(db, db.DataDir, timeSource, managementService.Settings, diskMonitor, metrics, eventBus, logger)
 	application.maintenance = maintenanceService
+	if db.Postgres() {
+		application.updates.ConfigurePostgres(diskMonitor, maintenanceService.BackupAvailable())
+	}
 	routeStore := storage.RouteStore{DB: db}
 	routeRegistry := routing.NewRegistry(routeStore)
 	if err := routeRegistry.Reload(context.Background()); err != nil {
@@ -214,8 +233,9 @@ func New(logger *slog.Logger, timeSource clock.Clock, generator ids.Generator, d
 		return errors.Join(routeRegistry.Reload(ctx), queueManager.Reload(ctx))
 	})
 	templateService.SetOnChange(routeRegistry.Reload)
-	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity)
+	application.ingest = ingest.NewWriter(storage.IngestStore{DB: db, Settings: managementService.Settings, Disk: diskMonitor}, routeRegistry, templateEngine, providerRegistry, timeSource, generator, ingest.QueueCapacity, budget)
 	application.ingest.SetMetrics(metrics)
+	maintenanceService.SetIngestDepth(application.ingest.Depth)
 	application.ingest.SetOnCommitted(func(channelIDs []string, digestChanged bool) {
 		queueManager.Wake(channelIDs...)
 		if digestChanged {
@@ -299,7 +319,7 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 		if !ok {
 			return errors.Join(errors.New("New version failed its startup check"), listener.Close(), a.shutdown("update_not_ready"))
 		}
-		if err := update.Commit(filepath.Dir(a.db.Path)); err != nil {
+		if err := update.CommitDatabase(ctx, a.db.DataDir, a.db.Options); err != nil {
 			return errors.Join(err, listener.Close(), a.shutdown("update_failed"))
 		}
 		a.updates.Committed()
@@ -376,9 +396,12 @@ func (a *App) shutdown(trigger string) error {
 		runtimeCtx, runtimeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		runtimeErr := a.runtime.Close(runtimeCtx)
 		runtimeCancel()
-		checkpointCtx, checkpointCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, checkpointErr := a.maintenance.Checkpoint(checkpointCtx)
-		checkpointCancel()
+		var checkpointErr error
+		if !a.db.Postgres() {
+			checkpointCtx, checkpointCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, checkpointErr = a.maintenance.Checkpoint(checkpointCtx)
+			checkpointCancel()
+		}
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		a.auth.FlushActivity(flushCtx)
 		flushCancel()

@@ -15,8 +15,9 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/routing"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestDigestConcurrent1500CountOnlyAndIdempotency(t *testing.T) {
@@ -53,6 +54,40 @@ func TestDigestConcurrent1500CountOnlyAndIdempotency(t *testing.T) {
 	}
 	if err := db.Read.QueryRow(`SELECT item_count FROM digest_buckets`).Scan(&total); err != nil || total != 1501 {
 		t.Fatalf("idempotent count=%d err=%v", total, err)
+	}
+}
+
+func TestDigestMixedRetriesAcrossLookupBatches(t *testing.T) {
+	// 重试和新增同时跨过幂等键的 256 条分组与摘要桶的 128 条分组。
+	// 现有桶只能多记一次，缺失的桶仍能创建，返回结果保持输入顺序。
+	const existing = 129
+	db, writer, token, now := stage10Writer(t, existing+1, "count_only", 10)
+	message := func(i int, key string) ingest.MessageInput {
+		return ingest.MessageInput{
+			RouteKey: "digest", ScheduledAt: &now, Content: key, IdempotencyKey: fmt.Sprintf("%s-%d", key, i),
+			Metadata: map[string]any{"service": fmt.Sprintf("service-%d", i)},
+		}
+	}
+	var initial, mixed []ingest.MessageInput
+	for i := range existing {
+		first := message(i, "first")
+		initial = append(initial, first)
+		mixed = append(mixed, first, message(i, "second"))
+	}
+	mixed = append(mixed, message(existing, "new"))
+	first := submit(t, writer, token, initial)
+	second := submit(t, writer, token, mixed)
+	for i, result := range second.Messages {
+		retry := i < 2*existing && i%2 == 0
+		if result.Deduplicated != retry || result.DigestTargetCount != 1 || (retry && result.MessageID != first.Messages[i/2].MessageID) {
+			t.Fatalf("result %d: %+v", i, result)
+		}
+	}
+	var buckets, pairs, links int
+	err := db.Read.QueryRow(`SELECT count(*),sum(CASE WHEN item_count=2 THEN 1 ELSE 0 END),
+                    (SELECT count(*) FROM message_digest_targets) FROM digest_buckets`).Scan(&buckets, &pairs, &links)
+	if err != nil || buckets != existing+1 || pairs != existing || links != 2*existing+1 {
+		t.Fatalf("buckets=%d pairs=%d links=%d err=%v", buckets, pairs, links, err)
 	}
 }
 
@@ -238,7 +273,7 @@ func assertDigestClosedWithoutCountChange(t *testing.T, db *storage.Database, wr
 func stage10Writer(t *testing.T, maxOpen int, overflow string, maxItems int) (*storage.Database, *ingest.Writer, auth.APIToken, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}

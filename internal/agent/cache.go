@@ -13,7 +13,9 @@ const cacheTTL = 30 * time.Minute
 const cacheLimit = 1024
 
 type entry struct {
-	config     *pb.ChannelConfig
+	id         string
+	version    int64
+	config     sendConfig
 	generation uint64
 	last       time.Time
 	pos        *list.Element
@@ -54,7 +56,7 @@ func newCache(l *link) *channelCache {
 }
 
 func (c *channelCache) remove(e *entry, notify bool) {
-	id := e.config.ChannelId
+	id := e.id
 	delete(c.items, id)
 	c.lru.Remove(e.pos)
 	if notify {
@@ -97,12 +99,13 @@ func (c *channelCache) update(m *pb.Envelope) bool {
 		return false
 	}
 	if e := c.items[v.ChannelId]; e != nil {
-		if e.config.Version > v.Version || m.Generation <= e.generation {
+		if e.version > v.Version || m.Generation <= e.generation {
 			return false
 		}
 		c.remove(e, false)
 	}
-	e := &entry{config: v, last: time.Now(), generation: m.Generation}
+	e := &entry{id: v.ChannelId, version: v.Version, last: time.Now(), generation: m.Generation,
+		config: sendConfig{provider: v.Provider, raw: v.Config, secrets: v.Secrets}}
 	e.pos = c.lru.PushFront(e)
 	c.items[v.ChannelId] = e
 	c.expire(e.last)
@@ -120,7 +123,7 @@ func (c *channelCache) get(ctx context.Context, m *pb.Envelope) *entry {
 		c.mu.Lock()
 		now := time.Now()
 		c.expire(now)
-		if e := c.items[id]; e != nil && e.config.Version >= m.Task.ConfigVersion {
+		if e := c.items[id]; e != nil && e.version >= m.Task.ConfigVersion {
 			e.last = now
 			c.lru.MoveToFront(e.pos)
 			c.mu.Unlock()
@@ -162,18 +165,18 @@ func (c *channelCache) run(providers *providerCache, m *pb.Envelope) *pb.Result 
 			}
 			return &pb.Result{Code: "TIMEOUT", Retryable: true, Error: "lease expired"}
 		}
-		// 配置校验可能等待 DNS。在调用平台的最后一步再次确认持有的快照仍有效。
-		r := providers.execute(ctx, m.Task, e.config, func() bool {
+		// 并发任务可能等待首次解码。在调用平台的最后一步再次确认持有的快照仍有效。
+		r := providers.execute(ctx, m.Task, &e.config, func() bool {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			return c.items[e.config.ChannelId] == e
+			return c.items[e.id] == e
 		})
 		if r == nil {
 			continue
 		}
 		if !r.Success && authFailure(int(r.Status), r.Code) {
 			c.mu.Lock()
-			if c.items[e.config.ChannelId] == e {
+			if c.items[e.id] == e {
 				c.remove(e, true)
 			}
 			c.mu.Unlock()

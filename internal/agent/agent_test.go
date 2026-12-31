@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,13 +26,14 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 	"google.golang.org/protobuf/proto"
 )
 
 func TestRegistrationRotationAndLostWelcome(t *testing.T) {
 	ctx := t.Context()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +150,7 @@ func TestPolicyRejectsDowngradeAndReplay(t *testing.T) {
 }
 
 func TestGroupCapacityAndProxyInheritance(t *testing.T) {
-	h := &Hub{waiting: map[string]map[string]func(){}, peers: map[string]*peer{}}
+	h := &Hub{peers: map[string]*peer{}}
 	h.Policy(management.Settings{UseOutboundProxy: true, OutboundProxyURL: "http://global", AllowPrivateWebhook: true})
 	add := func(group string, capacity, priority int) *peer {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -217,21 +219,40 @@ func TestAgentWebhookProxyAndDestinationPolicy(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer proxy.Close()
-	task := &pb.Task{TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(), Proxy: proxy.URL}
-	config := &pb.ChannelConfig{Provider: "generic_webhook",
-		Secrets: map[string]string{"url": "http://127.0.0.1:1/test", "bearer_token": "test-only"},
-		Config:  []byte(testWebhookConfig)}
-	task.Payload = []byte(`{"body":"{}"}`)
+	configs := newCache(testLink(t, 8))
+	update := func(generation uint64, token string) {
+		t.Helper()
+		config := &pb.ChannelConfig{ChannelId: "test", Version: 1, Provider: "generic_webhook",
+			Secrets: map[string]string{"url": "http://127.0.0.1:1/test", "bearer_token": token},
+			Config:  []byte(testWebhookConfig)}
+		if !configs.update(&pb.Envelope{Kind: pb.Envelope_CHANNEL_CONFIG, Generation: generation, Channel: config}) {
+			t.Fatal("configuration rejected")
+		}
+	}
+	update(1, "test-only")
+	task := &pb.Task{ChannelId: "test", ConfigVersion: 1, TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(),
+		Proxy: proxy.URL, Payload: []byte(`{"body":"{}"}`)}
 	cache := &providerCache{}
-	if r := cache.execute(t.Context(), task, config, func() bool { return true }); r.Success || len(got) != 0 {
+	run := func() *pb.Result { return configs.run(cache, &pb.Envelope{Task: task}) }
+	if r := run(); r.Code != "TARGET_NOT_ALLOWED" || len(got) != 0 {
 		t.Fatal("private destination policy ignored")
 	}
 	task.PrivateTargets = true
-	if r := cache.execute(t.Context(), task, config, func() bool { return true }); !r.Success || r.Status != http.StatusAccepted {
-		t.Fatalf("proxy did not receive task: %v", r)
+	for _, token := range []string{"test-only", "rotated"} {
+		if token == "rotated" {
+			// 同一版本的配置补发也必须替换已解码的凭据。
+			update(2, token)
+		}
+		if r := run(); !r.Success || r.Status != http.StatusAccepted {
+			t.Fatalf("proxy did not receive task: %v", r)
+		}
+		if v := <-got; v != "http://127.0.0.1:1/test Bearer "+token+" {}" {
+			t.Fatal("unexpected proxy request or stale credentials")
+		}
 	}
-	if v := <-got; v != "http://127.0.0.1:1/test Bearer test-only {}" {
-		t.Fatal(v)
+	task.PrivateTargets = false
+	if r := run(); r.Code != "TARGET_NOT_ALLOWED" || len(got) != 0 {
+		t.Fatal("cached configuration bypassed updated destination policy")
 	}
 }
 
@@ -249,7 +270,7 @@ func TestGotifyProxyOnRemoteAndEmbeddedAgents(t *testing.T) {
 	credentials := map[string]string{"app_token": "private-token"}
 	cache := &providerCache{}
 	task := &pb.Task{TimeoutMs: 2000, DeadlineMs: time.Now().Add(time.Minute).UnixMilli(), Proxy: proxy.URL, Payload: []byte(payload)}
-	cfg := &pb.ChannelConfig{Provider: "gotify", Config: []byte(config), Secrets: credentials}
+	cfg := &sendConfig{provider: "gotify", raw: []byte(config), secrets: credentials}
 	current := func() bool { return true }
 	if r := cache.execute(ctx, task, cfg, current); r.Code != "TARGET_NOT_ALLOWED" {
 		t.Fatalf("private target allowed: %v", r)
@@ -260,7 +281,7 @@ func TestGotifyProxyOnRemoteAndEmbeddedAgents(t *testing.T) {
 	}
 
 	keys, _ := secrets.NewManager(make([]byte, 32))
-	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}, waiting: map[string]map[string]func(){}}
+	h := &Hub{keys: keys, private: true, peers: map[string]*peer{}}
 	defer h.Close()
 	h.installEmbedded(Node{ID: embeddedID, GroupID: "g", Capacity: 1, Delivery: true, Enabled: true}, proxy.URL)
 	ch := queue.Channel{ID: "self", AgentGroup: "g", Enabled: true, ConfigVersion: 1, ProviderType: "gotify", ConfigJSON: config, TimeoutMS: 2000}
@@ -313,6 +334,49 @@ func TestLegacyIdentityRequiresNewCode(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(push); !bytes.Equal(raw, original) {
 		t.Fatal("replaced push identity")
+	}
+}
+
+// 两个独立帧共用一次 TLS 写入。读下一帧后，前一帧交给工作协程的载荷仍须完好。
+func TestAdjacentAgentFramesKeepPayloadAndControlPriority(t *testing.T) {
+	h := &Hub{}
+	if err := h.renewTLS(); err != nil {
+		t.Fatal(err)
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	out := &link{secure: tls.Server(a, &tls.Config{Certificates: []tls.Certificate{*h.cert}}), control: make(chan *pb.Envelope, 1)}
+	in := &link{secure: tls.Client(b, wire.PinnedTLS(wire.Fingerprint(h.cert.Leaf))), readLimit: maxFrame}
+	task := &pb.Envelope{Kind: pb.Envelope_TASK, Id: "new", Task: &pb.Task{Payload: []byte("payload")}}
+	ack := &pb.Envelope{Kind: pb.Envelope_RESULT_ACK, Id: "done"}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		pending, err := out.writeReady(task, ack)
+		if err == nil && pending == nil {
+			out.control <- &pb.Envelope{Kind: pb.Envelope_CONFIG}
+			pending, err = out.writeReady(ack, task)
+			if err == nil && pending != task {
+				err = ErrInput
+			}
+		} else if err == nil {
+			err = ErrInput
+		}
+		done <- err
+	}()
+	got, err := in.read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if v, err := in.read(ctx); err != nil || !proto.Equal(v, ack) {
+			t.Fatalf("ack=%v err=%v", v, err)
+		}
+	}
+	if err := <-done; err != nil || !proto.Equal(got, task) {
+		t.Fatalf("task=%v err=%v", got, err)
 	}
 }
 

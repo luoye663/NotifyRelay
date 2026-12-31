@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ type peer struct {
 	groupProxy, version, failure string
 	ready, pushReady             bool
 	used                         int
+	lastReserved                 uint64
 	local, inner, phoneInner     bool
 	generation                   uint64
 	results                      map[string]*pendingTask
@@ -65,6 +67,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, local bool) {
 		h.mu.Lock()
 		if h.peers[p.node.ID] == p {
 			delete(h.peers, p.node.ID)
+			h.byGroup = nil
 		}
 		h.mu.Unlock()
 		p.cancel()
@@ -192,31 +195,70 @@ func (p *peer) effectiveProxy(global string) string {
 	return ""
 }
 
+// 一个通道同一时间只登记一次，重复通知沿用原排队位置。
+type slotWaiter struct {
+	channel string
+	wake    func()
+}
+type slotWaiters struct {
+	order list.List
+	index map[string]*list.Element
+}
+
+func (h *Hub) waitForSlot(group, channel string, wake func()) {
+	if h.waiting == nil {
+		h.waiting = make(map[string]*slotWaiters)
+	}
+	q := h.waiting[group]
+	if q == nil {
+		q = &slotWaiters{index: make(map[string]*list.Element)}
+		h.waiting[group] = q
+	}
+	if entry := q.index[channel]; entry != nil {
+		entry.Value = slotWaiter{channel, wake}
+		return
+	}
+	q.index[channel] = q.order.PushBack(slotWaiter{channel, wake})
+}
+
+func (h *Hub) removeWaiter(group, channel string) {
+	if q := h.waiting[group]; q != nil {
+		if entry := q.index[channel]; entry != nil {
+			q.order.Remove(entry)
+			delete(q.index, channel)
+			if q.order.Len() == 0 {
+				delete(h.waiting, group)
+			}
+		}
+	}
+}
+
 func (h *Hub) Reserve(group string, limit int, channel string, wake func()) []queue.Slot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.paused {
+	if h.paused || limit <= 0 {
 		return nil
 	}
-	var slots []queue.Slot
-	now := time.Now()
-	for len(slots) < limit {
-		best, reason := h.choose(group, channel, now)
-		if best == nil {
-			if reason == "busy" && len(slots) == 0 && wake != nil {
-				if h.waiting[group] == nil {
-					h.waiting[group] = map[string]func(){}
-				}
-				h.waiting[group][channel] = wake
-			}
-			break
+	selection := h.selectGroup(group, channel, time.Now())
+	defer clear(selection.available)
+	if selection.total == 0 {
+		if selection.reason == "busy" && wake != nil {
+			h.waitForSlot(group, channel, wake)
 		}
+		return nil
+	}
+	h.removeWaiter(group, channel)
+	n := min(limit, selection.total)
+	slots := make([]queue.Slot, n)
+	items := make([]slot, n)
+	for i := range items {
 		if h.choices != nil {
-			h.choices.WithLabelValues(h.strategy(group), reason).Inc()
+			h.choices.WithLabelValues(selection.strategy, selection.reason).Inc()
 		}
-		best.used++
-		proxy := best.effectiveProxy(h.global)
-		slots = append(slots, &slot{hub: h, p: best, id: best.node.ID, proxy: proxy, private: h.private, generation: best.generation, history: h.route(best), version: h.channels[channel].ConfigVersion})
+		h.reservations++
+		best := selection.take(h.reservations)
+		items[i] = slot{hub: h, p: best, id: best.node.ID, proxy: best.effectiveProxy(h.global), private: h.private, generation: best.generation, history: h.route(best), version: h.channels[channel].ConfigVersion}
+		slots[i] = &items[i]
 	}
 	return slots
 }
@@ -227,10 +269,15 @@ func (s *slot) Release() {
 	h.mu.Lock()
 	s.p.used--
 	group := s.p.node.GroupID
-	waiters := h.waiting[group]
-	delete(h.waiting, group)
+	var wake func()
+	// 每个归还的名额只唤醒一个等待通道，避免整组同时查询数据库和抢锁。
+	if q := h.waiting[group]; q != nil && h.peers[s.id] == s.p && remaining(s.p) > 0 {
+		first := q.order.Front().Value.(slotWaiter)
+		wake = first.wake
+		h.removeWaiter(group, first.channel)
+	}
 	h.mu.Unlock()
-	for _, wake := range waiters {
+	if wake != nil {
 		wake()
 	}
 }

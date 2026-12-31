@@ -1,3 +1,4 @@
+import type { StatisticSample } from "./management";
 import { tr } from "@/i18n";
 import { apiRequest, toQuery } from "./client";
 
@@ -260,7 +261,7 @@ export interface DigestBucket {
   items?: DigestSample[];
 }
 
-export interface DigestDashboard {
+export interface DigestDashboard extends StatisticSample {
   raw_item_count: number;
   output_deliveries: number;
   compression_ratio: number;

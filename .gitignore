@@ -4,6 +4,9 @@
 /web/dist/*
 !/web/dist/embed-placeholder.txt
 
+# Local browser extension publishing notes
+/docs/browser-extension-store/
+
 # Local environment files
 .env
 .env.*
@@ -21,6 +24,12 @@ coverage/
 *.sqlite3
 *-wal
 *-shm
+
+# PostgreSQL connection files and backup archives
+database.url
+maintenance.url
+*.dump
+*.dump.json
 
 # Local editor and downloaded metadata
 .DS_Store

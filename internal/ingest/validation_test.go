@@ -35,6 +35,9 @@ func TestNormalizeStrictLimitsAndStableHash(t *testing.T) {
 	if _, err = Normalize(MessageInput{Content: strings.Repeat("x", 64<<10+1)}, now); !errors.Is(err, ErrValidation) {
 		t.Fatalf("content error = %v", err)
 	}
+	if _, err = Normalize(MessageInput{Content: "ok", IdempotencyKey: "a\x00b"}, now); !errors.Is(err, ErrValidation) {
+		t.Fatalf("invalid idempotency key error = %v", err)
+	}
 	deep := any("x")
 	for range 9 {
 		deep = []any{deep}

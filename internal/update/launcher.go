@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/buildinfo"
+	"github.com/luoye663/NotifyRelay/internal/config"
+	"github.com/luoye663/NotifyRelay/internal/storage/postgres"
 )
 
 const RestartCode = 75
@@ -26,6 +28,7 @@ type journal struct {
 	Previous string
 	Trial    string
 	Backup   string
+	Postgres *postgres.Trial `json:",omitempty"`
 	Result   string
 	Reason   string
 	Task     string
@@ -72,6 +75,13 @@ func save(dir, name string, v any) error {
 	return syncDir(dir)
 }
 
+func (j journal) backupExt() string {
+	if j.Postgres != nil {
+		return ".dump"
+	}
+	return ".db"
+}
+
 func load(dir string) (journal, error) {
 	var j journal
 	raw, e := os.ReadFile(filepath.Join(dir, "state.json"))
@@ -81,7 +91,7 @@ func load(dir string) (journal, error) {
 	if e != nil {
 		return j, e
 	}
-	if json.Unmarshal(raw, &j) != nil || (j.Active != "" && !Stable(j.Active)) || (j.Trial != "" && !Newer(j.Trial, j.Active)) || (j.Backup != "" && (!filepath.IsLocal(j.Backup) || filepath.Base(j.Backup) != j.Backup || !strings.HasPrefix(j.Backup, "notifyrelay-") || !strings.HasSuffix(j.Backup, ".db"))) {
+	if json.Unmarshal(raw, &j) != nil || (j.Active != "" && !Stable(j.Active)) || (j.Trial != "" && !Newer(j.Trial, j.Active)) || (j.Backup != "" && (!filepath.IsLocal(j.Backup) || filepath.Base(j.Backup) != j.Backup || !strings.HasPrefix(j.Backup, "notifyrelay-") || filepath.Ext(j.Backup) != j.backupExt())) {
 		return j, errors.New("Update state is corrupt. Automatic switching stopped")
 	}
 	return j, nil
@@ -137,6 +147,7 @@ func verified(dir, version string) (string, error) {
 type launcher struct {
 	root, dir, base string
 	agent           bool
+	database        config.Database
 }
 
 func (l launcher) program(version string) (string, error) {
@@ -169,9 +180,34 @@ func (l launcher) prepare(ctx context.Context, j journal, bin string) error {
 			return e
 		}
 		now := time.Now().UTC()
-		j.Backup = fmt.Sprintf("notifyrelay-%s-%09d.db", now.Format("20060102T150405"), now.Nanosecond())
-		if e = backupCommand(ctx, bin, "create", "--data-dir", l.dir, "--output", l.backupPath(j)); e != nil {
+		j.Postgres = nil
+		ext := ".db"
+		if l.database.Driver == config.Postgres {
+			// 从停写到记录试运行信息期间也要防止第二个主服务或离线迁移写入。
+			var release func()
+			ctx, release, e = postgres.Guard(ctx, l.database)
+			if e != nil {
+				return e
+			}
+			defer release()
+			ext = ".dump"
+		}
+		j.Backup = fmt.Sprintf("notifyrelay-%s-%09d%s", now.Format("20060102T150405"), now.Nanosecond(), ext)
+		backupCtx, cancel := context.WithTimeout(ctx, postgres.BackupTimeout)
+		defer cancel()
+		if e = backupCommand(backupCtx, bin, "create", "--data-dir", l.dir, "--output", l.backupPath(j)); e != nil {
 			return errors.New("Pre-upgrade backup failed")
+		}
+		if l.database.Driver == config.Postgres {
+			a, err := postgres.ReadManifest(l.backupPath(j))
+			if err != nil {
+				return err
+			}
+			trial := postgres.NewTrial(l.database, a)
+			if !trial.Matches(l.database) {
+				return errors.New("Cannot identify PostgreSQL backup target")
+			}
+			j.Postgres = &trial
 		}
 		if e = syncDir(filepath.Join(l.dir, "backups")); e != nil {
 			return e
@@ -191,7 +227,23 @@ func (l launcher) prepare(ctx context.Context, j journal, bin string) error {
 }
 
 func (l launcher) rollback(ctx context.Context, j journal) error {
-	if !l.agent {
+	if j.Trial == "" {
+		return errors.New("No pending update to roll back")
+	}
+	if !l.agent && (l.database.Driver == config.Postgres) != (j.Postgres != nil) {
+		return errors.New("Database backend changed during upgrade")
+	}
+	if !l.agent && j.Postgres != nil {
+		if j.Backup == "" {
+			return errors.New("Missing PostgreSQL backup")
+		}
+		if err := j.Postgres.Recover(ctx, l.database, l.backupPath(j)); err != nil {
+			if errors.Is(err, postgres.ErrTrialCommitted) {
+				return saveCommitted(l.root, j)
+			}
+			return err
+		}
+	} else if !l.agent {
 		bin, e := l.program(j.Active)
 		if e != nil {
 			return e
@@ -234,8 +286,33 @@ func (l launcher) rollback(ctx context.Context, j journal) error {
 	return prune(l.root, j.Active, "")
 }
 
-// Commit 必须在新版本开放业务写入和投递前调用。此后崩溃不得恢复旧库。
+// TrialDatabase 从本次升级日志取得期望的数据库身份。SQLite 仍使用原有整文件回退。
+func TrialDatabase(dir string, opts config.Database) (*postgres.Trial, error) {
+	if !InTrial() {
+		return nil, nil
+	}
+	j, err := load(filepath.Join(dir, "updates"))
+	if err != nil {
+		return nil, err
+	}
+	if j.Trial != buildinfo.Version || (opts.Driver == config.Postgres) != (j.Postgres != nil) {
+		return nil, errors.New("Trial database or version mismatch")
+	}
+	return j.Postgres, nil
+}
+
+func saveCommitted(root string, j journal) error {
+	j.Previous, j.Active, j.Trial, j.Result = j.Active, j.Trial, "", "success"
+	return save(root, "state.json", j)
+}
+
+// Commit 完成独立 Agent 的版本切换。
 func Commit(dir string) error {
+	return CommitDatabase(context.Background(), dir, config.Database{})
+}
+
+// CommitDatabase 在开放业务写入和投递前调用。先提交数据库标记，启动器可据此修复未写完的本地日志。
+func CommitDatabase(ctx context.Context, dir string, opts config.Database) error {
 	if os.Getenv("NOTIFYRELAY_TRIAL") != "1" {
 		return nil
 	}
@@ -244,11 +321,15 @@ func Commit(dir string) error {
 	if e != nil {
 		return e
 	}
-	if j.Trial != buildinfo.Version {
-		return errors.New("Trial version mismatch")
+	if j.Trial != buildinfo.Version || (opts.Driver == config.Postgres) != (j.Postgres != nil) {
+		return errors.New("Trial version or database mismatch")
 	}
-	j.Previous, j.Active, j.Trial, j.Result = j.Active, j.Trial, "", "success"
-	if e = save(root, "state.json", j); e != nil {
+	if j.Postgres != nil {
+		if e = j.Postgres.Commit(ctx, opts); e != nil {
+			return e
+		}
+	}
+	if e = saveCommitted(root, j); e != nil {
 		return e
 	}
 	return os.Unsetenv("NOTIFYRELAY_TRIAL")
@@ -286,6 +367,12 @@ func Launch(ctx context.Context, dir string, args []string) error {
 		return e
 	}
 	l := launcher{root: filepath.Join(dir, "updates"), dir: dir, base: base, agent: args[0] == "agent"}
+	if !l.agent {
+		l.database, e = config.LoadDatabase(os.LookupEnv)
+		if e != nil {
+			return e
+		}
+	}
 	if e = mkdir(l.root); e != nil {
 		return e
 	}

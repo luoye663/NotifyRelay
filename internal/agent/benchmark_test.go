@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +18,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/channels"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 func agentPair(t testing.TB) (*Hub, Options) {
@@ -134,4 +137,74 @@ func BenchmarkAgentDelivery(b *testing.B) {
 	})
 	b.StopTimer()
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "deliveries/s")
+}
+
+// 固定 16 个组，每组 16 台节点。一次预留和归还 32 个执行名额。
+func BenchmarkAgentReserve(b *testing.B) {
+	h := &Hub{peers: map[string]*peer{}}
+	for i := range 256 {
+		id := strconv.Itoa(i)
+		n := Node{ID: id, GroupID: strconv.Itoa(i / 16), Delivery: true, Capacity: 16, Priority: i % 2}
+		h.peers[id] = &peer{node: n, link: &link{Context: b.Context()}, ready: true}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		slots := h.Reserve("4", 32, "channel", nil)
+		if len(slots) != 32 {
+			b.Fatal(len(slots))
+		}
+		for _, s := range slots {
+			s.Release()
+		}
+	}
+}
+
+// 用同一份下发配置并发发送。Webhook 组通过本机 HTTP 服务核对实际请求和凭据。
+func BenchmarkAgentSender(b *testing.B) {
+	for _, name := range []string{"Fake", "Webhook"} {
+		b.Run(name, func(b *testing.B) {
+			ctx, cancel := context.WithCancel(b.Context())
+			defer cancel()
+			l := &link{Context: ctx, cancel: cancel, control: make(chan *pb.Envelope, 2), data: make(chan *pb.Envelope, 2)}
+			cache := newCache(l)
+			prov := &providerCache{}
+			conf := &pb.ChannelConfig{ChannelId: "c", Version: 1, Provider: "fake", Config: []byte(`{"mode":"success"}`)}
+			var requests atomic.Int64
+			if name == "Webhook" {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, e := io.Copy(io.Discard, r.Body)
+					if e != nil || r.Header.Get("Authorization") != "Bearer sample" || r.URL.Path != "/test" {
+						b.Error("unexpected HTTP request")
+					}
+					requests.Add(1)
+					w.WriteHeader(http.StatusAccepted)
+				}))
+				defer srv.Close()
+				conf.Provider = "generic_webhook"
+				conf.Config = []byte(testWebhookConfig)
+				conf.Secrets = map[string]string{"url": srv.URL + "/test", "bearer_token": "sample"}
+			}
+			if !cache.update(&pb.Envelope{Kind: pb.Envelope_CHANNEL_CONFIG, Generation: 1, Channel: conf}) {
+				b.Fatal("missing config")
+			}
+			<-l.control
+			m := &pb.Envelope{Id: "run", Task: &pb.Task{ChannelId: "c", ConfigVersion: 1, TimeoutMs: 2000, DeadlineMs: time.Now().Add(5 * time.Minute).UnixMilli(), PrivateTargets: true, Payload: []byte(`{"body":"{}"}`)}}
+			b.ReportAllocs()
+			b.SetParallelism(4)
+			b.ResetTimer()
+			b.RunParallel(func(it *testing.PB) {
+				for it.Next() {
+					if r := cache.run(prov, m); !r.Success || (name == "Webhook" && r.Status != http.StatusAccepted) {
+						b.Errorf("send: %v", r)
+						return
+					}
+				}
+			})
+			b.StopTimer()
+			if name == "Webhook" && requests.Load() != int64(b.N) {
+				b.Fatal("wrong request count")
+			}
+			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "deliveries/s")
+		})
+	}
 }

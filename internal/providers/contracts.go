@@ -114,7 +114,7 @@ type VisibilityRule struct {
 }
 
 // Render contracts are intentionally transport-neutral. Template compilation is stage 6.
-// RenderInput.Config 是只读的公开配置，可能在同一批次的多次渲染之间复用。
+// RenderInput.Config 是多个渲染协程共享的公开配置，嵌套对象也只能读取。
 type RenderInput struct {
 	Message any
 	Config  map[string]any

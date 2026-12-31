@@ -7,23 +7,26 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/auth"
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/ingest"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/providers/builtin"
 	"github.com/luoye663/NotifyRelay/internal/retrypolicy"
 	"github.com/luoye663/NotifyRelay/internal/routing"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/templates"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,19 +129,31 @@ func TestWriterIdempotencyAtomicRollbackDigestAndBatch500(t *testing.T) {
 	for index := range inputs {
 		inputs[index] = ingest.MessageInput{Title: fmt.Sprintf("batch-%d", index), Content: "body", RouteKey: "immediate"}
 	}
+	// 跨分片边界混用有值和 NULL，核对批量写入后键、过期时间和投递仍属于同一行。
+	expires := now.Add(time.Hour)
+	inputs[127].ExpiresAt = &expires
+	inputs[128].IdempotencyKey = "batch-key"
+	inputs[199].ExpiresAt = &expires
+	inputs[200].IdempotencyKey = "next-key"
+	inputs[499].ExpiresAt = &expires
+	inputs[499].IdempotencyKey = "last-key"
 	batch := submit(t, writer, token, inputs)
 	if len(batch.Messages) != 500 {
 		t.Fatalf("batch results=%d", len(batch.Messages))
 	}
-	_ = db.Read.QueryRow(`SELECT count(*) FROM messages WHERE title LIKE 'batch-%'`).Scan(&count)
-	if count != 500 {
-		t.Fatalf("batch DB count=%d", count)
+	err = db.Read.QueryRow(`SELECT count(*) FROM messages m JOIN deliveries d ON d.message_id=m.id
+ WHERE m.title LIKE 'batch-%' AND coalesce(m.expires_at_ms,0)=CASE WHEN m.title IN ('batch-127','batch-199','batch-499') THEN CAST(? AS BIGINT) ELSE 0 END
+ AND d.message_expires_at_ms IS NOT DISTINCT FROM m.expires_at_ms
+ AND coalesce(m.idempotency_key,'')=CASE m.title WHEN 'batch-128' THEN 'batch-key' WHEN 'batch-200' THEN 'next-key' WHEN 'batch-499' THEN 'last-key' ELSE '' END
+ AND (m.idempotency_hash IS NULL)=(m.idempotency_key IS NULL)`, expires.UnixMilli()).Scan(&count)
+	if err != nil || count != 500 {
+		t.Fatalf("valid persisted batch rows=%d err=%v", count, err)
 	}
 }
 
 func TestWriterRendersCustomVariablesFromTemplateSnapshots(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +188,7 @@ func TestWriterRendersCustomVariablesFromTemplateSnapshots(t *testing.T) {
 
 func TestDisabledChannelsAreSkippedAndRetryPolicyIsSnapshotted(t *testing.T) {
 	ctx := context.Background()
-	db, err := storage.Open(ctx, t.TempDir())
+	db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +241,41 @@ func TestDisabledChannelsAreSkippedAndRetryPolicyIsSnapshotted(t *testing.T) {
 	}
 }
 
+type delayedIDs chan string
+
+func (g delayedIDs) New() (string, error) { return <-g, nil }
+
+func TestWriterKeepsSubmitOrderWhenPreparationFinishesOutOfOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockingStore{started: make(chan struct{}), release: make(chan struct{})}
+		close(store.release)
+		g := make(delayedIDs)
+		writer := ingest.NewWriter(store, routing.NewRegistry(emptyLoader{}), templates.NewEngine(time.UTC), builtin.MustRegistry(), clock.System{}, g, 2)
+		first, second := make(chan ingest.Result, 1), make(chan ingest.Result, 1)
+		if err := writer.Submit(ingest.Command{Atomic: true, Inputs: []ingest.MessageInput{{Content: "slow"}}, ResultCh: first}); err != nil {
+			t.Fatal(err)
+		}
+		// 第一条还在等待生成 ID，第二条已能返回校验错误。即使合批期限
+		// 已过，也不能越过前一条先提交或提前回复。
+		synctest.Wait()
+		if err := writer.Submit(ingest.Command{Atomic: true, Inputs: []ingest.MessageInput{{Content: ""}}, ResultCh: second}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * ingest.BatchWait)
+		synctest.Wait()
+		if store.persisted() != 0 || len(second) != 0 {
+			t.Fatal("later command overtook the first command")
+		}
+		g <- "first"
+		if err := writer.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if a, b := <-first, <-second; a.Err != nil || !errors.Is(b.Err, ingest.ErrValidation) || store.persisted() != 2 {
+			t.Fatal(a, b)
+		}
+	})
+}
+
 func TestWriterCloseFlushesAndQueueIsBounded(t *testing.T) {
 	store := &blockingStore{started: make(chan struct{}), release: make(chan struct{})}
 	registry := routing.NewRegistry(emptyLoader{})
@@ -267,7 +317,7 @@ func TestPendingCounterEnforcesAtomicAndConcurrentThreshold(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
-			db, err := storage.Open(ctx, t.TempDir())
+			db, err := storage.OpenWith(ctx, t.TempDir(), testdb.Options(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -354,8 +404,10 @@ func submitResultOptions(writer *ingest.Writer, token auth.APIToken, inputs []in
 func seedIngestFixtures(t *testing.T, db *storage.Database, now time.Time) {
 	t.Helper()
 	stamp := now.UnixMilli()
+	if _, err := db.Write.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,created_at_ms,updated_at_ms) VALUES('token','token','prefix',?,'["messages:send"]',?,?)`, []byte{1}, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 	statements := []string{
-		`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,created_at_ms,updated_at_ms) VALUES('token','token','prefix',x'01','["messages:send"]',?,?)`,
 		`INSERT INTO channels(id,name,provider_type,enabled,config_json,rate_per_second,burst,max_concurrency,timeout_ms,max_attempts,created_at_ms,updated_at_ms) VALUES('channel','Fake','fake',1,'{"mode":"success","delay_ms":0}',100,100,1,15000,3,?,?)`,
 		`INSERT INTO message_templates(id,name,provider_type,format,body_template,extra_template_json,version,enabled,is_builtin,created_at_ms,updated_at_ms) VALUES('template','Fake text','fake','text','{{ .Title }}: {{ .Content }}','{}',1,1,0,?,?)`,
 		`INSERT INTO routing_rules(id,name,priority,enabled,stop_on_match,match_json,created_at_ms,updated_at_ms) VALUES('immediate','Immediate',10,1,1,'{"all":[{"field":"route_key","op":"eq","value":"immediate"}]}',?,?)`,
@@ -405,5 +457,71 @@ func (b *blockingStore) Persist(_ context.Context, commands []ingest.PreparedCom
 func (b *blockingStore) Status(context.Context, string, string) (ingest.MessageStatus, error) {
 	return ingest.MessageStatus{}, nil
 }
-func (b *blockingStore) Protected(context.Context, bool) error { return nil }
-func (b *blockingStore) persisted() int                        { b.mu.Lock(); defer b.mu.Unlock(); return b.count }
+func (b *blockingStore) persisted() int { b.mu.Lock(); defer b.mu.Unlock(); return b.count }
+
+func batchCommand(t *testing.T, id, key, content string) ingest.PreparedCommand {
+	t.Helper()
+	input, err := ingest.Normalize(ingest.MessageInput{Content: content, IdempotencyKey: key}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := routing.Target{ChannelID: "channel", TemplateID: "template", Channel: routing.ChannelSnapshot{Name: "Fake", ProviderType: "fake", ConfigVersion: 1}, Template: routing.TemplateSnapshot{Version: 1}}
+	return ingest.PreparedCommand{Auth: auth.TokenMetadata{ID: "token"}, Messages: []ingest.PreparedMessage{{
+		ID: id, RequestID: id, Input: input, Deliveries: []ingest.Delivery{{ID: "d-" + id, Target: target, PayloadJSON: "{}", PayloadHash: "hash", MaxAttempts: 3}},
+	}}}
+}
+
+func TestIngestGroupRollbackIsolatesKeysAndCounts(t *testing.T) {
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), testdb.Options(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seedIngestFixtures(t, db, time.Now())
+	store := storage.IngestStore{DB: db}
+	first := batchCommand(t, "first", "a", "one")
+	broken := batchCommand(t, "broken", "b", "two")
+	broken.Messages[0].Deliveries[0].Target.TemplateID = "missing"
+	next := batchCommand(t, "next", "b", "two")
+	retry := batchCommand(t, "retry", "a", "one")
+	conflict := batchCommand(t, "conflict", "c", "three")
+	conflict.Messages = append(conflict.Messages, batchCommand(t, "unused", "a", "changed").Messages[0])
+	last := batchCommand(t, "last", "c", "three")
+	got := store.Persist(t.Context(), []ingest.PreparedCommand{first, broken, next, retry, conflict, last})
+	if got[1].Err == nil || !errors.Is(got[4].Err, ingest.ErrIdempotencyConflict) {
+		t.Fatalf("failed commands: %+v", got)
+	}
+	for i, want := range map[int]string{0: "first", 2: "next", 3: "first", 5: "last"} {
+		if got[i].Err != nil || len(got[i].Messages) != 1 || got[i].Messages[0].MessageID != want || got[i].Messages[0].Deduplicated != (i == 3) {
+			t.Fatalf("result %d: %+v", i, got)
+		}
+	}
+	var messages, pending int
+	if err = db.Read.QueryRow("SELECT (SELECT count(*) FROM messages),pending_retry_count FROM delivery_queue_counters WHERE id=1").Scan(&messages, &pending); err != nil || messages != 3 || pending != 3 {
+		t.Fatal(messages, pending, err)
+	}
+}
+
+func TestPostgresLostIngestCommitRequiresExplicitRetry(t *testing.T) {
+	opts := testdb.Options(t)
+	if opts.Driver != config.Postgres {
+		t.Skip("requires PostgreSQL")
+	}
+	wire := testdb.DelayPostgres(t, &opts, 0)
+	db, err := storage.OpenWith(t.Context(), t.TempDir(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seedIngestFixtures(t, db, time.Now())
+	store := storage.IngestStore{DB: db}
+	wire.DropCommit()
+	first := store.Persist(t.Context(), []ingest.PreparedCommand{batchCommand(t, "first", "a", "one")})[0]
+	if first.Err == nil || len(first.Messages) != 0 {
+		t.Fatalf("unknown commit reported success: %+v", first)
+	}
+	retry := store.Persist(t.Context(), []ingest.PreparedCommand{batchCommand(t, "retry", "a", "one")})[0]
+	if retry.Err != nil || !retry.Messages[0].Deduplicated || retry.Messages[0].MessageID != "first" {
+		t.Fatalf("explicit retry: %+v", retry)
+	}
+}

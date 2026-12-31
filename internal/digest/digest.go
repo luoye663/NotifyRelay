@@ -18,6 +18,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/clock"
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/templates"
 )
@@ -92,6 +93,7 @@ type Bucket struct {
 }
 
 type Dashboard struct {
+	operations.Sample
 	RawItemCount     int     `json:"raw_item_count"`
 	OutputDeliveries int     `json:"output_deliveries"`
 	CompressionRatio float64 `json:"compression_ratio"`
@@ -439,9 +441,10 @@ func randomToken() (string, error) {
 }
 
 type Service struct {
-	store    Store
-	clock    clock.Clock
-	onChange func()
+	dashboard operations.Statistic[Dashboard]
+	store     Store
+	clock     clock.Clock
+	onChange  func()
 }
 
 func (s *Service) SetOnChange(callback func()) { s.onChange = callback }
@@ -477,4 +480,10 @@ func (s *Service) Retry(ctx context.Context, id string, actor Actor) error {
 	}
 	return nil
 }
-func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) { return s.store.Dashboard(ctx) }
+func (s *Service) Dashboard(ctx context.Context) (Dashboard, error) {
+	value, sample, err := s.dashboard.Get(ctx, s.clock, func(ctx context.Context, _ time.Time) (Dashboard, error) {
+		return s.store.Dashboard(ctx)
+	})
+	value.Sample = sample
+	return value, err
+}

@@ -1,4 +1,4 @@
-.PHONY: generate-push build-server test-go vet-go vuln-go bootstrap fmt fmt-check lint test test-race web-test web-build security-check check build run-api run-web docker-build clean
+.PHONY: generate-push build-server test-go test-postgres vet-go vuln-go bootstrap fmt fmt-check lint test test-race web-test web-build security-check check build run-api run-web docker-build clean
 
 VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null || printf dev)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
@@ -45,6 +45,23 @@ lint: vet-go ## Run Go vet and frontend lint
 
 test-go:
 	$(GO_SQLITE_ENV) go test $(GO_SQLITE_TAGS) ./...
+
+# 核心用例按业务分组。只在每个测试新建的独立 PostgreSQL 数据库中运行。
+PG_CORE_TESTS = Postgres SignalContextShutsDownServer AdminQueryInjectionInputs SetupOnlyOnce TokenVaultUnlock \
+	ShortIDOwnership DirectShortIDs DirectConfigurationErrors DirectIdempotency MultipleChannelsSecret DisableCancels WriterIdempotency IngestGroup PendingCounterTracks PendingCounterEnforces \
+	DisabledChannelsAreSkipped NotificationChannelsFromSetup DigestMaxOpenAtomicRace DigestDropOldest DigestMixedRetries DigestConcurrent1500 SeedCloneVersionAndArchive \
+	FlusherCreatesExactlyOne ClaimLimitRecovery ClaimDueIsExclusive ClaimOrderAndBatch RateLimitAndAuthenticationFailure \
+	ExistingInstallQueueMigration QueueSchedule IdleSchedulerWaits ReloadKeepsWake ReloadSchedulesRetry CompleteAndClaim ConcurrentChannelCompletions GroupedCycleIsolates AgentRefillRequires RetryCancelReplay DeadLetter RecoverExpiredMarks \
+	ExpiredBacklogIsBounded QueueExpiryCleans DisabledChannelClaimsOnlyTest RecoverExpiredCancels DeliveryListCursor ManagementMessage ManagementSettingsTurnstile TrendBuckets DashboardCounts RuntimeStoreRecords \
+	RouteSetConcurrent RouteSetPreviewAndPublish RouteSetCanvasLayout DistributedDelivery RegistrationRotation EmbeddedPortRollback \
+	CrashRecovery DisableResumeAndRebind InboxWindowAndReceipt ReceiptBatchIsolation TLSMaxPushAndReplay RetentionDigestOutcomes RetentionDeletesInBatches
+empty :=
+space := $(empty) $(empty)
+test-postgres:
+	@test -n "$$NOTIFYRELAY_TEST_POSTGRES" || { echo "Set NOTIFYRELAY_TEST_POSTGRES to a test PostgreSQL URL"; exit 1; }
+	$(GO_SQLITE_ENV) go test $(GO_SQLITE_TAGS) -p 4 -count=1 -timeout=3m -run '^Test($(subst $(space),|,$(strip $(PG_CORE_TESTS))))' \
+		./internal/config ./internal/storage ./internal/ingest ./internal/httpapi/public ./internal/digest ./internal/agent ./internal/push \
+		./internal/maintenance ./internal/update ./internal/app ./internal/auth ./internal/channels ./internal/queue ./internal/templates
 
 test: test-go ## Run backend and frontend tests
 	pnpm --dir=web run test --run

@@ -2,6 +2,8 @@ package routing
 
 import (
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -119,6 +121,40 @@ func TestAggregationKeyControlledPlaceholdersDefaultsAndUnicode(t *testing.T) {
 	for _, source := range []string{`{{ .Content }}`, `{{ metadata "a..b" }}`, `{{ metadata "a.b.c.d.e.f.g.h.i" }}`, `{{ env "SECRET" }}`} {
 		if _, err := CompileAggregationKey(source); err == nil {
 			t.Errorf("unsafe key template accepted: %s", source)
+		}
+	}
+}
+
+func TestIndexedRoutingMatchesExplanationAcrossPriorities(t *testing.T) {
+	rules := make([]Rule, MaxEnabledRules)
+	for i := range rules {
+		id := strconv.Itoa(i)
+		rules[i] = Rule{ID: id, Name: id, Priority: i, Enabled: true, Match: MatchSpec{All: []Condition{{Field: "route_key", Op: "eq", Value: id}}}, Targets: []Target{{ID: id, ChannelID: "ch", TemplateID: id, Enabled: true, DeliveryMode: "immediate"}}}
+	}
+	// 三种索引和通用规则跨越不同位图分组，同一规则的多个条件仍应全部成立。
+	rules[1].Match = MatchSpec{All: []Condition{{Field: "source", Op: "eq", Value: "app"}}}
+	rules[2].Match = MatchSpec{All: []Condition{{Field: "route_key", Op: "in", Value: []string{"0", "64", "64"}}, {Field: "source", Op: "eq", Value: "app"}}}
+	rules[62].Match = MatchSpec{All: []Condition{{Field: "level", Op: "in", Value: []string{"info", "warning"}}}}
+	rules[63].Match = MatchSpec{Any: []Condition{{Field: "route_key", Op: "eq", Value: "other"}, {Field: "metadata.a.b", Op: "in", Value: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}}}}
+	rules[64].Targets[0].TemplateID = "63"
+	rules[64].StopOnMatch = true
+	rules[65].Match = MatchSpec{All: []Condition{{Field: "source", Op: "in", Value: []string{"app", "other"}}, {Field: "level", Op: "eq", Value: "info"}}}
+	rules[127].Match = MatchSpec{All: []Condition{{Field: "level", Op: "eq", Value: "info"}}}
+	rules[128].Match = MatchSpec{None: []Condition{{Field: "route_key", Op: "eq", Value: "other"}}}
+	compiled, err := CompileEnabled(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRegistry(nil)
+	r.publish(compiled)
+	for _, msg := range []Message{
+		{RouteKey: "0", Source: "app", Level: "info"}, {RouteKey: "64", Source: "other", Level: "warning"},
+		{RouteKey: "129", Source: "app"}, {RouteKey: "199", Level: "info"}, {}, {RouteKey: "other"},
+	} {
+		msg.Metadata = map[string]any{"a": map[string]any{"b": "i"}}
+		fast, full := r.Match(msg), MatchRules(compiled, msg)
+		if !slices.Equal(fast.MatchedIDs, full.MatchedIDs) || !slices.EqualFunc(fast.Targets, full.Targets, func(a, b Target) bool { return a.ID == b.ID }) || len(fast.Rules) > 0 {
+			t.Fatalf("message %+v: matches %v want %v", msg, fast.MatchedIDs, full.MatchedIDs)
 		}
 	}
 }

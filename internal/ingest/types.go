@@ -18,7 +18,7 @@ const (
 	MaxBatchBody        = 10 << 20
 	MaxInternalMessages = 200
 	MaxInternalCommands = 200
-	BatchWait           = 10 * time.Millisecond
+	BatchWait           = 2 * time.Millisecond
 )
 
 var (
@@ -59,6 +59,10 @@ type MessageInput struct {
 
 type Options struct{ AlsoApplyRoutes bool }
 type Command struct {
+	Memory               *Reservation
+	queuedAt             time.Time
+	acceptedAt           time.Time
+	sequence             uint64
 	Auth                 auth.TokenMetadata
 	Inputs               []MessageInput
 	Atomic               bool
@@ -86,6 +90,7 @@ type Normalized struct {
 	Scheduled       time.Time
 	Created         time.Time
 	IdempotencyHash string
+	MetadataJSON    string
 }
 
 type Delivery struct {
@@ -101,12 +106,13 @@ type Digest struct {
 	WindowStart, WindowEnd time.Time
 }
 type PreparedMessage struct {
-	ID, RequestID string
-	Input         Normalized
-	MatchedRules  []string
-	Deliveries    []Delivery
-	Digests       []Digest
-	Status        string
+	ID, RequestID              string
+	Input                      Normalized
+	MatchedRules               []string
+	TagsJSON, MatchedRulesJSON string
+	Deliveries                 []Delivery
+	Digests                    []Digest
+	Status                     string
 }
 type PreparedCommand struct {
 	Auth     auth.TokenMetadata

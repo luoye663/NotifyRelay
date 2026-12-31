@@ -49,15 +49,15 @@ func (h *Handler) messageLocation(id string) string {
 
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
-	r.Get("/push", h.simplePush)
-	r.Post("/push", h.simplePush)
-	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages", h.message)
-	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages/batch", h.batch)
+	r.Get("/push", h.admit(ingest.MaxSingleBody, h.simplePush))
+	r.Post("/push", h.admit(ingest.MaxSingleBody, h.simplePush))
+	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages", h.admit(ingest.MaxSingleBody, h.message))
+	r.With(h.auth.RequireAPIToken("messages:send")).Post("/messages/batch", h.admit(ingest.MaxBatchBody, h.batch))
 	r.With(h.auth.RequireAPIToken("messages:read:self")).Get("/messages/{id}", h.status)
 	return r
 }
 
-func (h *Handler) simplePush(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) simplePush(w http.ResponseWriter, r *http.Request, a *admission) {
 	w.Header().Set("Cache-Control", "no-store")
 	values, ok := decodeSimplePush(w, r)
 	if !ok {
@@ -76,7 +76,7 @@ func (h *Handler) simplePush(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, token, 1) {
 		return
 	}
-	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, "")
+	result, ok := h.submit(w, r, a, token, []ingest.MessageInput{input}, "")
 	if ok {
 		w.Header().Set("Location", h.messageLocation(result.Messages[0].MessageID))
 		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
@@ -103,6 +103,9 @@ func decodeSimplePush(w http.ResponseWriter, r *http.Request) (url.Values, bool)
 		}
 		body, readErr := io.ReadAll(r.Body)
 		if readErr != nil {
+			if memoryError(w, r, readErr) {
+				return nil, false
+			}
 			var tooLarge *http.MaxBytesError
 			if errors.As(readErr, &tooLarge) {
 				response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Request body too large", nil)
@@ -162,7 +165,7 @@ func (h *Handler) authenticateSimplePush(w http.ResponseWriter, r *http.Request,
 	return item, true
 }
 
-func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) message(w http.ResponseWriter, r *http.Request, a *admission) {
 	input, ok := h.decodeMessage(w, r)
 	if !ok {
 		return
@@ -177,7 +180,7 @@ func (h *Handler) message(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, token, 1) {
 		return
 	}
-	result, ok := h.submit(w, r, token, []ingest.MessageInput{input}, headerKey)
+	result, ok := h.submit(w, r, a, token, []ingest.MessageInput{input}, headerKey)
 	if ok {
 		w.Header().Set("Location", h.messageLocation(result.Messages[0].MessageID))
 		response.JSON(w, r, http.StatusAccepted, result.Messages[0])
@@ -235,6 +238,9 @@ func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.Mess
 	}
 	body, readErr := io.ReadAll(r.Body)
 	if readErr != nil {
+		if memoryError(w, r, readErr) {
+			return ingest.MessageInput{}, false
+		}
 		var tooLarge *http.MaxBytesError
 		if errors.As(readErr, &tooLarge) {
 			response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Request body too large", nil)
@@ -265,7 +271,7 @@ func decodePlainTextMessage(w http.ResponseWriter, r *http.Request) (ingest.Mess
 	}, true
 }
 
-func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) batch(w http.ResponseWriter, r *http.Request, a *admission) {
 	if contentType := strings.TrimSpace(r.Header.Get("Content-Type")); contentType != "" {
 		mediaType, _, err := mime.ParseMediaType(contentType)
 		if err != nil || mediaType != "application/json" {
@@ -298,7 +304,7 @@ func (h *Handler) batch(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, token, len(messages)) {
 		return
 	}
-	result, ok := h.submit(w, r, token, messages, "")
+	result, ok := h.submit(w, r, a, token, messages, "")
 	if ok {
 		response.JSON(w, r, http.StatusAccepted, map[string]any{"items": result.Messages})
 	}
@@ -331,7 +337,7 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, item)
 }
 
-func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.TokenMetadata, inputs []ingest.MessageInput, headerKey string) (ingest.Result, bool) {
+func (h *Handler) submit(w http.ResponseWriter, r *http.Request, a *admission, token auth.TokenMetadata, inputs []ingest.MessageInput, headerKey string) (ingest.Result, bool) {
 	defaultKey := token.DefaultRouteKey
 	if h.v2 {
 		defaultKey = strings.TrimSpace(defaultKey)
@@ -361,12 +367,12 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request, token auth.Toke
 			}
 		}
 	}
-	command := ingest.Command{Auth: token, Inputs: inputs, Atomic: true, Options: ingest.Options{AlsoApplyRoutes: also}, RequestID: appmiddleware.RequestIDFromContext(r.Context()), CallerIP: auth.RequestClientIP(r), HeaderIdempotencyKey: strings.TrimSpace(headerKey), ResultCh: resultCh}
+	command := ingest.Command{Memory: a.Reservation, Auth: token, Inputs: inputs, Atomic: true, Options: ingest.Options{AlsoApplyRoutes: also}, RequestID: appmiddleware.RequestIDFromContext(r.Context()), CallerIP: auth.RequestClientIP(r), HeaderIdempotencyKey: strings.TrimSpace(headerKey), ResultCh: resultCh}
 	if err := h.writer.Submit(command); err != nil {
-		w.Header().Set("Retry-After", "1")
-		response.Error(w, r, http.StatusServiceUnavailable, "QUEUE_INGEST_OVERLOADED", "Ingest queue busy", nil)
+		writeIngestError(w, r, err)
 		return ingest.Result{}, false
 	}
+	a.submitted = true
 	select {
 	case result := <-resultCh:
 		if result.Err != nil {
@@ -421,7 +427,12 @@ func writeIngestError(w http.ResponseWriter, r *http.Request, err error) {
 		response.Error(w, r, http.StatusUnprocessableEntity, "TEMPLATE_RENDER_FAILED", "Template rendering failed. Check metadata variables", map[string]string{"message": err.Error()})
 	case errors.Is(err, ingest.ErrDigestWindowClosed):
 		response.Error(w, r, http.StatusConflict, "DIGEST_WINDOW_CLOSED", "Digest window closed", nil)
-	case errors.Is(err, ingest.ErrProtected), errors.Is(err, ingest.ErrOverloaded), errors.Is(err, ingest.ErrClosed):
+	case errors.Is(err, ingest.ErrMemoryLimit):
+		response.Error(w, r, http.StatusRequestEntityTooLarge, "INGEST_MEMORY_LIMIT_EXCEEDED", "Request exceeds the ingest memory budget", nil)
+	case errors.Is(err, ingest.ErrOverloaded), errors.Is(err, ingest.ErrClosed):
+		w.Header().Set("Retry-After", "1")
+		response.Error(w, r, http.StatusServiceUnavailable, "QUEUE_INGEST_OVERLOADED", "Ingest queue busy", nil)
+	case errors.Is(err, ingest.ErrProtected):
 		w.Header().Set("Retry-After", "1")
 		response.Error(w, r, http.StatusServiceUnavailable, "INGEST_PROTECTED", "Ingestion temporarily unavailable", nil)
 	default:
@@ -433,6 +444,9 @@ func decode(w http.ResponseWriter, r *http.Request, destination any) bool {
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
 	if err := decoder.Decode(destination); err != nil {
+		if memoryError(w, r, err) {
+			return false
+		}
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			response.Error(w, r, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "Request body too large", nil)
@@ -442,6 +456,9 @@ func decode(w http.ResponseWriter, r *http.Request, destination any) bool {
 		return false
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if memoryError(w, r, err) {
+			return false
+		}
 		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request", nil)
 		return false
 	}

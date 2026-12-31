@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -227,7 +228,12 @@ func (c *session) send(t byte, m proto.Message) error {
 	if err := c.conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		return err
 	}
-	return c.out.Write(c.conn, t, m)
+	if err := c.out.Write(c.conn, t, m); err != nil {
+		return err
+	}
+	// 每帧独立计时。推送周期接近写超时时，WebSocket 适配器上一帧的
+	// 定时回调可能在下一次写入期间才运行，误取消仍有充足时间的新帧。
+	return c.conn.SetWriteDeadline(time.Time{})
 }
 
 // 每个会话只有 run 写 socket。读协程只解帧，限制首字节到整帧的等待时间。
@@ -412,7 +418,7 @@ func (c *session) handle(ctx context.Context, f wire.Frame) error {
 		r := receipt{c: c, seq: f.Seq, ids: req.DeliveryIds, read: f.Type == wire.Read}
 		seen := make(map[string]struct{}, len(r.ids))
 		for i, id := range r.ids {
-			if _, dup := seen[id]; dup || len(id) != 26 {
+			if _, dup := seen[id]; dup || len(id) != 26 || strings.IndexByte(id, 0) >= 0 {
 				return wire.ErrFrame
 			}
 			seen[id] = struct{}{}

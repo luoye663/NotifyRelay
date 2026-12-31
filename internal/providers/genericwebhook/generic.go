@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -26,7 +27,13 @@ const MaxBodyBytes = 256 << 10
 
 var simplePath = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*){0,7}$`)
 
+type bodyCache struct {
+	mu        sync.RWMutex
+	templates map[string]*template.Template
+}
+
 type Provider struct {
+	bodies     *bodyCache
 	definition providers.ProviderDefinition
 	policy     outbound.Policy
 	transport  http.RoundTripper
@@ -42,7 +49,10 @@ func New(definition providers.ProviderDefinition, options Options) Provider {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
-	return Provider{definition: definition, policy: options.Policy, transport: options.Policy.Transport(), now: options.Now}
+	return Provider{
+		bodies:     &bodyCache{templates: make(map[string]*template.Template)},
+		definition: definition, policy: options.Policy, transport: options.Policy.Transport(), now: options.Now,
+	}
 }
 
 func (p Provider) Type() string                             { return "generic_webhook" }
@@ -128,21 +138,65 @@ func (p Provider) Render(_ context.Context, input providers.RenderInput, compile
 		}
 		return providers.RenderedPayload{Value: preview}, nil
 	}
-	if source := text(input.Config, "body_template"); source != "" {
-		tmpl, err := parseBodyTemplate(source)
+	// 默认模板原样传递已渲染的正文，省去二次解析和复制。
+	if source := text(input.Config, "body_template"); source != "" && source != "{{ .Body }}" {
+		tmpl, err := p.bodyTemplate(source)
 		if err != nil {
 			return providers.RenderedPayload{}, errors.New("generic webhook body template is invalid")
 		}
-		var buffer bytes.Buffer
+		var buffer limitedBody
 		if err := tmpl.Execute(&buffer, output); err != nil {
+			if errors.Is(err, errBodySize) {
+				return providers.RenderedPayload{}, errBodySize
+			}
 			return providers.RenderedPayload{}, errors.New("generic webhook body template execution failed")
 		}
-		body = buffer.String()
+		body = buffer.builder.String()
 	}
 	if len(body) > MaxBodyBytes {
-		return providers.RenderedPayload{}, errors.New("generic webhook body exceeds 256 KiB")
+		return providers.RenderedPayload{}, errBodySize
 	}
 	return providers.RenderedPayload{Value: map[string]any{"body": body}}, nil
+}
+
+var errBodySize = errors.New("generic webhook body exceeds 256 KiB")
+
+// 模板可能重复展开正文，写入时即检查总量，避免在返回错误前生成整个结果。
+type limitedBody struct{ builder strings.Builder }
+
+func (b *limitedBody) Write(data []byte) (int, error) {
+	if len(data) > MaxBodyBytes-b.builder.Len() {
+		return 0, errBodySize
+	}
+	return b.builder.Write(data)
+}
+
+func (p Provider) bodyTemplate(source string) (*template.Template, error) {
+	if p.bodies == nil || len(source) > 16<<10 {
+		return parseBodyTemplate(source)
+	}
+	// 缓存仅以公开模板原文为键。已解析的模板只读，渲染输入和输出各自独立。
+	c := p.bodies
+	c.mu.RLock()
+	t := c.templates[source]
+	c.mu.RUnlock()
+	if t != nil {
+		return t, nil
+	}
+	t, err := parseBodyTemplate(source)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if len(c.templates) >= 32 {
+		for key := range c.templates {
+			delete(c.templates, key)
+			break
+		}
+	}
+	c.templates[source] = t
+	c.mu.Unlock()
+	return t, nil
 }
 
 func parseBodyTemplate(source string) (*template.Template, error) {

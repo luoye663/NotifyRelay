@@ -14,16 +14,23 @@ import (
 	"time"
 
 	"github.com/luoye663/NotifyRelay/internal/clock"
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"github.com/luoye663/NotifyRelay/internal/events"
 	"github.com/luoye663/NotifyRelay/internal/management"
 	"github.com/luoye663/NotifyRelay/internal/operations"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
+	"github.com/luoye663/NotifyRelay/internal/testdb"
 )
 
 func testService(t *testing.T) (*Service, *storage.Database) {
 	t.Helper()
+	return newTestService(t, config.Database{Driver: config.SQLite})
+}
+
+func newTestService(t testing.TB, options config.Database) (*Service, *storage.Database) {
+	t.Helper()
 	directory := t.TempDir()
-	db, err := storage.Open(context.Background(), directory)
+	db, err := storage.OpenWith(context.Background(), directory, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,12 +40,15 @@ func testService(t *testing.T) (*Service, *storage.Database) {
 		return management.Settings{CompletedDays: 7, DeadDays: 30, AuditDays: 90, MaxDatabaseBytes: 5 << 30, MinFreeDiskBytes: 1, MinFreeDiskPercent: .1}, nil
 	}
 	monitor := operations.NewDiskMonitor(db.Path, nil)
+	if db.Postgres() {
+		monitor = operations.NewDiskMonitor(db.DataDir, operations.PostgresProbe{DB: db.Read})
+	}
 	monitor.Refresh(context.Background())
 	return New(db, directory, clock.Fixed{Time: now}, settings, monitor, nil, nil, slog.New(slog.NewJSONHandler(io.Discard, nil))), db
 }
 
 func TestRetentionDeletesInBatchesAndPreservesActiveDelivery(t *testing.T) {
-	service, db := testService(t)
+	service, db := newTestService(t, testdb.Options(t))
 	ctx := context.Background()
 	old := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 	tx, err := db.Write.Begin()
@@ -79,7 +89,7 @@ func TestRetentionDeletesInBatchesAndPreservesActiveDelivery(t *testing.T) {
 }
 
 func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
-	service, db := testService(t)
+	service, db := newTestService(t, testdb.Options(t))
 	ctx := context.Background()
 	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	old8, old31 := now.AddDate(0, 0, -8).UnixMilli(), now.AddDate(0, 0, -31).UnixMilli()
@@ -119,6 +129,16 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	if _, err := tx.Exec(`UPDATE digest_buckets SET lease_owner='owner',lease_token='lease',lease_until_ms=? WHERE id='bucket-processing'`, now.Add(time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	// 第一页全部受未结束的摘要保护，后面仍有到期记录，清理游标必须继续推进。
+	if _, err := tx.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
+	 INSERT INTO messages(id,request_id,content,status,scheduled_at_ms,created_at_ms,updated_at_ms)
+	 SELECT 'held-'||n,'request','content','aggregated',?,?,? FROM seq`, retentionPage, old31-1, old31-1, old31-1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO message_digest_targets(message_id,bucket_id,route_target_id,created_at_ms)
+	 SELECT id,'bucket-open','retention-target',updated_at_ms FROM messages WHERE id LIKE 'held-%'`); err != nil {
+		t.Fatal(err)
+	}
 	insertRetentionMessage(t, tx, "src-cancelled-bucket", "aggregated", "api", old8)
 	insertRetentionBucket(t, tx, "bucket-cancelled", "cancelled", "", old8)
 	linkRetentionDigest(t, tx, "src-cancelled-bucket", "bucket-cancelled", old8)
@@ -140,7 +160,7 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	insertRetentionDelivery(t, tx, "test-delivery", "test-terminal", "test", "succeeded", old8, false)
 
 	// Old no-route idempotency records expire and release the unique key.
-	_, err = tx.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('token','token','prefix',x'01','[]','[]',1,1,?,?)`, old31, old31)
+	_, err = tx.Exec(`INSERT INTO api_tokens(id,name,token_prefix,token_hash,scopes_json,allowed_channel_ids_json,rate_per_second,burst,created_at_ms,updated_at_ms) VALUES('token','token','prefix',?,'[]','[]',1,1,?,?)`, []byte{1}, old31, old31)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,10 +168,30 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if db.Postgres() {
+		insertRetentionMessage(t, tx, "replaying", "failed", "api", old31)
+		insertRetentionDelivery(t, tx, "dead-original", "replaying", "normal", "dead", old31, false)
+	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 
+	if db.Postgres() {
+		// 重放尚未提交时，清理事务的快照只看得到过期死信，必须跳过已被引用的消息。
+		replay, err := db.Write.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer replay.Rollback()
+		insertRetentionDelivery(t, replay, "new-pending", "replaying", "normal", "pending", now.UnixMilli(), false)
+		if _, err = service.RunRetentionOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err = replay.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		assertRowCount(t, db, "deliveries", "new-pending", 1)
+	}
 	if _, err := service.RunRetentionOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +201,7 @@ func TestRetentionDigestOutcomesAndMessageKinds(t *testing.T) {
 	for _, id := range []string{"bucket-success", "bucket-dead-old", "bucket-cancelled"} {
 		assertRowCount(t, db, "digest_buckets", id, 0)
 	}
-	for _, id := range []string{"src-dead-young", "out-dead-young", "src-open", "src-processing", "src-error", "active-lease"} {
+	for _, id := range []string{"src-dead-young", "out-dead-young", "src-open", "src-processing", "src-error", "active-lease", "held-1"} {
 		assertRowCount(t, db, "messages", id, 1)
 	}
 	for _, id := range []string{"bucket-dead-young", "bucket-open", "bucket-processing", "bucket-error"} {
@@ -287,9 +327,37 @@ func TestOnlineBackupVerifyOverwriteAndSymlinkProtection(t *testing.T) {
 	if err := os.Mkdir(apiDirectory, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateBackup(ctx, "")
+	// 复制期间一直持有唯一写连接，快照只能包含已提交的记录。
+	const insert = `INSERT INTO audit_logs(id,actor_type,action,resource_type,created_at_ms)
+	    VALUES(?, 'system','test','test',1)`
+	if _, err := db.Write.Exec(insert, "committed"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Write.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatalf("generated API backup: %v", err)
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(insert, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	backupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	item, err := service.CreateBackup(backupCtx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := sql.Open("sqlite", storage.VerifyDSN(filepath.Join(apiDirectory, item.Name)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	var ids string
+	if err = snapshot.QueryRow(`SELECT group_concat(id) FROM audit_logs WHERE id IN ('committed','pending')`).Scan(&ids); err != nil || ids != "committed" {
+		t.Fatalf("snapshot ids=%q error=%v", ids, err)
 	}
 	if !backupName.MatchString(item.Name) {
 		t.Fatalf("unsafe generated name %q", item.Name)

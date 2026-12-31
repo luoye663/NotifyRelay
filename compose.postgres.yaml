@@ -1,0 +1,17 @@
+# 与 compose.yaml 或 compose.single.yaml 叠加使用。Agent 无需访问数据库凭据。
+services:
+  notifyrelay:
+    image: ${NOTIFYRELAY_POSTGRES_IMAGE:-ghcr.io/luoye663/notifyrelay:${NOTIFYRELAY_VERSION:-latest}-pg16}
+    environment:
+      APP_DB_DRIVER: postgres
+      APP_DATABASE_URL_FILE: /run/notifyrelay-postgres/database.url
+      APP_DATABASE_MAINTENANCE_URL_FILE: ${APP_DATABASE_MAINTENANCE_URL_FILE:-}
+      APP_DB_MAX_OPEN_CONNS: ${APP_DB_MAX_OPEN_CONNS:-20}
+      APP_DB_MAX_IDLE_CONNS: ${APP_DB_MAX_IDLE_CONNS:-}
+    volumes:
+      - type: bind
+        source: ${NOTIFYRELAY_POSTGRES_CONFIG_DIR:-./.env.postgres}
+        target: /run/notifyrelay-postgres
+        read_only: true
+        bind:
+          create_host_path: false

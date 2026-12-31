@@ -73,12 +73,17 @@ export interface TrendBucket {
   succeeded: number;
   dead: number;
 }
-export interface DashboardTrends {
+export interface StatisticSample {
+  sampled_at_ms: number;
+  refresh_after_ms: number;
+}
+
+export interface DashboardTrends extends StatisticSample {
   from_ms: number;
   to_ms: number;
   buckets: TrendBucket[];
 }
-export interface DashboardData {
+export interface DashboardData extends StatisticSample {
   ingest: { "1h": number; "24h": number };
   deliveries: Record<string, number>;
   pending: number;
@@ -100,6 +105,7 @@ export interface DashboardData {
     last_error_code: string | null;
     updated_at_ms: number;
   }>;
+  database_driver: "sqlite" | "postgres";
   database_bytes: number;
   wal_bytes: number;
   disk_free_bytes: number;
@@ -167,6 +173,17 @@ export interface SettingsData {
   update_check_interval_minutes?: number;
   runtime_sample_interval_seconds: number;
   runtime_history_retention_hours: number;
+  ingest_memory_budget_mib?: number;
+  ingest_memory?: {
+    source:
+      "default" | "cap" | "cgroup" | "gomemlimit" | "environment" | "settings";
+    cgroup_status: "limited" | "unlimited" | "unknown";
+    cgroup_bytes: number;
+    go_limit_bytes: number;
+    budget_bytes: number;
+    used_bytes: number;
+    editable: boolean;
+  };
   max_pending_deliveries: number;
   max_open_digest_buckets: number;
   max_database_bytes: number;
@@ -192,6 +209,19 @@ export interface BackupItem {
   name: string;
   size_bytes: number;
   created_at: string;
+}
+
+export interface BackupJob {
+  id: string;
+  status: "running" | "succeeded" | "failed";
+  backup?: BackupItem;
+}
+
+export interface BackupList {
+  driver: "sqlite" | "postgres";
+  available: boolean;
+  items: BackupItem[];
+  job: BackupJob | null;
 }
 
 export interface AuditItem {
@@ -284,7 +314,7 @@ export const managementAPI = {
   ) =>
     apiRequest<SettingsData>("/settings", {
       method: "PUT",
-      body: JSON.stringify(value),
+      body: JSON.stringify({ ...value, ingest_memory: undefined }),
     }),
   reauth: (password: string) =>
     apiRequest<{ token: string; expires_in_seconds: number }>("/auth/re-auth", {
@@ -297,13 +327,10 @@ export const managementAPI = {
       headers: { "X-Reauth-Token": token },
       body: "{}",
     }),
-  backups: (signal?: AbortSignal) =>
-    apiRequest<{ items: BackupItem[] }>(
-      "/backups",
-      signal ? { signal } : undefined,
-    ),
+  backups: (signal?: AbortSignal, silent = false) =>
+    apiRequest<BackupList>("/backups", { signal, silent }),
   createBackup: (token: string) =>
-    apiRequest<BackupItem>("/backups", {
+    apiRequest<BackupItem | BackupJob>("/backups", {
       method: "POST",
       headers: { "X-Reauth-Token": token },
       body: "{}",

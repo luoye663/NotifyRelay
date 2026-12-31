@@ -7,10 +7,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/luoye663/NotifyRelay/internal/config"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/luoye663/NotifyRelay/internal/channels"
@@ -22,7 +22,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push/pb"
 	"github.com/luoye663/NotifyRelay/internal/push/wire"
 	"github.com/luoye663/NotifyRelay/internal/queue"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 )
 
 func receive(t *testing.T, c *wire.Client, want byte, msg proto.Message) {
@@ -319,6 +319,26 @@ func TestDisableResumeAndRebind(t *testing.T) {
 		t.Fatal(err)
 	}
 	receive(t, next, wire.SyncEnd, nil)
+
+	// 在新设备上同时留下未确认的普通消息和测试消息。停用并取消待发时必须保留测试消息。
+	loadBatch(t, db, []string{ch})
+	if err := enqueue(db, ch); err != nil {
+		t.Fatal(err)
+	}
+	remaining := claim(t, db, ch, 2)
+	if err := store.CompleteBatch(ctx, remaining); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Disable(ctx, ch, "cancel", actor); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range remaining {
+		want := "cancelled"
+		if item.Kind == "test" {
+			want = "enqueued"
+		}
+		status(t, db, item.DeliveryID, want)
+	}
 }
 
 func TestRetentionRespectsInboxExpiry(t *testing.T) {
@@ -354,10 +374,14 @@ func TestRetentionRespectsInboxExpiry(t *testing.T) {
 	}
 }
 
-// 子进程在触发器执行后或回执写入后直接退出，不运行回滚和 Close，验证 WAL 恢复。
+// 子进程在触发器执行后或回执写入后直接退出，不运行回滚和 Close，验证连接意外断开时未提交的写入会回滚。
 func TestCrashRecovery(t *testing.T) {
 	if dir := os.Getenv("NRP_TEST_CRASH_DB"); dir != "" {
-		db, err := storage.Connect(t.Context(), dir)
+		opts := config.Database{Driver: config.SQLite}
+		if u := os.Getenv("NRP_TEST_CRASH_URL"); u != "" {
+			opts = config.Database{Driver: config.Postgres, URL: u, MaxOpen: 1, MaxIdle: 1}
+		}
+		db, err := storage.ConnectWith(t.Context(), dir, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,18 +413,18 @@ func TestCrashRecovery(t *testing.T) {
 	item := claim(t, db, "ch-0", 1)[0]
 	crash := func(stage string) {
 		t.Helper()
-		dir := filepath.Dir(db.Path)
+		dir := db.DataDir
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCrashRecovery$")
-		cmd.Env = append(os.Environ(), "NRP_TEST_CRASH_DB="+dir, "NRP_TEST_STAGE="+stage)
+		cmd.Env = append(os.Environ(), "NRP_TEST_CRASH_DB="+dir, "NRP_TEST_STAGE="+stage, "NRP_TEST_CRASH_URL="+db.Options.URL)
 		out, err := cmd.CombinedOutput()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 73 {
 			t.Fatalf("child: %v %s", err, out)
 		}
-		db, err = storage.Open(t.Context(), dir)
+		db, err = storage.OpenWith(t.Context(), dir, db.Options)
 		if err != nil {
 			t.Fatal(err)
 		}

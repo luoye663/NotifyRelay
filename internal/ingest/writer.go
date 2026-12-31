@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/faultinject"
 	"github.com/luoye663/NotifyRelay/internal/ids"
 	"github.com/luoye663/NotifyRelay/internal/observability"
+	"github.com/luoye663/NotifyRelay/internal/operations"
 	"github.com/luoye663/NotifyRelay/internal/providers"
 	"github.com/luoye663/NotifyRelay/internal/routing"
 	"github.com/luoye663/NotifyRelay/internal/templates"
@@ -26,53 +28,77 @@ type Store interface {
 	DirectTargets(context.Context, []string) ([]routing.Target, error)
 	Persist(context.Context, []PreparedCommand) []Result
 	Status(context.Context, string, string) (MessageStatus, error)
-	Protected(context.Context, bool) error
 }
 
 type Writer struct {
+	budget      *operations.IngestBudget
 	store       Store
 	routes      *routing.Registry
 	templates   *templates.Engine
 	providers   *providers.Registry
 	clock       clock.Clock
 	ids         ids.Generator
-	queue       chan Command
+	queue       chan *preparedJob
+	pending     int
+	sequence    uint64
 	mu          sync.Mutex
 	accepting   bool
 	done        chan struct{}
 	metrics     *observability.Metrics
 	onCommitted func([]string, bool)
-	// 仅由写入协程使用，按配置原文复用最近一次渲染的公开配置。
-	renderJSON   string
-	renderConfig map[string]any
+	configMu    sync.RWMutex
+	configs     map[string]map[string]any
 }
 
-func (w *Writer) SetMetrics(metrics *observability.Metrics)    { w.metrics = metrics }
-func (w *Writer) SetOnCommitted(callback func([]string, bool)) { w.onCommitted = callback }
+func (w *Writer) SetMetrics(metrics *observability.Metrics) { w.metrics = metrics }
+func (w *Writer) SetOnCommitted(callback func([]string, bool)) {
+	w.mu.Lock()
+	w.onCommitted = callback
+	w.mu.Unlock()
+}
 
-func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int) *Writer {
+func NewWriter(store Store, routes *routing.Registry, engine *templates.Engine, providersRegistry *providers.Registry, timeSource clock.Clock, generator ids.Generator, capacity int, budgets ...*operations.IngestBudget) *Writer {
 	if capacity <= 0 || capacity > QueueCapacity {
 		capacity = QueueCapacity
 	}
-	writer := &Writer{store: store, routes: routes, templates: engine, providers: providersRegistry, clock: timeSource, ids: generator, queue: make(chan Command, capacity), accepting: true, done: make(chan struct{})}
+	writer := &Writer{store: store, routes: routes, templates: engine, providers: providersRegistry, clock: timeSource, ids: generator, queue: make(chan *preparedJob, capacity), accepting: true, done: make(chan struct{})}
+	if len(budgets) > 0 {
+		writer.budget = budgets[0]
+	} else {
+		writer.budget = operations.NewIngestBudget(0, 0)
+	}
 	go writer.run()
 	return writer
 }
 func (w *Writer) Submit(command Command) error {
+	if command.Memory == nil {
+		command.Memory = w.Reserve()
+	}
+	if err := command.Memory.reserveInputs(command.Inputs); err != nil {
+		command.Memory.Release()
+		return err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.accepting {
+		command.Memory.Release()
 		return ErrClosed
 	}
-	select {
-	case w.queue <- command:
-		if w.metrics != nil {
-			w.metrics.IngestDepth.Set(float64(len(w.queue)))
-		}
-		return nil
-	default:
+	// pending 包括正在准备和已就绪的命令，避免准备协程把有界队列变成无界缓存。
+	if w.pending >= cap(w.queue) {
+		command.Memory.Release()
 		return ErrOverloaded
 	}
+	command.queuedAt = time.Now()
+	command.acceptedAt = w.clock.Now()
+	command.sequence = w.sequence
+	w.sequence++
+	w.pending++
+	w.queue <- &preparedJob{command: command}
+	if w.metrics != nil {
+		w.metrics.IngestDepth.Set(float64(w.pending))
+	}
+	return nil
 }
 func (w *Writer) Close(ctx context.Context) error {
 	w.mu.Lock()
@@ -98,80 +124,123 @@ func (w *Writer) Ready() bool {
 	return w.accepting
 }
 
-func (w *Writer) Depth() int { return len(w.queue) }
+func (w *Writer) Depth() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pending
+}
+
+type preparedJob struct {
+	command  Command
+	prepared PreparedCommand
+}
 
 func (w *Writer) run() {
 	defer close(w.done)
-	for {
-		first, ok := <-w.queue
-		if !ok {
-			return
-		}
-		commands := []Command{first}
-		messageCount := len(first.Inputs)
-		if len(first.Inputs) > MaxInternalMessages {
-			w.process(commands)
-			continue
-		}
-		timer := time.NewTimer(BatchWait)
-	collect:
-		for len(commands) < MaxInternalCommands && messageCount < MaxInternalMessages {
-			select {
-			case command, ok := <-w.queue:
+	parallel := min(runtime.GOMAXPROCS(0), 8)
+	size := min(cap(w.queue), parallel*4)
+	window := make(chan struct{}, size)
+	ready := make(chan *preparedJob, size)
+	var wg sync.WaitGroup
+	for range parallel {
+		wg.Go(func() {
+			for {
+				// 先占位再接收，保证最早的序号一定能进入窗口，不被后续快请求挤出。
+				window <- struct{}{}
+				job, ok := <-w.queue
 				if !ok {
-					timer.Stop()
-					w.process(commands)
+					<-window
 					return
 				}
-				if len(command.Inputs) > MaxInternalMessages {
-					w.process(commands)
-					w.process([]Command{command})
-					timer.Stop()
-					commands = nil
-					break collect
-				}
-				if messageCount+len(command.Inputs) > MaxInternalMessages {
-					w.process(commands)
-					commands = []Command{command}
-					messageCount = len(command.Inputs)
-					timer.Reset(BatchWait)
-					continue
-				}
-				commands = append(commands, command)
-				messageCount += len(command.Inputs)
-			case <-timer.C:
-				break collect
+				job.prepared = w.prepare(job.command)
+				ready <- job
 			}
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
+		})
+	}
+	go func() { wg.Wait(); close(ready) }()
+
+	// 固定窗口按序号复原接收顺序。只有本协程提交事务、唤醒队列并回复调用者。
+	slots := make([]*preparedJob, size)
+	var next uint64
+	var previous int
+	var busyUntil time.Time
+	var commands []Command
+	var prepared []PreparedCommand
+	for {
+		count := 0
+		var timer *time.Timer
+	collect:
+		for len(commands) < MaxInternalCommands && count < MaxInternalMessages {
+			index := next % uint64(size)
+			if slots[index] == nil {
+				var job *preparedJob
+				if len(commands) == 0 {
+					job = <-ready
+					if job == nil {
+						return
+					}
+				} else {
+					// 轻载立即提交。并发客户端收到上一批响应后会陆续再发请求，
+					// 短时间内参考上一批请求数，避免刚到一个就写一次同步事务。
+					// 仅延续一个等待窗口，空闲后首条请求不受上一批影响。
+					if w.Depth() <= len(commands) && (len(commands) >= previous || commands[0].queuedAt.After(busyUntil)) {
+						break
+					}
+					if timer == nil {
+						timer = time.NewTimer(BatchWait)
+					}
+					select {
+					case job = <-ready:
+						if job == nil {
+							break collect
+						}
+					case <-timer.C:
+						break collect
+					}
+				}
+				slots[job.command.sequence%uint64(size)] = job
+				continue
 			}
+			job := slots[index]
+			if len(commands) > 0 && count+len(job.command.Inputs) > MaxInternalMessages {
+				break
+			}
+			slots[index] = nil
+			next++
+			<-window
+			commands = append(commands, job.command)
+			prepared = append(prepared, job.prepared)
+			count += len(job.command.Inputs)
 		}
-		if len(commands) > 0 {
-			w.process(commands)
+		if timer != nil {
+			timer.Stop()
 		}
+		w.process(commands, prepared)
+		previous = len(commands)
+		if previous > 1 {
+			busyUntil = time.Now().Add(BatchWait)
+		}
+		clear(commands)
+		clear(prepared)
+		commands, prepared = commands[:0], prepared[:0]
 	}
 }
-func (w *Writer) process(commands []Command) {
-	prepared := make([]PreparedCommand, len(commands))
-	immediate := false
-	for index, command := range commands {
-		prepared[index] = w.prepare(command)
-		for _, message := range prepared[index].Messages {
-			immediate = immediate || len(message.Deliveries) > 0
-		}
+
+func (w *Writer) process(commands []Command, prepared []PreparedCommand) {
+	w.mu.Lock()
+	w.pending -= len(commands)
+	if w.metrics != nil {
+		w.metrics.IngestDepth.Set(float64(w.pending))
 	}
-	if err := w.store.Protected(context.Background(), immediate); err != nil {
-		for index := range prepared {
-			if prepared[index].Err == nil {
-				prepared[index].Err = err
-			}
-		}
-	}
+	onCommitted := w.onCommitted
+	w.mu.Unlock()
 	started := time.Now()
 	results := w.store.Persist(context.Background(), prepared)
+	if w.metrics != nil {
+		elapsed := time.Since(started).Seconds()
+		w.metrics.IngestStage.WithLabelValues("persist").Observe(elapsed)
+		w.metrics.DatabaseWrite.Observe(elapsed)
+	}
 	faultinject.Point("ingest")
 	channels := map[string]struct{}{}
 	digestChanged := false
@@ -179,29 +248,24 @@ func (w *Writer) process(commands []Command) {
 		if result.Err != nil {
 			continue
 		}
-		committed := false
-		for _, message := range result.Messages {
-			committed = committed || !message.Deduplicated
-		}
-		if !committed {
-			continue
-		}
-		for _, message := range prepared[index].Messages {
+		for i, message := range prepared[index].Messages {
+			if i < len(result.Messages) && result.Messages[i].Deduplicated {
+				continue
+			}
 			for _, delivery := range message.Deliveries {
 				channels[delivery.Target.ChannelID] = struct{}{}
 			}
 			digestChanged = digestChanged || len(message.Digests) > 0
 		}
 	}
-	if w.onCommitted != nil && (len(channels) > 0 || digestChanged) {
+	if onCommitted != nil && (len(channels) > 0 || digestChanged) {
 		ids := make([]string, 0, len(channels))
 		for id := range channels {
 			ids = append(ids, id)
 		}
-		w.onCommitted(ids, digestChanged)
+		onCommitted(ids, digestChanged)
 	}
 	if w.metrics != nil {
-		w.metrics.SQLiteWrite.Observe(time.Since(started).Seconds())
 		for index, result := range results {
 			if result.Err != nil && (strings.Contains(result.Err.Error(), "SQLITE_BUSY") || strings.Contains(result.Err.Error(), "database is locked")) {
 				w.metrics.SQLiteBusy.Inc()
@@ -211,55 +275,91 @@ func (w *Writer) process(commands []Command) {
 				w.metrics.IngestBatch.Observe(float64(len(commands[index].Inputs)))
 			}
 		}
-		w.metrics.IngestDepth.Set(float64(len(w.queue)))
 	}
 	for index, command := range commands {
+		command.Memory.Release()
 		command.ResultCh <- results[index]
 	}
 }
 
 func (w *Writer) prepare(command Command) PreparedCommand {
+	var routeTime, renderTime time.Duration
+	if w.metrics != nil {
+		w.metrics.IngestStage.WithLabelValues("queue").Observe(time.Since(command.queuedAt).Seconds())
+		defer func() {
+			w.metrics.IngestStage.WithLabelValues("route").Observe(routeTime.Seconds())
+			w.metrics.IngestStage.WithLabelValues("render").Observe(renderTime.Seconds())
+		}()
+	}
 	result := PreparedCommand{Auth: command.Auth, CallerIP: command.CallerIP}
 	if !command.Atomic || len(command.Inputs) == 0 || len(command.Inputs) > MaxBatchMessages {
 		result.Err = validation("atomic or messages")
 		return result
 	}
-	result.Messages = make([]PreparedMessage, 0, len(command.Inputs))
-	now := w.clock.Now()
+	result.Messages = make([]PreparedMessage, len(command.Inputs))
+	snapshot := w.routes.Snapshot()
+	var directIDs []string
+	positions := make(map[string]int)
+	start := time.Now()
+	now := command.acceptedAt
 	resolveChannel := w.directResolver(command.Auth)
 	for index, input := range command.Inputs {
 		if index == 0 && command.HeaderIdempotencyKey != "" {
 			input.IdempotencyKey = command.HeaderIdempotencyKey
 		}
-		normalized, err := normalizeRequest(input, command.Options, now, resolveChannel)
+		normalized, err := normalizeRequest(input, command.Options, now, resolveChannel, input.IdempotencyKey != "")
 		if err != nil {
 			result.Err = err
 			return result
 		}
+		if len(normalized.ChannelIDs) > 0 && normalized.AlsoApplyRoutes && !command.Auth.HasScope("messages:send:routes-and-direct") {
+			result.Err = ErrRoutesAndDirectScope
+			return result
+		}
+		for _, id := range normalized.ChannelIDs {
+			if _, ok := positions[id]; !ok {
+				positions[id] = len(directIDs)
+				directIDs = append(directIDs, id)
+			}
+		}
+		result.Messages[index].Input = normalized
+	}
+	// 先逐条完成短 ID 解析和授权，再对整份命令的唯一系统 ID 做一次集合查询。
+	var direct []routing.Target
+	if len(directIDs) > 0 {
+		var err error
+		direct, err = w.store.DirectTargets(context.Background(), directIDs)
+		if err != nil {
+			result.Err = err
+			return result
+		}
+		if len(direct) != len(directIDs) {
+			result.Err = ErrPermission
+			return result
+		}
+	}
+	routeTime += time.Since(start)
+	for i := range result.Messages {
+		message := &result.Messages[i]
+		normalized := message.Input
 		messageID, err := w.ids.New()
 		if err != nil {
 			result.Err = err
 			return result
 		}
-		message := PreparedMessage{ID: messageID, RequestID: command.RequestID, Input: normalized}
+		message.ID, message.RequestID = messageID, command.RequestID
 		routeMessage := routing.Message{Title: normalized.Title, Content: normalized.Content, ContentFormat: normalized.ContentFormat, Level: normalized.Level, Source: normalized.Source, RouteKey: normalized.RouteKey, URL: normalized.URL, Tags: normalized.Tags, Metadata: normalized.Metadata}
+		start := time.Now()
 		targets := []routing.Target{}
 		if len(normalized.ChannelIDs) > 0 {
-			if normalized.AlsoApplyRoutes && !command.Auth.HasScope("messages:send:routes-and-direct") {
-				result.Err = ErrRoutesAndDirectScope
-				return result
-			}
-			direct, err := w.store.DirectTargets(context.Background(), normalized.ChannelIDs)
-			if err != nil {
-				result.Err = err
-				return result
-			}
-			if len(direct) != len(normalized.ChannelIDs) {
-				result.Err = ErrPermission
-				return result
-			}
-			targets = append(targets, direct...)
-			for _, target := range direct {
+			targets = make([]routing.Target, 0, len(normalized.ChannelIDs))
+			for _, id := range normalized.ChannelIDs {
+				target := direct[positions[id]]
+				if target.ChannelID != id {
+					result.Err = ErrPermission
+					return result
+				}
+				targets = append(targets, target)
 				if target.Channel.Archived {
 					result.Err = ErrChannelArchived
 					return result
@@ -274,17 +374,25 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 				}
 			}
 			if normalized.AlsoApplyRoutes {
-				match := w.routes.Match(routeMessage)
+				match := snapshot.Match(routeMessage)
 				message.MatchedRules = match.MatchedIDs
 				targets = append(targets, match.Targets...)
 			}
 		} else {
-			match := w.routes.Match(routeMessage)
+			match := snapshot.Match(routeMessage)
 			message.MatchedRules = match.MatchedIDs
 			targets = match.Targets
 		}
-		targets = deduplicateTargets(targets)
+		if len(normalized.ChannelIDs) > 0 && normalized.AlsoApplyRoutes {
+			targets = deduplicateTargets(targets)
+		}
+		routeTime += time.Since(start)
+		start = time.Now()
 		for _, target := range targets {
+			// 每次展开前先预留目标快照、ID 和 SQL 参数，渲染后再按实际编码长度追加。
+			if result.Err = command.Memory.grow(1536); result.Err != nil {
+				return result
+			}
 			if target.Channel.Archived || target.Template.Archived || !target.Template.Enabled {
 				result.Err = ErrValidation
 				return result
@@ -295,7 +403,7 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 					result.Err = err
 					return result
 				}
-				key := routing.RenderAggregationKey(target.AggregateKeyTemplate, routeMessage)
+				key := target.AggregationKey(routeMessage)
 				start := time.UnixMilli(FloorWindow(normalized.Scheduled.UnixMilli(), int64(target.AggregateWindowMS)))
 				message.Digests = append(message.Digests, Digest{ID: id, Target: target, AggregationKey: key, WindowStart: start, WindowEnd: start.Add(time.Duration(target.AggregateWindowMS) * time.Millisecond)})
 				continue
@@ -305,8 +413,12 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 				result.Err = err
 				return result
 			}
+			if result.Err = command.Memory.grow(int64(len(delivery.PayloadJSON)) * 2); result.Err != nil {
+				return result
+			}
 			message.Deliveries = append(message.Deliveries, delivery)
 		}
+		renderTime += time.Since(start)
 		if len(message.Deliveries) == 0 && len(message.Digests) == 0 {
 			if command.Auth.RejectIfNoRoute {
 				result.Err = ErrNoRoute
@@ -318,7 +430,9 @@ func (w *Writer) prepare(command Command) PreparedCommand {
 		} else {
 			message.Status = "aggregated"
 		}
-		result.Messages = append(result.Messages, message)
+		tags, _ := json.Marshal(normalized.Tags)
+		matched, _ := json.Marshal(message.MatchedRules)
+		message.TagsJSON, message.MatchedRulesJSON = string(tags), string(matched)
 	}
 	return result
 }
@@ -341,18 +455,11 @@ func (w *Writer) render(ctx context.Context, messageID string, input Normalized,
 	if err != nil {
 		return Delivery{}, err
 	}
-	if raw := target.Channel.ConfigJSON; w.renderConfig == nil || raw != w.renderJSON {
-		config := map[string]any{}
-		if raw != "" {
-			decoder := json.NewDecoder(strings.NewReader(raw))
-			decoder.UseNumber()
-			if err := decoder.Decode(&config); err != nil {
-				return Delivery{}, errors.New("channel public configuration is invalid")
-			}
-		}
-		w.renderJSON, w.renderConfig = raw, config
+	config, err := w.publicConfig(target.Channel.ConfigJSON)
+	if err != nil {
+		return Delivery{}, err
 	}
-	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: w.renderConfig}, providers.CompiledTemplate{Value: output})
+	payload, err := provider.Render(ctx, providers.RenderInput{Message: message, Config: config}, providers.CompiledTemplate{Value: output})
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -374,11 +481,46 @@ func (w *Writer) render(ctx context.Context, messageID string, input Normalized,
 	}
 	return Delivery{ID: id, Target: target, PayloadJSON: string(raw), PayloadHash: hex.EncodeToString(hash[:]), MaxAttempts: attempts}, nil
 }
+
+// 公开配置按原文缓存，配置变更自然失效。Provider 只读访问，不缓存解密凭据。
+func (w *Writer) publicConfig(raw string) (map[string]any, error) {
+	w.configMu.RLock()
+	config, ok := w.configs[raw]
+	w.configMu.RUnlock()
+	if ok {
+		return config, nil
+	}
+	config = map[string]any{}
+	if raw != "" {
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&config); err != nil {
+			return nil, errors.New("channel public configuration is invalid")
+		}
+	}
+	if len(raw) <= 64<<10 {
+		w.configMu.Lock()
+		if w.configs == nil {
+			w.configs = make(map[string]map[string]any)
+		}
+		if len(w.configs) >= 64 {
+			for key := range w.configs {
+				delete(w.configs, key)
+				break
+			}
+		}
+		w.configs[raw] = config
+		w.configMu.Unlock()
+	}
+	return config, nil
+}
+
 func deduplicateTargets(items []routing.Target) []routing.Target {
-	seen := map[string]bool{}
-	result := make([]routing.Target, 0, len(items))
+	type targetKey struct{ channel, template string }
+	seen := map[targetKey]bool{}
+	result := items[:0]
 	for _, item := range items {
-		key := item.ChannelID + "\x00" + item.TemplateID
+		key := targetKey{item.ChannelID, item.TemplateID}
 		if !seen[key] {
 			seen[key] = true
 			result = append(result, item)

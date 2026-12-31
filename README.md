@@ -2,19 +2,18 @@
 
 ![Go](https://img.shields.io/badge/Go-007D9C?style=flat-square&logo=go&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-164563?style=flat-square&logo=sqlite&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 ![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-6941D9?style=flat-square&logo=vite&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-087EA4?style=flat-square&logo=tailwindcss&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-1369BC?style=flat-square&logo=docker&logoColor=white)
 
-NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并可靠投递。单个 Go 二进制内置管理控制台，数据保存在本地 SQLite 中，零外部依赖即可运行。
+NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通过统一的 HTTP API 提交消息，NotifyRelay 按规则选择通道、渲染模板并可靠投递。单个 Go 二进制内置管理控制台，默认使用本地 SQLite，零外部依赖即可运行。多通道并发投递或已有数据库的部署也可以选择 [PostgreSQL 16+](docs/postgresql.md)。
 
 [快速开始](#快速开始) · [界面预览](#界面预览) · [部署指南](docs/deployment.md) · [API 接入](docs/api.md) · [文档导航](#文档导航)
 
 ## 快速开始
-
-控制台、Android 和浏览器扩展分别保存语言偏好。默认跟随浏览器或系统，按语言列表顺序选择首个支持的语言。中文各地区使用简体中文，其他未匹配的语言回退到英语。在控制台登录页或顶栏的语言按钮、Android 欢迎页或设置、扩展配对页或设置中可切换语言，选择跟随模式可恢复自动选择。API 系统提示统一使用英文，消息内容、用户模板和自定义名称保留原文。
 
 1. **启动服务** — 按 [部署指南 · 快速部署](docs/deployment.md#快速部署docker-compose) 用单容器 Docker Compose 启动（约 2 分钟完成），或使用 [Linux 安装脚本](docs/deployment.md#linux-安装脚本systemd)。
 2. **发送第一条通知** — 按 [快速上手](docs/getting-started.md) 初始化管理员、启用内嵌节点、配置通道与路由并调用 API 发送消息。
@@ -59,7 +58,15 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 
 ## 性能表现
 
-在 2 核 CPU、CGO SQLite、32 并发、Fake 通道无模拟延迟环境下，内嵌节点、同机 Unix Socket 与异地 WSS（含内层 TLS）的吞吐量中位数分别为 **5,296.6、4,916.4 和 4,699.2 条/秒**。详见 [性能报告](docs/performance-report.md)。
+将主服务和数据库限制在相同的两个逻辑 CPU 上，分别测量 SQLite 和 PostgreSQL。使用本机零延迟 Fake 通道，每通道并发上限 32。投递吞吐从第一批 HTTP 请求发出计至 5,000 条全部写回成功。
+
+| 五轮中位数 | SQLite | PostgreSQL |
+|---|---:|---:|
+| 单发 HTTP 接入 P95 | 3.87 ms | 1.94 ms |
+| 单通道投递 | 4,675 条/秒 | 5,286 条/秒 |
+| 八通道投递 | 5,671 条/秒 | 5,311 条/秒 |
+
+详见[双库性能对照](docs/performance-results/dual-backend.md)，包括独立运行 PostgreSQL、平台发送耗时 50 ms 和数据库延迟对吞吐的影响。[历次性能报告](docs/performance-report.md)还收录了不同 Agent 部署方式的实测。
 
 ## 文档导航
 
@@ -68,6 +75,7 @@ NotifyRelay 是一个轻量、自托管的通知中继服务。业务系统通�
 | 文档 | 适合何时阅读 |
 |---|---|
 | [部署指南](docs/deployment.md) | 首次快速部署、Nginx 反代、其他安装方式、独立 Agent 与手机推送端口 |
+| [PostgreSQL](docs/postgresql.md) | 数据库选型、账号权限、容器与二进制配置、在线备份和升级恢复 |
 | [快速上手](docs/getting-started.md) | 初始化管理员、创建通道、配模板与路由、发送第一条消息 |
 | [通知通道](docs/providers.md) | 各平台通道配置项、NotifyRelay 手机与浏览器客户端配对、限流与重试规则 |
 | [API 接入](docs/api.md) | 业务推送 API（单条/批量/简化推送）、令牌权限、错误码与 OpenAPI（[openapi.yaml](api/openapi.yaml)） |

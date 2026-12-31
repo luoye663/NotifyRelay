@@ -22,7 +22,7 @@ import (
 	"github.com/luoye663/NotifyRelay/internal/push"
 	"github.com/luoye663/NotifyRelay/internal/queue"
 	"github.com/luoye663/NotifyRelay/internal/secrets"
-	storage "github.com/luoye663/NotifyRelay/internal/storage/sqlite"
+	"github.com/luoye663/NotifyRelay/internal/storage"
 	"github.com/luoye663/NotifyRelay/internal/update"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -97,7 +97,10 @@ type Hub struct {
 	metrics               *cacheMetrics
 	batches               *batchMetrics
 	agentInner, pushInner bool
-	waiting               map[string]map[string]func()
+	waiting               map[string]*slotWaiters
+	byGroup               map[string][]*peer
+	selectionBuffer       selection
+	reservations          uint64
 	db                    *storage.Database
 	push                  *push.Service
 	edge                  *push.Service
@@ -116,7 +119,7 @@ func New(db *storage.Database, devices *push.Service, wake func(), keys *secrets
 	if wake == nil {
 		wake = func() {}
 	}
-	h := &Hub{keys: keys, agentInner: true, pushInner: true, waiting: map[string]map[string]func(){}, pushEnabled: devices != nil && devices.Enabled(), db: db, push: devices, wake: wake, peers: map[string]*peer{}}
+	h := &Hub{keys: keys, agentInner: true, pushInner: true, pushEnabled: devices != nil && devices.Enabled(), db: db, push: devices, wake: wake, peers: map[string]*peer{}}
 	if err := h.initIdentity(keys); err != nil {
 		return nil, err
 	}
@@ -195,6 +198,7 @@ func (h *Hub) applyPolicy(v management.Settings) {
 		}
 		if !p.local && p.inner != p.node.agentTLS(h.agentInner) {
 			delete(h.peers, id)
+			h.byGroup = nil
 			p.cancel()
 		} else if p.node.Push && (changed || p.phoneInner != p.node.phoneTLS(h.pushInner)) {
 			updates = append(updates, h.configLocked(p))
@@ -289,7 +293,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 	if c.ID == "" {
 		out.ID = rand.Text()
 	}
-	err := storage.WithTx(ctx, h.db.Write, func(tx *sql.Tx) error {
+	err := h.db.RoutingConfigTx(ctx, func(tx *sql.Tx) error {
 		var res sql.Result
 		var err error
 		switch c.Action {
@@ -313,7 +317,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 				res, err = tx.ExecContext(ctx, "UPDATE agent_groups SET name=?,proxy=?,strategy=? WHERE id=?", g.Name, g.Proxy, g.Strategy, c.ID)
 			}
 		case "delete_group":
-			res, err = tx.ExecContext(ctx, `DELETE FROM agent_groups WHERE id=? AND id!='default' AND NOT EXISTS(SELECT 1 FROM channels c,json_each(c.agent_groups) g WHERE c.archived_at_ms IS NULL AND g.value=agent_groups.id)`, c.ID)
+			res, err = tx.ExecContext(ctx, `DELETE FROM agent_groups WHERE id=? AND id!='default' AND NOT EXISTS(SELECT 1 FROM channels c,`+h.db.JSONEach()+`(c.agent_groups) g WHERE c.archived_at_ms IS NULL AND g.value=agent_groups.id)`, c.ID)
 		case "node":
 			n := c.Node
 			n.ID = out.ID
@@ -400,6 +404,7 @@ func (h *Hub) Change(ctx context.Context, c Change, actor channels.Actor) (Creat
 			}
 		} else {
 			delete(h.peers, id)
+			h.byGroup = nil
 			p.cancel()
 		}
 	}
@@ -415,10 +420,11 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	h.mu.Lock()
 	o := Overview{AgentInner: h.agentInner, PushInner: h.pushInner, MasterFingerprint: masterFingerprint(h.signer.PublicKey().Bytes()), Groups: []Group{}, Nodes: []Status{}}
 	h.mu.Unlock()
+	// 每个有积压的通道只展开一次分组，同一通道的任务计入它所属的每个组。
 	rows, err := h.db.Read.QueryContext(ctx, `WITH backlog AS (
-        SELECT g.value AS group_id, count(*) AS total
-        FROM deliveries d JOIN channels c ON c.id=d.channel_id, json_each(c.agent_groups) g
-        WHERE d.status IN ('pending','retry') AND c.archived_at_ms IS NULL GROUP BY g.value
+        SELECT g.value AS group_id, CAST(sum(d.pending_retry_count) AS BIGINT) AS total
+        FROM `+h.db.ChannelQueueCounts()+` d JOIN channels c ON c.id=d.channel_id, `+h.db.JSONEach()+`(c.agent_groups) g
+        WHERE c.archived_at_ms IS NULL AND d.pending_retry_count>0 GROUP BY g.value
     )
     SELECT a.id,a.name,a.proxy,a.strategy,coalesce(b.total,0) FROM agent_groups a
     LEFT JOIN backlog b ON b.group_id=a.id ORDER BY a.name`)
@@ -436,7 +442,7 @@ func (h *Hub) Overview(ctx context.Context) (Overview, error) {
 	if err = rows.Err(); err != nil {
 		return o, err
 	}
-	list, err := h.db.Read.QueryContext(ctx, `SELECT config,n.node_type,n.embedded_enabled,auth_public_key IS NOT NULL,coalesce(spki,''),count(a.agent_id),coalesce(sum(a.outcome='success'),0) FROM agents n LEFT JOIN delivery_attempts a ON a.agent_id=n.id AND a.agent_id<>'' AND a.started_at_ms>? AND a.finished_at_ms IS NOT NULL GROUP BY n.id ORDER BY n.name`, time.Now().Add(-24*time.Hour).UnixMilli())
+	list, err := h.db.Read.QueryContext(ctx, `SELECT config,n.node_type,n.embedded_enabled,auth_public_key IS NOT NULL,coalesce(spki,''),count(a.agent_id),coalesce(count(*) FILTER (WHERE a.outcome='success'),0) FROM agents n LEFT JOIN delivery_attempts a ON a.agent_id=n.id AND a.agent_id<>'' AND a.started_at_ms>? AND a.finished_at_ms IS NOT NULL GROUP BY n.id ORDER BY n.name`, time.Now().Add(-24*time.Hour).UnixMilli())
 	if err != nil {
 		return o, err
 	}
