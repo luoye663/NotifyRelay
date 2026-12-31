@@ -342,6 +342,7 @@ func benchmarkHTTP(b *testing.B, load httpLoad, slowConcurrency int) {
 		b.ReportMetric(mean, "send-ms")
 		b.ReportMetric(float64(minimum), "min-send-ms")
 		b.ReportMetric(float64(slowConcurrency), "concurrency")
+		reportSenderStages(b, a)
 	}
 	var messages, targets int
 	err = db.Read.QueryRow("SELECT (SELECT count(*) FROM messages),("+query+")").Scan(&messages, &targets)
@@ -359,6 +360,37 @@ func benchmarkHTTP(b *testing.B, load httpLoad, slowConcurrency int) {
 		    WHERE m.content=? AND (`+payload+` ->> 'body') = m.title || ': ' || m.content`, load.content()).Scan(&intact)
 		if err != nil || intact != total {
 			b.Fatalf("intact payloads=%d want %d err=%v", intact, total, err)
+		}
+	}
+}
+
+func reportSenderStages(b *testing.B, a *App) {
+	b.Helper()
+	// 最后一条完成回调先于本批的 complete 计数。停表后等写回协程退出再采样，
+	// 以便区分平台变慢和同一批发送拆成多笔事务提交。
+	if err := a.queue.Close(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	families, err := a.metrics.Registry.Gather()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			switch family.GetName() {
+			case "notifyrelay_queue_stage_duration_seconds":
+				for _, label := range metric.GetLabel() {
+					if label.GetName() == "stage" {
+						h := metric.GetHistogram()
+						b.ReportMetric(float64(h.GetSampleCount()), label.GetValue()+"-calls")
+						b.ReportMetric(h.GetSampleSum()*1000, label.GetValue()+"-ms-total")
+					}
+				}
+			case "notifyrelay_queue_combined_cycles_total":
+				b.ReportMetric(metric.GetCounter().GetValue(), "combined-cycles")
+			case "notifyrelay_queue_refill_claims_total":
+				b.ReportMetric(metric.GetCounter().GetValue(), "refilled")
+			}
 		}
 	}
 }

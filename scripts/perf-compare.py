@@ -181,7 +181,11 @@ def main():
     with args.output.open("x", encoding="utf-8", newline="") as output:
         fields = COLUMNS
         if "sender" in args.groups:
-            fields = fields + ["concurrency", "send-ms", "min-send-ms"]
+            fields = fields + [
+                "concurrency", "send-ms", "min-send-ms",
+                "claim-calls", "claim-ms-total", "send-calls", "send-ms-total",
+                "complete-calls", "complete-ms-total", "combined-cycles", "refilled",
+            ]
         table = csv.DictWriter(output, fieldnames=fields, lineterminator="\n")
         table.writeheader()
         for backend, pkg, scene, count in selected:
