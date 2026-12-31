@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as providers from "@/api/providers";
 import { templateAPI, type MessageTemplate } from "@/api/templates";
 import { ConfirmProvider } from "@/contexts/confirm";
+import { setLanguage } from "@/i18n";
 import { TemplatesPage } from "./templates-page";
 
 function template(id: string): MessageTemplate {
@@ -41,11 +42,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  act(() => setLanguage("auto"));
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-async function open(items: MessageTemplate[]) {
+async function showList(items: MessageTemplate[]) {
   vi.spyOn(templateAPI, "list").mockResolvedValue(items);
   await act(async () => {
     render(
@@ -56,8 +58,32 @@ async function open(items: MessageTemplate[]) {
       </MemoryRouter>,
     );
   });
+}
+
+async function open(items: MessageTemplate[]) {
+  await showList(items);
   fireEvent.click(screen.getAllByRole("button", { name: "编辑模板" })[0]);
 }
+
+it("模板筛选与窄屏引用标签随语言切换，保留未归档筛选", async () => {
+  await showList([
+    template("A"),
+    { ...template("B"), archived_at: "2026-12-01T12:00:00Z" },
+  ]);
+  expect(screen.getByRole("button", { name: "未归档" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const refs = screen.getByRole("table").querySelector('td[data-cell="refs"]');
+  expect(refs).toHaveAttribute("data-label", "引用");
+  act(() => setLanguage("en"));
+  expect(screen.getByRole("button", { name: "Unarchived" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(refs).toHaveAttribute("data-label", "References");
+  expect(screen.queryByText("B")).toBeNull();
+});
 
 async function advance(ms: number) {
   await act(async () => {

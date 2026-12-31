@@ -21,7 +21,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState, ErrorAlert } from "@/components/shared/page-header";
+import {
+  EmptyState,
+  ListFeedback,
+  ErrorAlert,
+} from "@/components/shared/page-header";
 import {
   DeliveryDetails,
   DeliveryResult,
@@ -104,6 +108,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
   React.useEffect(() => {
     setChecked([]);
     setItems([]);
+    setError("");
     setNextCursor("");
     void load(true);
     return () => listControllerRef.current?.abort();
@@ -188,7 +193,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
     <section className="space-y-6">
       <RecordFilters records={records} />
 
-      <ErrorAlert message={error || detailError} />
+      {!selected && <ErrorAlert message={detailError} />}
 
       {replays.length > 0 && (
         <div
@@ -231,7 +236,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
             {tr("deliveries.selected")}{" "}
             {tr("deliveries.deadLetters", { count: checked.length })}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @max-[24rem]/shell:w-full @max-[24rem]/shell:[&>button]:flex-1">
             <Button
               variant="outline"
               size="sm"
@@ -256,19 +261,19 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
         </div>
       )}
 
-      {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-14 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
+      <ListFeedback
+        loading={loading}
+        error={error}
+        empty={items.length === 0}
+        onRetry={() => load(true)}
+      >
         <EmptyState
           icon={<Activity className="size-4" />}
           title={tr("deliveries.noDeliveries")}
           description={tr("deliveries.noDeliveriesMatchTheseFilters")}
         />
-      ) : (
+      </ListFeedback>
+      {items.length > 0 && (
         <div className="nr-list">
           <table className="w-full text-left text-sm">
             <thead>
@@ -366,6 +371,7 @@ export function DeliveriesPage({ mode }: { mode: "all" | "dead" }) {
                     </td>
                     <td
                       data-cell="identity"
+                      data-label={tr("common.messageId")}
                       className="px-4 py-3 font-mono text-xs"
                     >
                       <Link

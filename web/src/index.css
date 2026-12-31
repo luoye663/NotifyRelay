@@ -642,30 +642,14 @@
     min-height: 2.25rem;
     min-width: 2.25rem;
   }
-  .nr-list [data-cell="refs"]::before {
-    content: "引用 ";
-  }
-  .nr-list [data-cell="counts"]::before {
-    content: "总数 / 样本 / 省略　";
-  }
-  .nr-list [data-cell="identity"]::before {
-    content: "消息 ID　";
-  }
-  .nr-list [data-cell="source"]::before {
-    content: "来源 ";
-  }
-  .nr-list [data-cell="resource"]::before {
-    content: "资源 ";
-  }
-  .nr-list [data-cell="actor"]::before {
-    content: "操作者 ";
+  .nr-list td[data-label]::before {
+    content: attr(data-label);
+    margin-inline-end: 0.5em;
   }
   .nr-list [data-cell="rate"]::before {
-    content: "发送速率";
     font-size: 0.75rem;
   }
   .nr-list [data-cell="usage"]::before {
-    content: "最近使用";
     color: var(--muted-foreground);
   }
 }

@@ -13,10 +13,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   EmptyState,
-  ErrorAlert,
+  ListFeedback,
   PageHeader,
 } from "@/components/shared/page-header";
 
@@ -61,6 +60,7 @@ export function AuditPage() {
 
   React.useEffect(() => {
     setItems([]);
+    setError("");
     setNextCursor("");
     void load();
     return () => listControllerRef.current?.abort();
@@ -75,21 +75,19 @@ export function AuditPage() {
 
       <RecordFilters records={records} />
 
-      <ErrorAlert message={error} />
-
-      {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-14 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
+      <ListFeedback
+        loading={loading}
+        error={error}
+        empty={items.length === 0}
+        onRetry={load}
+      >
         <EmptyState
           icon={<FileClock className="size-4" />}
           title={tr("audit.noAuditEvents")}
           description={tr("audit.noAuditRecordsMatchTheCurrent")}
         />
-      ) : (
+      </ListFeedback>
+      {items.length > 0 && (
         <div className="nr-list">
           <table className="w-full text-left text-sm">
             <thead>
@@ -143,7 +141,11 @@ export function AuditPage() {
                   >
                     {item.action}
                   </td>
-                  <td data-cell="actor" className="px-4 py-3 text-xs">
+                  <td
+                    data-cell="actor"
+                    data-label={tr("common.actor")}
+                    className="px-4 py-3 text-xs"
+                  >
                     <Badge variant="neutral" className="font-mono">
                       {item.actor_type}
                     </Badge>{" "}
@@ -153,6 +155,7 @@ export function AuditPage() {
                   </td>
                   <td
                     data-cell="resource"
+                    data-label={tr("audit.resource")}
                     className="px-4 py-3 font-mono text-xs text-muted-foreground"
                   >
                     {item.resource_type} /{" "}

@@ -2,6 +2,8 @@ import { useLocale, tr } from "@/i18n";
 import * as React from "react";
 import { AlertCircle, CircleHelp, Inbox } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 
 export function PageHeader({
   title,
@@ -80,6 +82,49 @@ export function ErrorAlert({
       {action}
     </div>
   );
+}
+
+// 只有成功读取的空列表才显示空状态。后台刷新失败时保留已读到的记录。
+export function ListFeedback({
+  loading,
+  error,
+  empty,
+  onRetry,
+  children,
+}: {
+  loading: boolean;
+  error: string;
+  empty: boolean;
+  onRetry: () => Promise<void>;
+  children: React.ReactNode;
+}) {
+  useLocale();
+  if (loading && empty)
+    return (
+      <div role="status" className="space-y-2">
+        <span className="sr-only">{tr("common.loading")}</span>
+        {Array.from({ length: 4 }, (_, i) => (
+          <Skeleton key={i} className="h-16 w-full rounded-lg" />
+        ))}
+      </div>
+    );
+  if (error)
+    return (
+      <ErrorAlert
+        message={error}
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            loading={loading}
+            onClick={() => void onRetry()}
+          >
+            {tr("common.retry")}
+          </Button>
+        }
+      />
+    );
+  return empty ? children : null;
 }
 
 export function EmptyState({

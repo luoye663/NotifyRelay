@@ -644,12 +644,12 @@ export function RoutesPage() {
         }
       />
     ) : (
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
+      <div className="@container/rules divide-y divide-border overflow-hidden rounded-lg border border-border bg-card dark:shadow-[var(--shadow-card)]">
         {items.map((item, index) => (
           <article
             key={item.id ?? index}
             className={cn(
-              "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
+              "grid grid-cols-1 gap-x-4 gap-y-2.5 p-4 transition-colors hover:bg-gray-50 @min-[36rem]/rules:grid-cols-[minmax(0,1fr)_auto] @min-[36rem]/rules:items-center dark:border-l-[3px] dark:even:bg-muted/20 dark:hover:bg-blue-500/[0.045]",
               item.enabled
                 ? "dark:border-l-emerald-500/80"
                 : "dark:border-l-amber-500/75",
@@ -677,7 +677,7 @@ export function RoutesPage() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-label leading-5 wrap-anywhere sm:col-span-2 md:grid-cols-2">
+            <div className="grid grid-cols-1 items-start gap-x-5 gap-y-3 text-label leading-5 wrap-anywhere @min-[36rem]/rules:col-span-2 @min-[44rem]/rules:grid-cols-2">
               <ConditionSummary match={item.match} />
               <TargetSummary
                 targets={item.targets ?? []}
@@ -686,7 +686,7 @@ export function RoutesPage() {
               />
             </div>
 
-            <div className="flex items-center justify-self-end gap-1.5 sm:col-start-2 sm:row-start-1">
+            <div className="flex flex-wrap items-center justify-end justify-self-end gap-1.5 @min-[36rem]/rules:col-start-2 @min-[36rem]/rules:row-start-1">
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -764,7 +764,7 @@ export function RoutesPage() {
             </Button>
           ) : loading ? (
             <Loader2
-              className="size-4 animate-spin text-muted-foreground"
+              className="size-4 motion-safe:animate-spin text-muted-foreground"
               aria-label={tr("routes.loadingRoutingRules")}
             />
           ) : !base.version ? null : graph ? (
@@ -1200,8 +1200,8 @@ export function RoutesPage() {
                 >
                   {tr("common.cancel")}
                 </Button>
-                <Button type="submit" disabled={busy}>
-                  {busy ? <Loader2 className="animate-spin" /> : <Save />}
+                <Button type="submit" loading={busy}>
+                  {!busy && <Save />}
                   {busy ? tr("channels.saving") : tr("routes.saveRoute")}
                 </Button>
               </div>

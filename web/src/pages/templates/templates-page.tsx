@@ -1,3 +1,4 @@
+import { useCurrentView } from "@/hooks/use-current-view";
 import { useDebouncedPreview } from "@/hooks/use-debounced-preview";
 import { useProviders, useTemplates } from "@/i18n/metadata";
 import { useLocale, tr } from "@/i18n";
@@ -49,6 +50,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import {
   EmptyState,
+  ListFeedback,
   ErrorAlert,
   PageHeader,
 } from "@/components/shared/page-header";
@@ -133,6 +135,7 @@ function zeroValue(type: VariableDefinition["type"]): unknown {
 export function TemplatesPage() {
   useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
+  const isCurrent = useCurrentView();
   const confirm = useConfirm();
 
   const [templateData, setItems] = React.useState<MessageTemplate[]>([]);
@@ -156,6 +159,7 @@ export function TemplatesPage() {
   const [editing, setEditing] = React.useState<MessageTemplate | null>(null);
   const [draft, setDraft] = React.useState<TemplateDraft>(emptyDraft());
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
 
@@ -206,23 +210,23 @@ export function TemplatesPage() {
     undefined,
   );
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (background = false) => {
     loadControllerRef.current?.abort();
     const controller = new AbortController();
     loadControllerRef.current = controller;
-    setLoading(true);
-    setError("");
+    if (!background) setLoading(true);
     try {
       const [providerList, templateList] = await Promise.all([
         listProviderTypes(),
         templateAPI.list(controller.signal),
       ]);
       if (controller.signal.aborted) return;
+      setLoadError("");
       setProviders(providerList);
       setItems(templateList);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(
+      setLoadError(
         reason instanceof Error
           ? reason.message
           : tr("templates.cannotLoadTemplates"),
@@ -232,18 +236,6 @@ export function TemplatesPage() {
         loadControllerRef.current = undefined;
         setLoading(false);
       }
-    }
-  }, []);
-
-  const reloadTemplates = React.useCallback(async () => {
-    try {
-      setItems(await templateAPI.list());
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : tr("templates.cannotLoadTemplates"),
-      );
     }
   }, []);
 
@@ -592,7 +584,7 @@ export function TemplatesPage() {
           : tr("templates.templateCreated"),
       );
       setMode("list");
-      await reloadTemplates();
+      await load(true);
     } catch (reason) {
       const msg =
         reason instanceof Error ? reason.message : tr("channels.saveFailed");
@@ -628,8 +620,8 @@ export function TemplatesPage() {
           : tr("templates.templateArchived"),
       );
       if (name === "archive") setStatusFilter("archived");
-      await reloadTemplates();
-      if (name === "clone" && "id" in result) {
+      await load(true);
+      if (name === "clone" && "id" in result && isCurrent()) {
         setSource("custom");
         openEditor(result, "edit");
       }
@@ -661,7 +653,7 @@ export function TemplatesPage() {
     try {
       await templateAPI.remove(item.id);
       toast.success(tr("templates.templateDeletedPermanently"));
-      await reloadTemplates();
+      await load(true);
     } catch (reason) {
       const msg =
         reason instanceof Error ? reason.message : tr("routes.deleteFailed");
@@ -686,6 +678,7 @@ export function TemplatesPage() {
 
   const customCount = items.filter((i) => !i.is_builtin).length;
   const builtinCount = items.filter((i) => i.is_builtin).length;
+  const noCustomTemplates = source === "custom" && customCount === 0;
 
   return (
     <section className="space-y-6">
@@ -726,10 +719,11 @@ export function TemplatesPage() {
             )}
             {mode === "edit" && (
               <Button
-                disabled={busy || analyzing || !!analyzeError}
+                disabled={analyzing || !!analyzeError}
+                loading={busy}
                 onClick={() => void handleSave()}
               >
-                {busy ? <Loader2 className="animate-spin" /> : <Save />}
+                {!busy && <Save />}
                 {busy ? tr("channels.saving") : tr("templates.saveTemplate")}
               </Button>
             )}
@@ -781,10 +775,10 @@ export function TemplatesPage() {
             </Tabs>
 
             {source === "custom" && (
-              <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5 text-xs">
+              <div className="inline-flex flex-wrap rounded-md border border-border bg-muted/60 p-0.5 text-xs">
                 {(
                   [
-                    ["active", tr("dashboard.current")],
+                    ["active", tr("templates.unarchived")],
                     ["archived", tr("channels.archived")],
                     ["all", tr("common.all")],
                   ] as const
@@ -792,6 +786,7 @@ export function TemplatesPage() {
                   <button
                     key={val}
                     type="button"
+                    aria-pressed={statusFilter === val}
                     onClick={() => setStatusFilter(val)}
                     className={cn(
                       "cursor-pointer rounded px-2.5 py-1 font-medium transition-colors",
@@ -832,38 +827,55 @@ export function TemplatesPage() {
             </span>
           </div>
 
-          {loading ? (
-            <div className="space-y-2.5">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-16 w-full rounded-lg" />
-              ))}
-            </div>
-          ) : visibleItems.length === 0 ? (
+          <ListFeedback
+            loading={loading}
+            error={loadError}
+            empty={visibleItems.length === 0}
+            onRetry={load}
+          >
             <EmptyState
               icon={<FileText className="size-4" />}
               title={
-                source === "custom" && !searchText && !providerFilter
+                noCustomTemplates
                   ? tr("templates.noCustomTemplatesYet")
                   : tr("templates.noMatchingTemplates")
               }
               description={
-                source === "custom"
+                noCustomTemplates
                   ? tr("templates.createATemplateOrCloneAnd")
                   : tr("templates.tryClearingFilters")
               }
               action={
-                source === "custom" && (
+                noCustomTemplates ? (
                   <Button
                     size="sm"
+                    disabled={busy}
                     onClick={() => openEditor(undefined, "edit")}
                   >
                     <Plus />
                     {tr("templates.newTemplate")}
                   </Button>
+                ) : (
+                  (searchText ||
+                    providerFilter ||
+                    (source === "custom" && statusFilter !== "all")) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setProviderFilter("");
+                        setSearchText("");
+                        if (source === "custom") setStatusFilter("all");
+                      }}
+                    >
+                      {tr("channels.clearFilters")}
+                    </Button>
+                  )
                 )
               }
             />
-          ) : (
+          </ListFeedback>
+          {visibleItems.length > 0 && (
             <div className="nr-list">
               <table className="w-full text-left text-sm">
                 <thead>
@@ -944,6 +956,7 @@ export function TemplatesPage() {
                         </td>
                         <td
                           data-cell="refs"
+                          data-label={tr("templates.references")}
                           className="px-4 py-3 text-right text-xs text-muted-foreground tabular-nums"
                         >
                           {item.reference_count}

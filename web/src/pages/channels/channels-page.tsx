@@ -63,7 +63,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ProviderOptions } from "@/components/shared/provider-options";
 import { NativeSelect } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import {
   DynamicForm,
@@ -71,6 +70,7 @@ import {
 } from "@/components/shared/dynamic-form";
 import {
   EmptyState,
+  ListFeedback,
   ErrorAlert,
   PageHeader,
 } from "@/components/shared/page-header";
@@ -96,6 +96,7 @@ export function ChannelsPage() {
   const providers = useProviders(providerData);
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [testingId, setTestingId] = React.useState<string>();
   const [validation, setValidation] = React.useState<APIError>();
@@ -184,23 +185,23 @@ export function ChannelsPage() {
     undefined,
   );
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (background = false) => {
     loadControllerRef.current?.abort();
     const controller = new AbortController();
     loadControllerRef.current = controller;
-    setLoading(true);
-    setError("");
+    if (!background) setLoading(true);
     try {
       const [providerList, channelList] = await Promise.all([
         listProviderTypes(),
         channelAPI.list(controller.signal),
       ]);
       if (controller.signal.aborted) return;
+      setLoadError("");
       setProviders(providerList);
       setChannels(channelList);
     } catch (reason) {
       if (controller.signal.aborted) return;
-      setError(
+      setLoadError(
         reason instanceof Error
           ? reason.message
           : tr("channels.cannotLoadChannels"),
@@ -213,23 +214,6 @@ export function ChannelsPage() {
     }
   }, []);
 
-  const reloadChannels = React.useCallback(async () => {
-    loadControllerRef.current?.abort();
-    const controller = new AbortController();
-    loadControllerRef.current = controller;
-    try {
-      const items = await channelAPI.list(controller.signal);
-      if (!controller.signal.aborted) setChannels(items);
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : tr("channels.cannotLoadChannels"),
-      );
-    }
-  }, []);
-
   React.useEffect(() => {
     void load();
     return () => {
@@ -237,6 +221,8 @@ export function ChannelsPage() {
       disableControllerRef.current?.abort();
     };
   }, [load]);
+
+  const reloadChannels = React.useCallback(() => load(true), [load]);
 
   const appliedProvider = searchParams.get("provider") ?? "";
   const appliedState = searchParams.get("state") ?? "";
@@ -326,7 +312,7 @@ export function ChannelsPage() {
 
   React.useEffect(() => {
     const id = searchParams.get("edit");
-    if (!id || loading || mode !== "list") return;
+    if (!id || loading || loadError || mode !== "list") return;
     const channel = channels.find(
       (item) => item.id === id && !item.archived_at,
     );
@@ -334,7 +320,15 @@ export function ChannelsPage() {
     const next = new URLSearchParams(searchParams);
     next.delete("edit");
     setSearchParams(next, { replace: true });
-  }, [channels, loading, mode, openEdit, searchParams, setSearchParams]);
+  }, [
+    channels,
+    loading,
+    loadError,
+    mode,
+    openEdit,
+    searchParams,
+    setSearchParams,
+  ]);
 
   const handleProviderChange = (nextType: string) => {
     setSelectedType(nextType);
@@ -631,13 +625,12 @@ export function ChannelsPage() {
             </span>
           </form>
 
-          {loading ? (
-            <div className="space-y-2.5">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-18 w-full rounded-lg" />
-              ))}
-            </div>
-          ) : filteredChannels.length === 0 ? (
+          <ListFeedback
+            loading={loading}
+            error={loadError}
+            empty={filteredChannels.length === 0}
+            onRetry={load}
+          >
             <EmptyState
               icon={<Send className="size-4" />}
               title={tr("channels.noMatchingChannels")}
@@ -659,7 +652,8 @@ export function ChannelsPage() {
                 )
               }
             />
-          ) : (
+          </ListFeedback>
+          {filteredChannels.length > 0 && (
             <div className="nr-list nr-channels">
               <table className="w-full text-left text-sm">
                 <thead>
@@ -803,6 +797,7 @@ export function ChannelsPage() {
                         </td>
                         <td
                           data-cell="rate"
+                          data-label={tr("channels.sendRate")}
                           className="px-4 py-3.5 whitespace-nowrap tabular-nums"
                         >
                           <p className="text-xs font-medium text-foreground">
@@ -1132,9 +1127,10 @@ export function ChannelsPage() {
             </Button>
             <Button
               type="submit"
-              disabled={busy || !selectedProvider || invalidShortID}
+              disabled={!selectedProvider || invalidShortID}
+              loading={busy}
             >
-              {busy ? <Loader2 className="animate-spin" /> : <Save />}
+              {!busy && <Save />}
               {busy ? tr("channels.saving") : tr("channels.saveChannel")}
             </Button>
           </div>

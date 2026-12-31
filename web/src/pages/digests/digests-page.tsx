@@ -21,6 +21,7 @@ import { NativeSelect } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   EmptyState,
+  ListFeedback,
   ErrorAlert,
   PageHeader,
 } from "@/components/shared/page-header";
@@ -59,6 +60,7 @@ export function DigestsPage() {
   const load = React.useCallback(
     async (silent = false) => {
       if (silent && listControllerRef.current) return;
+      if (!silent) setLoading(true);
       listControllerRef.current?.abort();
       const controller = new AbortController();
       listControllerRef.current = controller;
@@ -87,7 +89,6 @@ export function DigestsPage() {
   React.useLayoutEffect(() => {
     setItems([]);
     setError("");
-    setLoading(true);
     void load();
     return () => listControllerRef.current?.abort();
   }, [load]);
@@ -195,21 +196,21 @@ export function DigestsPage() {
         </span>
       </div>
 
-      <ErrorAlert message={error || detailError} />
+      {!selected && <ErrorAlert message={detailError} />}
 
-      {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
+      <ListFeedback
+        loading={loading}
+        error={error}
+        empty={items.length === 0}
+        onRetry={load}
+      >
         <EmptyState
           icon={<Boxes className="size-4" />}
           title={tr("digests.noDigestBuckets")}
           description={tr("digests.bucketsAppearWhenARouteTarget")}
         />
-      ) : (
+      </ListFeedback>
+      {items.length > 0 && (
         <div className="nr-list nr-digests">
           <table className="w-full text-left text-sm">
             <thead>
@@ -270,6 +271,7 @@ export function DigestsPage() {
                   </td>
                   <td
                     data-cell="counts"
+                    data-label={tr("digests.totalSamplesOmitted")}
                     className="px-4 py-3 text-xs text-foreground tabular-nums"
                   >
                     {item.item_count} / {item.stored_count} /{" "}

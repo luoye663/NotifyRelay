@@ -50,6 +50,18 @@ it("轮询失败时保留摘要并停用操作，切换筛选后不再展示旧�
     });
   });
   expect(screen.getByText("筛选失败")).toBeVisible();
+  expect(screen.queryByText("暂无摘要桶")).toBeNull();
   expect(screen.queryByText("生产告警")).toBeNull();
   expect(screen.queryByText("立即关闭")).toBeNull();
+  vi.mocked(digestAPI.list).mockResolvedValueOnce({ items: [] });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  });
+  expect(digestAPI.list).toHaveBeenLastCalledWith(
+    "error",
+    expect.any(AbortSignal),
+    false,
+  );
+  expect(screen.queryByText("筛选失败")).toBeNull();
+  expect(screen.getByText("暂无摘要桶")).toBeVisible();
 });

@@ -27,7 +27,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState, ErrorAlert } from "@/components/shared/page-header";
+import {
+  EmptyState,
+  ListFeedback,
+  ErrorAlert,
+} from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 const ID_LINK_CLASS =
@@ -120,6 +124,7 @@ export function MessagesPage() {
 
   React.useEffect(() => {
     setItems([]);
+    setError("");
     setNextCursor("");
     void load(true);
     return () => {
@@ -176,21 +181,21 @@ export function MessagesPage() {
     <section className="space-y-6">
       <RecordFilters records={records} />
 
-      <ErrorAlert message={error || detailError} />
+      {!selected && <ErrorAlert message={detailError} />}
 
-      {loading && items.length === 0 ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-14 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
+      <ListFeedback
+        loading={loading}
+        error={error}
+        empty={items.length === 0}
+        onRetry={() => load(true)}
+      >
         <EmptyState
           icon={<MessageSquareText className="size-4" />}
           title={tr("messages.noMatchingMessages")}
           description={tr("messages.tryAWiderTimeRangeOr")}
         />
-      ) : (
+      </ListFeedback>
+      {items.length > 0 && (
         <div className="nr-list nr-messages">
           <table className="w-full text-left text-sm">
             <thead>
@@ -255,6 +260,7 @@ export function MessagesPage() {
                   </td>
                   <td
                     data-cell="source"
+                    data-label={tr("common.source")}
                     className="truncate px-4 py-3 text-xs text-muted-foreground"
                     title={item.source}
                   >
@@ -285,6 +291,7 @@ export function MessagesPage() {
                   </td>
                   <td
                     data-cell="identity"
+                    data-label={tr("common.messageId")}
                     className="px-4 py-3 font-mono text-xs"
                   >
                     <Link
