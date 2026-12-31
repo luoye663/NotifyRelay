@@ -1,7 +1,7 @@
 import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { MonitorSmartphone } from "lucide-react";
+import { FlaskConical, Loader2, MonitorSmartphone } from "lucide-react";
 import { Diagnostics, TestProgress } from "./device-diagnostics";
 import { toast } from "sonner";
 import {
@@ -59,7 +59,8 @@ export function DeviceDialog({
   const [updating, setUpdating] = React.useState(false);
   const [password, setPassword] = React.useState("");
   const [revoking, setRevoking] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
+  const [pendingAction, setPendingAction] = React.useState<Action>();
+  const busy = pendingAction !== undefined;
   const [error, setError] = React.useState("");
   const [testId, setTestId] = React.useState("");
   const [disabling, setDisabling] = React.useState(false);
@@ -122,7 +123,7 @@ export function DeviceDialog({
   }, [qr]);
 
   async function run(action: Action) {
-    setBusy(true);
+    setPendingAction(action);
     setError("");
     try {
       const token =
@@ -159,7 +160,7 @@ export function DeviceDialog({
           : tr("channels.deviceOperationFailed"),
       );
     } finally {
-      setBusy(false);
+      setPendingAction(undefined);
       setPassword("");
     }
   }
@@ -254,7 +255,7 @@ export function DeviceDialog({
               }).map(([label, value]) => (
                 <div key={label}>
                   <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 break-all">
+                  <dd className="mt-1 wrap-anywhere tabular-nums">
                     {value === 0 ? "0" : value || "—"}
                   </dd>
                 </div>
@@ -265,8 +266,14 @@ export function DeviceDialog({
                 <Button
                   size="sm"
                   disabled={busy || !status.enabled}
+                  aria-busy={pendingAction === "test"}
                   onClick={() => void run("test")}
                 >
+                  {pendingAction === "test" ? (
+                    <Loader2 aria-hidden className="motion-safe:animate-spin" />
+                  ) : (
+                    <FlaskConical aria-hidden />
+                  )}
                   {tr("channels.sendTest")}
                 </Button>
                 <Button

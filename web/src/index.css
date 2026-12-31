@@ -351,6 +351,94 @@
   }
 }
 
+.nr-delivery-line::before {
+  content: "";
+  display: block;
+  height: 100%;
+  transform-origin: left;
+}
+
+[data-state="done"] > .nr-delivery-line::before {
+  background: var(--color-emerald-500);
+}
+
+[data-state="active"] > .nr-delivery-line::before {
+  background: linear-gradient(90deg, transparent, var(--ring), transparent);
+}
+
+@keyframes nr-delivery-flow {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes nr-delivery-pulse {
+  from {
+    transform: scale(1);
+    opacity: 0.25;
+  }
+  to {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes nr-delivery-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes nr-delivery-check {
+  from {
+    transform: scale(0.65);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nr-delivery-steps {
+    &[data-paused="false"] [data-state="active"] > .nr-delivery-marker::before {
+      content: "";
+      position: absolute;
+      inset: -2px;
+      border-radius: inherit;
+      background: currentColor;
+      animation: nr-delivery-pulse 1.6s ease-out infinite;
+    }
+
+    &[data-paused="false"] [data-state="active"] > .nr-delivery-line::before {
+      animation: nr-delivery-flow 1.4s ease-in-out infinite;
+    }
+
+    /* 同一帧收到多步结果时错开确认动效，文字始终直接展示最新状态。 */
+    li:nth-child(2) {
+      --step-delay: 60ms;
+    }
+    li:nth-child(3) {
+      --step-delay: 120ms;
+    }
+    li:nth-child(4) {
+      --step-delay: 180ms;
+    }
+
+    [data-state="done"] > .nr-delivery-line::before {
+      animation: nr-delivery-fill 250ms ease-out var(--step-delay) backwards;
+    }
+
+    [data-state="done"] > .nr-delivery-marker {
+      animation: nr-delivery-check 300ms ease-out var(--step-delay, 0ms)
+        backwards;
+    }
+  }
+}
+
 /* 以侧栏分配后的可用宽度决定布局，避免侧栏展开时挤掉操作区。 */
 .nr-list {
   container: records / inline-size;

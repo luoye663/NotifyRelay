@@ -7,6 +7,7 @@ import { formatDate } from "@/lib/format";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert } from "@/components/shared/page-header";
+import { DeliveryProgress } from "@/components/shared/delivery-progress";
 import { StatusBadge } from "@/components/shared/status-badge";
 
 const DEVICE_STATES = {
@@ -138,6 +139,7 @@ export function DeliveryDetails({
   useLocale();
   return (
     <>
+      <DeliveryProgress key={selected.id} delivery={selected} />
       {!inline && (
         <dl className="grid grid-cols-1 gap-3 rounded-lg border border-border p-1.5 text-caption @min-[15rem]:grid-cols-2 @min-[15rem]:p-3.5 @lg:grid-cols-3">
           <div>
@@ -183,6 +185,16 @@ export function DeliveryDetails({
               {selected.retry_policy_id}
             </dd>
           </div>
+          {selected.status === "retry" && (
+            <div className="col-span-full">
+              <dt className="text-muted-foreground">
+                {tr("deliveries.nextRetry")}
+              </dt>
+              <dd className="mt-1 tabular-nums">
+                {formatDate(selected.available_at)}
+              </dd>
+            </div>
+          )}
         </dl>
       )}
       {inline && (

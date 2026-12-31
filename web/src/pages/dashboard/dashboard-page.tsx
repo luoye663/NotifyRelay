@@ -237,7 +237,7 @@ export function DashboardPage() {
             <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs">
               <span className="relative flex size-2">
                 {connected && (
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
+                  <span className="absolute inline-flex h-full w-full motion-safe:animate-ping rounded-full bg-emerald-400 opacity-50" />
                 )}
                 <span
                   className={cn(
@@ -263,7 +263,9 @@ export function DashboardPage() {
                 refreshRuntime();
               }}
             >
-              <RefreshCw className={cn(refreshing && "animate-spin")} />
+              <RefreshCw
+                className={cn(refreshing && "motion-safe:animate-spin")}
+              />
               {tr("agents.refresh")}
             </Button>
           </>

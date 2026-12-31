@@ -95,6 +95,7 @@ export function ChannelsPage() {
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
+  const [testingId, setTestingId] = React.useState<string>();
   const [validation, setValidation] = React.useState<APIError>();
   const [error, setError] = React.useState("");
 
@@ -488,6 +489,7 @@ export function ChannelsPage() {
       if (!ok) return;
     }
     setBusy(true);
+    if (action === "test") setTestingId(item.id);
     setError("");
     try {
       const result = await channelAPI.action(item.id, action);
@@ -511,6 +513,7 @@ export function ChannelsPage() {
       setError(msg);
       toast.error(msg);
     } finally {
+      setTestingId(undefined);
       setBusy(false);
     }
   };
@@ -818,9 +821,20 @@ export function ChannelsPage() {
                               variant="outline"
                               size="sm"
                               disabled={busy || archived}
+                              aria-busy={testingId === item.id}
                               onClick={() => void runAction(item, "test")}
                             >
-                              <FlaskConical className="size-3.5" />
+                              {testingId === item.id ? (
+                                <Loader2
+                                  aria-hidden
+                                  className="size-3.5 motion-safe:animate-spin"
+                                />
+                              ) : (
+                                <FlaskConical
+                                  aria-hidden
+                                  className="size-3.5"
+                                />
+                              )}
                               {tr("channels.test")}
                             </Button>
                             <div className="flex w-9 shrink-0 justify-center">

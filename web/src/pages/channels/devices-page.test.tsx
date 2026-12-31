@@ -98,10 +98,12 @@ it("distinguishes queued tests from device confirmation and keeps enablement exp
     .mockResolvedValue({ device_status: "read" } as Delivery);
   await act(async () => {
     render(
-      <DeviceDialog
-        channel={{ name: row.channel_name, id: row.channel_id }}
-        onClose={vi.fn()}
-      />,
+      <MemoryRouter>
+        <DeviceDialog
+          channel={{ name: row.channel_name, id: row.channel_id }}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
     );
   });
   expect(screen.getByText(/未验证的连接尝试/)).toBeTruthy();
