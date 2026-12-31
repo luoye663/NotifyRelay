@@ -26,7 +26,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
-import { PerformanceDialog } from "./agent-performance";
 import { GroupHeader } from "./group-header";
 import { useConfirm } from "@/contexts/confirm";
 
@@ -89,7 +88,6 @@ export function AgentsPage() {
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [error, setError] = React.useState("");
   const [draft, setDraft] = React.useState<Agent | AgentGroup>();
-  const [performance, setPerformance] = React.useState<Channel>();
   const [busy, setBusy] = React.useState(false);
   const [join, setJoin] = React.useState<{ code: string; until: number }>();
   const confirm = useConfirm();
@@ -282,12 +280,7 @@ export function AgentsPage() {
         );
         return (
           <Card key={g.id} className="gap-0 overflow-hidden py-0">
-            <GroupHeader
-              group={g}
-              nodeCount={nodes.length}
-              channels={related}
-              onPerformance={setPerformance}
-            >
+            <GroupHeader group={g} nodeCount={nodes.length} channels={related}>
               <Button size="sm" variant="ghost" onClick={() => edit(g)}>
                 {tr("agents.editGroup")}
               </Button>
@@ -494,12 +487,6 @@ export function AgentsPage() {
           </Card>
         );
       })}
-      {performance && (
-        <PerformanceDialog
-          channel={performance}
-          close={() => setPerformance(undefined)}
-        />
-      )}
       <Dialog
         open={!!draft}
         onOpenChange={(open) => {

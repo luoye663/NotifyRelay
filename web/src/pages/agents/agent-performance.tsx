@@ -1,11 +1,10 @@
 import { useLocale, tr, language } from "@/i18n";
 import * as React from "react";
+import { ArrowLeft } from "lucide-react";
 import { agentAPI, type AgentPerformance } from "@/api/agents";
 import { ErrorAlert } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
@@ -41,16 +40,17 @@ function ms(value: number | null) {
     : value.toLocaleString(language(), { maximumFractionDigits: 1 }) + " ms";
 }
 
-export function PerformanceDialog({
+export function PerformanceDetails({
   channel,
-  close,
+  onBack,
 }: {
   channel: { id: string; name: string };
-  close: () => void;
+  onBack: () => void;
 }) {
   useLocale();
   const [data, setData] = React.useState<AgentPerformance>();
   const [error, setError] = React.useState("");
+  const [loading, setLoading] = React.useState(true);
   const [revision, refresh] = React.useReducer((v) => v + 1, 0);
   React.useEffect(() => {
     const c = new AbortController();
@@ -61,17 +61,26 @@ export function PerformanceDialog({
       })
       .catch((err) => {
         if (!c.signal.aborted) setError(err.message);
+      })
+      .finally(() => {
+        if (!c.signal.aborted) setLoading(false);
       });
     return () => c.abort();
   }, [channel.id, revision]);
   return (
-    <Dialog
-      open
-      onOpenChange={(v) => {
-        if (!v) close();
-      }}
-    >
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="-mt-1 -ml-2 mb-3 shrink-0 self-start px-2"
+        autoFocus
+        onClick={onBack}
+      >
+        <ArrowLeft aria-hidden />
+        {tr("agents.backToLinkedChannels")}
+      </Button>
+      <div className="@container min-h-0 space-y-4 overflow-y-auto overscroll-contain">
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">
             {channel.name} {tr("agents.agentPerformance")}
@@ -81,6 +90,11 @@ export function PerformanceDialog({
           </DialogDescription>
         </DialogHeader>
         <ErrorAlert message={error} />
+        {loading && (
+          <p role="status" className="text-label text-muted-foreground">
+            {tr("common.loading")}
+          </p>
+        )}
         {data && (
           <>
             <p className="text-sm leading-relaxed" aria-live="polite">
@@ -91,7 +105,7 @@ export function PerformanceDialog({
             </p>
             <div className="min-w-0 overflow-x-auto">
               <table className="w-full text-right text-sm tabular-nums">
-                <thead className="hidden text-xs text-muted-foreground sm:table-header-group">
+                <thead className="hidden text-xs text-muted-foreground @min-[32rem]:table-header-group">
                   <tr>
                     {[
                       tr("agents.agent"),
@@ -113,9 +127,9 @@ export function PerformanceDialog({
                   {data.nodes.map((n) => (
                     <tr
                       key={n.id}
-                      className="grid grid-cols-2 gap-2 py-3 text-left sm:table-row sm:text-right"
+                      className="grid grid-cols-2 gap-2 py-3 text-left @min-[32rem]:table-row @min-[32rem]:text-right"
                     >
-                      <td className="col-span-2 max-w-48 px-2 text-left wrap-anywhere sm:py-3">
+                      <td className="col-span-2 max-w-48 px-2 text-left wrap-anywhere @min-[32rem]:py-3">
                         {n.name}
                         {n.id === data.selected && (
                           <span className="ml-2 inline-block text-xs font-medium text-primary">
@@ -130,7 +144,7 @@ export function PerformanceDialog({
                         [tr("agents.validSamples"), n.samples],
                       ].map(([label, value]) => (
                         <td key={label} className="px-2 whitespace-nowrap">
-                          <span className="block text-xs text-muted-foreground sm:hidden">
+                          <span className="block text-xs text-muted-foreground @min-[32rem]:hidden">
                             {label}
                           </span>
                           {value}
@@ -143,18 +157,20 @@ export function PerformanceDialog({
             </div>
           </>
         )}
-        <Button
-          className="justify-self-end"
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            setError("");
-            refresh();
-          }}
-        >
-          {tr("agents.refreshData")}
-        </Button>
-      </DialogContent>
-    </Dialog>
+      </div>
+      <Button
+        className="mt-4 shrink-0 self-end"
+        variant="outline"
+        size="sm"
+        disabled={loading}
+        onClick={() => {
+          setError("");
+          setLoading(true);
+          refresh();
+        }}
+      >
+        {tr("agents.refreshData")}
+      </Button>
+    </>
   );
 }
