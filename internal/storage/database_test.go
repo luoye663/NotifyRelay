@@ -207,6 +207,13 @@ func TestExistingInstallQueueMigration(t *testing.T) {
 	assertDeliveryStatus(t, db.Read, "first", "succeeded")
 	assertDeliveryStatus(t, db.Read, "next", "processing")
 	assertDeliveryStatus(t, db.Read, "lost", "retry")
+	// 恢复租约让原本空闲的通道重新进入对账范围，重试到期前不能唤醒。
+	if due, err = store.DiscoverDue(ctx, now); err != nil || len(due) != 0 {
+		t.Fatalf("retry not due yet: %v %v", due, err)
+	}
+	if due, err = store.DiscoverDue(ctx, now.Add(time.Second)); err != nil || len(due) != 1 || due[0] != "d" {
+		t.Fatalf("due after lease recovery: %v %v", due, err)
+	}
 }
 
 func TestQueueClaimPlanRetainsChannelDueIndex(t *testing.T) {

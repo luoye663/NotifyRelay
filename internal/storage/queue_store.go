@@ -81,8 +81,8 @@ type cachedPolicy struct {
 const maxSQLiteGroup = 128
 
 type queueQueries struct {
-	wake, claim, testClaim, expire string
-	complete                       map[completionShape]completionSQL
+	wake, discover, claim, testClaim, expire string
+	complete                                 map[completionShape]completionSQL
 }
 
 type completionShape struct {
@@ -98,7 +98,8 @@ type completionSQL struct {
 func buildQueueQueries(db *Database) queueQueries {
 	s := QueueStore{DB: db}
 	q := queueQueries{
-		wake: nextWakeSQL(db), claim: s.claimSQL(false), testClaim: s.claimSQL(true),
+		wake: nextWakeSQL(db), discover: discoverChannelsSQL(db),
+		claim: s.claimSQL(false), testClaim: s.claimSQL(true),
 		expire: s.expirySQL(), complete: make(map[completionShape]completionSQL, 16),
 	}
 	limit := maxSQLiteGroup
@@ -525,30 +526,41 @@ func (s QueueStore) NextWake(ctx context.Context, channelID string, now time.Tim
 	return fromMillis(due.Int64), true, nil
 }
 
-// 对账先按全局到期索引取一小批。命中很少时无需遍历所有通道，积压多时
-// 改为逐通道寻找首条有效投递，避免读取每一条消息后再去重。
-func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, error) {
-	const due = `d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND d.available_at_ms<=?1`
-	const active = `c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?1)`
-	const live = deliveryUnexpired + ` AND (` + messageUnexpired + `) IS NOT NULL`
-	const limit = 128
-	// 仅限制扫描的候选数。停用、熔断或消息过期时保留 NULL 占位，
-	// 防止为了凑够一页有效结果，先遍历整段无法投递的积压。
-	ids, scanned, err := s.dueChannels(ctx, now, `SELECT c.id FROM deliveries d`+s.DB.index("idx_deliveries_due")+`
-	  LEFT JOIN channels c ON c.id=d.channel_id AND `+active+` AND (c.enabled=1 OR d.kind='test')
-	  AND `+live+` WHERE `+due+` LIMIT `+strconv.Itoa(limit))
-	if err != nil {
-		return nil, err
-	}
-	if scanned < limit {
-		slices.Sort(ids)
-		return slices.Compact(ids), nil
-	}
+const (
+	discoveryDue    = `d.status IN ('pending','retry') AND d.attempt_count<d.max_attempts AND d.available_at_ms<=?1`
+	discoveryActive = `c.archived_at_ms IS NULL AND (c.blocked_until_ms IS NULL OR c.blocked_until_ms<=?1)`
+	discoveryLive   = deliveryUnexpired + ` AND (` + messageUnexpired + `) IS NOT NULL`
+)
+
+// 对账仅探测每个通道的首条有效投递。停用通道仍需唤醒测试投递。
+func discoverChannelsSQL(db *Database) string {
 	first := func(test bool) string {
-		return `(SELECT 1` + scheduledDeliveries(s.DB, test, due) + ` AND ` + live + firstChannelDelivery + ")"
+		return `(SELECT 1` + scheduledDeliveries(db, test, discoveryDue) + ` AND ` + discoveryLive + firstChannelDelivery + ")"
 	}
-	ids, _, err = s.dueChannels(ctx, now, `SELECT c.id FROM channels c WHERE `+active+`
-		AND (CASE WHEN c.enabled=1 THEN `+first(false)+` ELSE `+first(true)+` END) IS NOT NULL`)
+	check := `(CASE WHEN c.enabled=1 THEN ` + first(false) + ` ELSE ` + first(true) + ` END) IS NOT NULL`
+	if db.Postgres() {
+		return postgresDiscoverySQL(check)
+	}
+	return `SELECT c.id FROM channels c WHERE ` + discoveryActive + ` AND ` + check
+}
+
+func (s QueueStore) DiscoverDue(ctx context.Context, now time.Time) ([]string, error) {
+	if !s.DB.Postgres() {
+		// SQLite 没有分通道计数。先沿到期索引取一页，候选不足一页时免查其他通道。
+		// 停用、熔断或消息过期时保留 NULL 占位，避免为凑满一页遍历全部积压。
+		const limit = 128
+		ids, scanned, err := s.dueChannels(ctx, now, `SELECT c.id FROM deliveries d INDEXED BY idx_deliveries_due
+		    LEFT JOIN channels c ON c.id=d.channel_id AND `+discoveryActive+` AND (c.enabled=1 OR d.kind='test')
+		    AND `+discoveryLive+` WHERE `+discoveryDue+` LIMIT `+strconv.Itoa(limit))
+		if err != nil {
+			return nil, err
+		}
+		if scanned < limit {
+			slices.Sort(ids)
+			return slices.Compact(ids), nil
+		}
+	}
+	ids, _, err := s.dueChannels(ctx, now, s.DB.queueQueries.discover)
 	return ids, err
 }
 

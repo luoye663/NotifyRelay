@@ -20,6 +20,15 @@ var (
 	    AND (SELECT pending_retry_count FROM channel_queue_counts WHERE channel_id=?1)>0 FOR SHARE`)
 )
 
+// 计数与投递同事务更新。先排除空通道，再在同一快照中核对通道配置和任务时效。
+// LATERAL 配合 LIMIT 1 逐个查通道主键，避免新库统计不足时扫描所有空通道。
+func postgresDiscoverySQL(check string) string {
+	return postgres.Bind(`SELECT c.id FROM channel_queue_counts q
+	    CROSS JOIN LATERAL (SELECT c.id,c.enabled FROM channels c
+	        WHERE c.id=q.channel_id AND ` + discoveryActive + ` LIMIT 1) c
+	    WHERE q.pending_retry_count>0 AND ` + check)
+}
+
 // postgresCycle 按依赖关系划分往返。批内 SQL 仍按顺序独立执行，尤其不能把
 // 锁消息和汇总合为同一语句，否则等待锁后看不到另一通道刚提交的投递状态。
 func (s QueueStore) postgresCycle(ctx context.Context, items []queue.Completion, c *queueCycle) error {
