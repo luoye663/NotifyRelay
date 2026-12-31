@@ -111,8 +111,48 @@ function selectTab(name: string) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   localStorage.removeItem(tabKey);
   localStorage.removeItem("notifyrelay.routes.library");
+});
+
+it("切换编辑规则后，旧预览即使在下一次防抖期间返回也不会显示", async () => {
+  await renderList([rule, { ...rule, id: "other", name: "备用规则" }]);
+  vi.useFakeTimers();
+  const result = (matched: boolean) => ({
+    matched_ids: matched ? ["ops"] : [],
+    rules: [{ rule_id: "ops", name: rule.name, matched, conditions: [] }],
+    targets: [],
+  });
+  let finish!: (value: ReturnType<typeof result>) => void;
+  const preview = vi
+    .spyOn(routeAPI, "preview")
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue(result(false));
+  fireEvent.click(screen.getAllByText("编辑")[0]);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(350);
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByText("返回列表"));
+  });
+  fireEvent.click(screen.getAllByText("编辑")[1]);
+  expect(preview.mock.calls[0][2]?.aborted).toBe(true);
+  await act(async () => finish(result(true)));
+  expect(screen.queryByText("已命中")).toBeNull();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(350);
+  });
+  expect(screen.getByText("未命中")).toBeVisible();
+  fireEvent.change(screen.getByLabelText(/路由名称/), {
+    target: { value: "调整中" },
+  });
+  expect(screen.queryByText("未命中")).toBeNull();
 });
 
 it("按规则独立展开和收起目标，保留同一通道的不同模板与停用状态", async () => {

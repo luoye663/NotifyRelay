@@ -1312,6 +1312,7 @@
   "templates.templatesDefineTheTitleBodyAnd": "Templates define the title, body and format. Routes can assign a template per target. Direct deliveries select an available template for the provider.",
   "templates.reviewBuiltInTemplatesAndCheck": "Review built-in templates and check output with a sample message.",
   "templates.editTheTemplateAndPreviewRendered": "Edit the template and preview rendered output.",
+  "templates.analyzingVariables": "Analyzing variables…",
   "templates.saveTemplate": "Save template",
   "templates.cloneAndEdit": "Clone and edit",
   "templates.customTemplates": "Custom templates",

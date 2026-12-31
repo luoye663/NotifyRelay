@@ -1312,6 +1312,7 @@
   "templates.templatesDefineTheTitleBodyAnd": "模板决定消息的标题、正文和格式。路由可为各目标指定模板，直接投递会自动选择同类型的可用模板。",
   "templates.reviewBuiltInTemplatesAndCheck": "查看系统内置模板，并使用示例消息验证渲染结果。",
   "templates.editTheTemplateAndPreviewRendered": "配置模板内容，实时验证示例消息输出。",
+  "templates.analyzingVariables": "正在分析变量…",
   "templates.saveTemplate": "保存模板",
   "templates.cloneAndEdit": "克隆并编辑",
   "templates.customTemplates": "自定义模板",

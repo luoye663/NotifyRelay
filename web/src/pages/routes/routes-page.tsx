@@ -1,3 +1,4 @@
+import { useDebouncedPreview } from "@/hooks/use-debounced-preview";
 import { useTemplates } from "@/i18n/metadata";
 import { useLocale, tr } from "@/i18n";
 import { ConditionInput, TargetFields } from "./route-fields";
@@ -38,7 +39,6 @@ import { channelAPI, type ChannelSummary } from "@/api/channels";
 import {
   routeAPI,
   type Route,
-  type RoutePreview,
   type RouteSet,
   type RouteTarget,
 } from "@/api/routes";
@@ -311,14 +311,6 @@ export function RoutesPage() {
     { id: 1, key: "service", value: "api" },
   ]);
 
-  const [preview, setPreview] = React.useState<RoutePreview | null>(null);
-  const [previewLoading, setPreviewLoading] = React.useState(false);
-  const [previewError, setPreviewError] = React.useState("");
-  const previewControllerRef = React.useRef<AbortController | undefined>(
-    undefined,
-  );
-  const previewSeqRef = React.useRef(0);
-
   const loadControllerRef = React.useRef<AbortController | undefined>(
     undefined,
   );
@@ -393,7 +385,6 @@ export function RoutesPage() {
     void load();
     return () => {
       loadControllerRef.current?.abort();
-      previewControllerRef.current?.abort();
     };
   }, [load]);
 
@@ -453,49 +444,21 @@ export function RoutesPage() {
     return "";
   }, [draft]);
 
-  React.useEffect(() => {
-    if (!editing) return;
-    const timer = window.setTimeout(async () => {
-      previewControllerRef.current?.abort();
-      const validationError = validateDraft();
-      const seq = ++previewSeqRef.current;
-      setPreviewError(validationError);
-      if (validationError) {
-        setPreview(null);
-        setPreviewLoading(false);
-        return;
-      }
-      const controller = new AbortController();
-      previewControllerRef.current = controller;
-      setPreviewLoading(true);
-      try {
-        const res = await routeAPI.preview(
-          routePayload(),
-          messagePayload(),
-          controller.signal,
-        );
-        if (seq === previewSeqRef.current && !controller.signal.aborted) {
-          setPreview(res);
-        }
-      } catch (reason) {
-        if (seq === previewSeqRef.current && !controller.signal.aborted) {
-          setPreview(null);
-          setPreviewError(
-            reason instanceof Error
-              ? reason.message
-              : tr("routes.previewFailed"),
-          );
-        }
-      } finally {
-        if (previewControllerRef.current === controller) {
-          previewControllerRef.current = undefined;
-        }
-        if (seq === previewSeqRef.current) setPreviewLoading(false);
-      }
-    }, 350);
-
-    return () => window.clearTimeout(timer);
-  }, [editing, validateDraft, routePayload, messagePayload]);
+  const requestPreview = React.useCallback(
+    (signal: AbortSignal) =>
+      routeAPI.preview(routePayload(), messagePayload(), signal),
+    [routePayload, messagePayload],
+  );
+  const validationError = editing ? validateDraft() : "";
+  const {
+    preview,
+    previewLoading,
+    previewError: requestError,
+  } = useDebouncedPreview(
+    editing && !validationError ? requestPreview : null,
+    350,
+  );
+  const previewError = validationError || requestError;
 
   const { canDiscard } = useUnsavedChanges(
     graph || editing,
@@ -562,8 +525,6 @@ export function RoutesPage() {
     setMessage(blankMessage());
     setMetadataRows([{ id: 1, key: "service", value: "api" }]);
     nextMetaId.current = 2;
-    setPreview(null);
-    setPreviewError("");
     setError("");
     setMobilePane("rules");
     setEditing(true);
@@ -572,7 +533,6 @@ export function RoutesPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    const validationError = validateDraft();
     if (validationError) {
       setError(validationError);
       return;
@@ -1269,7 +1229,7 @@ export function RoutesPage() {
                   </div>
                   {previewLoading && (
                     <Badge variant="info">
-                      <Loader2 className="size-3 animate-spin" />
+                      <Loader2 className="size-3 motion-safe:animate-spin" />
                       {tr("routes.updating")}
                     </Badge>
                   )}
@@ -1426,6 +1386,7 @@ export function RoutesPage() {
                   {/* Match Result */}
                   <div
                     aria-live="polite"
+                    aria-busy={previewLoading}
                     className="space-y-2.5 border-t border-border pt-3 wrap-anywhere"
                   >
                     <div className="flex items-center justify-between">
@@ -1443,8 +1404,10 @@ export function RoutesPage() {
                       )}
                     </div>
                     <ErrorAlert message={previewError} />
-                    {!previewError && previewRule ? (
-                      <div className="space-y-2">
+                    {previewLoading ? (
+                      <Skeleton className="h-12 w-full" />
+                    ) : !previewError && previewRule ? (
+                      <div className="nr-page-enter space-y-2">
                         {previewRule.conditions.map((c, i) => (
                           <div
                             key={`${c.field}-${c.op}-${i}`}
