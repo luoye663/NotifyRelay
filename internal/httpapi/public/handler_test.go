@@ -1,6 +1,7 @@
 package public
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -900,6 +902,53 @@ func TestIngestBudgetHeldAfterHTTPDisconnect(t *testing.T) {
 	close(store.release)
 	if err := writer.Close(t.Context()); err != nil || budget.Snapshot().UsedBytes != 0 {
 		t.Fatal(err, budget.Snapshot())
+	}
+}
+
+func TestIngestRejectedUpload(t *testing.T) {
+	budget := operations.NewIngestBudget(16, 0)
+	api, _, token := newIngestAPI(t, 1000, budget)
+	server := httptest.NewServer(middleware.APIBodyLimit(http.StripPrefix("/api/v2", api.RoutesV2())))
+	defer server.Close()
+	limit := budget.Snapshot().BudgetBytes
+	if !budget.TryReserve(limit, limit) {
+		t.Fatal("reserve ingest budget")
+	}
+	defer budget.Release(limit)
+
+	// 用真实 HTTP/1 连接检查首个响应。等待 100 的客户端和中途停传的客户端都不再发送正文。
+	const size = 512 << 10
+	for _, mode := range []string{"direct", "expect", "stalled"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 3*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			extra, body := "", ""
+			switch mode {
+			case "direct":
+				body = strings.Repeat("a", size)
+			case "expect":
+				extra = "Expect: 100-continue\r\n"
+			case "stalled":
+				body = "{"
+			}
+			if _, err := fmt.Fprintf(conn, "POST /api/v2/messages/batch HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n%s\r\n%s", token, size, extra, body); err != nil {
+				t.Fatal(err)
+			}
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != 503 || res.Header.Get("Retry-After") != "1" || res.Close != (mode != "direct") {
+				t.Fatalf("status=%d headers=%v close=%t", res.StatusCode, res.Header, res.Close)
+			}
+		})
 	}
 }
 
