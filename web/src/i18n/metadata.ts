@@ -17,13 +17,13 @@ export function localizeProvider(
     description: label("description", provider.description),
     form: {
       ...provider.form,
-      sections: provider.form.sections.map((section) => ({
+      sections: (provider.form?.sections ?? []).map((section) => ({
         ...section,
         title: label(section.key + ".title", section.title),
         description:
           section.description &&
           label(section.key + ".description", section.description),
-        fields: section.fields.map((field) => {
+        fields: (section.fields ?? []).map((field) => {
           const path = section.key + "." + field.key + ".";
           return {
             ...field,

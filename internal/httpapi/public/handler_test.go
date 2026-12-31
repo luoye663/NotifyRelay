@@ -778,7 +778,7 @@ func TestDirectShortIDsAndRouteTargets(t *testing.T) {
 	send(`["My-phone","phone-id"]`, "same", false, 202, `"delivery_count":1`)
 	send(`["phone-id"]`, "same", false, 202, `"deduplicated":true`)
 	for _, id := range []string{"手机", "my-phone", "old", "unknown", "group", "channel"} {
-		send(fmt.Sprintf("[%q]", id), "", false, 403, `"code":"DIRECT_CHANNEL_DENIED"`)
+		send(fmt.Sprintf("[%q]", id), "", false, 403, "Use the short ID or system ID from Channels instead of the channel name")
 	}
 	send(`["My-phone"]`, "", true, 403, "messages:send:routes-and-direct")
 	batch := performPublicRequest(handler, token, "/messages/batch", []byte(`{"atomic":true,"messages":[{"content":"ok","channel_ids":["My-phone"]},{"content":"bad","channel_ids":["group"]}]}`), "")
