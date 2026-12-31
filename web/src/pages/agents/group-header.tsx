@@ -20,6 +20,10 @@ export function GroupHeader({
 }) {
   useLocale();
   const name = groupLabel(group);
+  const strategy =
+    group.strategy === "latency"
+      ? tr("agents.preferLatency")
+      : tr("agents.preferCapacity");
   return (
     <CardHeader className="flex-row flex-wrap items-center justify-between gap-x-3 px-4 py-3 @min-[42rem]/shell:grid @min-[42rem]/shell:grid-cols-[minmax(0,1fr)_auto]">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
@@ -31,7 +35,11 @@ export function GroupHeader({
           {name}
         </CardTitle>
         {channels.length > 0 && (
-          <LinkedChannelsDialog groupName={name} channels={channels} />
+          <LinkedChannelsDialog
+            groupName={name}
+            strategy={strategy}
+            channels={channels}
+          />
         )}
       </div>
       <div className="ml-auto flex flex-wrap justify-end gap-1 @max-[24rem]/shell:order-last @min-[42rem]/shell:row-span-2">
@@ -39,11 +47,7 @@ export function GroupHeader({
       </div>
       <div className="flex w-full flex-wrap items-center gap-x-3 text-label leading-6 text-muted-foreground tabular-nums @min-[42rem]/shell:gap-x-4 @min-[42rem]/shell:pl-6">
         <span>{tr("agents.agents", { count: nodeCount })}</span>
-        <span>
-          {group.strategy === "latency"
-            ? tr("agents.preferLatency")
-            : tr("agents.preferCapacity")}
-        </span>
+        <span>{strategy}</span>
         {(group.backlog ?? 0) > 0 && (
           <span>{tr("agents.queued", { count: group.backlog })}</span>
         )}

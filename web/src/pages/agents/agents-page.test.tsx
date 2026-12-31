@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { agentAPI } from "@/api/agents";
+import { agentAPI, type AgentPerformance } from "@/api/agents";
 import { channelAPI } from "@/api/channels";
 import { ConfirmProvider } from "@/contexts/confirm";
 import { AgentsPage } from "./agents-page";
@@ -168,8 +168,34 @@ it("新建分组紧邻添加节点，节点默认启用通道投递且必须保�
   expect(node.getByRole("button", { name: "保存" })).toBeEnabled();
 });
 
+function performanceFor(channel_id: string, name = "香港"): AgentPerformance {
+  return {
+    channel_id,
+    group_id: "default",
+    strategy: "capacity",
+    reason: "capacity",
+    selected: "a",
+    nodes: [
+      {
+        id: "a",
+        name,
+        provider_ms: 65,
+        rtt_ms: 30,
+        estimated_ms: 95,
+        samples: 10,
+      },
+    ],
+  };
+}
+
 it("通道弹窗只显示当前组未归档的通道，节点刷新后保留弹窗，原生推送仅展示名称", async () => {
   vi.useFakeTimers();
+  const performance = vi.spyOn(agentAPI, "performance").mockResolvedValue({
+    ...performanceFor("mail"),
+    reason: "offline",
+    selected: undefined,
+    nodes: [],
+  });
   vi.spyOn(channelAPI, "list").mockResolvedValue([
     {
       id: "mail",
@@ -215,14 +241,17 @@ it("通道弹窗只显示当前组未归档的通道，节点刷新后保留弹�
   expect(screen.getAllByRole("button", { name: /关联的/ })).toHaveLength(2);
   expect(screen.queryByText(/条积压/)).toBeNull();
   expect(screen.queryByText("邮件通知")).toBeNull();
-  fireEvent.click(first);
+  expect(performance).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(first);
+  });
   const dialog = screen.getByRole("dialog", { name: "关联通道" });
-  expect(dialog).toHaveAccessibleDescription("默认组 · 2 个通道");
+  expect(dialog).toHaveAccessibleDescription("默认组 · 2 个通道 · 容量优先");
   expect(within(dialog).getByText("邮件通知")).toBeVisible();
   expect(within(dialog).getByText("原生推送")).toBeVisible();
-  expect(
-    within(dialog).getAllByRole("button", { name: /节点性能/ }),
-  ).toHaveLength(1);
+  expect(within(dialog).getByText("没有可用节点")).toBeVisible();
+  expect(within(dialog).queryByRole("table")).toBeNull();
+  expect(performance).toHaveBeenCalledWith("mail", expect.any(AbortSignal));
   list.mockResolvedValue({
     groups: [{ ...groups[0], backlog: 3 }, ...groups.slice(1)],
     nodes: [],
@@ -232,22 +261,26 @@ it("通道弹窗只显示当前组未归档的通道，节点刷新后保留弹�
   });
   expect(screen.getByText("3 条积压")).toBeInTheDocument();
   expect(dialog).toBeVisible();
+  expect(performance).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(dialog, { key: "Escape" });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
   expect(first).toHaveFocus();
-  fireEvent.click(second);
+  await act(async () => {
+    fireEvent.click(second);
+  });
   expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
-    "备用组 · 1 个通道",
+    "备用组 · 1 个通道 · 容量优先",
   );
   expect(screen.queryByText("邮件通知")).toBeNull();
   expect(screen.getByText("手机推送")).toBeVisible();
-  expect(screen.queryByText("选择通道查看节点性能")).toBeNull();
-  expect(screen.queryByRole("button", { name: /节点性能/ })).toBeNull();
+  expect(screen.queryByText(/预计耗时为/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "刷新数据" })).toBeNull();
+  expect(performance).toHaveBeenCalledTimes(1);
 });
 
-it("loads performance only on request and edits group strategy", async () => {
+it("打开弹窗即显示当前首选和节点指标，关闭后可编辑分组策略", async () => {
   vi.spyOn(channelAPI, "list").mockResolvedValue([
     {
       id: "tg",
@@ -262,23 +295,9 @@ it("loads performance only on request and edits group strategy", async () => {
     ],
     nodes: [],
   });
-  const performance = vi.spyOn(agentAPI, "performance").mockResolvedValue({
-    channel_id: "tg",
-    group_id: "default",
-    strategy: "capacity",
-    reason: "capacity",
-    selected: "a",
-    nodes: [
-      {
-        id: "a",
-        name: "香港",
-        provider_ms: 65,
-        rtt_ms: 30,
-        estimated_ms: 95,
-        samples: 10,
-      },
-    ],
-  });
+  const performance = vi
+    .spyOn(agentAPI, "performance")
+    .mockResolvedValue(performanceFor("tg"));
   const change = vi
     .spyOn(agentAPI, "change")
     .mockResolvedValue({ id: "default" });
@@ -290,26 +309,17 @@ it("loads performance only on request and edits group strategy", async () => {
   const trigger = await screen.findByRole("button", {
     name: /关联的 1 个通道/,
   });
-  fireEvent.click(trigger);
   expect(performance).not.toHaveBeenCalled();
-  const dialog = screen.getByRole("dialog");
-  const list = within(dialog).getByRole("list");
-  const row = within(list).getByRole("button", {
-    name: "查看「告警通道」的节点性能",
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole("dialog", { name: "关联通道" });
+  const table = await within(dialog).findByRole("table", {
+    name: "「告警通道」的节点性能",
   });
-  list.scrollTop = 120;
-  fireEvent.click(row);
-  expect(await screen.findByText("95 ms")).toBeTruthy();
-  expect(screen.getByText("当前首选")).toBeTruthy();
-  expect(screen.getByRole("dialog")).toBe(dialog);
-  expect(dialog).toHaveAccessibleName("告警通道 · 节点性能");
-  const back = within(dialog).getByRole("button", { name: "返回关联通道" });
-  expect(back).toHaveFocus();
-  list.scrollTop = 0;
-  fireEvent.click(back);
-  expect(dialog).toHaveAccessibleName("关联通道");
-  expect(row).toHaveFocus();
-  expect(list.scrollTop).toBe(120);
+  expect(within(dialog).getByText("按剩余容量分配")).toBeVisible();
+  expect(within(table).getByText("当前首选")).toBeVisible();
+  for (const value of ["65 ms", "30 ms", "95 ms", "10"]) {
+    expect(within(table).getByText(value)).toBeVisible();
+  }
   fireEvent.keyDown(dialog, { key: "Escape" });
   await waitFor(() => expect(trigger).toHaveFocus());
   fireEvent.click(screen.getByText("编辑分组"));
@@ -326,47 +336,122 @@ it("loads performance only on request and edits group strategy", async () => {
   );
 });
 
-it("性能请求失败后可刷新，返回和关闭弹窗时取消在途请求", async () => {
+async function renderChannels(names: string[]) {
   vi.spyOn(agentAPI, "list").mockResolvedValue({
-    groups: [{ id: "default", name: "默认组", proxy: "" }],
+    groups: [{ id: "default", name: "默认组", proxy: "", strategy: "latency" }],
     nodes: [],
   });
   vi.spyOn(channelAPI, "list").mockResolvedValue(
-    ["邮件通知", "告警通道"].map((name, index) => ({
+    names.map((name, index) => ({
       id: String(index),
       name,
       provider_type: "smtp",
       agent_groups: ["default"],
     })) as Awaited<ReturnType<typeof channelAPI.list>>,
   );
-  const performance = vi
-    .spyOn(agentAPI, "performance")
-    .mockRejectedValueOnce(new Error("查询超时"))
-    .mockImplementation(() => new Promise(() => {}));
   render(
     <ConfirmProvider>
       <AgentsPage />
     </ConfirmProvider>,
   );
-  const trigger = await screen.findByRole("button", {
-    name: /关联的 2 个通道/,
+  const trigger = await screen.findByRole("button", { name: /关联的/ });
+  await act(async () => {
+    fireEvent.click(trigger);
   });
-  fireEvent.click(trigger);
-  fireEvent.click(screen.getByText("邮件通知"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("查询超时");
-  fireEvent.click(screen.getByRole("button", { name: "刷新数据" }));
-  expect(screen.queryByRole("alert")).toBeNull();
-  const retry = performance.mock.calls[1][1]!;
-  expect(retry.aborted).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "返回关联通道" }));
-  expect(retry.aborted).toBe(true);
-  fireEvent.click(screen.getByText("告警通道"));
-  const [id, signal] = performance.mock.calls[2];
-  expect(id).toBe("1");
+  return trigger;
+}
+
+it("按原顺序展示各通道，单独重试失败项，统一刷新保留旧数据和滚动位置", async () => {
+  const performance = vi
+    .spyOn(agentAPI, "performance")
+    .mockRejectedValueOnce(new Error("查询超时"))
+    .mockResolvedValueOnce(performanceFor("1", "上海"))
+    .mockResolvedValueOnce(performanceFor("0", "北京"));
+  await renderChannels(["邮件通知", "告警通道"]);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveAccessibleDescription("默认组 · 2 个通道 · 延迟优先");
+  const [mail, alerts] = within(dialog).getAllByRole("listitem");
+  expect(within(mail).getByRole("alert")).toHaveTextContent("查询超时");
+  expect(within(alerts).getByText("上海")).toBeVisible();
+  fireEvent.click(within(mail).getByRole("button", { name: /重试/ }));
+  expect(await within(mail).findByText("北京")).toBeVisible();
+  expect(performance.mock.calls.map(([id]) => id)).toEqual(["0", "1", "0"]);
+  expect(
+    within(dialog)
+      .getAllByRole("table")
+      .map((table) => table.getAttribute("aria-label")),
+  ).toEqual(["「邮件通知」的节点性能", "「告警通道」的节点性能"]);
+  expect(within(dialog).getAllByText(/预计耗时为/)).toHaveLength(1);
+
+  let finish!: (data: AgentPerformance) => void;
+  performance
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockRejectedValueOnce(new Error("刷新失败"));
+  const scrollArea = () => within(dialog).getByRole("list").parentElement!;
+  scrollArea().scrollTop = 120;
+  const refresh = within(dialog).getByRole("button", { name: "刷新数据" });
+  fireEvent.click(refresh);
+  expect(refresh).toBeDisabled();
+  expect(within(mail).getByText("北京")).toBeVisible();
+  expect(await within(alerts).findByRole("alert")).toHaveTextContent(
+    "刷新失败",
+  );
+  expect(within(alerts).getByText("上海")).toBeVisible();
+  await act(async () => finish(performanceFor("0", "广州")));
+  expect(within(mail).getByText("广州")).toBeVisible();
+  expect(scrollArea().scrollTop).toBe(120);
+  expect(refresh).toBeEnabled();
+  expect(performance.mock.calls.map(([id]) => id)).toEqual([
+    "0",
+    "1",
+    "0",
+    "0",
+    "1",
+  ]);
+});
+
+it("性能请求最多三个并发，逐个显示结果，关闭取消在途请求并丢弃队列", async () => {
+  const finish = new Map<string, (data: AgentPerformance) => void>();
+  const performance = vi
+    .spyOn(agentAPI, "performance")
+    .mockImplementation(
+      (id) => new Promise((resolve) => finish.set(id, resolve)),
+    );
+  const trigger = await renderChannels([
+    "邮件通知",
+    "告警通道",
+    "短信",
+    "通知",
+    "日志",
+  ]);
+  expect(performance.mock.calls.map(([id]) => id)).toEqual(["0", "1", "2"]);
+  expect(screen.getAllByRole("status")).toHaveLength(5);
+  await act(async () => finish.get("2")!(performanceFor("2")));
+  expect(
+    screen.getByRole("table", { name: "「短信」的节点性能" }),
+  ).toBeVisible();
+  expect(performance.mock.calls.map(([id]) => id)).toEqual([
+    "0",
+    "1",
+    "2",
+    "3",
+  ]);
   fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-  expect(signal?.aborted).toBe(true);
+  for (const [, signal] of performance.mock.calls) {
+    expect(signal?.aborted).toBe(true);
+  }
   await waitFor(() => expect(trigger).toHaveFocus());
-  fireEvent.click(trigger);
-  expect(screen.getByRole("dialog", { name: "关联通道" })).toBeVisible();
-  expect(performance).toHaveBeenCalledTimes(3);
+  await act(async () => finish.get("0")!(performanceFor("0", "过期响应")));
+  expect(performance).toHaveBeenCalledTimes(4);
+  await act(async () => {
+    fireEvent.click(trigger);
+  });
+  expect(screen.queryByText("过期响应")).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(performance).toHaveBeenCalledTimes(7);
 });
