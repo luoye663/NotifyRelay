@@ -4,7 +4,7 @@
 
 ## 主节点与执行节点
 
-`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和数据库读写。外部投递和手机接入由内嵌节点或独立 `notifyd agent` 执行。内嵌节点直接调用执行器。独立节点同机通过 Unix 套接字连接，跨机使用 WSS，两种连接复用同一套 [Protobuf 消息](../api/agent/v4/agent.proto)。见[接入步骤](agents.md)。
+`notifyd serve` 嵌入 React 控制台，负责 API、路由、模板、摘要、调度和数据库读写。通道投递和手机接入由内嵌节点或独立 `notifyd agent` 执行。内嵌节点直接调用执行器。独立节点同机通过 Unix 套接字连接，跨机使用 WSS，两种连接复用同一套 [Protobuf 消息](../api/agent/v4/agent.proto)。见[接入步骤](agents.md)。
 
 ```mermaid
 flowchart LR

@@ -13,7 +13,7 @@
 
 ## 2. 创建并测试通道
 
-确保 **节点管理** 中至少有一个在线节点已开启 **外部投递**（按[快速部署](deployment.md#快速部署docker-compose)启用[内嵌节点](agents.md#内嵌节点)即可；多机或双进程场景见[同机接入](agents.md#同机接入)和[独立部署 Agent](deployment.md#独立部署-agent)）。
+确保 **节点管理** 中至少有一个在线节点已开启 **通道投递**（按[快速部署](deployment.md#快速部署docker-compose)启用[内嵌节点](agents.md#内嵌节点)即可；多机或双进程场景见[同机接入](agents.md#同机接入)和[独立部署 Agent](deployment.md#独立部署-agent)）。
 
 1. 进入 **通知通道 → 新建通道**，选择 **Fake**（结果选 **成功**）。
 2. 名称填 `demo`，可选短 ID 填 `demo-fake`，「执行节点组」保留 **默认组**（详见[节点组怎么用](agents.md#节点组怎么用)）。

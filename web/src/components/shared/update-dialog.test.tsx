@@ -60,6 +60,74 @@ it("已是最新版本时折叠发布说明，检查失败后明确区分上次�
   expect(screen.getByText("新增通知设置")).toBeVisible();
 });
 
+it.each(["success", "idle"])(
+  "系统更新结束后重新打开弹窗隐藏历史过程（%s）",
+  async (stage) => {
+    const success = stage === "success";
+    vi.spyOn(api, "updates").mockResolvedValue({
+      ...checked,
+      stage,
+      current_version: success ? "v1.1.0" : "v1.0.0",
+      available: !success,
+      timeline: {
+        task_id: "one",
+        target_version: "v1.1.0",
+        steps: [
+          { stage: "verifying", at: 1000, result: "success" },
+          success
+            ? { stage: "success", at: 2000, result: "success" }
+            : { stage: "downloading", at: 2000, result: "cancelled" },
+        ],
+      },
+    });
+    render(<UpdateDialog close={vi.fn()} />);
+    const summary = await screen.findByRole("status", { name: "系统更新状态" });
+    expect(summary).toHaveTextContent(success ? "已是最新版本" : "发现新版本");
+    expect(screen.queryByRole("region", { name: "更新过程" })).toBeNull();
+    expect(screen.queryByText("更新成功")).toBeNull();
+    expect(screen.getByText("检查更新")).toBeEnabled();
+  },
+);
+
+it("系统回滚后保留更新步骤和原因", async () => {
+  const error = "服务启动超时";
+  vi.spyOn(api, "updates").mockResolvedValue({
+    ...status,
+    stage: "rolled_back",
+    error,
+    timeline: {
+      task_id: "one",
+      target_version: "v1.1.0",
+      steps: [
+        { stage: "ready", at: 1000, result: "success" },
+        { stage: "rolled_back", at: 2000, result: "rolled_back", error },
+      ],
+    },
+  });
+  render(<UpdateDialog close={vi.fn()} />);
+  const process = await screen.findByRole("region", { name: "更新过程" });
+  expect(process).toHaveTextContent("已回退到上一个版本");
+  expect(screen.getByRole("alert")).toHaveTextContent(error);
+});
+
+it("独立节点仍能查看成功记录", async () => {
+  vi.spyOn(api, "updates").mockResolvedValue({
+    ...status,
+    stage: "success",
+    current_version: "v1.1.0",
+    available: false,
+    timeline: {
+      task_id: "one",
+      target_version: "v1.1.0",
+      steps: [{ stage: "success", at: 2000, result: "success" }],
+    },
+  });
+  render(<UpdateDialog id="node-A" close={vi.fn()} />);
+  expect(
+    await screen.findByRole("region", { name: "更新过程" }),
+  ).toHaveTextContent("更新成功");
+});
+
 it("尚未检查时不误报最新，手动检查期间立即反馈进度", async () => {
   const invoke = vi.spyOn(api, "updates").mockResolvedValue({
     ...checked,
@@ -83,11 +151,17 @@ it("待重启时优先显示已校验的目标版本，确认后直接聚焦密�
     latest_version: "v1.2.0",
     checking: true,
     notes: "另一个版本的说明",
+    timeline: {
+      task_id: "one",
+      target_version: "v1.1.0",
+      steps: [{ stage: "ready", at: 1000, result: "success" }],
+    },
   });
   render(<UpdateDialog close={vi.fn()} />);
   const summary = await screen.findByRole("status", { name: "系统更新状态" });
   expect(summary).toHaveTextContent("更新已就绪，等待重启");
   expect(summary).toHaveTextContent("v1.1.0");
+  expect(screen.getByRole("region", { name: "更新过程" })).toBeVisible();
   expect(screen.queryByText("另一个版本的说明")).toBeNull();
   fireEvent.click(screen.getByText("立即重启"));
   expect(screen.getByLabelText("管理员密码")).toHaveFocus();
