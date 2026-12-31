@@ -149,6 +149,8 @@ type Dashboard struct {
 }
 
 type Settings struct {
+	SiteTitle             string `json:"site_title"`
+	SiteDescription       string `json:"site_description"`
 	IngestMemoryBudgetMiB int    `json:"ingest_memory_budget_mib"`
 	UpdateInterval        int    `json:"update_check_interval_minutes"`
 	AgentWSSInnerTLS      bool   `json:"agent_wss_inner_tls"`
@@ -360,6 +362,11 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	return value, err
 }
 func (s *Service) UpdateSettings(ctx context.Context, value Settings, actor Actor) (Settings, error) {
+	value.SiteTitle = strings.TrimSpace(value.SiteTitle)
+	value.SiteDescription = strings.TrimSpace(value.SiteDescription)
+	if utf8.RuneCountInString(value.SiteTitle) > 64 || utf8.RuneCountInString(value.SiteDescription) > 256 {
+		return Settings{}, ErrInvalid
+	}
 	if n := value.IngestMemoryBudgetMiB; n != 0 && (n < 16 || n > 4096) {
 		return Settings{}, ErrInvalid
 	}

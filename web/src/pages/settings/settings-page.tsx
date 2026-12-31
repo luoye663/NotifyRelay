@@ -19,6 +19,7 @@ import {
   type SettingsData,
 } from "@/api/management";
 import { useConfirm } from "@/contexts/confirm";
+import { useAuth } from "@/contexts/auth";
 import { formatBytes, formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,72 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorAlert, PageHeader } from "@/components/shared/page-header";
 import { SecretInput } from "@/components/shared/secret-input";
+
+function SiteSettingsCard({
+  model,
+  update,
+}: {
+  model: SettingsData;
+  update: (patch: Partial<SettingsData>) => void;
+}) {
+  const fields = [
+    {
+      key: "site_title",
+      label: tr("settings.siteTitle"),
+      placeholder: "NotifyRelay",
+      limit: 64,
+    },
+    {
+      key: "site_description",
+      label: tr("settings.siteDescription"),
+      placeholder: tr("auth.selfHostedNotificationRoutingAndDelivery"),
+      limit: 256,
+    },
+  ] as const;
+  return (
+    <Card id="site-settings" className="scroll-mt-30 lg:scroll-mt-0">
+      <CardHeader>
+        <CardTitle>{tr("settings.site")}</CardTitle>
+        <CardDescription>{tr("settings.siteHint")}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid grid-cols-1 gap-4 @xl/settings:grid-cols-[1fr_2fr]">
+        {fields.map(({ key, label, placeholder, limit }) => {
+          const value = model[key] ?? "";
+          // HTML maxlength 按 UTF-16 码元计数，改为与 Go 一致的 Unicode 码点数。
+          const length = Array.from(value.trim()).length;
+          const error = length > limit ? tr("error.MAX_LENGTH", { limit }) : "";
+          return (
+            <div className="min-w-0 space-y-1.5" key={key}>
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor={key}>{label}</Label>
+                <span
+                  id={key + "-length"}
+                  className={cn(
+                    "text-caption tabular-nums",
+                    error
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {length} / {limit}
+                </span>
+              </div>
+              <Input
+                id={key}
+                value={value}
+                placeholder={placeholder}
+                aria-invalid={!!error}
+                aria-describedby={key + "-length"}
+                ref={(el) => el?.setCustomValidity(error)}
+                onChange={(e) => update({ [key]: e.target.value })}
+              />
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
 
 function IngestMemorySetting({
   model,
@@ -117,6 +184,12 @@ function IngestMemorySetting({
 
 const SECTIONS = [
   {
+    id: "site-settings",
+    get label() {
+      return tr("settings.site");
+    },
+  },
+  {
     id: "retention-settings",
     get label() {
       return tr("settings.retention");
@@ -182,6 +255,7 @@ type MaintenanceOp = keyof typeof OP_LABELS;
 
 export function SettingsPage() {
   useLocale();
+  const { updateSite } = useAuth();
   const confirm = useConfirm();
   const location = useLocation();
   const navigate = useNavigate();
@@ -197,8 +271,9 @@ export function SettingsPage() {
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
-  const [activeSection, setActiveSection] =
-    React.useState<string>("retention-settings");
+  const [activeSection, setActiveSection] = React.useState<string>(
+    SECTIONS[0].id,
+  );
 
   const { dirty, markSaved } = useUnsavedChanges(model !== null, model);
   const initialSecurity = React.useRef<SettingsData | null>(null);
@@ -380,6 +455,7 @@ export function SettingsPage() {
         disable ? { ...model, confirm_wss_proxy_access: true } : model,
       );
       initialSecurity.current = updated;
+      updateSite(updated);
       markSaved(updated);
       setModel(updated);
       initialRetryRef.current = JSON.stringify(updated.retry_policy);
@@ -517,6 +593,7 @@ export function SettingsPage() {
               onSubmit={handleSave}
               className="space-y-5"
             >
+              <SiteSettingsCard model={model} update={updateModel} />
               {/* Retention */}
               <Card
                 id="retention-settings"

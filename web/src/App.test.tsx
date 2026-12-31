@@ -97,22 +97,48 @@ describe("App authentication gate", () => {
     });
   });
 
-  it("renders SetupPage on first run", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          data: { available: true, requires_token: true },
-          request_id: "r1",
-        }),
-        { status: 200 },
-      ),
+  it("登录配置请求失败时沿用首屏文案", async () => {
+    const title = document.createElement("title");
+    title.dataset.custom = "";
+    title.textContent = "星云通知";
+    const meta = document.createElement("meta");
+    meta.name = "description";
+    meta.dataset.custom = "";
+    meta.content = "研发 & 运维";
+    document.head.prepend(title, meta);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      String(input).endsWith("/setup/status")
+        ? Response.json({ data: { available: false } })
+        : new Response("{}", { status: 503 }),
     );
+    try {
+      render(<App />);
+      expect(screen.getByText("正在加载 星云通知…")).toBeInTheDocument();
+      await screen.findByText("登录 星云通知");
+      expect(document.title).toBe("星云通知");
+      expect(meta.content).toBe("研发 & 运维");
+      expect(screen.getByText(meta.content)).toBeInTheDocument();
+    } finally {
+      title.remove();
+      meta.remove();
+    }
+  });
 
+  it.each(["", "星云通知"])("首次初始化读取公开网站设置 %s", async (title) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      Response.json({
+        data: String(input).endsWith("/setup/status")
+          ? { available: true, requires_token: true }
+          : { site_title: title, site_description: "运维告警" },
+      }),
+    );
     render(<App />);
-    await waitFor(() => {
-      expect(screen.getByText("初始化 NotifyRelay")).toBeInTheDocument();
-      expect(screen.getByLabelText("初始化令牌")).toBeInTheDocument();
-    });
+    expect(
+      await screen.findByText("初始化 " + (title || "NotifyRelay")),
+    ).toBeInTheDocument();
+    expect(screen.getByText("运维告警")).toBeInTheDocument();
+    expect(screen.getByLabelText("初始化令牌")).toBeInTheDocument();
+    expect(document.title).toBe(title || "NotifyRelay 控制台");
   });
 
   it("显示侧栏版本，收起时不会弹出展开期间悬停过的菜单提示", async () => {

@@ -152,7 +152,12 @@ export interface RetryPolicy {
   circuit_block_seconds: number[];
 }
 
-export interface SettingsData {
+export interface SiteSettings {
+  site_title?: string;
+  site_description?: string;
+}
+
+export interface SettingsData extends SiteSettings {
   agent_wss_inner_tls: boolean;
   push_enabled: boolean;
   push_transport_mode: "tcp" | "wss" | "auto";

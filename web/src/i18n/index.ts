@@ -97,12 +97,6 @@ function apply(next: LanguageMode) {
   const locale = resolve();
   if (language() !== locale) void i18n.changeLanguage(locale);
   document.documentElement.lang = locale;
-  const meta = document.querySelector<HTMLMetaElement>(
-    'meta[name="description"]',
-  );
-  if (meta)
-    meta.content =
-      "NotifyRelay " + tr("auth.selfHostedNotificationRoutingAndDelivery");
   // 手动选择与自动模式可能解析到同一语言，选择器仍需同步。
   for (const listener of listeners) listener();
 }

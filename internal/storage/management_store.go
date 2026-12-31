@@ -466,7 +466,7 @@ func (s ManagementStore) defaultSettings() management.Settings {
 		result.RetryPolicy = retrypolicy.Default()
 	}
 	result.Effective = []string{"update_check_interval_minutes", "completed_days", "dead_days", "audit_days", "runtime_sample_interval_seconds", "runtime_history_retention_hours", "max_pending_deliveries", "ingest_memory_budget_mib", "max_open_digest_buckets", "max_database_bytes", "min_free_disk_bytes", "min_free_disk_percent", "token_reveal_ttl_seconds", "retry_policy"}
-	result.Effective = append(result.Effective, "agent_wss_inner_tls", "push_enabled", "push_public_addr", "push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat", "turnstile_enabled", "turnstile_site_key", "turnstile_secret_configured")
+	result.Effective = append(result.Effective, "agent_wss_inner_tls", "push_enabled", "push_public_addr", "push_transport_mode", "push_wss_url", "push_wss_inner_tls", "push_wss_max_heartbeat", "turnstile_enabled", "turnstile_site_key", "turnstile_secret_configured", "site_title", "site_description")
 	result.RestartRequired = []string{}
 	return result
 }
@@ -595,7 +595,7 @@ func (s ManagementStore) UpdateSettings(ctx context.Context, value management.Se
 		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings(key,value_json,updated_at_ms) VALUES('system',?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at_ms=excluded.updated_at_ms`, string(raw), now.UnixMilli()); err != nil {
 			return err
 		}
-		summary := fmt.Sprintf(`{"agent_wss_inner_tls":%t,"push_wss_inner_tls":%t,"changed":["retention","runtime_metrics","queue","ingest_memory","storage","timezone","outbound_policy","outbound_proxy_configured","push","turnstile","token_reveal_ttl","retry_policy"]}`, value.AgentWSSInnerTLS, value.PushWSSInnerTLS)
+		summary := fmt.Sprintf(`{"agent_wss_inner_tls":%t,"push_wss_inner_tls":%t,"changed":["site","retention","runtime_metrics","queue","ingest_memory","storage","timezone","outbound_policy","outbound_proxy_configured","push","turnstile","token_reveal_ttl","retry_policy"]}`, value.AgentWSSInnerTLS, value.PushWSSInnerTLS)
 		_, err := tx.ExecContext(ctx, `INSERT INTO audit_logs(id,actor_type,actor_id,action,resource_type,resource_id,request_id,ip_address,summary_json,created_at_ms) VALUES(?,'admin',?,'settings.update','settings','system',?,?,?,?)`, AuditID(), actor.ID, actor.RequestID, actor.IPAddress, summary, now.UnixMilli())
 		return err
 	})

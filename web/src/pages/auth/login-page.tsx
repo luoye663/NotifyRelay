@@ -46,12 +46,14 @@ function loadTurnstile(): Promise<TurnstileAPI> {
 }
 
 export function LoginPage({
+  siteTitle,
   busy,
   error,
   turnstileEnabled = false,
   turnstileSiteKey = "",
   onSubmit,
 }: {
+  siteTitle: string;
   busy: boolean;
   error: string;
   turnstileEnabled?: boolean;
@@ -155,8 +157,8 @@ export function LoginPage({
         <p className="text-caption font-medium text-muted-foreground">
           {tr("auth.adminConsole")}
         </p>
-        <h2 className="text-lg font-semibold">
-          {tr("auth.signInToNotifyrelay")}
+        <h2 className="text-lg font-semibold wrap-anywhere">
+          {tr("auth.signInToSite", { title: siteTitle })}
         </h2>
         <p className="text-xs text-muted-foreground">
           {tr("auth.continueWithYourAdministratorAccount")}

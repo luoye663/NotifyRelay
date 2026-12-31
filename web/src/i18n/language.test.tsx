@@ -28,8 +28,8 @@ it("手动选择优先，恢复自动后按偏好顺序匹配，切换时保留�
   preferences("fr", "zh-Hant-TW", "en-US");
   render(
     <ThemeProvider>
-      <AuthShell>
-        <LoginPage busy={false} error="" onSubmit={() => {}} />
+      <AuthShell title="星云" description="通知平台">
+        <LoginPage siteTitle="星云" busy={false} error="" onSubmit={() => {}} />
       </AuthShell>
     </ThemeProvider>,
   );
@@ -41,6 +41,9 @@ it("手动选择优先，恢复自动后按偏好顺序匹配，切换时保留�
   expect(localStorage.getItem("notifyrelay.language")).toBe("en");
   act(() => preferences("zh-HK"));
   expect(screen.getByLabelText("Username")).toHaveValue("巡检员");
+  expect(
+    screen.getByRole("heading", { name: "Sign in to 星云" }),
+  ).toBeInTheDocument();
   fireEvent.change(selector, { target: { value: "auto" } });
   expect(screen.getByLabelText("用户名")).toHaveValue("巡检员");
   act(() => preferences("en-GB", "zh-CN"));

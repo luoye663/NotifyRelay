@@ -7,11 +7,13 @@ import { Label } from "@/components/ui/label";
 import { ErrorAlert } from "@/components/shared/page-header";
 
 export function SetupPage({
+  siteTitle,
   busy,
   error,
   requiresToken,
   onSubmit,
 }: {
+  siteTitle: string;
   busy: boolean;
   error: string;
   requiresToken: boolean;
@@ -39,7 +41,9 @@ export function SetupPage({
         <p className="text-caption font-medium text-muted-foreground">
           {tr("auth.firstRun")}
         </p>
-        <h2 className="text-lg font-semibold">{tr("auth.setUpNotifyrelay")}</h2>
+        <h2 className="text-lg font-semibold wrap-anywhere">
+          {tr("auth.setUpSite", { title: siteTitle })}
+        </h2>
         <p className="text-xs text-muted-foreground">
           {tr("auth.createYourFirstAdministratorAccount")}
         </p>

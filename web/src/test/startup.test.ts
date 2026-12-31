@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import html from "../../index.html?raw";
 import startup from "../../public/startup.js?raw";
 
-function loadPage(path: string) {
+function loadPage(path: string, source = html) {
   // 使用实际入口模板模拟 Vite 替换后的模块地址，单独记录导航，避免 jsdom 真的跳转。
   const document = new DOMParser().parseFromString(
-    html.replace("/src/main.tsx", "/assets/index-old.js"),
+    source.replace("/src/main.tsx", "/assets/index-old.js"),
     "text/html",
   );
   const url = new URL(path, window.location.origin);
@@ -30,6 +30,18 @@ function loadPage(path: string) {
 }
 
 describe("控制台启动恢复", () => {
+  it("中文启动脚本保留服务端设置的网站标题", () => {
+    const { document } = loadPage(
+      "/settings",
+      html.replace(
+        "<title>NotifyRelay Console</title>",
+        "<title data-custom>星云通知</title>",
+      ),
+    );
+    expect(document.documentElement.lang).toBe("zh-CN");
+    expect(document.title).toBe("星云通知");
+  });
+
   it("只处理入口模块，重复失败只强制获取一次，并保留路由参数和锚点", async () => {
     const page = loadPage("/channels?tag=a&tag=b#edit");
     page.document.querySelector("link")!.dispatchEvent(new Event("error"));

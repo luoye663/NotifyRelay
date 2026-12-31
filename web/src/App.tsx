@@ -51,6 +51,20 @@ const MessageTrackingPage = React.lazy(async () => ({
 function AppGate() {
   useLocale();
   const auth = useAuth();
+  const { siteTitle, loginConfig } = auth;
+  const description = tr("auth.selfHostedNotificationRoutingAndDelivery");
+  const metaDescription =
+    loginConfig.site_description || `${siteTitle} ${description}`;
+  const pageTitle = loginConfig.site_title || tr("common.pageTitle");
+  React.useLayoutEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>(
+      'meta[name="description"]',
+    );
+    if (meta) meta.content = metaDescription;
+  }, [metaDescription]);
+  React.useLayoutEffect(() => {
+    if (!auth.user) document.title = pageTitle;
+  }, [auth.user, pageTitle]);
   const [busy, setBusy] = React.useState(false);
   const [failure, setError] = React.useState<Error | string>("");
   const error =
@@ -76,19 +90,23 @@ function AppGate() {
     return (
       <main
         aria-live="polite"
-        className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground"
+        className="flex min-h-screen items-center justify-center bg-background px-4 text-sm text-muted-foreground wrap-anywhere"
       >
-        <Loader2 className="mr-2 size-4 animate-spin" />
-        {tr("common.loadingNotifyrelay")}
+        <Loader2 className="mr-2 size-4 shrink-0 animate-spin" />
+        {tr("common.loadingSite", { title: siteTitle })}
       </main>
     );
   }
 
   if (!auth.user) {
     return (
-      <AuthShell>
+      <AuthShell
+        title={siteTitle}
+        description={loginConfig.site_description || description}
+      >
         {auth.setupAvailable ? (
           <SetupPage
+            siteTitle={siteTitle}
             busy={busy}
             error={error}
             requiresToken={auth.setupRequiresToken}
@@ -98,10 +116,11 @@ function AppGate() {
           />
         ) : (
           <LoginPage
+            siteTitle={siteTitle}
             busy={busy}
             error={error}
-            turnstileEnabled={auth.loginConfig.turnstile_enabled}
-            turnstileSiteKey={auth.loginConfig.turnstile_site_key}
+            turnstileEnabled={loginConfig.turnstile_enabled}
+            turnstileSiteKey={loginConfig.turnstile_site_key}
             onSubmit={(u, p, t) =>
               void runAuthAction(() => auth.login(u, p, t))
             }

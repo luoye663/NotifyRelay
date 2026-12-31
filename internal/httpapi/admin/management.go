@@ -194,13 +194,14 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, h.settingsView(item))
 }
 func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
-	// 旧控制台保存其他设置时不会提交推送字段，沿用现值以免意外停服。
+	// 旧控制台保存其他设置时会省略新增字段，沿用现值，显式传空字符串才重置网站文案。
 	current, err := h.management.Settings(r.Context())
 	if err != nil {
 		managementError(w, r, err)
 		return
 	}
 	item := settingsView{Settings: management.Settings{
+		SiteTitle: current.SiteTitle, SiteDescription: current.SiteDescription,
 		IngestMemoryBudgetMiB: current.IngestMemoryBudgetMiB, UpdateInterval: current.UpdateInterval, AgentWSSInnerTLS: current.AgentWSSInnerTLS, PushEnabled: current.PushEnabled, PushPublicAddr: current.PushPublicAddr,
 		PushTransportMode: current.PushTransportMode, PushWSSURL: current.PushWSSURL,
 		PushWSSInnerTLS: current.PushWSSInnerTLS, PushWSSMaxHeartbeat: current.PushWSSMaxHeartbeat,

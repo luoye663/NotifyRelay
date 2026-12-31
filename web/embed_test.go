@@ -1,12 +1,60 @@
 package webui
 
 import (
+	"compress/gzip"
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
 )
+
+func TestSiteHeadUsesCurrentSettingsAndEscapesHTML(t *testing.T) {
+	index, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var site Site
+	handler := newHandler(fstest.MapFS{"index.html": {Data: index}}, func(context.Context) Site { return site })
+	page := func(path string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("%s: %d %v", path, rec.Code, rec.Header())
+		}
+		reader, err := gzip.NewReader(rec.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		body, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	site = Site{Title: "星云 & </title><script>", Description: `"><img src=x>`}
+	got := page("/")
+	if !strings.Contains(got, `<title data-custom>星云 &amp; &lt;/title&gt;&lt;script&gt;</title>`) ||
+		!strings.Contains(got, `data-custom content="&#34;&gt;&lt;img src=x&gt;"`) ||
+		strings.Contains(got, "NotifyRelay") || !strings.Contains(got, "/startup.js") {
+		t.Fatal(got)
+	}
+	site = Site{Title: "星云"}
+	if got := page("/settings"); !strings.Contains(got, `content="星云 self-hosted`) {
+		t.Fatal(got)
+	}
+	site = Site{}
+	if got := page("/index.html"); got != string(index) {
+		t.Fatal("clearing the site settings should restore the original entry page")
+	}
+}
 
 func TestHandlerServesAssetsAndFallsBackToIndex(t *testing.T) {
 	const index = "<html>notifyrelay</html>"
