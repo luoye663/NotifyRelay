@@ -476,8 +476,12 @@ export function UpdateDialog({
   const target = installing ? s?.target_version : s?.latest_version;
   const reconnecting =
     !!rebootNode && s?.current_version !== rebootNode && !s?.error;
+  // 校验完成的步骤也会标记为成功，系统更新是否结束应以整个任务的阶段为准。
+  const showProgress =
+    !!id || installing || stage === "failed" || stage === "rolled_back";
   // 旧节点可能只上报当前阶段；过程记录不完整时仍显示原有进度和错误。
   const timeline =
+    showProgress &&
     s?.timeline?.steps?.length &&
     s.timeline.steps.every(
       (step) =>
@@ -619,7 +623,8 @@ export function UpdateDialog({
                     )}
                     {!id && installing
                       ? timeline && <UpdateTimeline timeline={timeline} />
-                      : (timeline || stages[stage] || reconnecting) && (
+                      : showProgress &&
+                        (timeline || stages[stage] || reconnecting) && (
                           <Progress
                             status={s}
                             timeline={timeline}

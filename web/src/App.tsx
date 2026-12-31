@@ -14,7 +14,6 @@ import { ThemeProvider } from "@/contexts/theme";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 import { AdminLayout } from "@/layouts/admin-layout";
-import { AgentsPage } from "@/pages/agents/agents-page";
 import { AuditPage } from "@/pages/audit/audit-page";
 import { AccountPage } from "@/pages/auth/account-page";
 import { AuthShell } from "@/pages/auth/auth-shell";
@@ -34,6 +33,11 @@ function pageLoadFailure(cause: unknown): never {
   // 已打开的控制台可能仍引用旧版分块，交给路由错误页提示用户手动刷新。
   throw new Error(tr("common.pageResourcesFailedToLoadRefresh"), { cause });
 }
+
+const AgentsPage = React.lazy(async () => ({
+  default: (await import("@/pages/agents/agents-page").catch(pageLoadFailure))
+    .AgentsPage,
+}));
 
 const TokensPage = React.lazy(async () => ({
   default: (await import("@/pages/tokens/tokens-page").catch(pageLoadFailure))

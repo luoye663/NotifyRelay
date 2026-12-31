@@ -2,7 +2,7 @@ import { useLocale, tr, language, diagnosticText } from "@/i18n";
 import { groupLabel } from "@/i18n/metadata";
 import * as React from "react";
 import { UpdateDialog } from "@/components/shared/update-dialog";
-import { Plus, RefreshCw, Server } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import {
   agentAPI,
@@ -13,7 +13,7 @@ import {
 import { channelAPI, type Channel } from "@/api/channels";
 import { PageHeader, ErrorAlert } from "@/components/shared/page-header";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -26,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
-import { PerformanceDialog } from "./agent-performance";
+import { GroupHeader } from "./group-header";
 import { useConfirm } from "@/contexts/confirm";
 
 const empty: Agent = {
@@ -88,7 +88,6 @@ export function AgentsPage() {
   const [channels, setChannels] = React.useState<Channel[]>([]);
   const [error, setError] = React.useState("");
   const [draft, setDraft] = React.useState<Agent | AgentGroup>();
-  const [performance, setPerformance] = React.useState<Channel>();
   const [busy, setBusy] = React.useState(false);
   const [join, setJoin] = React.useState<{ code: string; until: number }>();
   const confirm = useConfirm();
@@ -131,7 +130,7 @@ export function AgentsPage() {
             register: tr("agents.reissueJoinCode"),
             revoke: tr("agents.revokeAgentCredentials"),
             delete: tr("agents.deleteAgent"),
-            delete_group: tr("agents.deleteAgentGroup"),
+            delete_group: tr("agents.deleteGroup"),
             disconnect: tr("agents.disconnect"),
           } as Record<string, string>
         )[action],
@@ -205,10 +204,11 @@ export function AgentsPage() {
         />
       )}
       <PageHeader
+        className="@max-[35rem]/shell:flex-col @max-[35rem]/shell:items-stretch"
         title={tr("common.agents")}
         description={tr("agents.manageEmbeddedAndStandaloneAgentsAssign")}
         actions={
-          <>
+          <div className="grid flex-1 grid-cols-2 gap-2 @max-[22rem]/shell:[&>button]:px-1.5 @min-[35rem]/shell:flex">
             <Button
               variant="outline"
               onClick={() => {
@@ -218,12 +218,6 @@ export function AgentsPage() {
             >
               <RefreshCw />
               {tr("agents.refresh")}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => edit({ name: "", proxy: "", id: "" })}
-            >
-              {tr("agents.newGroup")}
             </Button>
             <Button
               variant="outline"
@@ -242,11 +236,17 @@ export function AgentsPage() {
             >
               {tr("agents.embeddedAgent")}
             </Button>
+            <Button
+              variant="outline"
+              onClick={() => edit({ name: "", proxy: "", id: "" })}
+            >
+              {tr("agents.newGroup")}
+            </Button>
             <Button onClick={() => edit(empty)}>
               <Plus />
               {tr("agents.addAgent")}
             </Button>
-          </>
+          </div>
         }
       />
       {!draft && <ErrorAlert message={error} />}
@@ -280,74 +280,27 @@ export function AgentsPage() {
         );
         return (
           <Card key={g.id} className="gap-0 overflow-hidden py-0">
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-4 py-4">
-              <div className="min-w-0 space-y-1">
-                <CardTitle className="flex items-center gap-2 wrap-anywhere">
-                  <Server className="size-4 text-muted-foreground" />
-                  {groupLabel(g)}
-                </CardTitle>
-                <div className="text-xs leading-relaxed text-muted-foreground">
-                  {g.strategy === "latency"
-                    ? tr("agents.preferLatency")
-                    : tr("agents.preferCapacity")}{" "}
-                  · {tr("agents.agents", { count: nodes.length })} {g.backlog}{" "}
-                  {tr("agents.queued")}{" "}
-                  {g.proxy === "direct"
-                    ? tr("agents.direct")
-                    : g.proxy
-                      ? tr("agents.groupProxy")
-                      : tr("agents.inheritGlobalProxy")}
-                </div>
-                {related.length > 0 && (
-                  <details className="text-xs text-muted-foreground">
-                    <summary className="cursor-pointer">
-                      {tr("agents.linkedChannels", { count: related.length })}
-                    </summary>
-                    <ul className="mt-2 space-y-1">
-                      {related.map((c) => (
-                        <li
-                          key={c.id}
-                          className="flex flex-wrap items-center gap-x-3"
-                        >
-                          <span className="wrap-anywhere">{c.name}</span>
-                          {c.provider_type !== "notifyrelay" && (
-                            <Button
-                              variant="link"
-                              size="sm"
-                              className="px-0 text-xs"
-                              onClick={() => setPerformance(c)}
-                            >
-                              {tr("agents.agentPerformance2")}
-                            </Button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1">
-                <Button size="sm" variant="ghost" onClick={() => edit(g)}>
-                  {tr("agents.editGroup")}
-                </Button>
-                {g.id !== "default" && !nodes.length && !related.length && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void apply("delete_group", g.id)}
-                  >
-                    {tr("agents.deleteGroup")}
-                  </Button>
-                )}
+            <GroupHeader group={g} nodeCount={nodes.length} channels={related}>
+              <Button size="sm" variant="ghost" onClick={() => edit(g)}>
+                {tr("agents.editGroup")}
+              </Button>
+              {g.id !== "default" && !nodes.length && !related.length && (
                 <Button
                   size="sm"
-                  variant="outline"
-                  onClick={() => edit({ ...empty, group_id: g.id })}
+                  variant="ghost"
+                  onClick={() => void apply("delete_group", g.id)}
                 >
-                  {tr("agents.addAgent")}
+                  {tr("agents.deleteGroup")}
                 </Button>
-              </div>
-            </CardHeader>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => edit({ ...empty, group_id: g.id })}
+              >
+                {tr("agents.addAgent")}
+              </Button>
+            </GroupHeader>
             {nodes.length === 0 ? (
               <p className="border-t px-4 py-6 text-sm text-muted-foreground">
                 {tr("agents.enableTheEmbeddedAgentOrAdd")}
@@ -534,12 +487,6 @@ export function AgentsPage() {
           </Card>
         );
       })}
-      {performance && (
-        <PerformanceDialog
-          channel={performance}
-          close={() => setPerformance(undefined)}
-        />
-      )}
       <Dialog
         open={!!draft}
         onOpenChange={(open) => {
@@ -549,12 +496,15 @@ export function AgentsPage() {
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>
-              {draft?.id ? tr("agents.edit") : tr("agents.new")}
               {embedded
-                ? tr("agents.embeddedAgent")
+                ? tr(
+                    node.id
+                      ? "agents.editEmbeddedAgent"
+                      : "agents.newEmbeddedAgent",
+                  )
                 : node
-                  ? tr("agents.agent")
-                  : tr("agents.agentGroup")}
+                  ? tr(node.id ? "agents.editAgent" : "agents.newAgent")
+                  : tr(group?.id ? "agents.editGroup" : "agents.newGroup")}
             </DialogTitle>
             <DialogDescription>
               {embedded
@@ -566,7 +516,7 @@ export function AgentsPage() {
           </DialogHeader>
           {draft && (
             <form
-              className="grid gap-4"
+              className="@container mt-4 grid gap-4"
               onSubmit={(e) => {
                 e.preventDefault();
                 void apply(
@@ -624,8 +574,8 @@ export function AgentsPage() {
               )}
               {node && (
                 <>
-                  <div className="grid grid-cols-3 gap-3">
-                    <Label className="grid gap-2">
+                  <div className="grid grid-cols-2 gap-3 @min-[19rem]:grid-cols-3">
+                    <Label className="grid gap-2 @max-[19rem]:col-span-2">
                       {tr("agents.agentGroup")}
                       <NativeSelect
                         value={node.group_id}
@@ -667,10 +617,10 @@ export function AgentsPage() {
                       />
                     </Label>
                   </div>
-                  <div className="flex flex-wrap gap-5">
+                  <div className="flex flex-wrap gap-x-5 gap-y-3">
                     {(
                       [
-                        ["delivery", tr("agents.externalDelivery")],
+                        ["delivery", tr("agents.channelDelivery")],
                         ["push", tr("agents.nativePush")],
                         ["draining", tr("agents.maintenanceMode")],
                       ] as const
@@ -844,7 +794,7 @@ export function AgentsPage() {
                   </div>
                 </>
               )}
-              <DialogFooter>
+              <DialogFooter className="mt-0">
                 <Button type="button" variant="outline" onClick={() => edit()}>
                   {tr("common.cancel")}
                 </Button>

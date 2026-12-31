@@ -628,7 +628,7 @@ export function AdminLayout() {
           } as React.CSSProperties
         }
       >
-        <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-topbar/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8 @max-[18rem]/shell:gap-1 @max-[18rem]/shell:px-2">
+        <header className="sticky top-0 z-30 flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-topbar/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8 @max-[22rem]/shell:gap-1 @max-[18rem]/shell:px-2">
           <div className="flex items-center gap-2.5">
             <Button
               variant="ghost"
@@ -643,10 +643,12 @@ export function AdminLayout() {
               <Menu />
             </Button>
             <div className="flex items-center gap-2 text-sm @max-[18rem]/shell:sr-only">
-              <span className="hidden text-muted-foreground sm:inline">
+              <span className="hidden text-muted-foreground @min-[40rem]/shell:inline">
                 {tr("common.workspace2")}
               </span>
-              <span className="hidden text-border sm:inline">/</span>
+              <span className="hidden text-border @min-[40rem]/shell:inline">
+                /
+              </span>
               <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                 {currentItem && (
                   <currentItem.icon
@@ -671,7 +673,7 @@ export function AdminLayout() {
                   )}
                 >
                   <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                  <span className="hidden sm:inline">
+                  <span className="hidden @min-[40rem]/shell:inline">
                     {statusPhase === "slow"
                       ? tr("common.slowConnectionLoading")
                       : tr("common.loading")}
@@ -706,7 +708,7 @@ export function AdminLayout() {
                 >
                   {user?.username?.slice(0, 1).toUpperCase() ?? "A"}
                 </span>
-                <span className="hidden max-w-40 truncate text-xs font-medium text-foreground sm:inline">
+                <span className="hidden max-w-40 truncate text-xs font-medium text-foreground @min-[40rem]/shell:inline">
                   {user?.username}
                 </span>
               </NavLink>
